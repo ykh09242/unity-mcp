@@ -2,6 +2,20 @@
 
 Changes in the ykh09242 fork of Unity MCP. Open a version heading for its installation URL, downloads, and verification results. [GitHub Releases](https://github.com/ykh09242/unity-mcp/releases)
 
+## [2.7.0 — Find the right Unity action and verify saved edits](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0)
+
+An assistant can now look up exactly which actions the connected Editor offers, check the inputs for the action it chose, and read back the result. This helps with small requests where a detail matters, such as changing a tooltip while keeping its visible label intact.
+
+### Choose an action from the connected Editor
+
+An assistant can use your original wording to find a tool family, compare its public actions, and inspect the arguments accepted by each one. If it already knows the tool name, `manage_tools` can describe the available choices directly. The same connection can open the guides and resources offered by that Editor. [Tool discovery and preparation](https://github.com/ykh09242/unity-mcp/blob/ykh09242-v2.7.0/docs/task-tool-discovery.md)
+
+### Apply the preview and check what was saved
+
+Supported UI and prefab previews return the exact call for applying the reviewed change to the selected target. After a UI edit, the assistant can read the saved source and check the requested text, including punctuation. A scene edit can also be checked in the open Editor when the request calls for leaving the scene unsaved. [Reading an edit result](https://github.com/ykh09242/unity-mcp/blob/ykh09242-v2.7.0/docs/tool-workflow-verification.md)
+
+During development, agents received 13 original requests across 11 languages with no task-specific hints. In an isolated Windows Unity 6000.0.69f1 project, the default and full catalogs each completed all 13. All 351 tool calls and 50 skill reads succeeded. The report identifies the exact package and client used. [Multilingual evaluation](https://github.com/ykh09242/unity-mcp/blob/9707e70a62f3a929a29fa4bb7d8ac30ea9f3e3e4/tools/experiments/preflight_policy_confirmation.md)
+
 ## [2.6.0 — Share an Editor across chats and test save upgrades in built games](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.6.0)
 
 A script reload could leave one chat holding the Editor while every other chat waited. Unity MCP 2.6.0 releases that slot when the reload interrupted a request before Unity started it. This release also takes verification into the built game. You can now open a previous build's save in a new Player, restart it, and check what survived.
