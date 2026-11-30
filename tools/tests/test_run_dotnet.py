@@ -146,6 +146,8 @@ def test_overlapping_restores_survive_cancellation_and_retry(tmp_path, scratch_o
     environment = {
         **os.environ,
         "NUGET_PACKAGES": str(cache),
+        # Each test gets a fresh CLI home. Its tools directory must stay off the user's PATH.
+        "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH": "0",
         "DOTNET_CLI_UI_LANGUAGE": "en-US",
         "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
         "DOTNET_NOLOGO": "1",
