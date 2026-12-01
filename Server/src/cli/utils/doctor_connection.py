@@ -18,6 +18,7 @@ from cli.utils.connection import UnityConnectionError, _auth_headers, _server_ur
 from models.doctor import (
     EXACT_TARGET_PATTERN,
     SOURCE_MISMATCH_ACTIONS,
+    SOURCE_MISMATCH_OWNER_META,
     DoctorCLIReceipt,
     DoctorResourceResponse,
     DoctorToolInventory,
@@ -500,7 +501,10 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
         )
     from mcp.shared.exceptions import MCPError
 
-    target_meta = {"unity_instance": config.unity_instance}
+    target_meta = {
+        "unity_instance": config.unity_instance,
+        SOURCE_MISMATCH_OWNER_META: True,
+    }
     expected_root = config.expected_project_root
     if expected_root is not None:
         target_meta["expected_project_root_sha256"] = project_root_digest(expected_root)

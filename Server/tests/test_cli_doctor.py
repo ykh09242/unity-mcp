@@ -216,8 +216,15 @@ async def test_discovery_missing_doctor_is_incomplete_not_native_success(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "owner,action,guidance",
+    [
+        ("editor_http", "restart_editor_http_server", "Stop Server and Start Server"),
+        ("unknown", "verify_selected_source", "Identify the launcher"),
+    ],
+)
 async def test_optional_inventory_deadline_preserves_completed_source_mismatch(
-    command_hub, monkeypatch
+    command_hub, monkeypatch, owner, action, guidance
 ):
     import anyio
     from core.server_build import ServerBuild
@@ -240,7 +247,9 @@ async def test_optional_inventory_deadline_preserves_completed_source_mismatch(
 
     monkeypatch.setattr(connection.DiagnosticClient, "list_tools_mcp", slow_listing)
     trace = []
-    async with live_mcp(doctor_server(), trace) as port:
+    server = doctor_server()
+    server._unity_server_launch_owner = owner
+    async with live_mcp(server, trace) as port:
         receipt = await connection.diagnose(
             CLIConfig(port=port, unity_instance="Fixture@aaaa1111", timeout=1),
             "legacy",
@@ -250,8 +259,9 @@ async def test_optional_inventory_deadline_preserves_completed_source_mismatch(
     assert len(clients) == 1 and not clients[0].is_connected()
     assert receipt.connection_verified and receipt.reason == "source_mismatch"
     assert receipt.data.source_comparison == "mismatch"
-    assert receipt.next_action == "verify_selected_source"
-    assert "Identify the launcher" in receipt.source_mismatch_guidance
+    assert receipt.data.source_mismatch_owner == owner
+    assert receipt.next_action == action
+    assert guidance in receipt.source_mismatch_guidance
     assert receipt.tool_inventory.received is None
 
 

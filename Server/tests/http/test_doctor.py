@@ -2,11 +2,24 @@
 
 import json
 from types import SimpleNamespace
+from typing import Literal
 
 import anyio
 from fastmcp import Client
+from mcp_types import RequestParamsMeta
 import pytest
 
+from models.doctor import (
+    DoctorCheck,
+    DoctorLimits,
+    DoctorModel,
+    DoctorPackage,
+    DoctorServer,
+    DoctorTarget,
+    SafeVersion,
+)
+from models.native_recovery import RecoveryAction
+from models.source_recovery import RecoveryDiagnostic
 from tests.test_http_command_outcome import command_hub  # pylint: disable=unused-import
 from tests.http.test_project_capabilities import (
     capability_server,
@@ -16,6 +29,44 @@ from tests.http.test_project_capabilities import (
 )
 
 COMMIT = "a" * 40
+
+
+class ReleasedDoctorCheck(DoctorCheck):
+    """Closed next-action enum from the 2.7.0 doctor client."""
+
+    next_action: (
+        RecoveryAction
+        | Literal[
+            "none",
+            "retry_later",
+            "select_instance",
+            "reconnect_unity",
+            "inspect_editor",
+            "inspect_native_work_then_restart_editor",
+            "restart_client_server",
+            "verify_selected_source",
+            "use_authenticated_client",
+        ]
+    )
+
+
+class ReleasedDoctorReceipt(DoctorModel):
+    """The 2.7.0 wire fields, excluding both opt-in diagnostic extensions."""
+
+    schema_version: Literal["unity-mcp/doctor@1"]
+    cache_ttl_seconds: Literal[0]
+    scope: Literal["current_mcp_request"]
+    observed_protocol: str | None
+    connection_verified: bool
+    server: DoctorServer
+    target: DoctorTarget
+    package: DoctorPackage
+    editor_version: SafeVersion | None
+    source_comparison: Literal["matched", "mismatch", "unknown"]
+    checks: dict[Literal["target", "native_read", "source", "readiness"], ReleasedDoctorCheck]
+    limits: DoctorLimits
+    residual_server_work: Literal["unknown"]
+    source_recovery: RecoveryDiagnostic | None = None
 
 
 def doctor_server():
@@ -43,14 +94,16 @@ def observations():
     return result
 
 
-async def read_doctor(client):
-    blocks = await client.read_resource("mcpforunity://doctor")
+async def read_doctor(client, meta: RequestParamsMeta | None = None):
+    blocks = await client.read_resource("mcpforunity://doctor", meta=meta)
     return json.loads(blocks[0].text)["data"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_public_sdk_discovers_doctor_and_verifies_native_read(command_hub, monkeypatch, mode):
+@pytest.mark.parametrize("mode,request_owner", [("auto", True), ("legacy", False)])
+async def test_public_sdk_discovers_doctor_and_verifies_native_read(
+    command_hub, monkeypatch, mode, request_owner
+):
     from core.server_build import ServerBuild
     import services.doctor as doctor
 
@@ -59,11 +112,13 @@ async def test_public_sdk_discovers_doctor_and_verifies_native_read(command_hub,
     async with Client(doctor_server(), mode=mode, cache=False) as client:
         assert "mcpforunity://doctor" in [str(item.uri) for item in await client.list_resources()]
         await client.call_tool("select_fixture")
-        data = await read_doctor(client)
+        meta = RequestParamsMeta(include_source_mismatch_owner=True) if request_owner else None
+        data = await read_doctor(client, meta=meta)
     assert data["schema_version"] == "unity-mcp/doctor@1"
     assert data["scope"] == "current_mcp_request"
     assert data["connection_verified"] is True
     assert data["source_comparison"] == "matched"
+    assert "source_mismatch_owner" not in data
     assert data["package"]["version"] == "1.2.1"
     assert data["server"]["version"] == "1.2.0"
     assert data["package"]["skill_revision"] == "b" * 40
@@ -73,20 +128,33 @@ async def test_public_sdk_discovers_doctor_and_verifies_native_read(command_hub,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("commit,comparison", [(None, "unknown"), ("d" * 40, "mismatch")])
-async def test_same_semver_does_not_replace_source_comparison(
-    command_hub, monkeypatch, commit, comparison
+@pytest.mark.parametrize(
+    "commit,comparison,action",
+    [
+        (COMMIT, "matched", "none"),
+        (None, "unknown", "verify_selected_source"),
+        ("d" * 40, "mismatch", "verify_selected_source"),
+    ],
+)
+async def test_released_strict_client_can_still_compare_sources(
+    command_hub, monkeypatch, commit, comparison, action
 ):
     from core.server_build import ServerBuild
     import services.doctor as doctor
 
     monkeypatch.setattr(doctor, "RUNNING_SERVER", ServerBuild("1.2.1", commit, "c" * 32))
+    server = doctor_server()
+    server._unity_server_launch_owner = "editor_http"
     await install_native_replies(command_hub, observations())
-    async with Client(doctor_server(), mode="legacy") as client:
+    async with Client(server, mode="legacy") as client:
         await client.call_tool("select_fixture")
         data = await read_doctor(client)
-    assert data["connection_verified"] is True
-    assert data["source_comparison"] == comparison
+    receipt = ReleasedDoctorReceipt.model_validate(data)
+    assert receipt.connection_verified is True
+    assert receipt.source_comparison == comparison
+    assert receipt.checks["source"].next_action == action
+    assert receipt.server.source_commit == commit
+    assert receipt.package.effective_server_commit == COMMIT
 
 
 @pytest.mark.asyncio
@@ -122,7 +190,7 @@ async def test_source_mismatch_names_the_launcher_for_the_sdk_request(
     # When: the public doctor resource reports the source mismatch.
     async with Client(server, mode="legacy") as client:
         await client.call_tool("select_fixture")
-        data = await read_doctor(client)
+        data = await read_doctor(client, meta=RequestParamsMeta(include_source_mismatch_owner=True))
 
     # Then: it directs recovery to the process owner and retains the override pin.
     assert data["source_comparison"] == "mismatch"

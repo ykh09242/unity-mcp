@@ -2,6 +2,7 @@
 
 import re
 import time
+from typing import Literal
 
 from fastmcp import Context
 from pydantic import ValidationError
@@ -10,6 +11,7 @@ from core.server_build import RUNNING_SERVER
 from core.config import config
 from models.doctor import (
     SOURCE_MISMATCH_ACTIONS,
+    SOURCE_MISMATCH_OWNER_META,
     DoctorCheck,
     DoctorLimits,
     DoctorPackage,
@@ -18,6 +20,7 @@ from models.doctor import (
     DoctorServer,
     DoctorTarget,
     ServerLaunchOwner,
+    SourceMismatchAction,
 )
 from services.capabilities import _capture_project_capabilities
 from services.source_recovery_diagnostics import RecoveryObservations, classify_source_recovery
@@ -61,6 +64,8 @@ def _package(raw) -> DoctorPackage:
 
 async def query_doctor(ctx: Context) -> DoctorReceipt:
     """Read once, retaining only bounded comparable evidence from the verified target."""
+    request = getattr(ctx, "request_context", None)
+    meta = getattr(request, "meta", None)
     capture = await _capture_project_capabilities(ctx)
     capabilities = capture.capabilities
     connection = capabilities.connection
@@ -128,14 +133,19 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
     actual_commit = _commit(RUNNING_SERVER.source_commit)
     if verified and actual_commit and package.effective_server_commit:
         comparison = "matched" if actual_commit == package.effective_server_commit else "mismatch"
+        source_action: SourceMismatchAction | Literal["none"] = "none"
         if comparison == "mismatch":
-            source_owner = getattr(
-                getattr(ctx, "fastmcp", None), "_unity_server_launch_owner", "unknown"
-            )
+            # Released strict @1 clients reject both unknown fields and owner-specific actions.
+            source_action = "verify_selected_source"
+            if isinstance(meta, dict) and meta.get(SOURCE_MISMATCH_OWNER_META) is True:
+                source_owner = getattr(
+                    getattr(ctx, "fastmcp", None), "_unity_server_launch_owner", "unknown"
+                )
+                source_action = SOURCE_MISMATCH_ACTIONS[source_owner]
         checks["source"] = DoctorCheck(
             status="passed" if comparison == "matched" else "failed",
             reason="observed" if comparison == "matched" else "source_mismatch",
-            next_action=SOURCE_MISMATCH_ACTIONS[source_owner] if source_owner else "none",
+            next_action=source_action,
         )
     match capabilities.readiness.status:
         case "ready":
@@ -157,7 +167,6 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
             )
         case "unknown":
             pass
-    request = getattr(ctx, "request_context", None)
     protocol = getattr(request, "protocol_version", None)
     if protocol not in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"):
         protocol = None
@@ -184,7 +193,6 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
             status="unknown", reason="comparison_unknown", next_action="verify_selected_source"
         )
     project_guard = None
-    meta = getattr(request, "meta", None)
     if isinstance(meta, dict) and "expected_project_root_sha256" in meta:
         project_guard = DoctorProjectGuard(status="unavailable")
         expected = meta["expected_project_root_sha256"]

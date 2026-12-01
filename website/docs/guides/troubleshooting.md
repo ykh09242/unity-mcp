@@ -86,9 +86,11 @@ can inspect the existing MCP initialize server version and `/health` metadata.
 
 ### Server source mismatch
 
-Use the `source_mismatch_owner` in `mcpforunity://doctor` or the CLI receipt
-when available. It describes the server that answered the diagnostic. For a
-shared HTTP endpoint, confirm ownership in **Editor connection** before restarting.
+Look for `data.source_mismatch_owner` in the CLI receipt. For a direct read of
+`mcpforunity://doctor`, send `"include_source_mismatch_owner": true` in the
+request's `_meta` object. This field describes the server that answered the
+diagnostic. For a shared HTTP endpoint, confirm ownership in **Editor connection**
+before restarting.
 
 | Server owner | Recovery |
 |---|---|
