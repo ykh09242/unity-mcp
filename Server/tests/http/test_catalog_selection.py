@@ -1,6 +1,7 @@
 """Availability is a final cap, never a change to a client's selection."""
 
 import asyncio
+from functools import partial
 import socket
 import threading
 from types import SimpleNamespace
@@ -265,6 +266,66 @@ async def test_same_launch_joins_read_while_other_editors_recover_independently(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", ["leader", "waiter", "only_caller"])
+async def test_stdio_inventory_survives_caller_cancellation(catalog_server, monkeypatch, cancel):
+    server, _, service, selected = catalog_server
+    middleware = next(
+        item for item in server.middleware if isinstance(item, UnityInstanceMiddleware)
+    )
+    instance = selected["project"]
+    ctx = SimpleNamespace(fastmcp=server, get_state=AsyncMock(return_value=instance))
+    collect = AsyncMock(return_value=[SimpleNamespace(name="scene_probe")])
+    pool = connections.UnityConnectionPool()
+    pool._known_instances[instance] = SimpleNamespace(
+        hash="first", status="running", listener_generation="a" * 32
+    )
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(connections, "_unity_connection_pool", pool)
+    monkeypatch.setattr(
+        pool, "catalog_session_for", lambda _: SimpleNamespace(session_generation="socket-one")
+    )
+    entered, joined, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def generation(_):
+        if entered.is_set():
+            joined.set()
+        return "socket-one"
+
+    async def read(_, **kwargs):
+        entered.set()
+        await release.wait()
+        service.replace_project_catalog(
+            "first",
+            [ToolDefinitionModel(name="scene_probe")],
+            kind="stdio",
+            generation="socket-one",
+            publish_global=False,
+        )
+
+    reader = AsyncMock(side_effect=read)
+    monkeypatch.setattr(connections, "get_stdio_catalog_generation", generation)
+    monkeypatch.setattr("services.tools.sync_tool_visibility_from_unity", reader)
+    async with asyncio.TaskGroup() as workers:
+        leader = workers.create_task(middleware.list_tools_for_context(ctx, collect))
+        await await_signal(entered, "initial catalog lookup", producers=[leader])
+        cancelled = leader
+        if cancel != "only_caller":
+            waiter = workers.create_task(middleware.list_tools_for_context(ctx, collect))
+            await await_signal(joined, "overlapping inventory", producers=[waiter])
+            cancelled, survivor = (leader, waiter) if cancel == "leader" else (waiter, leader)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        release.set()
+        if cancel != "only_caller":
+            assert [tool.name for tool in await survivor] == ["scene_probe"]
+        assert [tool.name for tool in await middleware.list_tools_for_context(ctx, collect)] == [
+            "scene_probe"
+        ]
+    assert reader.await_count == (1 if cancel == "waiter" else 2)
+
+
+@pytest.mark.asyncio
 async def test_catalog_sync_preserves_default_and_individual_client_selection(catalog_server):
     server, registry, _, _ = catalog_server
     await registry.register("one", "First", "first", "6000")
@@ -351,7 +412,7 @@ async def test_search_retries_preserve_only_an_explicit_project_binding(
     monkeypatch.setattr(
         middleware,
         "_inject_unity_instance",
-        UnityInstanceMiddleware._inject_unity_instance.__get__(middleware),
+        partial(UnityInstanceMiddleware._inject_unity_instance, middleware),
     )
     monkeypatch.setattr(
         middleware, "_maybe_autoselect_instance", AsyncMock(return_value="First@first")

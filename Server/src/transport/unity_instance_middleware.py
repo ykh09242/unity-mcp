@@ -5,6 +5,7 @@ This middleware intercepts all tool calls and injects the active Unity instance
 into the request-scoped state, allowing tools to access it via ctx.get_state("unity_instance").
 """
 
+from dataclasses import dataclass, field
 from threading import RLock
 from types import CodeType, FunctionType, SimpleNamespace
 from typing import Final
@@ -227,6 +228,13 @@ def resolve_discovered_instance(value: str | int, instances: list, transport: st
     )
 
 
+@dataclass
+class _StdioCatalogRead:
+    retry_at: float
+    completed: asyncio.Event = field(default_factory=asyncio.Event)
+    abandoned: bool = False
+
+
 class UnityInstanceMiddleware(Middleware):
     """
     Middleware that manages per-session Unity instance selection.
@@ -245,7 +253,7 @@ class UnityInstanceMiddleware(Middleware):
         super().__init__()
         self._metadata_lock = RLock()
         self._selection_lock = asyncio.Lock()
-        self._stdio_catalog_reads: dict[tuple[str, str], tuple[float, asyncio.Event]] = {}
+        self._stdio_catalog_reads: dict[tuple[str, str], _StdioCatalogRead] = {}
         self._unity_managed_tool_names: set[str] = set()
         self._tool_alias_to_unity_target: dict[str, str] = {}
         self._server_only_tool_names: set[str] = set()
@@ -1334,27 +1342,53 @@ class UnityInstanceMiddleware(Middleware):
         launch = (instance, target.listener_generation)
         budget = config.framed_receive_timeout
         now = time.monotonic()
+        deadline = now + budget
         self._stdio_catalog_reads = {
             key: attempt
             for key, attempt in self._stdio_catalog_reads.items()
-            if attempt[0] > now or not attempt[1].is_set()
+            if attempt.retry_at > now or not attempt.completed.is_set()
         }
-        previous = self._stdio_catalog_reads.get(launch)
-        if previous is not None:
-            with anyio.move_on_after(budget):
-                await previous[1].wait()
-        elif len(self._stdio_catalog_reads) < pool.MAX_CONNECTIONS:
-            completed = asyncio.Event()
-            self._stdio_catalog_reads[launch] = (now + pool._scan_interval, completed)
+        with anyio.move_on_after(budget):
+            while (attempt := self._stdio_catalog_reads.get(launch)) is not None:
+                await attempt.completed.wait()
+                if not attempt.abandoned:
+                    break
+                # The next waiter becomes the owner under its own request context.
+                generation = await get_stdio_catalog_generation(instance)
+                current = pool._known_instances.get(instance)
+                if (
+                    current_stdio_catalog_pool() is not pool
+                    or getattr(current, "listener_generation", None) != launch[1]
+                    or current.status != "running"
+                    or CustomToolService._instance is not service
+                ):
+                    return instance, None
+                if service.get_stdio_availability(target.hash, generation) is not None:
+                    return instance, generation
+        remaining = deadline - time.monotonic()
+        if (
+            attempt is None
+            and remaining > 0
+            and len(self._stdio_catalog_reads) < pool.MAX_CONNECTIONS
+        ):
+            attempt = _StdioCatalogRead(time.monotonic() + pool._scan_interval)
+            self._stdio_catalog_reads[launch] = attempt
             try:
-                with anyio.move_on_after(budget):
-                    await sync_tool_visibility_from_unity(
-                        instance, notify=False, deadline=now + budget
-                    )
+                with anyio.move_on_after(remaining):
+                    await sync_tool_visibility_from_unity(instance, notify=False, deadline=deadline)
+            except asyncio.CancelledError:
+                attempt.abandoned = True
+                del self._stdio_catalog_reads[launch]
+                raise
             finally:
-                completed.set()
+                attempt.completed.set()
         generation = await get_stdio_catalog_generation(instance)
-        if service.get_stdio_availability(target.hash, generation) is not None:
+        if (
+            attempt is not None
+            and attempt.completed.is_set()
+            and self._stdio_catalog_reads.get(launch) is attempt
+            and service.get_stdio_availability(target.hash, generation) is not None
+        ):
             self._stdio_catalog_reads.pop(launch, None)
         return instance, generation
 
