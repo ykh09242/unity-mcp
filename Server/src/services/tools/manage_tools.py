@@ -193,6 +193,18 @@ def _describe_call(name: str, project: dict[str, str], **selection) -> dict:
     }
 
 
+def _bind_tool_project(ctx, project, entry, arguments):
+    schema = entry.get("input_schema", {})
+    if (
+        project
+        and "unity_instance" in schema.get("properties", {})
+        and "unity_instance"
+        not in forbidden_action_parameters(entry["name"], arguments.get("action"), schema)
+        and not connection_inventory_call(ctx.fastmcp, entry["name"], arguments)
+    ):
+        arguments.update(project)
+
+
 def _operation_choice_page(name, description, project, offset, limit):
     values = description["catalog"]["actions"]
     if not values:
@@ -510,13 +522,10 @@ async def search_unity_tools(
             if binding["kind"] == "tool" and can_manage:
                 selected = {"operation": binding["action"]} if binding["action"] is not None else {}
                 binding["describe_call"] = _describe_call(binding["tool"], project, **selected)
-            if binding["kind"] == "tool" and project:
-                schema = entries[binding["tool"]].get("input_schema", {})
-                if (
-                    "unity_instance" in schema.get("properties", {})
-                    and "unity_instance" not in binding["forbidden_parameters"]
-                ):
-                    binding["invoke"]["arguments"].update(project)
+            if binding["kind"] == "tool":
+                _bind_tool_project(
+                    ctx, project, entries[binding["tool"]], binding["invoke"]["arguments"]
+                )
             if binding["kind"] in {"resource", "resource_template"}:
                 _bind_resource_read(
                     ctx, binding, project, readers=readers, observations=observations
@@ -527,10 +536,13 @@ async def search_unity_tools(
     ranked = [*outcome.get("routes", ()), *outcome.get("no_match", {}).get("alternatives", ())]
     for group in outcome.get("route_groups", ()):
         ranked.extend((group["representative"], *group["alternatives"]))
+    tool_rows = [row for row in ranked if row["kind"] == "tool" and "arguments" in row]
     resource_rows = [row for row in ranked if row["kind"] in {"resource", "resource_template"}]
-    if resource_rows:
+    if tool_rows or resource_rows:
         project = await _retry_project_binding(ctx)
-        readers = await _resource_readers(ctx, request)
+        for row in tool_rows:
+            _bind_tool_project(ctx, project, entries[row["tool"]], row["arguments"])
+        readers = await _resource_readers(ctx, request) if resource_rows else set()
         for row in resource_rows:
             _bind_resource_read(ctx, row, project, readers=readers, observations=observations)
     if (

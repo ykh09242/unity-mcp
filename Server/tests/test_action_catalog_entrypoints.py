@@ -23,6 +23,76 @@ def server(monkeypatch, request):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_search_tool_arguments_reach_the_requested_editor(server, monkeypatch, mode):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from core.config import config
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    router = UnityInstanceMiddleware()
+    editors = [
+        SimpleNamespace(id=f"{name}@{name.lower()}", hash=name.lower())
+        for name in ("First", "Second")
+    ]
+    monkeypatch.setattr(router, "_discover_instances", AsyncMock(return_value=editors))
+    monkeypatch.setattr(router, "_maybe_autoselect_instance", AsyncMock(return_value="First@first"))
+    server.add_middleware(router)
+    monkeypatch.setattr("services.tools.manage_scene.preflight", AsyncMock(return_value=None))
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr("services.tools.manage_scene.send_with_unity_instance", send)
+    async with Client(server, mode=mode, cache=False) as client:
+        for tool, prefix in (("search_unity_tools", {}), ("manage_tools", {"action": "search"})):
+            for target, expected in (
+                ({}, "First@first"),
+                ({"unity_instance": "seco"}, "Second@second"),
+            ):
+                search = {
+                    **prefix,
+                    **target,
+                    "route_surfaces": "tools",
+                    "host_tool_names": ["scene_inspect"],
+                }
+                result = (
+                    await client.call_tool(tool, {**search, "query": "get_active"})
+                ).structured_content
+                routes = [*result["routes"]]
+                for group in result["route_groups"]:
+                    routes.extend([group["representative"], *group["alternatives"]])
+                bindings = [
+                    row["arguments"]
+                    for row in routes
+                    if row.get("tool") == "scene_inspect" and row.get("operation") == "get_active"
+                ]
+                assert len(bindings) >= 2
+                directory = (
+                    await client.call_tool(
+                        tool, {**search, "selection": "agent", "query": "get_active"}
+                    )
+                ).structured_content
+                [family] = directory["families"]
+                page = (
+                    await client.call_tool(
+                        tool, {**directory["open_family"]["arguments"], "family": family["family"]}
+                    )
+                ).structured_content
+                bindings.append(
+                    next(
+                        row["invoke"]["arguments"]
+                        for row in page["operations"]
+                        if row["action"] == "get_active"
+                    )
+                )
+                for arguments in bindings:
+                    reply = await client.call_tool("scene_inspect", arguments)
+                    assert reply.structured_content["success"]
+                    assert send.await_args.args[1:3] == (expected, "scene_inspect")
+                    assert ("unity_instance" in arguments) is bool(target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_catalog_selects_one_declared_operation_within_the_current_inventory(server, mode):
     async with Client(server, mode=mode) as client:
         before = {tool.name for tool in await client.list_tools()}
