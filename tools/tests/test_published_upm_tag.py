@@ -46,6 +46,7 @@ def test_published_tag_resolves_to_the_successfully_qualified_package(history, a
         "qualified_commit": sha,
         "qualification_run_id": 123,
         "qualification_run_attempt": 2,
+        "windows_upm_job_id": 456,
         "upm_url": f"{BASE}.git?path=/MCPForUnity#{tag}",
     }
 
@@ -70,10 +71,50 @@ def test_published_tag_rejects_missing_exact_successful_gate(history, gate):
     git(repo, "tag", tag, sha)
 
     with pytest.raises(EvidenceError, match="No successful exact beta qualification"):
-        verify_release(release_fixture(tag, sha), remote=repo.as_uri(), fetch=provider(sha, **gate))
+        verify_release(
+            release_fixture(tag, sha), remote=repo.as_uri(), fetch=provider(sha, gate_changes=gate)
+        )
 
 
-def provider(sha, **gate_changes):
+def test_published_tag_rejects_legacy_linux_only_qualification_at_same_commit(history):
+    repo, _, sha = history
+    tag = "ykh09242-v1.0.0"
+    git(repo, "tag", tag, sha)
+
+    with pytest.raises(EvidenceError, match="public Windows UPM"):
+        verify_release(
+            release_fixture(tag, sha), remote=repo.as_uri(), fetch=provider(sha, legacy=True)
+        )
+
+
+@pytest.mark.parametrize(
+    "windows_changes, skipped_step",
+    [
+        ({"conclusion": "failure"}, None),
+        ({"head_sha": "b" * 40}, None),
+        ({"run_id": 124}, None),
+        ({"run_attempt": 1}, None),
+        ({}, "Provision signed Windows Editor"),
+        ({}, "Import public HTTPS package and require native tests"),
+        ({}, "Verify locked direct Git dependency at the public URL and exact SHA"),
+    ],
+)
+def test_published_tag_requires_same_attempt_windows_execution(
+    history, windows_changes, skipped_step
+):
+    repo, _, sha = history
+    tag = "ykh09242-v1.0.0"
+    git(repo, "tag", tag, sha)
+
+    with pytest.raises(EvidenceError, match="public Windows UPM"):
+        verify_release(
+            release_fixture(tag, sha),
+            remote=repo.as_uri(),
+            fetch=provider(sha, windows_changes=windows_changes, skipped_step=skipped_step),
+        )
+
+
+def provider(sha, *, gate_changes=None, windows_changes=None, skipped_step=None, legacy=False):
     run = {
         "id": 123,
         "run_attempt": 2,
@@ -90,16 +131,39 @@ def provider(sha, **gate_changes):
         "head_sha": sha,
         "run_id": 123,
         "run_attempt": 2,
+        "status": "completed",
         "conclusion": "success",
         "steps": [{"name": "Require every exact-SHA evidence job", "conclusion": "success"}],
-        **gate_changes,
+        **(gate_changes or {}),
+    }
+    windows = {
+        "id": 456,
+        "name": "upm / Cold Windows UPM install from public HTTPS",
+        "head_sha": sha,
+        "run_id": 123,
+        "run_attempt": 2,
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+            {"name": name, "conclusion": "skipped" if name == skipped_step else "success"}
+            for name in (
+                "Verify immutable beta revision",
+                "Provision signed Windows Editor",
+                "Stage clean project with the public UPM URL",
+                "Import public HTTPS package and require native tests",
+                "Verify locked direct Git dependency at the public URL and exact SHA",
+            )
+        ],
+        **(windows_changes or {}),
     }
     base = f"repos/{REPOSITORY}/actions"
     responses = {
         f"{base}/workflows/release-qualification.yml/runs?head_sha={sha}&branch=beta&status=success&per_page=100": {
             "workflow_runs": [run]
         },
-        f"{base}/runs/123/attempts/2/jobs?per_page=100": {"jobs": [gate]},
+        f"{base}/runs/123/attempts/2/jobs?per_page=100": {
+            "jobs": [gate] if legacy else [windows, gate]
+        },
     }
 
     def fetch(endpoint):

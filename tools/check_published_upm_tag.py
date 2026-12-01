@@ -21,6 +21,17 @@ from fork_release_tag import REMOTE, resolve_stable_tag
 
 REPOSITORY = "ykh09242/unity-mcp"
 QUALIFICATION = ".github/workflows/release-qualification.yml"
+QUALIFICATION_GATE = "Require complete release qualification"
+WINDOWS_JOB = "Cold Windows UPM install from public HTTPS"
+WINDOWS_STEPS = frozenset(
+    {
+        "Verify immutable beta revision",
+        "Provision signed Windows Editor",
+        "Stage clean project with the public UPM URL",
+        "Import public HTTPS package and require native tests",
+        "Verify locked direct Git dependency at the public URL and exact SHA",
+    }
+)
 
 
 def claimed_package_commit(notes: str) -> str:
@@ -43,7 +54,18 @@ def claimed_package_commit(notes: str) -> str:
     return label
 
 
-def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int]:
+def successful_job(jobs: list[dict], name: str, required_steps: frozenset[str]) -> dict | None:
+    matches = [job for job in jobs if job["name"].rsplit(" / ", 1)[-1] == name]
+    if len(matches) != 1:
+        return None
+    job = matches[0]
+    if job["status"] != "completed" or job["conclusion"] != "success":
+        return None
+    passed = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
+    return job if required_steps <= passed else None
+
+
+def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int]:
     base = f"repos/{REPOSITORY}/actions"
     runs = json.loads(
         fetch(
@@ -68,23 +90,21 @@ def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int]:
         jobs = json.loads(fetch(f"{base}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))[
             "jobs"
         ]
-        gates = [job for job in jobs if job["name"] == "Require complete release qualification"]
-        if len(gates) != 1:
-            continue
-        gate = gates[0]
-        if (
-            gate["run_id"] == run_id
-            and gate["run_attempt"] == attempt
-            and gate["head_sha"] == sha
-            and gate["conclusion"] == "success"
-            and any(
-                step["name"] == "Require every exact-SHA evidence job"
-                and step["conclusion"] == "success"
-                for step in gate["steps"]
-            )
+        matching = [
+            job
+            for job in jobs
+            if job["run_id"] == run_id and job["run_attempt"] == attempt and job["head_sha"] == sha
+        ]
+        if not successful_job(
+            matching, QUALIFICATION_GATE, frozenset({"Require every exact-SHA evidence job"})
         ):
-            return run_id, attempt
-    raise EvidenceError(f"No successful exact beta qualification gate found for {sha}")
+            continue
+        windows = successful_job(matching, WINDOWS_JOB, WINDOWS_STEPS)
+        if windows and type(windows["id"]) is int and windows["id"] > 0:
+            return run_id, attempt, windows["id"]
+    raise EvidenceError(
+        f"No successful exact beta qualification with public Windows UPM evidence found for {sha}"
+    )
 
 
 def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> dict:
@@ -99,13 +119,14 @@ def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> 
         actual == expected,
         f"Public Git tag {tag} resolves to {actual}, but release evidence specifies {expected}",
     )
-    run_id, attempt = qualification_run(expected, fetch=fetch)
+    run_id, attempt, windows_job_id = qualification_run(expected, fetch=fetch)
     return {
         "tag": tag,
         "package_commit": actual,
         "qualified_commit": expected,
         "qualification_run_id": run_id,
         "qualification_run_attempt": attempt,
+        "windows_upm_job_id": windows_job_id,
         "upm_url": f"{REMOTE}?path=/MCPForUnity#{tag}",
     }
 
@@ -123,7 +144,8 @@ def main() -> int:
             summary.write(
                 f"Public UPM tag `{proof['tag']}` resolves to qualified package commit "
                 f"`{proof['package_commit']}`. "
-                f"[Qualification attempt]({run}/attempts/{proof['qualification_run_attempt']}).\n"
+                f"[Qualification attempt]({run}/attempts/{proof['qualification_run_attempt']}) "
+                f"and [public Windows UPM job]({run}/job/{proof['windows_upm_job_id']}).\n"
             )
         print(payload, end="")
     except (

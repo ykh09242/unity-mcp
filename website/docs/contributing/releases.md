@@ -171,9 +171,11 @@ the lock's URL, Git source, direct dependency depth and resolved full SHA and re
 the source and imported manifests, package lock, NUnit XML and Editor evidence.
 
 Publishing a stable fork release starts **Verify published UPM tag**. It compares the
-public Git tag's commit with the full Unity package commit in the release evidence table
-and requires a successful final **Exact beta release qualification** gate for that SHA.
-The workflow retains the public tag URL, commit and qualification attempt for 30 days.
+public Git tag's commit with the full Unity package commit in the release evidence table.
+The same **Exact beta release qualification** run and attempt must pass the final gate,
+signed Windows Editor provisioning, the cold HTTPS native import and the public UPM lock
+check at that SHA. The workflow retains the public tag URL, commit, qualification attempt
+and Windows job ID for 30 days.
 Check that receipt before reporting that the published tag points to the qualified package.
 
 ## Legacy upstream automation
