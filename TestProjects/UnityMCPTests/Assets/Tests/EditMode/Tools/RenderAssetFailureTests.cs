@@ -300,6 +300,52 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(original, _material.GetColor(property));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MaterialModifyPreservesPendingEditsInSameFile(bool dirtySubasset)
+        {
+            string path = AssetDatabase.GetAssetPath(_material);
+            string color = MaterialOps.GetMainColorPropertyName(_material);
+            Assert.IsTrue(_material.HasProperty("_Metallic"));
+            _material.SetFloat("_Metallic", 0.25f);
+            Material edited = _material;
+            if (dirtySubasset)
+            {
+                edited = new Material(_material) { name = "PendingSubasset" };
+                AssetDatabase.AddObjectToAsset(edited, _material);
+            }
+            edited.SetColor(color, Color.blue);
+            EditorUtility.SetDirty(edited);
+            EditorUtility.SetDirty(_material);
+            AssetDatabase.SaveAssetIfDirty(_material);
+            byte[] saved = File.ReadAllBytes(AbsolutePath(path));
+            edited.SetColor(color, Color.red);
+            EditorUtility.SetDirty(edited);
+
+            JObject Modify(float metallic) =>
+                JObject.FromObject(
+                    ManageAsset.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "modify",
+                            ["path"] = path,
+                            ["properties"] = new JObject { ["_Metallic"] = metallic },
+                        }
+                    )
+                );
+
+            JObject unchanged = Modify(0.25f);
+            Assert.IsTrue(unchanged.Value<bool>("success"), unchanged.ToString());
+            StringAssert.Contains("no changes", unchanged.ToString());
+            JObject denied = Modify(0.75f);
+            Assert.IsFalse(denied.Value<bool>("success"), denied.ToString());
+            StringAssert.Contains("unsaved", denied.ToString());
+            Assert.AreEqual(0.25f, _material.GetFloat("_Metallic"));
+            Assert.AreEqual(Color.red, edited.GetColor(color));
+            Assert.IsTrue(EditorUtility.IsDirty(edited));
+            CollectionAssert.AreEqual(saved, File.ReadAllBytes(AbsolutePath(path)));
+        }
+
         [Test]
         public void MaterialEditPreservesSubassetIdentityAndUnrelatedStateAfterReimport()
         {

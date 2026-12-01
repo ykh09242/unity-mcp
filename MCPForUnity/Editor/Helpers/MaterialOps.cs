@@ -136,6 +136,12 @@ namespace MCPForUnity.Editor.Helpers
                 if (before == EditorJsonUtility.ToJson(probe))
                     return false;
 
+                if (
+                    EditorUtility.IsPersistent(material)
+                    && AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(material)).Any(asset => asset != null && EditorUtility.IsDirty(asset))
+                )
+                    throw new ArgumentException("The material asset file has unsaved edits. Save or discard them before modifying it.");
+
                 var backup = CloneSerializedMaterial(material);
                 try
                 {
