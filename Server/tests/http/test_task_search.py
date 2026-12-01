@@ -11,6 +11,62 @@ from tests.http.test_mcp_skills import skills_http, skills_server  # noqa: F401
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_search_and_both_inventory_receipts_match_filtered_tool_list(
+    discovery_server, monkeypatch, mode
+):
+    from fastmcp.server.middleware import Middleware
+    from core.config import config
+    from services.tools.manage_tools import search_unity_tools
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    server, _ = discovery_server[0]("core")
+    server.tool(search_unity_tools)
+    server.add_middleware(UnityInstanceMiddleware())
+
+    class Filter(Middleware):
+        async def on_list_tools(self, context, call_next):
+            return [item for item in await call_next(context) if item.name != "inspect_probe"]
+
+    server.add_middleware(Filter())
+    async with Client(server, mode=mode, cache=False) as client:
+        listed = {item.name: item.input_schema for item in await client.list_tools()}
+        assert "inspect_probe" not in listed and "manage_tools" in listed
+        for name in ("inspect_probe", "manage_tools"):
+            for detail in (False, True):
+                receipt = (
+                    await client.call_tool(
+                        "manage_tools",
+                        {
+                            "action": "inspect_inventory",
+                            "tool": name,
+                            "include_schema": detail,
+                        },
+                    )
+                ).structured_content
+                assert receipt["server_advertised"] is (name in listed)
+                assert receipt.get("inputSchema") == (listed.get(name) if detail else None)
+            for tool, prefix in (
+                ("search_unity_tools", {}),
+                ("manage_tools", {"action": "search"}),
+            ):
+                response = (
+                    await client.call_tool(
+                        tool, {**prefix, "query": name, "route_surfaces": "tools"}
+                    )
+                ).structured_content
+                match = next(item for item in response["results"] if item["name"] == name)
+                assert match["advertised"] is (name in listed)
+                if name not in listed:
+                    assert all(
+                        row.get("tool") != name
+                        for group in response["route_groups"]
+                        for row in [group["representative"], *group["alternatives"]]
+                    )
+
+
+@pytest.mark.asyncio
 async def test_production_search_retains_outer_routing_and_budgets_only_its_result(
     skills_server, monkeypatch
 ):

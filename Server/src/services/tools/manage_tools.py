@@ -917,15 +917,7 @@ async def manage_tools(
             return {"success": False, "error": "Supply host_tool_names or host_tool_evidence."}
         # Only report the queried name's membership. Catalog definitions include
         # selectable but denied entries and must never populate this receipt.
-        if include_schema:
-            from fastmcp.utilities.versions import dedupe_with_versions
-
-            with internal_catalog(ctx.fastmcp, "tools/list"):
-                visible = dedupe_with_versions(
-                    await ctx.fastmcp.list_tools(), lambda item: item.name
-                )
-        else:
-            visible = await _visible_tools(ctx)
+        visible = await _visible_tools(ctx)
         definition = next((item for item in visible if item.name == tool), None)
         advertised = definition is not None
         received = None
@@ -1466,17 +1458,15 @@ async def _selection_refresh(ctx: Context, visible) -> dict:
 async def _selection_inventory(ctx: Context):
     """Selection and optional inventory observation have independent admission."""
     from fastmcp.exceptions import AuthorizationError
-    from fastmcp.utilities.versions import dedupe_with_versions
     from services.operation_permissions import OperationPermissionError, remote_operation_allowed
 
     if not await remote_operation_allowed("manage_tools", {"action": "inspect_inventory"}, ctx=ctx):
         return None
     try:
-        with internal_catalog(ctx.fastmcp, "tools/list"):
-            tools = await ctx.fastmcp.list_tools()
+        tools = await _visible_tools(ctx)
     except (OperationPermissionError, AuthorizationError):
         return None
-    return {item.name: item for item in dedupe_with_versions(tools, lambda item: item.name)}
+    return {item.name: item for item in tools}
 
 
 async def _catalog_resources(
@@ -1599,18 +1589,12 @@ def _public_catalog_entries(discovery, visible: dict[str, Tool]) -> dict[str, Ca
 
 
 async def _visible_tools(ctx: Context):
-    """Read the same final availability cap used by tools/list."""
-    # Server/session transforms and authenticated Unity catalogs both affect visibility.
-    # Reuse this request's resolved routing instead of reinjecting it via tools/list.
-    from transport.unity_instance_middleware import UnityInstanceMiddleware
+    """Apply tools/list middleware using the caller's already resolved routing."""
+    from fastmcp.utilities.versions import dedupe_with_versions
 
-    async def collect():
-        return await ctx.fastmcp.list_tools(run_middleware=False)
-
-    for middleware in ctx.fastmcp.middleware:
-        if isinstance(middleware, UnityInstanceMiddleware):
-            return await middleware.list_tools_for_context(ctx, collect)
-    return await collect()
+    with internal_catalog(ctx.fastmcp, "tools/list"):
+        tools = await ctx.fastmcp.list_tools()
+    return dedupe_with_versions(tools, lambda item: item.name)
 
 
 async def _list_groups(ctx: Context) -> dict[str, Any]:
