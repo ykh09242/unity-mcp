@@ -21,6 +21,7 @@ from models.doctor import (
     DoctorResourceResponse,
     DoctorToolInventory,
 )
+from transport.local_project_context import project_root_digest
 
 _DOCTOR_URI: Final = "mcpforunity://doctor"
 _TARGET: Final = re.compile(EXACT_TARGET_PATTERN)
@@ -480,10 +481,12 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
         )
     from mcp.shared.exceptions import MCPError
 
+    target_meta = {"unity_instance": config.unity_instance}
+    expected_root = config.expected_project_root
+    if expected_root is not None:
+        target_meta["expected_project_root_sha256"] = project_root_digest(expected_root)
     try:
-        result = await client.read_resource_mcp(
-            _DOCTOR_URI, meta={"unity_instance": config.unity_instance}
-        )
+        result = await client.read_resource_mcp(_DOCTOR_URI, meta=target_meta)
         blocks = result.contents
     except MCPError:
         return await _target_failure(client, config, protocol)
@@ -505,6 +508,7 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
     receipt = DoctorResourceResponse.model_validate(raw).data
     expected_checks = {"target", "native_read", "source", "readiness"}
     source = receipt.checks.get("source")
+    guard = receipt.project_guard
     consistent_source = source is not None and (
         (
             receipt.source_comparison == "matched"
@@ -524,6 +528,19 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
     if (
         not consistent_source
         or set(receipt.checks) != expected_checks
+        or (
+            guard is not None
+            and (
+                (guard.status == "unavailable" and guard.generation is not None)
+                or (
+                    guard.status != "unavailable"
+                    and (
+                        not receipt.connection_verified
+                        or guard.generation != receipt.target.generation
+                    )
+                )
+            )
+        )
         or (
             receipt.connection_verified
             and (
@@ -561,12 +578,24 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
             discovery="passed",
         )
     failed = next((check for check in receipt.checks.values() if check.status == "failed"), None)
-    if failed is not None:
+    root_verified = expected_root is None or (guard is not None and guard.status == "matched")
+    if expected_root is not None and guard is not None and guard.status == "mismatch":
+        reason, action, overall, code = "project_mismatch", "select_exact_instance", "failed", 1
+    elif expected_root is not None and guard is None:
+        reason, action, overall, code = (
+            "project_guard_unsupported",
+            "update_selected_server",
+            "incomplete",
+            3,
+        )
+    elif failed is not None:
         reason = failed.reason
         action = "restart_client_server" if reason == "source_mismatch" else "inspect_editor"
         overall, code = "failed", 1
     elif not receipt.connection_verified:
         reason, action, overall, code = "source_unavailable", "retry_later", "incomplete", 3
+    elif not root_verified:
+        reason, action, overall, code = "project_guard_unavailable", "retry_later", "incomplete", 3
     elif receipt.source_comparison == "unknown":
         reason, action, overall, code = (
             "comparison_unknown",
@@ -585,7 +614,7 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
         requested_target=config.unity_instance,
         requested_protocol=protocol,
         observed_protocol=client.protocol_version,
-        connection_verified=receipt.connection_verified,
+        connection_verified=receipt.connection_verified and root_verified,
         overall=overall,
         exit_code=code,
         reason=reason,

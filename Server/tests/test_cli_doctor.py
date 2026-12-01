@@ -96,6 +96,108 @@ async def test_sdk_diagnostic_proves_only_its_own_target(command_hub, monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize(
+    "case,reason,code",
+    [
+        ("matched", "verified", 0),
+        ("mismatch", "project_mismatch", 1),
+        ("old", "project_guard_unsupported", 3),
+        ("no_root", "project_guard_unavailable", 3),
+        ("stale", "source_unavailable", 3),
+    ],
+)
+async def test_live_cli_requires_project_proof_when_expected(
+    command_hub, monkeypatch, tmp_path, mode, case, reason, code
+):
+    import anyio
+    from fastmcp import Context
+
+    from cli.main import cli
+    from core.server_build import ServerBuild
+    from models.doctor import DoctorResourceResponse
+    from services.resources import _serialize_pydantic
+    import services.doctor as doctor
+    from tests.http.test_doctor import doctor_server, install_native_replies, observations
+
+    # Given: two actual local roots and an Editor route returning only its own project info.
+    active, other = tmp_path / "Active Project", tmp_path / "Other Project"
+    for root in active, other:
+        (root / "Assets").mkdir(parents=True)
+        (root / "ProjectSettings").mkdir()
+        (root / "ProjectSettings" / "ProjectVersion.txt").touch()
+    selected = other if case == "mismatch" else active
+    hash_value = "aaaa111122223333"
+    instance = f"Fixture@{hash_value}"
+    await command_hub.registry.unregister("session")
+    await command_hub.registry.register("session", "Fixture", hash_value, "6000")
+    values = observations()
+    values["get_editor_state"]["unity"]["instance_id"] = instance
+    if case != "no_root":
+        values["get_project_info"]["projectRoot"] = str(active)
+    await install_native_replies(command_hub, values)
+    if case == "stale":
+        reply = command_hub.websocket.send_json
+
+        async def replace_generation(message):
+            await reply(message)
+            command_hub.websocket.state.plugin_generation = "replacement"
+
+        command_hub.websocket.send_json = replace_generation
+
+    monkeypatch.setattr(doctor, "RUNNING_SERVER", ServerBuild("2.7.0", "a" * 40, "c" * 32))
+    server = doctor_server()
+    if case == "old":
+        from tests.http.test_project_capabilities import capability_server
+
+        server = capability_server()
+
+        @server.resource("mcpforunity://doctor")
+        @_serialize_pydantic
+        async def old_doctor(ctx: Context) -> DoctorResourceResponse:
+            data = (await doctor.query_doctor(ctx)).model_copy(update={"project_guard": None})
+            return DoctorResourceResponse(data=data)
+
+    # When: the normal Click command connects to the real SDK over loopback HTTP.
+    trace = []
+    async with live_mcp(server, trace) as port:
+        result = await anyio.to_thread.run_sync(
+            lambda: CliRunner().invoke(
+                cli,
+                [
+                    "--no-project-context",
+                    "--port",
+                    str(port),
+                    "--instance",
+                    instance,
+                    "--expect-project",
+                    str(selected),
+                    "--format",
+                    "json",
+                    "doctor",
+                    "--protocol",
+                    mode,
+                ],
+            )
+        )
+
+    # Then: only a current positive proof verifies this invocation, without disclosing roots.
+    assert result.exit_code == code, result.output
+    receipt = json.loads(result.stdout)
+    assert receipt["reason"] == reason
+    assert receipt["connection_verified"] is (code == 0)
+    assert "resources/read" in trace
+    assert "Active Project" not in result.output
+    assert "Other Project" not in result.output
+    if case in {"matched", "mismatch"}:
+        data = receipt["data"]
+        assert data["project_guard"] == {
+            "status": case,
+            "generation": data["target"]["generation"],
+        }
+
+
+@pytest.mark.asyncio
 async def test_discovery_missing_doctor_is_incomplete_not_native_success(monkeypatch):
     from fastmcp import Client, FastMCP
     from cli.utils.config import CLIConfig

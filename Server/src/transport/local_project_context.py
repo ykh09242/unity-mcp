@@ -2,6 +2,7 @@
 
 from contextvars import ContextVar
 from dataclasses import dataclass
+import hashlib
 import os
 import re
 
@@ -28,6 +29,14 @@ def normalized_root(value: str | None) -> str | None:
     ):
         return None
     return os.path.normcase(os.path.normpath(value))
+
+
+def project_root_digest(value: str | None) -> str | None:
+    """Compare normalized local roots without transmitting either filesystem path."""
+    root = normalized_root(value)
+    return (
+        hashlib.sha256(root.encode("utf-8", errors="surrogatepass")).hexdigest() if root else None
+    )
 
 
 class ProjectExpectation(BaseModel):

@@ -12,12 +12,14 @@ from models.doctor import (
     DoctorCheck,
     DoctorLimits,
     DoctorPackage,
+    DoctorProjectGuard,
     DoctorReceipt,
     DoctorServer,
     DoctorTarget,
 )
 from services.capabilities import _capture_project_capabilities
 from services.source_recovery_diagnostics import RecoveryObservations, classify_source_recovery
+from transport.local_project_context import project_root_digest
 
 _VERSION = re.compile(r"[0-9][0-9A-Za-z+_.-]{0,79}\Z")
 _COMMIT = re.compile(r"[0-9a-fA-F]{40}\Z")
@@ -173,6 +175,27 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
         checks["source"] = DoctorCheck(
             status="unknown", reason="comparison_unknown", next_action="verify_selected_source"
         )
+    project_guard = None
+    meta = getattr(request, "meta", None)
+    if isinstance(meta, dict) and "expected_project_root_sha256" in meta:
+        project_guard = DoctorProjectGuard(status="unavailable")
+        expected = meta["expected_project_root_sha256"]
+        observed_root = project.data.get("projectRoot")
+        if (
+            verified
+            and target.generation is not None
+            and connection.transport == "http"
+            and not config.http_remote_hosted
+            and isinstance(expected, str)
+            and re.fullmatch(r"[0-9a-f]{64}", expected)
+            and project.evidence.status == "observed"
+            and isinstance(observed_root, str)
+            and (observed := project_root_digest(observed_root)) is not None
+        ):
+            project_guard = DoctorProjectGuard(
+                status="matched" if expected == observed else "mismatch",
+                generation=target.generation,
+            )
     return DoctorReceipt(
         observed_protocol=protocol,
         connection_verified=verified,
@@ -188,6 +211,7 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
         else None,
         source_comparison=comparison,
         checks=checks,
+        project_guard=project_guard,
         source_recovery=classify_source_recovery(
             RecoveryObservations(
                 observed_at_unix_ms=int(time.time() * 1000),

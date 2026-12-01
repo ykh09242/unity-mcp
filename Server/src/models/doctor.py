@@ -11,6 +11,7 @@ EXACT_TARGET_PATTERN: Final = r"(?=\S)[^/\\\x00-\x1f\x7f]{1,128}@[0-9a-fA-F]{8,6
 
 SafeVersion = Annotated[str, Field(pattern=r"^[0-9][0-9A-Za-z+_.-]{0,79}$")]
 Commit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+Generation = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Identifier = Annotated[str, Field(max_length=256, pattern=r"^[^\x00-\x1f\x7f]*$")]
 
 
@@ -76,8 +77,13 @@ class DoctorServer(DoctorModel):
 class DoctorTarget(DoctorModel):
     instance_id: Identifier | None = None
     project_hash: Identifier | None = None
-    generation: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    generation: Generation | None = None
     execution_environment: Literal["editor", "player", "unknown"] = "unknown"
+
+
+class DoctorProjectGuard(DoctorModel):
+    status: Literal["matched", "mismatch", "unavailable"]
+    generation: Generation | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DoctorLimits(DoctorModel):
@@ -103,6 +109,9 @@ class DoctorReceipt(DoctorModel):
     limits: DoctorLimits
     residual_server_work: Literal["unknown"] = "unknown"
     source_recovery: RecoveryDiagnostic | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    project_guard: DoctorProjectGuard | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -158,6 +167,9 @@ class DoctorCLIReceipt(DoctorModel):
         "connection_changed",
         "invalid_receipt",
         "target_unavailable",
+        "project_mismatch",
+        "project_guard_unsupported",
+        "project_guard_unavailable",
     ]
     next_action: Literal[
         "none",
