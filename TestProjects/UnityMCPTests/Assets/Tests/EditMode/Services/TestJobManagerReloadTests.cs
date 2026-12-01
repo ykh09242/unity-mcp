@@ -1104,34 +1104,33 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(1, (int)JObject.FromObject(TestJobManager.Page(job, 100, null, false))["total_count"]);
         }
 
-        // Its passing method is registered only in the isolated NUnit work item below.
-        public class FailingFixtureTearDown
-        {
-            public void PassingCase() { }
-
-            [OneTimeTearDown]
-            public void FinishFixture() => throw new InvalidOperationException("Intentional fixture teardown failure.");
-        }
-
         [Test]
         public void SuiteTearDownFailureWithPassingLeafSurvivesCaptureAndHistoryRestore()
         {
-            var fixtureType = typeof(FailingFixtureTearDown);
+            // Use NUnit's own teardown recording and child aggregation without scheduling a
+            // nested NUnit run in the Unity test host that owns this fixture's execution context.
+            var fixtureType = typeof(TestJobManagerReloadTests);
             var fixture = new NUnitInternal.TestFixture(new NUnitInternal.TypeWrapper(fixtureType));
-            fixture.Add(new NUnitInternal.TestMethod(new NUnitInternal.MethodWrapper(fixtureType, nameof(FailingFixtureTearDown.PassingCase))));
+            var test = new NUnitInternal.TestMethod(
+                new NUnitInternal.MethodWrapper(fixtureType, nameof(SuiteTearDownFailureWithPassingLeafSurvivesCaptureAndHistoryRestore))
+            );
+            fixture.Add(test);
             var suite = new NUnitInternal.TestSuite("Suite");
             suite.Add(fixture);
-            var work = NUnitInternal.Execution.WorkItem.CreateWorkItem(suite, NUnitInternal.TestFilter.Empty);
-            work.InitializeContext(new NUnitInternal.TestExecutionContext { Dispatcher = new NUnitInternal.Execution.SimpleWorkItemDispatcher() });
-            using var finished = new System.Threading.ManualResetEventSlim();
-            work.Completed += (_, __) => finished.Set();
-            work.Execute();
-            Assert.IsTrue(finished.Wait(TimeSpan.FromSeconds(10)));
-            Assert.AreEqual("Failed(Child)", work.Result.ResultState.ToString());
+            var leaf = test.MakeTestResult();
+            leaf.SetResult(ResultState.Success);
+            var fixtureResult = (NUnitInternal.TestSuiteResult)fixture.MakeTestResult();
+            fixtureResult.AddResult(leaf);
+            fixtureResult.RecordTearDownException(new InvalidOperationException("Intentional fixture teardown failure."));
+            var root = (NUnitInternal.TestSuiteResult)suite.MakeTestResult();
+            root.AddResult(fixtureResult);
+            Assert.AreEqual("Failed(Child)", root.ResultState.ToString());
+            Assert.AreEqual(1, root.PassCount);
+            Assert.Zero(root.FailCount);
 
             var factoryType = typeof(TestRunnerApi).Assembly.GetType("UnityEditor.TestTools.TestRunner.Api.TestAdaptorFactory", true);
             var adapt = factoryType.GetMethod("Create", new[] { typeof(ITestResult) });
-            var callback = (ITestResultAdaptor)adapt.Invoke(Activator.CreateInstance(factoryType, true), new object[] { work.Result });
+            var callback = (ITestResultAdaptor)adapt.Invoke(Activator.CreateInstance(factoryType, true), new object[] { root });
             var job = AddJob();
             RestoreCallbacks().RunFinished(callback);
             Assert.AreEqual(TestJobStatus.Failed, job.Status);
