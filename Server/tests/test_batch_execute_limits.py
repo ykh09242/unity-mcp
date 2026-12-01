@@ -297,6 +297,15 @@ async def test_preview_old_or_malformed_peer_never_falls_back_to_execution(
         ("targets", "targets", "attempted"),
         ("action_names", "action_names", "attempted"),
         ("targets", "targets", "executed"),
+        ("targets", "action_names", "failed_execution"),
+        ("targets", "action_names", "exception"),
+        ("targets", "action_names", "wrong_result_tool"),
+        ("targets", "action_names", "repeated_result"),
+        ("targets", "action_names", "excess_results"),
+        ("targets", "action_names", "reversed_results"),
+        ("targets", "action_names", "missing_legacy_counts"),
+        ("targets", "action_names", "orphaned_legacy_counts"),
+        ("targets", "action_names", "configured_cap"),
         ("targets", "targets", "boolean_count"),
         ("targets", "targets", "guard"),
     ],
@@ -307,6 +316,7 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
     commands = [
         {"tool": "manage_gameobject", "params": {"action": "create"}},
         {"tool": "manage_addressables", "params": {"action": "preview_prefab"}},
+        {"tool": "MANAGE_ADDRESSABLES", "params": {"action": "CREATE_PREFAB"}},
     ]
     outcomes = [
         {
@@ -324,20 +334,21 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
         "data": {
             "results": [
                 {
-                    "tool": "manage_addressables",
+                    "tool": command["tool"],
                     "callSucceeded": False,
                     "error": "Each prefab workflow step requires its own receipt and project binding.",
                 }
+                for command in commands[1:]
             ],
             "callSuccessCount": 0,
-            "callFailureCount": 1,
+            "callFailureCount": 2,
             "parallelRequested": False,
             "parallelApplied": False,
             "maxParallelism": None,
             "outcomes": outcomes,
-            "requestedCount": 2,
+            "requestedCount": 3,
             "attemptedCount": 0,
-            "notRunCount": 2,
+            "notRunCount": 3,
             "executionStatus": "not_started",
             "rollbackPerformed": False,
             "validation": {
@@ -369,6 +380,39 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
     elif change == "executed":
         data["results"][0]["callSucceeded"] = True
         data["callSuccessCount"] = 1
+    elif change == "failed_execution":
+        first = data["results"][0]
+        del first["error"]
+        first["result"] = {"success": False, "error": "Native handler rejected the operation."}
+    elif change == "exception":
+        data["results"][0]["error"] = "Native handler threw an exception."
+    elif change == "wrong_result_tool":
+        data["results"][0]["tool"] = "manage_gameobject"
+    elif change == "repeated_result":
+        data["results"][1] = dict(data["results"][0])
+    elif change == "excess_results":
+        data["results"].extend((dict(data["results"][0]), dict(data["results"][1])))
+        data["callFailureCount"] = 4
+    elif change == "reversed_results":
+        data["results"].reverse()
+    elif change == "missing_legacy_counts":
+        del data["callSuccessCount"]
+    elif change == "orphaned_legacy_counts":
+        del data["results"]
+        data["callFailureCount"] = 0
+    elif change == "configured_cap":
+        reply["error"] = (
+            "A maximum of 2 commands are allowed per batch (configurable in MCP Tools window, hard max 1000)."
+        )
+        for key in (
+            "results",
+            "callSuccessCount",
+            "callFailureCount",
+            "parallelRequested",
+            "parallelApplied",
+            "maxParallelism",
+        ):
+            del data[key]
     elif change == "boolean_count":
         data["attemptedCount"] = False
     elif change == "guard":
@@ -385,14 +429,13 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
 
     assert send.await_count == 1
     assert send.await_args.args[2] == "batch_validate"
-    if change is None and (scope, peer_scope) != ("action_names", "targets"):
+    if change in (None, "configured_cap") and (scope, peer_scope) != ("action_names", "targets"):
         assert result["error"] == reply["error"]
         assert result["data"]["executionStatus"] == "not_started"
         assert result["data"]["attemptedCount"] == 0
         assert [row["reason"] for row in result["data"]["validation"]["items"]] == [
-            "invalid_batch",
-            "invalid_batch",
-        ]
+            "invalid_batch"
+        ] * 3
     else:
         assert result["error"] == "batch_validation_unavailable"
 

@@ -15,6 +15,7 @@ from models.response_limits import ResponseOwner, response_limit_error, response
 from services.credential_lease import CredentialLeaseError, require_credential_lease
 from services.command_progress import claim_command_progress
 from services.animator_actions import guarded_animator_batch_member
+from services.declared_action_contracts import PREFAB_CHECKPOINT_CONTRACTS
 from services.operation_permissions import (
     authorize_remote_operation,
     native_batch_parameters,
@@ -147,7 +148,9 @@ def invalidate_cached_max_commands() -> None:
     _cached_max_commands.clear()
 
 
-def _invalid_batch_preview_is_exact(data: dict[str, Any], items: list[dict[str, Any]]) -> bool:
+def _invalid_batch_preview_is_exact(
+    data: dict[str, Any], items: list[dict[str, Any]], commands: list[dict[str, Any]]
+) -> bool:
     """Recognize whole-envelope rejection before any child could have started."""
     counts = {"requestedCount": len(items), "attemptedCount": 0, "notRunCount": len(items)}
     if (
@@ -179,18 +182,43 @@ def _invalid_batch_preview_is_exact(data: dict[str, Any], items: list[dict[str, 
         ):
             return False
 
-    # Envelope parsing can report individual input errors in the legacy results.
-    results = data.get("results", [])
-    call_success_count = data.get("callSuccessCount", 0)
-    call_failure_count = data.get("callFailureCount", 0)
-    return (
-        isinstance(results, list)
-        and type(call_success_count) is int
-        and call_success_count == 0
-        and type(call_failure_count) is int
-        and call_failure_count == len(results)
-        and all(isinstance(row, dict) and row.get("callSucceeded") is False for row in results)
-        and data.get("parallelApplied", False) is False
+    # A configured cap refusal has no legacy child diagnostics. ReadEnvelope
+    # otherwise reports only rejected input members, in their original order.
+    if "results" not in data:
+        return not {"callSuccessCount", "callFailureCount", "parallelApplied"}.intersection(data)
+    results = data["results"]
+    call_success_count = data.get("callSuccessCount")
+    call_failure_count = data.get("callFailureCount")
+    if (
+        not isinstance(results, list)
+        or not 1 <= len(results) <= len(commands)
+        or type(call_success_count) is not int
+        or call_success_count != 0
+        or type(call_failure_count) is not int
+        or call_failure_count != len(results)
+        or data.get("parallelApplied") is not False
+    ):
+        return False
+
+    # The server already normalized the member envelopes. Native ReadEnvelope can
+    # still reject a prefab-workflow action, while a handler exception can also
+    # have a tool/error row. Match the native input error and consume each member
+    # at most once using the original tool spelling.
+    prefab_members = (
+        command["tool"]
+        for command in commands
+        if command["tool"].lower() == "manage_addressables"
+        and isinstance(action := command.get("params", {}).get("action"), str)
+        and action.lower() in PREFAB_CHECKPOINT_CONTRACTS
+    )
+    return all(
+        isinstance(row, dict)
+        and set(row) == {"tool", "callSucceeded", "error"}
+        and row["callSucceeded"] is False
+        and row["error"]
+        == "Each prefab workflow step requires its own receipt and project binding."
+        and row["tool"] in prefab_members
+        for row in results
     )
 
 
@@ -301,7 +329,7 @@ def _preview_reply_is_exact(
             and reply["success"] is False
             and isinstance(reply.get("error"), str)
             and bool(reply["error"])
-            and _invalid_batch_preview_is_exact(data, items)
+            and _invalid_batch_preview_is_exact(data, items, commands)
         )
     if validation["scope"] != scope:
         return False

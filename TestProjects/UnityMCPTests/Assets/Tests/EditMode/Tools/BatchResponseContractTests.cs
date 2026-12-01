@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Threading.Tasks;
@@ -446,6 +447,15 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(response.SelectToken("data.validation.valid").Value<bool>());
             Assert.AreEqual("invalid_batch", response.SelectToken("data.validation.items[0].reason").Value<string>());
             Assert.AreEqual("invalid_batch", response.SelectToken("data.validation.items[1].reason").Value<string>());
+            var rejectedInputs = (JArray)response.SelectToken("data.results");
+            Assert.AreEqual(1, rejectedInputs.Count);
+            Assert.AreEqual(1, response.SelectToken("data.callFailureCount").Value<int>());
+            CollectionAssert.AreEquivalent(
+                new[] { "tool", "callSucceeded", "error" },
+                ((JObject)rejectedInputs[0]).Properties().Select(property => property.Name)
+            );
+            Assert.AreEqual("manage_addressables", rejectedInputs[0].Value<string>("tool"));
+            Assert.IsFalse(rejectedInputs[0].Value<bool>("callSucceeded"));
             Assert.AreEqual("not_started", response.SelectToken("data.executionStatus").Value<string>());
             Assert.AreEqual(0, response.SelectToken("data.attemptedCount").Value<int>());
             Assert.IsNull(UnityEngine.GameObject.Find("Core11RejectedPreviewMustNotExist"));
