@@ -130,6 +130,83 @@ def test_test_discovery_resource_keeps_older_rows_empty_pages_and_error_fallback
     )
 
 
+def test_test_discovery_resource_follows_advertised_pages_in_core_and_full(tmp_path):
+    _run_sdk_scenario(
+        """
+        import asyncio, json, os, socket, sys
+        from unittest.mock import AsyncMock
+        sys.path.insert(0, "src")
+        from fastmcp import Client, FastMCP
+        from mcp.shared.exceptions import MCPError
+        from core.config import config
+        from services.operation_permissions import authorize_resource, parse_permissions
+        from services.resources import register_all_resources
+        import services.resources.tests as tests
+        from services.tools import register_all_tools
+        import transport.unity_transport as transport
+
+        def deny_outbound(*args, **kwargs):
+            raise AssertionError("Unexpected outbound socket connection")
+
+        async def read_tests(instance, command, params, **kwargs):
+            assert instance == "Selected@hash"
+            mode = params.get("mode")
+            assert command == ("get_tests_for_mode" if mode else "get_tests")
+            cursor = params.get("cursor", 0)
+            name = f"{mode or 'All'}At{cursor}"
+            item = {"name": name, "full_name": f"Fixture.{name}", "mode": mode or "EditMode"}
+            next_cursor = cursor + 50 if cursor < 100 else None
+            return {"success": True, "data": {"items": [item], "cursor": cursor,
+                "nextCursor": next_cursor, "totalCount": 101,
+                "pageSize": 50, "hasMore": next_cursor is not None}}
+
+        async def scenario():
+            socket.socket.connect = deny_outbound
+            socket.socket.connect_ex = deny_outbound
+            config.transport_mode = "http"
+            config.http_remote_hosted = False
+            os.environ.pop("UNITY_MCP_TOOL_GROUPS", None)
+            authority = parse_permissions({"unity_mcp_permissions": ["read"]}, strict=True)
+            tests.get_unity_instance_from_context = AsyncMock(return_value="Selected@hash")
+            boundary = AsyncMock(side_effect=read_tests)
+            transport.PluginHub.send_command_for_instance = boundary
+            for profile in ("core", "full"):
+                os.environ["UNITY_MCP_TOOL_PROFILE"] = profile
+                server = FastMCP(f"test-discovery-continuation-{profile}")
+                register_all_resources(server)
+                register_all_tools(server, project_scoped_tools=False)
+                for protocol in ("2026-07-28", "legacy"):
+                    async with Client(server, mode=protocol) as client:
+                        names = {tool.name for tool in await client.list_tools()}
+                        assert ("get_tests" in names) == (profile == "full")
+                        for mode in ("All", "EditMode", "PlayMode"):
+                            uri = "mcpforunity://tests"
+                            if mode != "All":
+                                uri += "/" + mode
+                            for cursor in (0, 50, 100):
+                                authorize_resource(authority, uri)
+                                page = json.loads((await client.read_resource(uri))[0].text)
+                                assert page["data"]["cursor"] == cursor
+                                assert page["data"]["items"][0]["name"] == f"{mode}At{cursor}"
+                                if cursor < 100:
+                                    assert page["data"]["nextCursor"] == cursor + 50
+                                    uri = page["next_uri"]
+                                else:
+                                    assert not page["data"]["hasMore"] and "next_uri" not in page
+                        before = boundary.await_count
+                        for suffix in ("Unknown/50", "All/-1", "All/2147483648", "All/1.5"):
+                            try:
+                                await client.read_resource("mcpforunity://tests/page/" + suffix)
+                            except MCPError:
+                                continue
+                            raise AssertionError(f"Invalid continuation was accepted: {suffix}")
+                        assert boundary.await_count == before
+        asyncio.run(scenario())
+    """,
+        tmp_path,
+    )
+
+
 def test_test_discovery_resource_rejects_invalid_mode_before_outbound(tmp_path):
     _run_sdk_scenario(
         """

@@ -428,6 +428,7 @@ _RESOURCE_PATTERNS: Final = (
     re.compile(r"project/packages/[A-Za-z0-9._-]+"),
     re.compile(r"tool-diagnostics/[^/?#]+"),
     re.compile(r"tests/(?:EditMode|PlayMode|editmode|playmode)"),
+    re.compile(r"tests/page/(?:All|EditMode|PlayMode)/[0-9]{1,10}"),
     re.compile(r"scene/gameobject/-?\d+(?:/children)?"),
     _COMPONENT_RESOURCE,
     re.compile(r"scene/gameobject-by-handle/[^/?#]+"),

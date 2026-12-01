@@ -13,11 +13,17 @@ from transport.plugin_hub import extend_http_request_deadline
 from transport.command_timeout import configured_wait_timeout
 
 
+TestMode = Literal["EditMode", "PlayMode"]
+ResourceMode = Literal["All", "EditMode", "PlayMode"]
+_MAX_CURSOR = 2147483647
+_TEST_PAGE_URI = "mcpforunity://tests/page/{mode}/{cursor}"
+
+
 class TestItem(BaseModel):
     name: Annotated[str, Field(description="The name of the test.")]
     full_name: Annotated[str, Field(description="The full name of the test.")]
     path: Annotated[str | None, Field(description="The hierarchical path of the test.")] = None
-    mode: Annotated[Literal["EditMode", "PlayMode"], Field(description="The mode the test is for.")]
+    mode: Annotated[TestMode, Field(description="The mode the test is for.")]
 
 
 class PaginatedTestsData(BaseModel):
@@ -35,6 +41,41 @@ class GetTestsResponse(MCPResponse):
     """Response containing paginated test data."""
 
     data: PaginatedTestsData = Field(description="Paginated test data")
+    next_uri: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="URI of the next tests resource page with the same mode.",
+    )
+
+
+async def _read_tests_page(
+    ctx: Context, mode: ResourceMode, cursor: int | None = None
+) -> GetTestsResponse | MCPResponse:
+    timeout_seconds = configured_wait_timeout("UNITY_MCP_TEST_DISCOVERY_TIMEOUT", 300) or 300
+    extend_http_request_deadline(timeout_seconds + 5)
+    unity_instance = await get_unity_instance_from_context(ctx)
+
+    params: dict[str, int | str] = {"timeout_seconds": timeout_seconds}
+    command = "get_tests"
+    if mode != "All":
+        params["mode"] = mode
+        command = "get_tests_for_mode"
+    if cursor is not None:
+        params["cursor"] = cursor
+    response = await send_with_unity_instance(
+        async_send_command_with_retry, unity_instance, command, params
+    )
+    result = parse_resource_response(response, GetTestsResponse)
+    if isinstance(result, GetTestsResponse):
+        page = result.data
+        result.next_uri = None
+        if (
+            page.hasMore
+            and page.nextCursor is not None
+            and max(page.cursor, cursor or 0) < page.nextCursor <= _MAX_CURSOR
+        ):
+            result.next_uri = _TEST_PAGE_URI.format(mode=mode, cursor=page.nextCursor)
+    return result
 
 
 @mcp_for_unity_resource(
@@ -42,57 +83,39 @@ class GetTestsResponse(MCPResponse):
     name="get_tests",
     description="Provides the first page of Unity tests (default 50 items). "
     "For mode filtering, read mcpforunity://tests/{mode}. "
-    "Use the get_tests tool for name filtering and further pages.\n\nURI: mcpforunity://tests",
+    "Read next_uri from the response to continue. The get_tests tool supports name filtering.\n\n"
+    "URI: mcpforunity://tests",
 )
 async def get_tests(ctx: Context) -> GetTestsResponse | MCPResponse:
-    """Provides a paginated list of all Unity tests.
-
-    Returns the first page of tests using Unity's default pagination (50 items).
-    Use mcpforunity://tests/{mode} for mode filtering. This resource does not
-    expose name filtering or pagination controls; use the get_tests tool for those.
-    """
-    timeout_seconds = configured_wait_timeout("UNITY_MCP_TEST_DISCOVERY_TIMEOUT", 300) or 300
-    extend_http_request_deadline(timeout_seconds + 5)
-    unity_instance = await get_unity_instance_from_context(ctx)
-
-    response = await send_with_unity_instance(
-        async_send_command_with_retry,
-        unity_instance,
-        "get_tests",
-        {"timeout_seconds": timeout_seconds},
-    )
-    return parse_resource_response(response, GetTestsResponse)
+    """Read the first page of both Unity test modes."""
+    return await _read_tests_page(ctx, "All")
 
 
 @mcp_for_unity_resource(
     uri="mcpforunity://tests/{mode}",
     name="get_tests_for_mode",
     description="Provides the first page of tests for a specific mode (EditMode or PlayMode). "
-    "Use the get_tests tool for name filtering and further pages.\n\nURI: mcpforunity://tests/{mode}",
+    "Read next_uri from the response to continue with the same mode. "
+    "The get_tests tool supports name filtering.\n\nURI: mcpforunity://tests/{mode}",
 )
 async def get_tests_for_mode(
     ctx: Context,
-    mode: Annotated[
-        Literal["EditMode", "PlayMode"],
-        Field(description="The mode to filter tests by (EditMode or PlayMode)."),
-    ],
+    mode: Annotated[TestMode, Field(description="The mode to filter tests by.")],
 ) -> GetTestsResponse | MCPResponse:
-    """Provides the first page of tests for a specific mode.
+    """Read the first page of one Unity test mode."""
+    return await _read_tests_page(ctx, mode)
 
-    Args:
-        mode: The test mode to filter by (EditMode or PlayMode)
 
-    Returns the first page of tests using Unity's default pagination (50 items).
-    This resource does not expose name filtering or pagination controls; use the get_tests tool.
-    """
-    timeout_seconds = configured_wait_timeout("UNITY_MCP_TEST_DISCOVERY_TIMEOUT", 300) or 300
-    extend_http_request_deadline(timeout_seconds + 5)
-    unity_instance = await get_unity_instance_from_context(ctx)
-
-    response = await send_with_unity_instance(
-        async_send_command_with_retry,
-        unity_instance,
-        "get_tests_for_mode",
-        {"mode": mode, "timeout_seconds": timeout_seconds},
-    )
-    return parse_resource_response(response, GetTestsResponse)
+@mcp_for_unity_resource(
+    uri=_TEST_PAGE_URI,
+    name="get_tests_page",
+    description="Reads a page of Unity tests for All, EditMode, or PlayMode. "
+    "Follow next_uri to read another page using the same mode and returned nextCursor.",
+)
+async def get_tests_page(
+    ctx: Context,
+    mode: Annotated[ResourceMode, Field(description="The test mode, or All for both modes.")],
+    cursor: Annotated[int, Field(ge=0, le=_MAX_CURSOR, description="The previous nextCursor.")],
+) -> GetTestsResponse | MCPResponse:
+    """Read a continuation page without depending on the optional testing tool group."""
+    return await _read_tests_page(ctx, mode, cursor)
