@@ -9,6 +9,7 @@ from models import MCPResponse
 from models.response_lifetime import ResponsePollLifetime
 from models.response_limits import response_limit_error
 from services.tools.shared_tool_reads import SharedReadCapacityError
+from transport.command_timeout import stdio_request_deadline
 from transport.legacy.unity_connection import get_authenticated_stdio_generation
 
 # Set by trusted request routing or the Tasks binding, never by client metadata.
@@ -254,6 +255,13 @@ async def wait_for_test_job(
             # Check if tests are done
             data = response.get("data", {})
             status = data.get("status", "")
+            discovery_token = None
+            if config.transport_mode.lower() == "stdio":
+                # Blocking registry probes also need the deadline for their socket timeouts.
+                outer = stdio_request_deadline.get()
+                discovery_token = stdio_request_deadline.set(
+                    deadline if outer is None else min(outer, deadline)
+                )
             try:
                 await asyncio.wait_for(
                     _update_job_nudge(
@@ -268,6 +276,9 @@ async def wait_for_test_job(
                 )
             except asyncio.TimeoutError:
                 return test_job_response(response)
+            finally:
+                if discovery_token is not None:
+                    stdio_request_deadline.reset(discovery_token)
             if status in TERMINAL_TEST_STATUSES and not native_test_cleanup_pending(data):
                 return test_job_response(response)
 

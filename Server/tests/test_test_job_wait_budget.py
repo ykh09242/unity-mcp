@@ -8,6 +8,7 @@ from collections import OrderedDict
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import threading
 
 import pytest
 import weakref
@@ -62,7 +63,6 @@ def job_transport(monkeypatch):
     monkeypatch.setattr(
         jobs, "get_unity_instance_from_context", AsyncMock(return_value="Project@aaaa")
     )
-    monkeypatch.setattr(jobs, "_get_unity_project_path", AsyncMock(return_value="/project"))
     monkeypatch.setattr(jobs.unity_transport, "send_with_unity_instance", sender)
     monkeypatch.setattr(jobs, "should_nudge", lambda **kwargs: False)
     return sender
@@ -175,6 +175,7 @@ async def test_focus_nudge_shares_the_wait_budget(
         monkeypatch.setattr(jobs, "_get_unity_project_path", slow_project)
         monkeypatch.setattr(jobs, "nudge_unity_focus", AsyncMock(return_value=True))
     else:
+        monkeypatch.setattr(jobs, "_get_unity_project_path", AsyncMock(return_value="/project"))
         monkeypatch.setattr(jobs, "nudge_unity_focus", slow_nudge)
     # When: the tool polls with a one-second budget.
     task = asyncio.create_task(jobs.get_test_job(AsyncMock(), "job", wait_timeout=1))
@@ -233,6 +234,7 @@ async def test_wait_preserves_external_cancellation(job_transport, monkeypatch, 
         if stage == "project":
             monkeypatch.setattr(jobs, "_get_unity_project_path", block)
         else:
+            monkeypatch.setattr(jobs, "_get_unity_project_path", AsyncMock(return_value="/project"))
             monkeypatch.setattr(jobs, "nudge_unity_focus", block)
     task = asyncio.create_task(jobs.get_test_job(AsyncMock(), "job", wait_timeout=10))
     try:
@@ -250,6 +252,77 @@ async def test_wait_preserves_external_cancellation(job_transport, monkeypatch, 
     assert stage_tasks[0].done() and stage_tasks[0].cancelled()
     assert not jobs._background_tasks
     assert jobs._active_nudge_task is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("external_cancel", [False, True])
+async def test_stdio_focus_scan_keeps_poll_deadline_and_event_loop_responsive(
+    job_transport, monkeypatch, external_cancel
+):
+    from services.tools.test_job_wait import test_job_wait_deadline
+    from transport.command_timeout import stdio_request_deadline
+    from transport.legacy import stdio_port_registry
+    from transport.legacy.port_discovery import PortDiscovery, check_discovery
+
+    registry = stdio_port_registry.StdioPortRegistry()
+    monkeypatch.setattr(stdio_port_registry, "stdio_port_registry", registry)
+    monkeypatch.setattr(jobs.config, "transport_mode", "stdio")
+    monkeypatch.setattr(jobs, "should_nudge", lambda **kwargs: True)
+    nudge = AsyncMock()
+    monkeypatch.setattr(jobs, "nudge_unity_focus", nudge)
+    loop = asyncio.get_running_loop()
+    entered, timer_fired, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    saw_cancellation = threading.Event()
+    worker_deadlines = []
+
+    def scan():
+        worker_deadlines.append(check_discovery())
+        loop.call_soon_threadsafe(entered.set)
+        try:
+            release.wait(watchdog_timeout(5))
+            check_discovery()
+        except ConnectionError:
+            saw_cancellation.set()
+            raise
+        finally:
+            loop.call_soon_threadsafe(stopped.set)
+        return []
+
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", scan)
+    poll_deadline = loop.time() + (30 if external_cancel else 1)
+    request_deadline = loop.time() + (10 if external_cancel else 60)
+    poll_token = test_job_wait_deadline.set(poll_deadline)
+    request_token = stdio_request_deadline.set(request_deadline)
+    try:
+        task = asyncio.create_task(jobs.get_test_job(AsyncMock(), "job", wait_timeout=30))
+    finally:
+        stdio_request_deadline.reset(request_token)
+        test_job_wait_deadline.reset(poll_token)
+    try:
+        await await_signal(entered, "stdio focus scan", producers=[task])
+        loop.call_later(0.001, timer_fired.set)
+        await await_signal(timer_fired, "independent event-loop timer")
+        assert not stopped.is_set()
+        if external_cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await await_completion(task, "cancelled poll")
+        else:
+            result = await await_completion(task, "expired poll")
+            assert result.success and result.data.status == "running"
+        assert not stopped.is_set()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if entered.is_set():
+            await await_signal(stopped, "discovery worker cleanup")
+    assert saw_cancellation.is_set()
+    assert worker_deadlines == [min(request_deadline, poll_deadline)]
+    nudge.assert_not_awaited()
+    job_transport.assert_awaited_once()
 
 
 @pytest.mark.asyncio

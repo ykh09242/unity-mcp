@@ -26,8 +26,11 @@ from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import wait_for_test_job
 import transport.unity_transport as unity_transport
-from transport.legacy.unity_connection import get_authenticated_stdio_generation
-from transport.legacy.unity_connection import async_send_command_with_retry
+from transport.legacy.unity_connection import (
+    async_send_command_with_retry,
+    get_authenticated_stdio_generation,
+    run_discovery,
+)
 from transport.plugin_hub import PluginHub
 from utils import focus_nudge
 from utils.focus_nudge import nudge_unity_focus, should_nudge
@@ -108,7 +111,7 @@ async def _get_unity_project_path(
         else:
             from transport.legacy.stdio_port_registry import stdio_port_registry
 
-            instances = stdio_port_registry.get_instances()
+            instances = await run_discovery(stdio_port_registry.get_instances)
             matches = [
                 instance
                 for instance in instances
@@ -244,7 +247,7 @@ async def _update_job_nudge(
     if not project_path:
         progress["focus_nudge_status"] = "project_path_unavailable"
         return
-    # Resolution can await HTTP registry locks; recheck after another poll may
+    # Resolution can await a registry lookup; recheck after another poll may
     # have completed the job, reported progress, or reserved the desktop.
     if (
         _nudge_states.get(key) is not state
