@@ -1517,7 +1517,7 @@ class PluginHub(WebSocketEndpoint):
             if not isinstance(generation, str) or not generation:
                 context.refuse("project_context_unavailable")
                 return None
-            context.selection = ProjectSelection(
+            selection = ProjectSelection(
                 registry,
                 session_id,
                 websocket,
@@ -1526,6 +1526,10 @@ class PluginHub(WebSocketEndpoint):
                 target_hash,
                 session.user_id,
             )
+            if not selection.matches(cls._registry, session_id, websocket, session):
+                context.refuse("project_context_changed")
+                return None
+            context.selection = selection
             details = SessionDetails(
                 project=session.project_name,
                 hash=session.project_hash,

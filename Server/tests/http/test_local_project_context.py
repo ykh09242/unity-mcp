@@ -109,6 +109,32 @@ def payload(root, target=A_HASH, command="owned_mutation", params=None):
 
 
 @pytest.mark.asyncio
+async def test_guarded_readiness_rejects_closed_socket_before_disconnect_cleanup(environment):
+    from transport.local_project_context import project_root_digest
+
+    hub, registry, a, b, client = environment
+    target = {
+        "unity_instance": "Same@" + A_HASH,
+        "expected_project_root_sha256": project_root_digest(a.root),
+    }
+    await a.websocket.close()
+    assert await registry.get_session_id_by_hash(A_HASH) == a.websocket.state.plugin_session_id
+    ready = await client.post("/api/instances", json=target)
+    assert ready.json()["target_ready"] is False
+    refused = await client.post("/api/context-command", json=payload(a.root))
+    assert refused.json()["data"]["dispatch"] == "not_dispatched"
+    assert a.executes == b.executes == [] and not hub._pending
+
+    replacement = await Peer(hub, a.root, A_HASH).register()
+    ready = await client.post("/api/instances", json=target)
+    assert ready.json()["target_ready"] is True
+    assert replacement.executes == []
+    result = await client.post("/api/context-command", json=payload(a.root))
+    assert result.json()["success"] is True
+    assert len(replacement.executes) == 1 and a.executes == b.executes == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "target,root_index,expected",
     [(None, 0, False), ("Same", 0, False), (A_HASH, 1, False), (B_HASH, 1, True)],
