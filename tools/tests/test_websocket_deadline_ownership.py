@@ -62,7 +62,8 @@ def test_websocket_deadline_callback_ownership(tmp_path):
     source = (
         ROOT / "MCPForUnity/Editor/Services/Transport/Transports/WebSocketTransportClient.cs"
     ).read_text(encoding="utf-8")
-    members = []
+    delivery_timeout = "        private static readonly TimeSpan FinalResultDeliveryTimeout ="
+    members = [next(line for line in source.splitlines() if line.startswith(delivery_timeout))]
     for start, end in (
         (
             "        private sealed class CommandAdmission",

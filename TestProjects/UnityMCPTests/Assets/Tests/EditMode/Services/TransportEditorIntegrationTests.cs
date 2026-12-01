@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -565,15 +566,19 @@ namespace MCPForUnityTests.Editor.Services
         {
             using var peer = new OwnedWebSocketPeer(Token);
             using var client = OwnedWebSocket(peer);
-            int calls = 0;
+            const string targetCommand = "__editor_qa_blocked_write";
+            var calls = new List<string>();
+            string payload = new string('x', 6 * 1024 * 1024);
+            TaskCompletionSource<bool> entered = null;
             Register(
-                LargeCommand,
+                targetCommand,
                 new HandlerInfo(
-                    LargeCommand,
-                    _ =>
+                    targetCommand,
+                    parameters =>
                     {
-                        calls++;
-                        return new { payload = new string('x', 6 * 1024 * 1024) };
+                        calls.Add(parameters.Value<string>("request"));
+                        entered.TrySetResult(true);
+                        return new { payload };
                     },
                     null
                 )
@@ -583,16 +588,36 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.IsTrue(await client.StartAsync());
                 await peer.WaitRegistered(1);
                 Task blocked = peer.StopReadingDuringNextLargeMessage();
-                // An opaque legacy ID produces one large text message, so the peer can
-                // stop in the middle of a write instead of between chunk messages.
-                const string id = "owned-backpressure-result";
-                peer.Execute(id, LargeCommand, new JObject());
-                Assert.AreSame(blocked, await Task.WhenAny(blocked, Task.Delay(10000)), "The peer must observe bytes inside the response frame.");
-                var work = (ConnectionCommandWork)
-                    typeof(WebSocketTransportClient).GetField("_commandWork", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(client);
-                await Task.Delay(100);
-                Assert.IsFalse(work.DrainAsync().IsCompleted, "The response must still own the blocked socket write.");
-                peer.Send(new JObject { ["type"] = "cancel", ["id"] = id });
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(WebSocketTransportClient);
+                var work = (ConnectionCommandWork)type.GetField("_commandWork", flags).GetValue(client);
+                var writer = (SemaphoreSlim)type.GetField("_sendLock", flags).GetValue(client);
+                var original = (WebSocket)type.GetField("_socket", flags).GetValue(client);
+                var issued = new List<string>();
+                bool canceledWrite = false;
+                // A native sender can buffer entire messages after the peer stops
+                // reading. Fill its actual capacity; each opaque ID uses a single write.
+                for (int attempt = 0; attempt < 8 && original.State == WebSocketState.Open; attempt++)
+                {
+                    string id = "owned-backpressure-" + attempt;
+                    issued.Add(id);
+                    entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    peer.Execute(id, targetCommand, new JObject { ["request"] = id });
+                    await NativeProgressProbe.AwaitOwned(entered.Task);
+                    await NativeProgressProbe.AwaitOwned(blocked);
+                    Task drained = work.DrainAsync();
+                    var watchdog = System.Diagnostics.Stopwatch.StartNew();
+                    while (writer.CurrentCount != 0 && !drained.IsCompleted && watchdog.Elapsed < TimeSpan.FromSeconds(10))
+                        await Task.Yield();
+                    if (drained.IsCompleted)
+                        continue;
+                    Assert.AreEqual(0, writer.CurrentCount, "The response must own the socket writer before sending wire cancellation.");
+                    peer.Send(new JObject { ["type"] = "cancel", ["id"] = id });
+                    canceledWrite = true;
+                    await NativeProgressProbe.AwaitOwned(drained);
+                }
+                Assert.IsTrue(canceledWrite);
+                Assert.AreNotEqual(WebSocketState.Open, original.State, "Cancellation must abort the backpressured connection.");
                 await peer.WaitRegistered(2);
                 string next = Guid.NewGuid().ToString("D");
                 peer.Execute(next, EchoCommand, new JObject { ["text"] = "reply after blocked write" });
@@ -600,7 +625,7 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.IsTrue(work.DrainAsync().IsCompleted);
                 Assert.IsTrue(client.IsConnected);
                 Assert.AreEqual(2, peer.RegisteredCount);
-                Assert.AreEqual(1, calls);
+                CollectionAssert.AreEqual(issued, calls, "Each issued command must run exactly once, including the interrupted delivery.");
             }
             finally
             {
