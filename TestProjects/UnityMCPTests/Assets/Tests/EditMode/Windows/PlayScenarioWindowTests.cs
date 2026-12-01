@@ -202,7 +202,11 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual("load_scene", action.value);
             Assert.AreEqual("Load a scene", action.formatSelectedValueCallback?.Invoke(action.value));
             Assert.AreEqual("Load a scene", action.formatListItemCallback?.Invoke(action.value));
-            CollectionAssert.AreEqual(new[] { "load_scene", "click_ui", "wait_scene", "wait_object", "reset_state", "wait_state", "input" }, action.choices);
+            CollectionAssert.AreEqual(
+                new[] { "load_scene", "click_ui", "wait_scene", "wait_object", "wait_ui_focus", "reset_state", "wait_state", "input" },
+                action.choices
+            );
+            Assert.AreEqual("Wait for uGUI focus", action.formatListItemCallback?.Invoke("wait_ui_focus"));
             action.value = "wait_state";
             Assert.AreEqual("wait_state", window.Draft.Steps[0].Action);
             Assert.AreEqual("wait_state", (string)JObject.FromObject(window.Draft)["steps"][0]["action"]);
