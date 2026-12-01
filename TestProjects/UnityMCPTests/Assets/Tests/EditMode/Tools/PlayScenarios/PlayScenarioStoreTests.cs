@@ -400,7 +400,9 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             var newest = Run(new string('b', 32));
             newest.FinishedUnixMs = large.FinishedUnixMs + 1;
             store.SaveReport(newest);
-            File.AppendAllText(path, " {}");
+            var invalidDetail = JObject.Parse(File.ReadAllText(path));
+            invalidDetail["logs"][0]["type"] = new JObject();
+            File.WriteAllText(path, invalidDetail.ToString(Formatting.None));
             var reopened = new PlayScenarioStore(root);
             CollectionAssert.AreEqual(new[] { newest.JobId, large.JobId }, reopened.ListReportSummaries().Select(row => row.JobId));
             Assert.AreEqual(newest.JobId, reopened.ListReports(limit: 1).Single().JobId);
@@ -613,6 +615,44 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             File.WriteAllText(path, saved.ToString(Formatting.None));
             Assert.AreEqual(finished, store.GetReport(run.JobId).FinishedUnixMs);
             Assert.AreEqual(finished, store.ListReportSummaries().Single().SortTime);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AppendedIterationRowsAreValidatedWhenRepeatCountIsFirst(bool retainStorageMarker)
+        {
+            var run = Run(new string('c', 32));
+            string path = Path.Combine(root, store.SaveReport(run));
+            var saved = JObject.Parse(File.ReadAllText(path));
+            if (!retainStorageMarker)
+                saved.Remove(PlayScenarioReportSummary.IterationMarker);
+            var repeats = saved.Property("repeat_count");
+            repeats.Remove();
+            saved.AddFirst(repeats);
+            saved["finished_unix_ms"] = 499;
+            File.WriteAllText(path, saved.ToString(Formatting.None));
+            Assert.AreEqual(499, store.ListReportSummaries().Single().SortTime);
+
+            var ledger = JObject.FromObject(LedgerRun(run.JobId));
+            saved.Add("iteration_results_version", ledger["iteration_results_version"]);
+            saved.Add("iteration_results", ledger["iteration_results"]);
+            File.WriteAllText(path, saved.ToString(Formatting.None));
+            Assert.Throws<ArgumentException>(() => store.GetReport(run.JobId));
+            Assert.Throws<ArgumentException>(() => store.ListReportSummaries());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void HistoryStorageMarkerStaysOutOfPublicReportKeys(bool withIterations)
+        {
+            string id = new string('e', 32);
+            var run = withIterations ? LedgerRun(id) : Run(id);
+            string path = Path.Combine(root, store.SaveReport(run));
+            var stored = JObject.Parse(File.ReadAllText(path));
+            Assert.AreEqual(withIterations, (bool)stored[PlayScenarioReportSummary.IterationMarker]);
+            var expected = JObject.FromObject(run).Properties().Select(property => property.Name).ToArray();
+            CollectionAssert.AreEquivalent(expected, JObject.FromObject(store.GetReport(id)).Properties().Select(property => property.Name));
+            CollectionAssert.AreEquivalent(expected, JObject.FromObject(store.ListReports().Single()).Properties().Select(property => property.Name));
         }
 
         [Test]

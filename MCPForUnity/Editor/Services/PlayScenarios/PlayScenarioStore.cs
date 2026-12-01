@@ -134,6 +134,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             lock (gate)
             {
                 JObject value = Read(Checked(Reports + "/" + jobId + ".json"), ReportLimit);
+                if (value[PlayScenarioReportSummary.IterationMarker]?.Type == JTokenType.Boolean)
+                    value.Remove(PlayScenarioReportSummary.IterationMarker);
                 var legacyResourceChecks = (value["resource_checks"] as JArray)
                     ?.OfType<JObject>()
                     .Where(check => check.Property("retained_resources") == null)

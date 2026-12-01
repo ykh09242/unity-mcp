@@ -8,6 +8,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 {
     internal sealed class PlayScenarioReportSummary
     {
+        internal const string IterationMarker = "_history_has_iterations";
+        private const string WithIterations = ",\"" + IterationMarker + "\":true}";
+        private const string WithoutIterations = ",\"" + IterationMarker + "\":false}";
         private static readonly string[] HeaderFields = { "job_id", "status", "started_unix_ms", "finished_unix_ms", "requested_name", "requested_dataset" };
 
         internal string JobId { get; }
@@ -47,15 +50,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             MoveFirst(report, "repeat_count");
             for (int i = HeaderFields.Length - 1; i >= 0; i--)
                 MoveFirst(report, HeaderFields[i]);
-            // Versioned reports lead with the ledger. Legacy reports lead with their repeat count.
-            // Older orders are projected to the end so optional fields can occur anywhere.
-            if (report.Property("iteration_results") != null)
+            bool hasIterations = report.Property("iteration_results") != null;
+            if (hasIterations)
             {
                 MoveFirst(report, "iteration_results");
                 MoveFirst(report, "iteration_results_version");
             }
-            else
-                MoveFirst(report, "repeat_count");
+            // The last property identifies this single-file storage layout, including explicit absence.
+            report.Add(IterationMarker, hasIterations);
         }
 
         private static void MoveFirst(JObject value, string key)
@@ -65,18 +67,39 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             value.AddFirst(property);
         }
 
+        private static bool? ReadIterationMarker(Stream stream)
+        {
+            int count = (int)Math.Min(stream.Length, WithoutIterations.Length);
+            byte[] bytes = new byte[count];
+            stream.Seek(-count, SeekOrigin.End);
+            int offset = 0;
+            while (offset < count)
+            {
+                int read = stream.Read(bytes, offset, count - offset);
+                if (read == 0)
+                    break;
+                offset += read;
+            }
+            stream.Position = 0;
+            string tail = Encoding.ASCII.GetString(bytes, 0, offset);
+            if (tail.EndsWith(WithIterations, StringComparison.Ordinal))
+                return true;
+            if (tail.EndsWith(WithoutIterations, StringComparison.Ordinal))
+                return false;
+            return null;
+        }
+
         internal static PlayScenarioReportSummary Read(Stream stream, string id)
         {
             if (stream.Length > PlayScenarioDefinition.MaximumReportBytes)
                 throw new InvalidDataException("Stored JSON exceeds its byte limit.");
+            bool? declaredIterations = ReadIterationMarker(stream);
             using (var text = new StreamReader(stream, new UTF8Encoding(false, true), false, 1024, true))
             using (var reader = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None, MaxDepth = 32 })
             {
                 if (!reader.Read() || reader.TokenType != JsonToken.StartObject)
                     throw new InvalidDataException("Expected a stored report object.");
                 var fields = new JObject();
-                bool compactOrder = false;
-                bool firstProperty = true;
                 int summaryFields = 0;
                 while (reader.Read())
                 {
@@ -100,15 +123,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     if (reader.TokenType != JsonToken.PropertyName)
                         continue;
                     string path = reader.Path;
-                    if (firstProperty)
-                    {
-                        compactOrder = path == "repeat_count" || path == "iteration_results_version";
-                        firstProperty = false;
-                    }
                     if (!reader.Read())
                         throw new InvalidDataException("Incomplete stored report.");
                     if (path == "scenario" && reader.TokenType == JsonToken.StartObject)
                         continue;
+                    if (path == IterationMarker && reader.TokenType != JsonToken.Boolean)
+                        throw new InvalidDataException("Invalid report history storage marker.");
                     if (path == "repeat_count" || path == "iteration_results_version")
                     {
                         if (reader.TokenType != JsonToken.Integer || !int.TryParse(reader.Value.ToString(), out int number))
@@ -134,14 +154,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         throw new ArgumentException("Invalid report integer: " + path);
                     fields.Add(path, new JValue(reader.Value));
                     summaryFields++;
-                    if (compactOrder && fields.Property("repeat_count") != null && summaryFields == HeaderFields.Length + 1)
+                    if (declaredIterations.HasValue && fields.Property("repeat_count") != null && summaryFields == HeaderFields.Length + 1)
                     {
-                        long started = (long)fields["started_unix_ms"];
-                        long? finished = (long?)fields["finished_unix_ms"];
-                        // With an unusual time range, verify a missing ledger even in reordered old files.
                         bool hasRows = fields.Property("iteration_results") != null;
                         bool hasVersion = fields.Property("iteration_results_version") != null;
-                        if ((hasRows && hasVersion) || (!hasRows && !hasVersion && started >= 0 && !(finished < started)))
+                        if (hasRows == declaredIterations.Value && hasVersion == declaredIterations.Value)
                             return new PlayScenarioReportSummary(id, fields);
                     }
                 }
