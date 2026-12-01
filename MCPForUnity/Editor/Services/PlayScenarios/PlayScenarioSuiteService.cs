@@ -412,9 +412,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     || (
                         state.RequestedStatus != null
                         && (
-                            !state.FinalizationDeadlineUnixMs.HasValue
-                            || state.FinalizationDeadlineUnixMs.Value < state.Report.StartedUnixMs
-                            || state.FinalizationDeadlineUnixMs.Value > Now + 1860000
+                            // A shutdown report is terminal immediately, without a child cleanup wait.
+                            (state.Report.Status == "running" && !state.FinalizationDeadlineUnixMs.HasValue)
+                            || state.FinalizationDeadlineUnixMs < state.Report.StartedUnixMs
+                            || state.FinalizationDeadlineUnixMs > Now + 1860000
                         )
                     )
                 )

@@ -804,9 +804,13 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                     service.GetMethod("Quit", flags).Invoke(null, null);
                     Assert.AreEqual("cancelled", suites.GetReport(nextId).Status);
                     service.GetMethod("Restore", flags).Invoke(null, null);
+                    var runnerField = service.GetField("_runner", flags);
+                    var restored = (PlayScenarioSuiteRunner)runnerField.GetValue(null);
+                    Assert.IsNotNull(restored, "The terminal shutdown checkpoint must restore without a child cleanup deadline.");
+                    Assert.AreEqual(nextId, restored.State.Report.SuiteId);
                     var replay = (ErrorResponse)ManagePlayScenario.HandleCommand(originalRequest);
                     StringAssert.Contains("suite_id was already used", replay.Error);
-                    Assert.AreEqual(nextId, ((PlayScenarioSuiteRunner)service.GetField("_runner", flags).GetValue(null)).State.Report.SuiteId);
+                    Assert.AreSame(restored, runnerField.GetValue(null));
                     Assert.AreEqual(1, harness.Starts);
                 }
                 finally
