@@ -96,12 +96,15 @@ namespace MCPForUnity.Editor.Tools
             return true;
         }
 
-        private static JObject ValidationData(JArray items, bool complete, bool valid) =>
+        private static bool IsTargetPreview(JObject parameters) =>
+            parameters?["previewScope"]?.Type == JTokenType.String && parameters.Value<string>("previewScope") == "targets";
+
+        private static JObject ValidationData(JArray items, bool complete, bool valid, string scope = "action_names") =>
             new JObject
             {
                 ["contractVersion"] = 1,
                 ["validateOnly"] = true,
-                ["scope"] = "action_names",
+                ["scope"] = scope,
                 ["complete"] = complete,
                 ["valid"] = valid,
                 ["items"] = items,
@@ -111,7 +114,7 @@ namespace MCPForUnity.Editor.Tools
             string message,
             JArray commands,
             object legacyData = null,
-            bool preview = false,
+            string previewScope = null,
             string notRunReason = "invalid_batch"
         )
         {
@@ -124,7 +127,7 @@ namespace MCPForUnity.Editor.Tools
             data["notRunCount"] = commands.Count;
             data["executionStatus"] = "not_started";
             data["rollbackPerformed"] = false;
-            if (preview)
+            if (previewScope != null)
             {
                 var items = NewOutcomes(commands, "not_run", "invalid_batch");
                 foreach (JObject row in items)
@@ -132,14 +135,14 @@ namespace MCPForUnity.Editor.Tools
                     row.Remove("state");
                     row["status"] = "rejected";
                 }
-                data["validation"] = ValidationData(items, true, false);
+                data["validation"] = ValidationData(items, true, false, previewScope);
             }
             return new ErrorResponse(message, data);
         }
 
         private static object ReadEnvelope(
             JObject @params,
-            bool preview,
+            string previewScope,
             out JArray commandsToken,
             out bool failFast,
             out bool parallelRequested,
@@ -152,13 +155,13 @@ namespace MCPForUnity.Editor.Tools
             maxParallel = null;
             if (@params == null)
             {
-                return InvalidBatch("'commands' payload is required.", commandsToken, preview: preview);
+                return InvalidBatch("'commands' payload is required.", commandsToken, previewScope: previewScope);
             }
 
             commandsToken = @params["commands"] as JArray;
             if (commandsToken == null || commandsToken.Count == 0)
             {
-                return InvalidBatch("Provide at least one command entry in 'commands'.", commandsToken, preview: preview);
+                return InvalidBatch("Provide at least one command entry in 'commands'.", commandsToken, previewScope: previewScope);
             }
 
             int maxCommands = GetMaxCommandsPerBatch();
@@ -167,7 +170,7 @@ namespace MCPForUnity.Editor.Tools
                 return InvalidBatch(
                     $"A maximum of {maxCommands} commands are allowed per batch (configurable in MCP Tools window, hard max {AbsoluteMaxCommandsPerBatch}).",
                     commandsToken,
-                    preview: preview
+                    previewScope: previewScope
                 );
             }
 
@@ -192,7 +195,7 @@ namespace MCPForUnity.Editor.Tools
                     if (string.IsNullOrWhiteSpace(toolName))
                         error = "Each command must include a non-empty string 'tool' field.";
                     else if (IsBatchName(toolName))
-                        return InvalidBatch("Nested batch_execute commands are not allowed.", commandsToken, preview: preview);
+                        return InvalidBatch("Nested batch_execute commands are not allowed.", commandsToken, previewScope: previewScope);
                     else if (entry["params"] is JToken parameters && parameters.Type != JTokenType.Null && parameters is not JObject)
                         error = "Command 'params' must be a JSON object or null when provided.";
                     else if (
@@ -226,7 +229,7 @@ namespace MCPForUnity.Editor.Tools
                         parallelApplied = false,
                         maxParallelism = maxParallel,
                     },
-                    preview
+                    previewScope
                 );
 
             return null;
@@ -236,9 +239,9 @@ namespace MCPForUnity.Editor.Tools
         public static async Task<object> ValidateCommandAsync(JObject @params, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (@params?["previewScope"]?.Type != JTokenType.String || @params.Value<string>("previewScope") != "targets")
+            if (!IsTargetPreview(@params))
                 return ValidateCommand(@params);
-            object rejected = ReadEnvelope(@params, true, out var commands, out _, out _, out _);
+            object rejected = ReadEnvelope(@params, "targets", out var commands, out _, out _, out _);
             if (rejected != null)
                 return rejected;
             CommandRegistry.Initialize();
@@ -247,10 +250,11 @@ namespace MCPForUnity.Editor.Tools
 
         public static object ValidateCommand(JObject @params)
         {
-            object rejected = ReadEnvelope(@params, true, out var commands, out _, out _, out _);
+            bool targets = IsTargetPreview(@params);
+            object rejected = ReadEnvelope(@params, targets ? "targets" : "action_names", out var commands, out _, out _, out _);
             if (rejected != null)
                 return rejected;
-            if (@params["previewScope"]?.Type == JTokenType.String && @params.Value<string>("previewScope") == "targets")
+            if (targets)
             {
                 CommandRegistry.Initialize();
                 return BatchTargetPreview.Prepare(commands);
@@ -323,7 +327,7 @@ namespace MCPForUnity.Editor.Tools
         {
             cancellationToken.ThrowIfCancellationRequested();
             var parentLease = NativeCommandArbitrator.TakeCompositionLease();
-            object rejected = ReadEnvelope(@params, false, out var commandsToken, out bool failFast, out bool parallelRequested, out int? maxParallel);
+            object rejected = ReadEnvelope(@params, null, out var commandsToken, out bool failFast, out bool parallelRequested, out int? maxParallel);
             if (rejected != null)
                 return rejected;
             JObject preview = @params["preview"] as JObject;

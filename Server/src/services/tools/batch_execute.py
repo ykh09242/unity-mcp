@@ -148,6 +148,53 @@ def invalidate_cached_max_commands() -> None:
     _cached_max_commands.clear()
 
 
+def _invalid_batch_preview_is_exact(data: dict[str, Any], items: list[dict[str, Any]]) -> bool:
+    """Recognize whole-envelope rejection before any child could have started."""
+    counts = {"requestedCount": len(items), "attemptedCount": 0, "notRunCount": len(items)}
+    if (
+        data.get("executionStatus") != "not_started"
+        or data.get("rollbackPerformed") is not False
+        or data.get("preview") is not None
+        or any(
+            type(data.get(key)) is not int or data[key] != count for key, count in counts.items()
+        )
+    ):
+        return False
+    outcomes = data.get("outcomes")
+    if not isinstance(outcomes, list) or len(outcomes) != len(items):
+        return False
+    for outcome, item in zip(outcomes, items):
+        if (
+            not isinstance(outcome, dict)
+            or type(outcome.get("index")) is not int
+            or type(outcome.get("toolTruncated")) is not bool
+            or outcome
+            != {
+                "index": item["index"],
+                "tool": item["tool"],
+                "toolTruncated": item["toolTruncated"],
+                "state": "not_run",
+                "reason": "invalid_batch",
+            }
+            or item["reason"] != "invalid_batch"
+        ):
+            return False
+
+    # Envelope parsing can report individual input errors in the legacy results.
+    results = data.get("results", [])
+    call_success_count = data.get("callSuccessCount", 0)
+    call_failure_count = data.get("callFailureCount", 0)
+    return (
+        isinstance(results, list)
+        and type(call_success_count) is int
+        and call_success_count == 0
+        and type(call_failure_count) is int
+        and call_failure_count == len(results)
+        and all(isinstance(row, dict) and row.get("callSucceeded") is False for row in results)
+        and data.get("parallelApplied", False) is False
+    )
+
+
 def _preview_reply_is_exact(
     reply: Any, commands: list[dict[str, Any]], scope: str = "action_names"
 ) -> bool:
@@ -169,7 +216,6 @@ def _preview_reply_is_exact(
         type(validation["contractVersion"]) is not int
         or validation["contractVersion"] != 1
         or validation["validateOnly"] is not True
-        or validation["scope"] != scope
     ):
         return False
     if type(validation["complete"]) is not bool or type(validation["valid"]) is not bool:
@@ -209,7 +255,7 @@ def _preview_reply_is_exact(
             "concrete_instance_id_required",
             "unsupported_parameters",
         }
-        allowed_reasons["rejected"] = {"invalid_parameters_or_target"}
+        allowed_reasons["rejected"] = {"invalid_parameters_or_target", "invalid_batch"}
     for index, (item, command) in enumerate(zip(items, commands)):
         if not isinstance(item, dict) or set(item) != {
             "index",
@@ -242,6 +288,24 @@ def _preview_reply_is_exact(
             return False
     complete = all(item["status"] != "incomplete" for item in items)
     valid = all(item["status"] == "valid" for item in items)
+    if any(item["reason"] == "invalid_batch" for item in items):
+        # Older peers label a pre-scope rejection as action_names even for targets.
+        # They still have to prove the entire ordered batch was never started.
+        return (
+            (
+                validation["scope"] == scope
+                or scope == "targets"
+                and validation["scope"] == "action_names"
+            )
+            and validation["complete"] is True
+            and validation["valid"] is False
+            and reply["success"] is False
+            and isinstance(reply.get("error"), str)
+            and bool(reply["error"])
+            and _invalid_batch_preview_is_exact(data, items)
+        )
+    if validation["scope"] != scope:
+        return False
     if scope == "targets":
         guard = data.get("preview")
         if not valid:

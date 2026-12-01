@@ -271,6 +271,121 @@ async def test_preview_old_or_malformed_peer_never_falls_back_to_execution(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "peer_scope", "change"),
+    [
+        ("action_names", "action_names", None),
+        ("targets", "targets", None),
+        ("targets", "action_names", None),
+        ("action_names", "targets", None),
+        ("action_names", "action_names", "missing_outcomes"),
+        ("targets", "action_names", "missing_outcomes"),
+        ("targets", "action_names", "wrong_tool"),
+        ("targets", "action_names", "mixed_reasons"),
+        ("targets", "targets", "attempted"),
+        ("action_names", "action_names", "attempted"),
+        ("targets", "targets", "executed"),
+        ("targets", "targets", "boolean_count"),
+        ("targets", "targets", "guard"),
+    ],
+)
+async def test_preview_preserves_only_exact_native_envelope_rejections(
+    batch_module, monkeypatch, scope, peer_scope, change
+):
+    commands = [
+        {"tool": "manage_gameobject", "params": {"action": "create"}},
+        {"tool": "manage_addressables", "params": {"action": "preview_prefab"}},
+    ]
+    outcomes = [
+        {
+            "index": index,
+            "tool": command["tool"],
+            "toolTruncated": False,
+            "reason": "invalid_batch",
+            "state": "not_run",
+        }
+        for index, command in enumerate(commands)
+    ]
+    reply = {
+        "success": False,
+        "error": "One or more commands failed validation.",
+        "data": {
+            "results": [
+                {
+                    "tool": "manage_addressables",
+                    "callSucceeded": False,
+                    "error": "Each prefab workflow step requires its own receipt and project binding.",
+                }
+            ],
+            "callSuccessCount": 0,
+            "callFailureCount": 1,
+            "parallelRequested": False,
+            "parallelApplied": False,
+            "maxParallelism": None,
+            "outcomes": outcomes,
+            "requestedCount": 2,
+            "attemptedCount": 0,
+            "notRunCount": 2,
+            "executionStatus": "not_started",
+            "rollbackPerformed": False,
+            "validation": {
+                "contractVersion": 1,
+                "validateOnly": True,
+                "scope": peer_scope,
+                "complete": True,
+                "valid": False,
+                "items": [
+                    {
+                        **{key: value for key, value in row.items() if key != "state"},
+                        "status": "rejected",
+                    }
+                    for row in outcomes
+                ],
+            },
+        },
+    }
+    data = reply["data"]
+    if change == "missing_outcomes":
+        del data["outcomes"]
+    elif change == "wrong_tool":
+        outcomes[0]["tool"] = commands[1]["tool"]
+    elif change == "mixed_reasons":
+        data["validation"]["items"][0]["reason"] = "unsupported_action"
+    elif change == "attempted":
+        outcomes[0]["state"] = "failed"
+        data.update(executionStatus="complete", attemptedCount=1, notRunCount=1)
+    elif change == "executed":
+        data["results"][0]["callSucceeded"] = True
+        data["callSuccessCount"] = 1
+    elif change == "boolean_count":
+        data["attemptedCount"] = False
+    elif change == "guard":
+        data["preview"] = {}
+
+    send = AsyncMock(return_value=reply)
+    monkeypatch.setattr(
+        batch_module, "_get_max_commands_from_editor_state", AsyncMock(return_value=25)
+    )
+    monkeypatch.setattr(batch_module, "send_with_unity_instance", send)
+    result = await batch_module.batch_execute(
+        Context("A@hash-a"), commands, validate_only=True, preview_scope=scope
+    )
+
+    assert send.await_count == 1
+    assert send.await_args.args[2] == "batch_validate"
+    if change is None and (scope, peer_scope) != ("action_names", "targets"):
+        assert result["error"] == reply["error"]
+        assert result["data"]["executionStatus"] == "not_started"
+        assert result["data"]["attemptedCount"] == 0
+        assert [row["reason"] for row in result["data"]["validation"]["items"]] == [
+            "invalid_batch",
+            "invalid_batch",
+        ]
+    else:
+        assert result["error"] == "batch_validation_unavailable"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["action_names", "targets"])
 async def test_preview_preserves_native_busy_reason_without_replay(
     batch_module, monkeypatch, scope

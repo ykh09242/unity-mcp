@@ -418,6 +418,39 @@ namespace MCPForUnityTests.Editor.Tools
             return JObject.FromObject(method.Invoke(null, new object[] { request }));
         }
 
+        [TestCase("action_names")]
+        [TestCase("targets")]
+        public async Task PreviewEnvelopeRejectionPreservesRequestedScopeAndNoExecution(string scope)
+        {
+            using var state = EnableTools("batch_execute", "manage_gameobject", "manage_addressables");
+            var request = new JObject
+            {
+                ["previewScope"] = scope,
+                ["commands"] = new JArray(
+                    new JObject
+                    {
+                        ["tool"] = "manage_gameobject",
+                        ["params"] = new JObject { ["action"] = "create", ["name"] = "Core11RejectedPreviewMustNotExist" },
+                    },
+                    new JObject
+                    {
+                        ["tool"] = "manage_addressables",
+                        ["params"] = new JObject { ["action"] = "preview_prefab" },
+                    }
+                ),
+            };
+            var response = JObject.FromObject(await BatchExecute.ValidateCommandAsync(request, System.Threading.CancellationToken.None));
+            Assert.IsFalse(response.Value<bool>("success"));
+            Assert.AreEqual(scope, response.SelectToken("data.validation.scope").Value<string>());
+            Assert.IsTrue(response.SelectToken("data.validation.complete").Value<bool>());
+            Assert.IsFalse(response.SelectToken("data.validation.valid").Value<bool>());
+            Assert.AreEqual("invalid_batch", response.SelectToken("data.validation.items[0].reason").Value<string>());
+            Assert.AreEqual("invalid_batch", response.SelectToken("data.validation.items[1].reason").Value<string>());
+            Assert.AreEqual("not_started", response.SelectToken("data.executionStatus").Value<string>());
+            Assert.AreEqual(0, response.SelectToken("data.attemptedCount").Value<int>());
+            Assert.IsNull(UnityEngine.GameObject.Find("Core11RejectedPreviewMustNotExist"));
+        }
+
         private static IDisposable EnableTools(params string[] names) => new ToolState(names);
 
         private sealed class ToolState : IDisposable
