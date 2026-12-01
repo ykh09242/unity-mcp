@@ -129,7 +129,9 @@ namespace MCPForUnityTests.EditMode.Windows
             Assert.IsNotNull(WindowType);
             var window = (EditorWindow)ScriptableObject.CreateInstance(WindowType);
             WindowType.GetMethod("Configure", Instance).Invoke(window, new object[] { source });
-            window.ShowUtility();
+            // Nonvisual cases drive the same UI Toolkit controls in a headless Editor.
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                window.ShowUtility();
             WindowType.GetMethod("CreateGUI", Instance).Invoke(window, null);
             return window;
         }
@@ -540,6 +542,7 @@ namespace MCPForUnityTests.EditMode.Windows
         public IEnumerator ActualDiagnosticPreviewLayout()
         {
             Assert.IsTrue(Guid.TryParseExact(Environment.GetEnvironmentVariable("UNITY_MCP_NATIVE_QA_NONCE"), "N", out _));
+            Assert.AreNotEqual(UnityEngine.Rendering.GraphicsDeviceType.Null, SystemInfo.graphicsDeviceType, "Run the layout capture with a graphics device.");
             var skin = typeof(EditorGUIUtility).GetProperty("skinIndex", BindingFlags.Static | BindingFlags.NonPublic);
             var original = skin.GetValue(null);
             EditorWindow window = null;
@@ -557,7 +560,6 @@ namespace MCPForUnityTests.EditMode.Windows
                     window = Create(_ => Sample());
                     window.titleContent = new GUIContent("Diagnostic bundle");
                     window.minSize = new Vector2(360, 320);
-                    window.ShowUtility();
                     foreach (var size in new[] { new Vector2(360, 320), new Vector2(500, 600), new Vector2(900, 700) })
                     {
                         window.position = new Rect(30, 30, size.x, size.y);
