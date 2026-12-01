@@ -245,7 +245,7 @@ class GraphWorkspace:
             previous = self._state(connection, "analysis_version")
             if previous == version:
                 return
-            if previous in range(7, 15) and previous < version <= 15:
+            if previous in range(7, 16) and previous < version <= 16:
                 # These upgrades preserve published YAML GUID/fileID observations.
                 # Failed YAML scans remain queued. External catalog-key analysis
                 # uses a versioned signature; reparse C# for changed bindings.

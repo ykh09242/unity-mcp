@@ -37,7 +37,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 15
+ANALYSIS_VERSION = 16
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1951,18 +1951,14 @@ class AnalysisIndex:
         scheme, mode = signatures.pop()
         expression = call.arguments[0] if call.arguments else UNKNOWN
         if any(call.argument_names):
-            key_name = (
-                "path"
-                if scheme == "resources"
-                else "keys"
-                if method == "LoadAssetsAsync"
-                else "key"
-            )
+            key_names = ("path",) if scheme == "resources" else ("key",)
+            if method == "LoadAssetsAsync":
+                key_names = ("key", "keys")
             expression = next(
                 (
                     expr
                     for index, expr in enumerate(call.arguments)
-                    if call.argument_names[index] == key_name
+                    if call.argument_names[index] in key_names
                     or index == 0
                     and not call.argument_names[index]
                 ),

@@ -2985,7 +2985,10 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         (14, 15, False),
         (7, 15, False),
         (6, 15, True),
-        (12, 16, True),
+        (15, 16, False),
+        (12, 16, False),
+        (6, 16, True),
+        (12, 17, True),
     ],
 )
 async def test_analysis_version_upgrade_scopes_only_known_migration(

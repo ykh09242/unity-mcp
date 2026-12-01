@@ -496,6 +496,31 @@ def test_labels_and_resources_loadall_are_fanout_not_single_target_guesses():
     assert any(item["reason"] == "ambiguous_key" for item in result.unresolved)
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    ['"screens", null', 'key: "screens", callback: null', 'callback: null, key: "screens"'],
+)
+def test_addressables_load_assets_single_key_binds_named_and_positional_arguments(arguments):
+    result = analyze(
+        "using UnityEngine.AddressableAssets; class Use { void Go() { "
+        f"Addressables.LoadAssetsAsync<object>({arguments}); }} }}"
+    )
+    assert {(edge.key, edge.target) for edge in result.edges} == {
+        ("screens", "asset:" + char * 32) for char in "bc"
+    }
+    assert not result.unresolved
+
+
+def test_addressables_load_assets_collection_keys_remain_unresolved():
+    result = analyze(
+        "using UnityEngine.AddressableAssets; class Use { void Go() { "
+        'Addressables.LoadAssetsAsync<object>(keys: new[] { "screens" }, callback: null, '
+        "mode: Addressables.MergeMode.Union); } }"
+    )
+    assert not result.edges
+    assert any(item["reason"] == "dynamic_key" for item in result.unresolved)
+
+
 def test_recursive_wrappers_are_reported_without_hanging():
     result = analyze(
         'class Loader { public static object A(string s) => B(s); public static object B(string s) => A(s); void Go() { A("x"); } }'
