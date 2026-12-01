@@ -47,7 +47,7 @@ A `dict` containing the Unity response. The exact shape depends on the action.
 }
 ```
 
-With `wait_timeout`, the server polls Unity every 2 seconds and returns as soon as `status` is `succeeded`, `failed` or `cancelled` — or after 60 s with the current progress, in which case call it again. This avoids a tight client-side polling loop.
+This example waits up to 60 seconds. A terminal status can be `succeeded`, `failed`, `cancelled` or `inconclusive`. If the wait expires while the job is running or `data.native_cleanup_pending` is true, poll the same job ID again. The wait budget applies to observation. The Unity job continues on its own deadline.
 
 ### Check progress without waiting
 
@@ -59,7 +59,10 @@ With `wait_timeout`, the server polls Unity every 2 seconds and returns as soon 
 }
 ```
 
-Returns straight away. `data.progress` has `completed` / `total`, the test currently running, and `failures_so_far`. `data.result` (`summary`, plus a `results` list when `include_details` or `include_failed_tests` is set) is only filled when the job succeeded: a run with failing tests ends as `failed` with `result: null`, so read the failures from `data.progress.failures_so_far` (at most 25; `failures_capped` turns `true` once 25 are recorded, so there may be more). `data.error` stays `null` for failing tests; it is only set when the job itself did not finish normally (did not start in time, threw, was canceled, was cleared with `clear_stuck`, or was orphaned by a domain reload).
+While tests are running, `data.progress` gives the completed and total counts, the current test, and up to 25 entries in `failures_so_far`.
+
+* **Failed assertion.** A completed suite with two failing assertions can return `data.status="failed"`, `data.completion_kind="completed"` and `data.result.summary.failed=2`. Use the final summary for counts and request details for messages and stack traces. Page retained results to inspect failures beyond the progress sample.
+* **Initialization failure.** If the runner timed out before any test started, the job can return `data.status="failed"` with `data.result=null`. Read `data.error`, `data.completion_kind` and the progress information to diagnose the interruption.
 
 Polling preserves desktop focus and minimized windows by default. The local server's legacy recovery requires `UNITY_MCP_ENABLE_FOCUS_NUDGE=1` and a server restart; `UNITY_MCP_DISABLE_FOCUS_NUDGE=1` overrides it. With recovery enabled, a running, unfocused job without progress for more than 3 s may temporarily activate Unity and restore a minimized window. Returning focus does not re-minimize Unity. Attempts are bounded per job, and reported background execution skips recovery. Hosted servers never perform it. A long-running test alone does not mean recovery is needed; `data.progress.focus_nudge_status` reports `disabled` when it is off.
 
@@ -74,6 +77,18 @@ Polling preserves desktop focus and minimized windows by default. The local serv
 }
 ```
 
-`include_details` returns all tests; `include_failed_tests` returns only failed and skipped ones, which keeps the response small on large suites.
+`include_details` selects all test rows. Use `include_failed_tests` on its own to select non-passing rows. A large run can truncate inline details even when the final summary is available.
+
+### Page through retained failures
+
+```json
+{
+  "job_id": "<job_id from run_tests>",
+  "include_failed_tests": true,
+  "page_size": 50
+}
+```
+
+For a terminal job with retained results, read `data.result_page.items`. While `has_more` is true, copy `data.result_page.next_cursor` into the next request's `cursor` and keep the same job and detail selection. If the retained rows are unavailable, inspect `data.result_availability` and use any available final summary.
 <!-- examples:end -->
 
