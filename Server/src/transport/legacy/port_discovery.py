@@ -584,7 +584,8 @@ class PortDiscovery:
                 project_path = data.get("project_path", "")
                 project_name = PortDiscovery._extract_project_name(project_path)
                 port = data.get("unity_port")
-                is_reloading = data.get("reloading", False) or data.get("reason") == "reloading"
+                reload_heartbeat = bool(data.get("reloading") or data.get("reason") == "reloading")
+                is_reloading = reload_heartbeat
                 generation = data.get("listener_generation")
                 if data.get("reason") in ("starting", "start_failed", "stopped", "port_busy"):
                     continue
@@ -659,6 +660,7 @@ class PortDiscovery:
                     project_scoped_tools=data.get("project_scoped_tools", False),
                     listener_generation=generation,
                     legacy_hash=legacy_hash,
+                    reload_heartbeat=reload_heartbeat,
                 )
 
                 instances_by_port[port] = (instance, freshness)

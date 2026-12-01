@@ -24,6 +24,7 @@ from transport.legacy.port_discovery import (
     discovery_checks,
     exact_project_instance,
     heartbeat_hash,
+    heartbeat_time,
     match_bare_selector,
     matches_project_id,
     open_status_snapshot,
@@ -378,6 +379,9 @@ class UnityConnection:
         self._io_lock = threading.RLock()
         self._active_commands = 0
         self._retired = False
+        # Protected by the I/O lock. A missing snapshot cannot end an observed reload.
+        self._reload_pending = False
+        self._reload_observation_time: float | None = None
         self._pool_owner: weakref.ReferenceType[UnityConnectionPool] | None = None
         # Connection publication, liveness checks, close, and commands share one
         # lock. Lifecycle helpers are also called from a command transaction.
@@ -931,12 +935,22 @@ class UnityConnection:
     def _reload_blocks_dispatch(
         self, target_hash: str | None, check: Callable[[], float | None]
     ) -> bool:
-        status = read_status_file(target_hash)
-        if not isinstance(status, dict) or not (
-            status.get("reloading") or status.get("reason") == "reloading"
-        ):
-            return False
         selected = self.selected_target
+        if getattr(selected, "status", None) == "reloading" or getattr(
+            selected, "reload_heartbeat", False
+        ):
+            last_heartbeat = getattr(selected, "last_heartbeat", None)
+            selected_at = last_heartbeat.timestamp() if last_heartbeat else 0.0
+            if self._reload_observation_time is None or selected_at > self._reload_observation_time:
+                self._reload_pending = True
+                self._reload_observation_time = selected_at
+
+        status = read_status_file(target_hash)
+        if not isinstance(status, dict):
+            return self._reload_pending
+        reloading = status.get("reloading") or status.get("reason") == "reloading"
+        if not reloading and not self._reload_pending:
+            return False
         if (
             selected is None
             or selected.id != self.instance_id
@@ -946,18 +960,40 @@ class UnityConnection:
             or selected.listener_generation != status.get("listener_generation")
         ):
             return True
+        if reloading:
+            self._reload_pending = True
         session = self.authenticated_session
-        if self.sock is not None and (
-            session is None
-            or session.server_generation != selected.listener_generation
-            or self.session_generation != session.session_generation
+        if self.sock is not None:
+            if session is None and selected.listener_generation is not None:
+                return True
+            if session is not None and (
+                session.server_generation != selected.listener_generation
+                or self.session_generation != session.session_generation
+            ):
+                return True
+        heartbeat = heartbeat_time(status)
+        stamp = heartbeat.timestamp() if heartbeat else 0.0
+        last = self._reload_observation_time or 0.0
+        if reloading:
+            if stamp < last:
+                return True
+            self._reload_observation_time = stamp
+            with discovery_checks(check):
+                ready = stale_reload_is_ready(status, selected.hash)
+            check()
+            # A newly published reload takes precedence over the old record we proved stale.
+            return not ready or read_status_file(target_hash) != status
+        if (
+            status.get("reloading") is not False
+            or status.get("reason") not in (None, "ready")
+            or (selected.listener_generation is not None or last > 0.0)
+            and stamp <= last
         ):
             return True
-        with discovery_checks(check):
-            ready = stale_reload_is_ready(status, selected.hash)
-        check()
-        # A newly published reload takes precedence over the old record we proved stale.
-        return not ready or read_status_file(target_hash) != status
+
+        self._reload_observation_time = stamp
+        self._reload_pending = False
+        return False
 
     def send_command(
         self,

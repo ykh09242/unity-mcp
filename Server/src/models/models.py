@@ -111,6 +111,9 @@ class UnityInstanceInfo(BaseModel):
     project_scoped_tools: bool = False
     listener_generation: str | None = Field(default=None, exclude=True)  # Local stdio routing
     legacy_hash: str | None = Field(default=None, exclude=True)  # Verified short stdio selector
+    reload_heartbeat: bool = Field(
+        default=False, exclude=True
+    )  # A discovery proof is request-local
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization"""
