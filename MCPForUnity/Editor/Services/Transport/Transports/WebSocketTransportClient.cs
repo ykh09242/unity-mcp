@@ -1177,6 +1177,10 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
                 catch (OperationCanceledException)
                 {
+                    // A canceled write can abort the socket and cancel ReceiveAsync
+                    // without canceling this connection's lifetime.
+                    if (!token.IsCancellationRequested)
+                        await HandleSocketClosureAsync("WebSocket receive canceled", token).ConfigureAwait(false);
                     break;
                 }
                 catch (WebSocketException wse)
@@ -2179,6 +2183,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     await Task.Delay(_keepAliveInterval, token).ConfigureAwait(false);
                     if (_socket == null || _socket.State != WebSocketState.Open)
                     {
+                        await HandleSocketClosureAsync("WebSocket is no longer open", token).ConfigureAwait(false);
                         break;
                     }
                     lock (_ownershipLock)
@@ -2325,6 +2330,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         // A failed write can leave an incomplete WebSocket message.
                         // Retire the captured socket before releasing the writer.
                         socket.Abort();
+                        await HandleSocketClosureAsync("WebSocket frame write failed", ownerToken).ConfigureAwait(false);
                         throw;
                     }
                 }

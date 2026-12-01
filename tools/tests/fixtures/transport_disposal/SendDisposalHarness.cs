@@ -37,6 +37,8 @@ internal sealed class SendDisposalHarness
         _forcedCommandSettlement = _cleanup.Task;
     }
 
+    private Task HandleSocketClosureAsync(string reason, CancellationToken owner) => throw new Exception("A retired queued send entered the socket writer.");
+
     private static async Task<int> Main()
     {
         try

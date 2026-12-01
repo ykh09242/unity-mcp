@@ -561,6 +561,54 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task LocalHttp_CanceledInFlightWriteReconnectsAndExecutesNextCommandOnce()
+        {
+            using var peer = new OwnedWebSocketPeer(Token);
+            using var client = OwnedWebSocket(peer);
+            int calls = 0;
+            Register(
+                LargeCommand,
+                new HandlerInfo(
+                    LargeCommand,
+                    _ =>
+                    {
+                        calls++;
+                        return new { payload = new string('x', 6 * 1024 * 1024) };
+                    },
+                    null
+                )
+            );
+            try
+            {
+                Assert.IsTrue(await client.StartAsync());
+                await peer.WaitRegistered(1);
+                Task blocked = peer.StopReadingDuringNextLargeMessage();
+                // An opaque legacy ID produces one large text message, so the peer can
+                // stop in the middle of a write instead of between chunk messages.
+                const string id = "owned-backpressure-result";
+                peer.Execute(id, LargeCommand, new JObject());
+                Assert.AreSame(blocked, await Task.WhenAny(blocked, Task.Delay(10000)), "The peer must observe bytes inside the response frame.");
+                var work = (ConnectionCommandWork)
+                    typeof(WebSocketTransportClient).GetField("_commandWork", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(client);
+                await Task.Delay(100);
+                Assert.IsFalse(work.DrainAsync().IsCompleted, "The response must still own the blocked socket write.");
+                peer.Send(new JObject { ["type"] = "cancel", ["id"] = id });
+                await peer.WaitRegistered(2);
+                string next = Guid.NewGuid().ToString("D");
+                peer.Execute(next, EchoCommand, new JObject { ["text"] = "reply after blocked write" });
+                Assert.AreEqual("reply after blocked write", (await peer.Result(next))["result"]["result"].Value<string>("text"));
+                Assert.IsTrue(work.DrainAsync().IsCompleted);
+                Assert.IsTrue(client.IsConnected);
+                Assert.AreEqual(2, peer.RegisteredCount);
+                Assert.AreEqual(1, calls);
+            }
+            finally
+            {
+                await client.StopAsync();
+            }
+        }
+
+        [Test]
         public async Task LocalHttp_ConnectionReset_AutomaticallyRegistersNewSessionAndExecutesUnityRpc()
         {
             using var peer = new OwnedWebSocketPeer(Token);
@@ -817,6 +865,7 @@ namespace MCPForUnityTests.Editor.Services
             private NetworkStream _activeStream;
             private volatile bool _disposed;
             private volatile Exception _error;
+            private TaskCompletionSource<bool> _stopReadingLargeMessage;
             public Uri Uri { get; }
             public int RegisteredCount;
             public volatile bool AcknowledgeRegistration = true;
@@ -919,6 +968,13 @@ namespace MCPForUnityTests.Editor.Services
                         if (length < 0 || length > 8 * 1024 * 1024)
                             throw new InvalidDataException("Oversized owned websocket frame");
                         byte[] mask = (prefix[1] & 128) != 0 ? ReadExact(stream, 4) : null;
+                        if (opcode == 1 && length >= 65536 && Interlocked.Exchange(ref _stopReadingLargeMessage, null) is { } blocked)
+                        {
+                            ReadExact(stream, 1);
+                            blocked.TrySetResult(true);
+                            // Keep the accepted socket open and stop draining its receive buffer.
+                            return;
+                        }
                         byte[] payload = ReadExact(stream, length);
                         if (mask != null)
                             for (int i = 0; i < payload.Length; i++)
@@ -1127,6 +1183,15 @@ namespace MCPForUnityTests.Editor.Services
                     _active.Client.LingerState = new LingerOption(true, 0);
                     _active.Close();
                 }
+            }
+
+            public Task StopReadingDuringNextLargeMessage()
+            {
+                lock (_connectionGate)
+                    _active.ReceiveBufferSize = 4096;
+                var blocked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Interlocked.Exchange(ref _stopReadingLargeMessage, blocked);
+                return blocked.Task;
             }
 
             public void Dispose()
