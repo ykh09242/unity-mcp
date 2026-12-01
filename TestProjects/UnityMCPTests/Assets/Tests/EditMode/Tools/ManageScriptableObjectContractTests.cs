@@ -1010,6 +1010,53 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(new[] { 42, 8, 99 }, _asset.items);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DryRun_OrderedArrayPatchesRetainOnlySuccessfulProjection(bool alreadyDirty)
+        {
+            byte[] bytes = File.ReadAllBytes(_path);
+            if (alreadyDirty)
+            {
+                _asset.textValue = "unsaved";
+                EditorUtility.SetDirty(_asset);
+            }
+            int dirty = EditorUtility.GetDirtyCount(_asset);
+            var patches = new JArray(
+                new JObject { ["path"] = "groups[2].numbers[0]", ["value"] = 7 },
+                new JObject { ["path"] = "groups[2].numbers.Array.size", ["value"] = 2 },
+                new JObject { ["path"] = "groups[4].missing", ["value"] = 0 },
+                new JObject
+                {
+                    ["path"] = "groups[4].numbers",
+                    ["op"] = "array_resize",
+                    ["value"] = 2,
+                },
+                new JObject
+                {
+                    ["path"] = "groups[2].numbers",
+                    ["op"] = "array_resize",
+                    ["value"] = 3,
+                }
+            );
+
+            var preview = ModifyMany(patches, true);
+            Assert.IsFalse((bool)preview["data"]["valid"], preview.ToString());
+            CollectionAssert.AreEqual(new[] { true, true, false, false, true }, preview["data"]["validationResults"].Values<bool>("ok"));
+            Assert.AreEqual(2, (int)preview["data"]["validationResults"][4]["currentSize"]);
+            Assert.AreEqual(1, _asset.groups.Length);
+            CollectionAssert.AreEqual(new[] { 1, 2 }, _asset.groups[0].numbers);
+            Assert.AreEqual(alreadyDirty ? "unsaved" : "fixture", _asset.textValue);
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(_asset));
+            Assert.AreEqual(alreadyDirty, EditorUtility.IsDirty(_asset));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(_path));
+
+            var applied = ModifyMany(patches);
+            CollectionAssert.AreEqual(preview["data"]["validationResults"].Values<bool>("ok"), applied["data"]["results"].Values<bool>("ok"));
+            Assert.AreEqual(3, _asset.groups.Length);
+            Assert.AreEqual(3, _asset.groups[2].numbers.Length);
+            Assert.AreEqual(7, _asset.groups[2].numbers[0]);
+        }
+
         [Test]
         public void DryRunIndexedGrowth_DoesNotWriteArrayOrDirtyAsset()
         {

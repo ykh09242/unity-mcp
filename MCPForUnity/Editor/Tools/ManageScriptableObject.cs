@@ -705,7 +705,7 @@ namespace MCPForUnity.Editor.Tools
                         targetPath,
                         targetTypeName = target.GetType().FullName,
                         dryRun = true,
-                        valid = validationResults.All(r => (bool)r.GetType().GetProperty("ok")?.GetValue(r)),
+                        valid = validationResults.All(r => r.Value<bool>("ok")),
                         validationResults,
                     }
                 );
@@ -1178,256 +1178,113 @@ namespace MCPForUnity.Editor.Tools
         /// Validates patches without applying them (for dry-run mode).
         /// Checks that property paths exist and that value types are compatible.
         /// </summary>
-        private static List<object> ValidatePatches(UnityEngine.Object target, JArray patches)
+        private static List<JObject> ValidatePatches(UnityEngine.Object target, JArray patches)
         {
-            var results = new List<object>(patches.Count);
-            using var so = new SerializedObject(target);
-            so.Update();
-
-            for (int i = 0; i < patches.Count; i++)
+            using var accepted = new SerializedObject(target);
+            using var trial = new SerializedObject(target);
+            var editedRoots = new HashSet<string>(StringComparer.Ordinal);
+            var results = new List<JObject>(patches.Count);
+            for (int index = 0; index < patches.Count; index++)
             {
-                if (patches[i] is not JObject patchObj)
+                var patch = patches[index] as JObject;
+                string path = NormalizePropertyPath((patch?["propertyPath"] ?? patch?["property_path"] ?? patch?["path"])?.ToString()) ?? "";
+                string op = (patch?["op"]?.ToString() ?? "set").Trim().ToLowerInvariant();
+                if (op.Length == 0)
+                    op = "set";
+                var receipt = new JObject
                 {
-                    results.Add(
-                        new
-                        {
-                            index = i,
-                            propertyPath = "",
-                            op = "",
-                            ok = false,
-                            message = $"Patch at index {i} must be an object.",
-                        }
-                    );
+                    ["index"] = index,
+                    ["propertyPath"] = path,
+                    ["op"] = op,
+                    ["ok"] = false,
+                };
+                results.Add(receipt);
+                if (patch == null || string.IsNullOrWhiteSpace(path))
+                {
+                    receipt["message"] = patch == null ? $"Patch at index {index} must be an object." : "Missing required field: propertyPath";
                     continue;
                 }
 
-                string propertyPath = patchObj["propertyPath"]?.ToString() ?? patchObj["property_path"]?.ToString() ?? patchObj["path"]?.ToString();
-                string op = (patchObj["op"]?.ToString() ?? "set").Trim();
-
-                if (string.IsNullOrWhiteSpace(propertyPath))
+                // Each patch can change exactly one root field. Seed its trial with previously
+                // accepted edits, then retain that field only if this row succeeds. Neither
+                // serialized buffer is ever applied to the asset.
+                string root = path.Split('.')[0];
+                using var baseline = editedRoots.Contains(root) ? accepted.FindProperty(root) : null;
+                void ResetTrial()
                 {
-                    results.Add(
-                        new
-                        {
-                            index = i,
-                            propertyPath = propertyPath ?? "",
-                            op,
-                            ok = false,
-                            message = "Missing required field: propertyPath",
-                        }
-                    );
-                    continue;
+                    trial.Update();
+                    if (baseline != null)
+                        trial.CopyFromSerializedProperty(baseline);
                 }
-
-                // Normalize the path
-                string normalizedPath = NormalizePropertyPath(propertyPath);
-                string normalizedOp = string.IsNullOrWhiteSpace(op) ? "set" : op.ToLowerInvariant();
-                if (normalizedOp != "set" && normalizedOp != "array_resize")
+                ResetTrial();
+                bool retain = index + 1 < patches.Count;
+                using var before = trial.FindProperty(path);
+                if (op == "set" && before == null && path.Contains(".Array.data["))
                 {
-                    results.Add(
-                        new
-                        {
-                            index = i,
-                            propertyPath = normalizedPath,
-                            op,
-                            ok = false,
-                            message = $"Unknown patch operation: '{op}'.",
-                        }
-                    );
-                    continue;
-                }
-                if (normalizedOp == "set" && patchObj["value"] == null && patchObj["ref"] == null)
-                {
-                    results.Add(
-                        new
-                        {
-                            index = i,
-                            propertyPath = normalizedPath,
-                            op,
-                            ok = false,
-                            message = "Missing required field: value or ref",
-                        }
-                    );
-                    continue;
-                }
-
-                // For array_resize, check if the array exists
-                if (normalizedOp == "array_resize")
-                {
-                    var valueToken = patchObj["value"];
-                    if (valueToken == null || valueToken.Type == JTokenType.Null)
-                    {
-                        results.Add(
-                            new
-                            {
-                                index = i,
-                                propertyPath = normalizedPath,
-                                op,
-                                ok = false,
-                                message = "array_resize requires integer 'value'.",
-                            }
-                        );
+                    var projected = JObject.FromObject(PreviewIndexedSet(trial, patch, index, path, op));
+                    results[index] = projected;
+                    if (!projected.Value<bool>("ok") || !retain)
                         continue;
-                    }
-
-                    if (!TryReadArraySize(valueToken, out int size))
+                    // The sparse probe only materialized one additional element per dimension.
+                    // Later rows must see the actual requested indices.
+                    ResetTrial();
+                    receipt = projected;
+                }
+                else if (before != null && op == "set")
+                {
+                    receipt["propertyType"] = before.propertyType.ToString();
+                    receipt["isArray"] = before.isArray;
+                    var value = patch["value"];
+                    if (value != null && value.Type != JTokenType.Null)
                     {
-                        results.Add(
-                            new
-                            {
-                                index = i,
-                                propertyPath = normalizedPath,
-                                op,
-                                ok = false,
-                                message = "array_resize requires non-negative integer 'value'.",
-                            }
-                        );
-                        continue;
-                    }
-
-                    // Check if the array path exists
-                    string arrayPath = normalizedPath;
-                    if (arrayPath.EndsWith(".Array.size", StringComparison.Ordinal))
-                    {
-                        arrayPath = arrayPath.Substring(0, arrayPath.Length - ".Array.size".Length);
-                    }
-
-                    using var arrayProp = so.FindProperty(arrayPath);
-                    if (arrayProp == null)
-                    {
-                        results.Add(
-                            new
-                            {
-                                index = i,
-                                propertyPath = normalizedPath,
-                                op,
-                                ok = false,
-                                message = $"Array not found: {arrayPath}",
-                            }
-                        );
-                        continue;
-                    }
-
-                    if (!arrayProp.isArray)
-                    {
-                        results.Add(
-                            new
-                            {
-                                index = i,
-                                propertyPath = normalizedPath,
-                                op,
-                                ok = false,
-                                message = $"Property is not an array: {arrayPath}",
-                            }
-                        );
-                        continue;
-                    }
-
-                    results.Add(
-                        new
+                        string detail = null;
+                        bool validFormat = before.propertyType switch
                         {
-                            index = i,
-                            propertyPath = normalizedPath,
-                            op,
-                            ok = true,
-                            message = $"Will resize to {size}.",
-                            currentSize = arrayProp.arraySize,
-                        }
+                            SerializedPropertyType.AnimationCurve => VectorParsing.ValidateAnimationCurveFormat(value, out detail),
+                            SerializedPropertyType.Quaternion => VectorParsing.ValidateQuaternionFormat(value, out detail),
+                            _ => true,
+                        };
+                        if (detail != null)
+                            receipt["message"] = detail;
+                        if (!validFormat)
+                            continue;
+                    }
+                }
+                if (op == "array_resize")
+                {
+                    const string suffix = ".Array.size";
+                    using var array = trial.FindProperty(
+                        path.EndsWith(suffix, StringComparison.Ordinal) ? path.Substring(0, path.Length - suffix.Length) : path
                     );
-                    continue;
+                    if (array != null && array.isArray)
+                        receipt["currentSize"] = array.arraySize;
                 }
 
-                // For set operations, check if the property exists (or can be auto-grown)
-                using var prop = so.FindProperty(normalizedPath);
-
-                if (prop == null && normalizedPath.Contains(".Array.data["))
+                var attempted = JObject.FromObject(ApplyPatch(trial, path, op, patch, out bool changed));
+                bool ok = attempted.Value<bool>("ok");
+                receipt["ok"] = ok;
+                if (!ok)
                 {
-                    results.Add(PreviewIndexedSet(target, patchObj, i, normalizedPath, op));
+                    receipt["message"] = attempted["message"];
                     continue;
                 }
-
-                if (prop == null)
+                if (receipt["message"] == null)
+                    receipt["message"] = op == "array_resize" ? $"Will resize to {patch["value"]}." : "Property found.";
+                if (retain && changed)
                 {
-                    results.Add(
-                        new
-                        {
-                            index = i,
-                            propertyPath = normalizedPath,
-                            op,
-                            ok = false,
-                            message = $"Property not found: {normalizedPath}",
-                        }
-                    );
-                    continue;
-                }
-
-                if (prop != null)
-                {
-                    // Property exists - validate value format for supported complex types
-                    var valueToken = patchObj["value"];
-                    string valueValidationMsg = null;
-                    bool valueFormatOk = true;
-
-                    // Enhanced dry-run: validate value format for AnimationCurve and Quaternion
-                    // Uses shared validators from VectorParsing
-                    if (prop.propertyType == SerializedPropertyType.Integer)
-                    {
-                        valueFormatOk = TryParseIntegerValue(prop, valueToken, out _, out valueValidationMsg);
-                    }
-                    else if (valueToken != null && valueToken.Type != JTokenType.Null)
-                    {
-                        switch (prop.propertyType)
-                        {
-                            case SerializedPropertyType.AnimationCurve:
-                                valueFormatOk = VectorParsing.ValidateAnimationCurveFormat(valueToken, out valueValidationMsg);
-                                break;
-                            case SerializedPropertyType.Quaternion:
-                                valueFormatOk = VectorParsing.ValidateQuaternionFormat(valueToken, out valueValidationMsg);
-                                break;
-                        }
-                    }
-
-                    if (valueFormatOk)
-                    {
-                        results.Add(
-                            new
-                            {
-                                index = i,
-                                propertyPath = normalizedPath,
-                                op,
-                                ok = true,
-                                message = valueValidationMsg ?? "Property found.",
-                                propertyType = prop.propertyType.ToString(),
-                                isArray = prop.isArray,
-                            }
-                        );
-                    }
-                    else
-                    {
-                        results.Add(
-                            new
-                            {
-                                index = i,
-                                propertyPath = normalizedPath,
-                                op,
-                                ok = false,
-                                message = valueValidationMsg,
-                                propertyType = prop.propertyType.ToString(),
-                                isArray = prop.isArray,
-                            }
-                        );
-                    }
+                    using var updated = trial.FindProperty(root);
+                    accepted.CopyFromSerializedProperty(updated);
+                    editedRoots.Add(root);
                 }
             }
 
             return results;
         }
 
-        private static object PreviewIndexedSet(UnityEngine.Object target, JObject patch, int index, string propertyPath, string op)
+        private static object PreviewIndexedSet(SerializedObject preview, JObject patch, int index, string propertyPath, string op)
         {
-            // This buffer is never applied. One appended element per missing index is enough
-            // to ask Unity for the serialized type, even when the requested index is very large.
-            using var preview = new SerializedObject(target);
+            // One appended element per missing index is enough to ask Unity for the
+            // serialized type before materializing any growth needed by subsequent rows.
             var projectedPath = new System.Text.StringBuilder();
             string growthMessage = null;
             string elementType = null;
