@@ -24,6 +24,7 @@ from services.execution_receipt_identity import ReceiptConflict, ReceiptInvalid
 from transport.execution_receipts import rest_receipt_control
 from transport.local_http_target import (
     configured_default,
+    project_name_fallback,
     normalize_instance_token as _normalize_instance_token,
     select_local_session as _select_local_session,
 )
@@ -52,8 +53,10 @@ logger = logging.getLogger("mcp-for-unity-server")
 
 def _local_target_refusal(sessions: SessionList, instance_token: str | None) -> JSONResponse:
     """Expose selectable IDs without dispatching an ambiguous or absent target."""
+    default = configured_default() if instance_token is None else None
+    fallback = project_name_fallback(instance_token, default)
     if instance_token is None:
-        instance_token = configured_default()
+        instance_token = default
     if instance_token is not None and (not isinstance(instance_token, str) or not instance_token):
         return JSONResponse(
             {
@@ -65,8 +68,7 @@ def _local_target_refusal(sessions: SessionList, instance_token: str | None) -> 
         )
     _, target_hash = _normalize_instance_token(instance_token)
     exists = not instance_token or any(
-        details.hash == target_hash
-        or ("@" not in instance_token and details.project == instance_token)
+        details.hash == target_hash or details.project == fallback
         for details in sessions.sessions.values()
     )
     instance_name, _ = _normalize_instance_token(instance_token)

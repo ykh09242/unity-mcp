@@ -37,13 +37,13 @@ class Peer:
         self.websocket = WebSocket(scope, self.incoming.get, self.send)
         self.endpoint = hub(scope, self.incoming.get, self.send)
 
-    async def register(self):
+    async def register(self, project_name="Same"):
         await self.websocket.accept()
         await self.endpoint.on_receive(
             self.websocket,
             {
                 "type": "register",
-                "project_name": "Same",
+                "project_name": project_name,
                 "project_hash": self.project_hash,
                 "project_path": self.root,
                 "unity_version": "6000.0",
@@ -106,6 +106,50 @@ def payload(root, target=A_HASH, command="owned_mutation", params=None):
         "unity_instance": target,
         "expected_project": {"root": str(root)},
     }
+
+
+@pytest.mark.asyncio
+async def test_hash_default_survives_reconnect_without_selecting_its_namesake(
+    environment, monkeypatch
+):
+    from types import SimpleNamespace
+    from tests.integration.test_helpers import DummyContext
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
+    from transport.unity_transport import send_with_unity_instance
+
+    hub, _, a, b, client = environment
+    await a.endpoint.on_disconnect(a.websocket, 1000)
+    await b.endpoint.on_disconnect(b.websocket, 1000)
+    neighbor = await Peer(hub, b.root, B_HASH).register(project_name=A_HASH)
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", A_HASH)
+    monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "0")
+    middleware = UnityInstanceMiddleware()
+    ctx = DummyContext()
+    ctx.session = SimpleNamespace(client_capabilities=None)
+
+    async def inject():
+        await middleware._inject_unity_instance(
+            SimpleNamespace(fastmcp_context=ctx, message=SimpleNamespace(arguments={}))
+        )
+        return await ctx.get_state("unity_instance")
+
+    assert await inject() is None
+    assert not (await send_with_unity_instance(None, None, "owned_mutation", {}))["success"]
+    command = {"type": "owned_mutation"}
+    assert not (await client.post("/api/instances", json={})).json()["target_ready"]
+    assert (await client.post("/api/command", json=command)).status_code == 404
+    assert not neighbor.executes
+
+    # A caller may still explicitly select the literal project name.
+    explicit = await client.post("/api/command", json={**command, "unity_instance": A_HASH})
+    assert explicit.json()["success"] and len(neighbor.executes) == 1
+    restored = await Peer(hub, a.root, A_HASH).register()
+    target = await inject()
+    assert target == "Same@" + A_HASH
+    assert (await send_with_unity_instance(None, target, "owned_mutation", {}))["success"]
+    assert (await client.post("/api/instances", json={})).json()["target_ready"]
+    assert (await client.post("/api/command", json=command)).json()["success"]
+    assert len(restored.executes) == 2 and len(neighbor.executes) == 1
 
 
 @pytest.mark.asyncio
