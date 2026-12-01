@@ -878,6 +878,44 @@ async def test_plugin_restriction_refuses_legacy_requester_batch_before_settings
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("edit_only", ["request", "plugin", "both"])
+async def test_edit_only_batch_can_exceed_default_without_reading_editor_settings(
+    command_hub, monkeypatch, edit_only
+):
+    batch = importlib.import_module("services.tools.batch_execute")
+    monkeypatch.setattr(config, "http_remote_hosted", True)
+    await command_hub.registry.unregister("session")
+    await command_hub.registry.register("session", "Fixture", "hash", "6000", user_id="alice")
+    claims = {
+        key: {"unity_mcp_permissions": ["edit"] if edit_only in {key, "both"} else ["read", "edit"]}
+        for key in ("request", "plugin")
+    }
+
+    async def state(name):
+        return {
+            "user_id": "alice",
+            "unity_session_id": "session",
+            "unity_instance": "Fixture@hash",
+        }.get(name)
+
+    ctx = SimpleNamespace(get_state=state)
+    command = {"tool": "manage_gameobject", "params": {"action": "create"}}
+    async with permission_service(monkeypatch, claims) as fixture:
+        requester = (await fixture.service.validate("request")).lease
+        plugin = (await fixture.service.validate("plugin")).lease
+        command_hub.websocket.state.user_id = "alice"
+        setattr(command_hub.websocket.state, AUTHENTICATED_LEASE_STATE, plugin)
+        with bind_credential_lease(requester):
+            with pytest.raises(ValueError, match="at most 1000"):
+                await batch.batch_execute(ctx, [command] * 1001)
+            result = await batch.batch_execute(ctx, [command] * 101)
+
+    assert result["success"] is True
+    assert [message["name"] for message in command_hub.sent] == ["batch_execute"]
+    assert command_hub.sent[0]["params"]["commands"] == [command] * 101
+
+
+@pytest.mark.asyncio
 async def test_downgrade_fences_detached_test_wait_without_a_second_poll(monkeypatch, tmp_path):
     from services.credential_lease import require_credential_lease
     from services.test_wait_journal import DeadlineCheckpoint, WaitJournal, WaitOperation

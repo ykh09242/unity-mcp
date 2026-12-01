@@ -33,7 +33,7 @@ from transport.legacy.unity_connection import (
 
 logger = logging.getLogger(__name__)
 
-# Fallback used when the Unity-side configured limit is not yet known.
+# Default for the Unity Editor setting, included here for the tool description.
 DEFAULT_MAX_COMMANDS_PER_BATCH = 100
 
 # Settings are mutable and belong to a selected user's editor instance.
@@ -45,13 +45,12 @@ _limit_cache_generation = 0
 _limit_reads: SharedToolReads[int | None] = SharedToolReads(freshness_s=_LIMIT_CACHE_TTL_SECONDS)
 
 
-async def _get_max_commands_from_editor_state(ctx: Context, unity_instance: str | None) -> int:
-    """
-    Attempt to read the configured batch limit from the Unity editor state.
-    Falls back to DEFAULT_MAX_COMMANDS_PER_BATCH if unavailable.
-    """
+async def _get_max_commands_from_editor_state(
+    ctx: Context, unity_instance: str | None
+) -> int | None:
+    """Return the observed Editor batch limit, or None when it cannot be read."""
     if not await remote_operation_allowed("get_editor_state", {}, ctx=ctx):
-        return DEFAULT_MAX_COMMANDS_PER_BATCH
+        return None
     lease = (
         await require_credential_lease()
         if config.http_remote_hosted and config.transport_mode.lower() == "http"
@@ -138,7 +137,7 @@ async def _get_max_commands_from_editor_state(ctx: Context, unity_instance: str 
     except Exception as exc:
         logger.debug("Could not read batch limit from editor state: %s", exc)
 
-    return DEFAULT_MAX_COMMANDS_PER_BATCH
+    return None
 
 
 def invalidate_cached_max_commands() -> None:
@@ -442,7 +441,7 @@ async def batch_execute(
         max_commands = await _get_max_commands_from_editor_state(ctx, unity_instance)
     except SharedReadCapacityError:
         return response_limit_error("result_capacity")
-    if len(commands) > max_commands:
+    if max_commands is not None and len(commands) > max_commands:
         raise ValueError(
             f"batch_execute supports up to {max_commands} commands (configured in Unity); received {len(commands)}"
         )

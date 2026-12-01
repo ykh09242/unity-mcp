@@ -208,10 +208,22 @@ async def test_batch_limit_cache_is_isolated_between_users(batch_module, monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid_limit", [True, False, 0, -1, 1001, "3", None])
-async def test_malformed_editor_batch_limits_use_default(batch_module, monkeypatch, invalid_limit):
+async def test_malformed_editor_batch_limits_defer_to_editor(
+    batch_module, monkeypatch, invalid_limit
+):
     install_editor(monkeypatch, batch_module, {"A@hash-a": invalid_limit})
-    result = await batch_module.batch_execute(Context("A@hash-a"), [{"tool": "read_console"}] * 2)
+    result = await batch_module.batch_execute(Context("A@hash-a"), [{"tool": "read_console"}] * 101)
     assert result["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_batch_over_observed_editor_limit_is_rejected_before_dispatch(
+    batch_module, monkeypatch
+):
+    sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 2})
+    with pytest.raises(ValueError, match="supports up to 2"):
+        await batch_module.batch_execute(Context("A@hash-a"), [{"tool": "read_console"}] * 3)
+    assert [command for _, command, _ in sends] == ["get_editor_state"]
 
 
 @pytest.mark.asyncio

@@ -217,7 +217,7 @@ async def test_eight_batches_only_copy_scalar_and_keep_all_results(settings, mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", [True, 0, "3", None])
-async def test_invalid_projection_preserves_uncached_default(settings, limit):
+async def test_invalid_projection_leaves_limit_unknown_and_uncached(settings, limit):
     settings.limit = limit
     owner = ResponseOwner()
     token = response_owner.set(owner)
@@ -226,7 +226,7 @@ async def test_invalid_projection_preserves_uncached_default(settings, limit):
             await settings.request(
                 module._get_max_commands_from_editor_state, context(), "Selected@fixture"
             )
-            == module.DEFAULT_MAX_COMMANDS_PER_BATCH
+            is None
         )
         assert not module._cached_max_commands
         assert not settings.copies and not settings.hub._retained_results
@@ -237,7 +237,7 @@ async def test_invalid_projection_preserves_uncached_default(settings, limit):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["fail_before", "fail_after"])
-async def test_rpc_exception_preserves_default_and_releases_raw_owner(settings, failure):
+async def test_rpc_exception_leaves_limit_unknown_and_releases_raw_owner(settings, failure):
     setattr(settings, failure, True)
     owner = ResponseOwner()
     token = response_owner.set(owner)
@@ -246,7 +246,7 @@ async def test_rpc_exception_preserves_default_and_releases_raw_owner(settings, 
             await settings.request(
                 module._get_max_commands_from_editor_state, context(), "Selected@fixture"
             )
-            == module.DEFAULT_MAX_COMMANDS_PER_BATCH
+            is None
         )
         assert not settings.hub._retained_results and not owner.entries
         assert not owner.released
@@ -256,18 +256,18 @@ async def test_rpc_exception_preserves_default_and_releases_raw_owner(settings, 
 
 
 @pytest.mark.asyncio
-async def test_actual_rpc_capacity_refusal_keeps_existing_default_policy(settings, monkeypatch):
+async def test_actual_rpc_capacity_refusal_leaves_limit_unknown(settings, monkeypatch):
     limit_hub(settings, monkeypatch, 256)
     owner = ResponseOwner()
     token = response_owner.set(owner)
     try:
-        # A settings RPC refusal has always used the uncached default. Only
-        # SharedRead capacity failures have a separate fail-closed batch response.
+        # Refusing the optional settings RPC leaves the actual Editor limit unknown.
+        # SharedRead admission failures have a separate batch response.
         assert (
             await settings.request(
                 module._get_max_commands_from_editor_state, context(), "Selected@fixture"
             )
-            == module.DEFAULT_MAX_COMMANDS_PER_BATCH
+            is None
         )
         assert not module._cached_max_commands and not settings.hub._retained_results
     finally:
