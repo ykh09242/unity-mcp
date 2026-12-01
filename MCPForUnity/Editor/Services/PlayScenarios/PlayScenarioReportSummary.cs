@@ -25,6 +25,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             JobId = id;
             Status = (string)fields["status"];
             PlayScenarioStore.ValidateRunStatus(Status);
+            int repeats = PlayScenarioDefinition.Integer(fields, "repeat_count", 1, PlayScenarioDefinition.MaximumRepeats, 0);
+            if (repeats == 0)
+                throw new ArgumentException("Report repeat_count is required.");
+            PlayScenarioStore.ValidateIterationResults(fields, repeats);
             SortTime = (long?)fields["finished_unix_ms"] ?? (long)fields["started_unix_ms"];
             ScenarioName = (string)fields["scenario.name"];
             PlayScenarioDefinition.ValidateName(ScenarioName);
@@ -40,8 +44,18 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             report["requested_dataset"] = report["requested_dataset"] ?? JValue.CreateNull();
             MoveFirst((JObject)report["scenario"], "name");
             MoveFirst(report, "scenario");
+            MoveFirst(report, "repeat_count");
             for (int i = HeaderFields.Length - 1; i >= 0; i--)
                 MoveFirst(report, HeaderFields[i]);
+            // Versioned reports lead with the ledger. Legacy reports lead with their repeat count.
+            // Older orders are projected to the end so optional fields can occur anywhere.
+            if (report.Property("iteration_results") != null)
+            {
+                MoveFirst(report, "iteration_results");
+                MoveFirst(report, "iteration_results_version");
+            }
+            else
+                MoveFirst(report, "repeat_count");
         }
 
         private static void MoveFirst(JObject value, string key)
@@ -61,6 +75,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 if (!reader.Read() || reader.TokenType != JsonToken.StartObject)
                     throw new InvalidDataException("Expected a stored report object.");
                 var fields = new JObject();
+                bool compactOrder = false;
+                bool firstProperty = true;
+                int summaryFields = 0;
                 while (reader.Read())
                 {
                     if (reader.TokenType == JsonToken.EndObject && reader.Depth == 0)
@@ -68,19 +85,42 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         // Only a complete legacy object establishes that absent launch options were omitted.
                         if (reader.Read())
                             throw new InvalidDataException("Stored JSON has trailing content.");
-                        fields["requested_name"] = fields["requested_name"] ?? JValue.CreateNull();
-                        fields["requested_dataset"] = fields["requested_dataset"] ?? JValue.CreateNull();
-                        if (fields.Count == HeaderFields.Length + 1)
+                        foreach (string optional in new[] { "requested_name", "requested_dataset" })
+                        {
+                            if (fields.Property(optional) == null)
+                            {
+                                fields.Add(optional, JValue.CreateNull());
+                                summaryFields++;
+                            }
+                        }
+                        if (summaryFields == HeaderFields.Length + 1)
                             return new PlayScenarioReportSummary(id, fields);
                         break;
                     }
                     if (reader.TokenType != JsonToken.PropertyName)
                         continue;
                     string path = reader.Path;
+                    if (firstProperty)
+                    {
+                        compactOrder = path == "repeat_count" || path == "iteration_results_version";
+                        firstProperty = false;
+                    }
                     if (!reader.Read())
                         throw new InvalidDataException("Incomplete stored report.");
                     if (path == "scenario" && reader.TokenType == JsonToken.StartObject)
                         continue;
+                    if (path == "repeat_count" || path == "iteration_results_version")
+                    {
+                        if (reader.TokenType != JsonToken.Integer || !int.TryParse(reader.Value.ToString(), out int number))
+                            throw new ArgumentException("Invalid report integer: " + path);
+                        fields.Add(path, number);
+                        continue;
+                    }
+                    if (path == "iteration_results")
+                    {
+                        fields.Add(path, ReadIterationRows(reader));
+                        continue;
+                    }
                     if (path != "scenario.name" && Array.IndexOf(HeaderFields, path) < 0)
                     {
                         reader.Skip();
@@ -93,11 +133,50 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     if (reader.TokenType == JsonToken.Integer && !long.TryParse(reader.Value.ToString(), out _))
                         throw new ArgumentException("Invalid report integer: " + path);
                     fields.Add(path, new JValue(reader.Value));
-                    if (fields.Count == HeaderFields.Length + 1)
-                        return new PlayScenarioReportSummary(id, fields);
+                    summaryFields++;
+                    if (compactOrder && fields.Property("repeat_count") != null && summaryFields == HeaderFields.Length + 1)
+                    {
+                        long started = (long)fields["started_unix_ms"];
+                        long? finished = (long?)fields["finished_unix_ms"];
+                        // With an unusual time range, verify a missing ledger even in reordered old files.
+                        bool hasRows = fields.Property("iteration_results") != null;
+                        bool hasVersion = fields.Property("iteration_results_version") != null;
+                        if ((hasRows && hasVersion) || (!hasRows && !hasVersion && started >= 0 && !(finished < started)))
+                            return new PlayScenarioReportSummary(id, fields);
+                    }
                 }
                 throw new InvalidDataException("Incomplete stored report history fields.");
             }
+        }
+
+        private static JArray ReadIterationRows(JsonTextReader reader)
+        {
+            var rows = new JArray();
+            if (reader.TokenType != JsonToken.StartArray)
+                throw new ArgumentException("Iteration results must be an array.");
+            while (reader.Read() && reader.TokenType == JsonToken.StartObject)
+            {
+                if (rows.Count >= PlayScenarioDefinition.MaximumRepeats)
+                    throw new ArgumentException("Iteration results exceed the repeat limit.");
+                var row = new JObject();
+                while (reader.Read() && reader.TokenType == JsonToken.PropertyName)
+                {
+                    string key = (string)reader.Value;
+                    if ((key != "iteration" && key != "status" && key != "started_unix_ms" && key != "finished_unix_ms") || !reader.Read())
+                        throw new ArgumentException("Invalid iteration result fields.");
+                    if (reader.TokenType != JsonToken.Integer && reader.TokenType != JsonToken.Null && reader.TokenType != JsonToken.String)
+                        throw new ArgumentException("Iteration results require scalar fields.");
+                    if (reader.Value is string text && text.Length > 16)
+                        throw new ArgumentException("Invalid iteration result status.");
+                    row.Add(key, new JValue(reader.Value));
+                }
+                if (reader.TokenType != JsonToken.EndObject)
+                    throw new ArgumentException("Incomplete iteration result.");
+                rows.Add(row);
+            }
+            if (reader.TokenType != JsonToken.EndArray)
+                throw new ArgumentException("Incomplete iteration results.");
+            return rows;
         }
     }
 }

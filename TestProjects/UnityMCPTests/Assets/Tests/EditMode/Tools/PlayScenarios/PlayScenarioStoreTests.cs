@@ -583,6 +583,73 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             return run;
         }
 
+        [TestCase(-1, 500)]
+        [TestCase(100, -1)]
+        [TestCase(100, 99)]
+        [TestCase(100, 499)]
+        [TestCase(101, 500)]
+        public void HistoryUsesTheStoredIterationContractForReportTimeBounds(int started, int finished)
+        {
+            var run = LedgerRun(new string('d', 32));
+            string path = Path.Combine(root, store.SaveReport(run));
+            var saved = JObject.Parse(File.ReadAllText(path));
+            saved["started_unix_ms"] = started;
+            saved["finished_unix_ms"] = finished;
+            File.WriteAllText(path, saved.ToString(Formatting.None));
+            Assert.Throws<ArgumentException>(() => store.GetReport(run.JobId));
+            Assert.Throws<ArgumentException>(() => store.ListReportSummaries());
+
+            foreach (string key in new[] { "iteration_results_version", "iteration_results" })
+            {
+                var property = saved.Property(key);
+                property.Remove();
+                saved.Add(property);
+            }
+            File.WriteAllText(path, saved.ToString(Formatting.None));
+            Assert.Throws<ArgumentException>(() => store.ListReportSummaries(), "Older files may place the ledger after the summary fields.");
+
+            saved.Remove("iteration_results_version");
+            saved.Remove("iteration_results");
+            File.WriteAllText(path, saved.ToString(Formatting.None));
+            Assert.AreEqual(finished, store.GetReport(run.JobId).FinishedUnixMs);
+            Assert.AreEqual(finished, store.ListReportSummaries().Single().SortTime);
+        }
+
+        [Test]
+        public void LargestValidIterationLedgerFitsInTheHistoryPrefix()
+        {
+            var run = LedgerRun(new string('d', 32));
+            run.RepeatCount = PlayScenarioDefinition.MaximumRepeats;
+            run.IterationResults = Enumerable
+                .Range(1, run.RepeatCount)
+                .Select(iteration => new PlayScenarioIterationResult
+                {
+                    Iteration = iteration,
+                    Status = "passed",
+                    StartedUnixMs = long.MaxValue,
+                    FinishedUnixMs = long.MaxValue,
+                })
+                .ToList();
+            run.FinishedUnixMs = long.MaxValue;
+            run.Logs = Enumerable.Range(0, 50).Select(_ => new PlayScenarioLog { StackTrace = new string('s', 2048) }).ToList();
+            string path = Path.Combine(root, store.SaveReport(run));
+            using (var stream = File.OpenRead(path))
+            {
+                Assert.AreEqual(long.MaxValue, PlayScenarioReportSummary.Read(stream, run.JobId).SortTime);
+                Assert.LessOrEqual(stream.Position, 16 * 1024);
+                Assert.Greater(stream.Length, 100 * 1024);
+            }
+            var oversized = JObject.Parse(File.ReadAllText(path));
+            var rows = (JArray)oversized["iteration_results"];
+            rows.Add(rows[0].DeepClone());
+            File.WriteAllText(path, oversized.ToString(Formatting.None));
+            using (var stream = File.OpenRead(path))
+            {
+                Assert.Throws<ArgumentException>(() => PlayScenarioReportSummary.Read(stream, run.JobId));
+                Assert.LessOrEqual(stream.Position, 16 * 1024);
+            }
+        }
+
         [Test]
         public void LegacyReportWithoutEitherLedgerFieldSavesLoadsAndListsWithoutInventedRows()
         {
@@ -739,6 +806,7 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             }
             File.WriteAllText(Path.Combine(Reports, run.JobId + ".json"), value.ToString());
             Assert.Throws<ArgumentException>(() => store.GetReport(run.JobId));
+            Assert.Throws<ArgumentException>(() => store.ListReportSummaries());
         }
     }
 }
