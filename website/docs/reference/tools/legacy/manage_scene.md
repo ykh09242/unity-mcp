@@ -123,12 +123,13 @@ that destination. See the [scene and prefab editing guide](../../../guides/scene
 
 ### Create a scene from a template
 
-> Make a new 3D scene called `Lab`.
+> Create a 3D scene at `Assets/Scenes/Lab.unity`.
 
 ```json
 {
   "action": "create",
-  "path": "Scenes/Lab.unity",
+  "name": "Lab",
+  "path": "Scenes",
   "template": "3d_basic"
 }
 ```
