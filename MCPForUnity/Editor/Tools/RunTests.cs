@@ -67,8 +67,7 @@ namespace MCPForUnity.Editor.Tools
                 bool includeDetails = p.GetBool("includeDetails");
                 bool includeFailedTests = p.GetBool("includeFailedTests");
 
-                var filterOptions = GetFilterOptions(@params);
-                filterOptions ??= new TestFilterOptions();
+                var filterOptions = GetFilterOptions(p);
                 // Upgraded native peers always guard newly started public runs. Internal
                 // runner callers retain their existing service contract.
                 filterOptions.RequireSourceFreshness = true;
@@ -111,30 +110,22 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static TestFilterOptions GetFilterOptions(JObject @params)
+        private static TestFilterOptions GetFilterOptions(ToolParams parameters)
         {
-            if (@params == null)
+            string[] ReadSelector(string key)
             {
-                return null;
-            }
-
-            var p = new ToolParams(@params);
-            var testNames = p.GetStringArray("testNames", strict: true);
-            var groupNames = p.GetStringArray("groupNames", strict: true);
-            var categoryNames = p.GetStringArray("categoryNames", strict: true);
-            var assemblyNames = p.GetStringArray("assemblyNames", strict: true);
-
-            if (testNames == null && groupNames == null && categoryNames == null && assemblyNames == null)
-            {
-                return null;
+                var values = parameters.GetStringArray(key, strict: true);
+                if (values == null && parameters.GetRaw(key) is JToken supplied && supplied.Type != JTokenType.Null)
+                    throw new ArgumentException($"'{key}' must contain at least one non-blank name.", key);
+                return values;
             }
 
             return new TestFilterOptions
             {
-                TestNames = testNames,
-                GroupNames = groupNames,
-                CategoryNames = categoryNames,
-                AssemblyNames = assemblyNames,
+                TestNames = ReadSelector("testNames"),
+                GroupNames = ReadSelector("groupNames"),
+                CategoryNames = ReadSelector("categoryNames"),
+                AssemblyNames = ReadSelector("assemblyNames"),
             };
         }
     }

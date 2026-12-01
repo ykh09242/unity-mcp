@@ -67,7 +67,7 @@ Returns immediately with a `job_id` and `status: "running"`. Poll it with [`get_
 }
 ```
 
-`test_names` must be full names (namespace, class, method). A single string is accepted as well as a list.
+`test_names` accepts a full name (namespace, class, method) or a list of full names. Omit a filter to run without that constraint. Each supplied test, group, category or assembly filter must contain at least one non-blank name. If an automated selection produces an empty list, the request is rejected before a job starts.
 
 ### Run a whole namespace with a regex
 

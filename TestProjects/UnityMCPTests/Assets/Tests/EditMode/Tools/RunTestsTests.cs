@@ -79,6 +79,12 @@ namespace MCPForUnityTests.Editor.Tools
                     "42",
                     "true",
                     "{}",
+                    "[]",
+                    "\"\"",
+                    "\" \"",
+                    "[\"\",\" \"]",
+                    "\"[]\"",
+                    "[[]]",
                     "[\"Valid\",42]",
                     "[\"Valid\",true]",
                     "[\"Valid\",{}]",
@@ -135,9 +141,6 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase(null)]
         [TestCase("null")]
-        [TestCase("[]")]
-        [TestCase("\"\"")]
-        [TestCase("\" \"")]
         public void OptionalSelectorDefaults_RemainUnfiltered(string json)
         {
             var request = new JObject { ["source_token"] = new string('a', 64) };

@@ -60,6 +60,61 @@ async def test_run_tests_async_forwards_params(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selector", ["test_names", "group_names", "category_names", "assembly_names"]
+)
+@pytest.mark.parametrize("empty", [[], "  ", ["", " "], "[]", ['["", " "]'], ["", "[]"]])
+async def test_explicit_empty_selector_never_starts_or_refreshes_tests(
+    monkeypatch, selector, empty
+):
+    import services.tools.run_tests as mod
+
+    gate = AsyncMock(return_value=None)
+    sender = AsyncMock(
+        return_value={"success": True, "data": {"job_id": "unexpected", "status": "running"}}
+    )
+    monkeypatch.setattr(mod, "preflight", gate)
+    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", sender)
+
+    response = await mod.run_tests(DummyContext(), **{selector: empty})
+
+    assert response.success is False
+    assert selector in response.error
+    assert response.data["test_job_created"] is False
+    gate.assert_not_awaited()
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("supplied", "expected"),
+    [
+        (["", "MyTests.One", " "], ["MyTests.One"]),
+        ('["One", "Two"]', ['["One", "Two"]']),
+        ('["[]"]', ['["[]"]']),
+        ("[ABC]", ["[ABC]"]),
+    ],
+)
+async def test_test_selectors_keep_nonblank_members_and_omit_unspecified_filters(
+    monkeypatch, supplied, expected
+):
+    import services.tools.run_tests as mod
+
+    sender = AsyncMock(
+        return_value={"success": True, "data": {"job_id": "filtered", "status": "running"}}
+    )
+    monkeypatch.setattr(mod, "preflight", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", sender)
+
+    result = await mod.run_tests(DummyContext(), group_names=supplied)
+
+    assert result.success
+    params = sender.await_args.args[3]
+    assert params["groupNames"] == expected
+    assert not {"testNames", "categoryNames", "assemblyNames"} & params.keys()
+
+
+@pytest.mark.asyncio
 async def test_run_tests_forwards_init_timeout(monkeypatch):
     from services.tools.run_tests import run_tests
 
