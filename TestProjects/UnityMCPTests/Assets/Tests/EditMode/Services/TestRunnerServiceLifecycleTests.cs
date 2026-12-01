@@ -883,7 +883,7 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
-        public void OrdinaryAdmissionBudgetsNativeControlWithFiltersBeforeDispatch()
+        public async Task OrdinaryAdmissionBudgetsNativeControlWithFiltersBeforeDispatch()
         {
             var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
             gate.Wait();
@@ -893,9 +893,11 @@ namespace MCPForUnityTests.Editor.Services
             int remaining = 4096 - System.Text.Encoding.UTF8.GetByteCount(row.ToString(Newtonsoft.Json.Formatting.None));
             options.TestNames = options.TestNames.Select((prefix, i) => prefix + new string('x', (remaining - 64) / 32) + i.ToString("D2")).ToArray();
             TestJobManager.CancelJob(baseline);
+            await ExpectFailure(_runner.LastRun, "cancelled before native execution");
             // The same list really fits without a native-control envelope.
             string withoutControl = TestJobManager.StartJob(TestMode.EditMode, options);
             TestJobManager.CancelJob(withoutControl);
+            await ExpectFailure(_runner.LastRun, "cancelled before native execution");
             gate.Release();
 
             const string guid = "fedcba0987654321fedcba0987654321";
@@ -915,11 +917,13 @@ namespace MCPForUnityTests.Editor.Services
                 NativeTestRunControl.FactoryOverride = (id, timeout) => new NativeTestRunControl(id, timeout, () => 10, View, _ => true);
                 MCPServiceLocator.Register<ITestRunnerService>(_service);
                 int dispatches = 0;
+                var scheduled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 SetSchedule(settings =>
                 {
                     dispatches++;
                     CollectionAssert.AreEqual(new[] { "Suite.Valid" }, settings.filters.Single().testNames);
                     running = true;
+                    scheduled.TrySetResult(true);
                     return guid;
                 });
                 var failure = Assert.Throws<InvalidOperationException>(() => TestJobManager.StartJob(TestMode.EditMode, options));
@@ -929,6 +933,8 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.IsEmpty(SessionState.GetString("MCPForUnity.TestAdmissionWriteV1", ""));
                 Assert.Zero(dispatches);
                 string next = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Suite.Valid" } });
+                await Task.WhenAny(scheduled.Task, Task.Delay(TimeSpan.FromSeconds(TestUtilities.TaskWaitSeconds)));
+                Assert.IsTrue(scheduled.Task.IsCompleted, Jobs[next].Error ?? "The follow-up did not reach the native scheduler.");
                 Assert.AreEqual(1, dispatches);
                 _service.RunFinished(null);
                 Assert.AreEqual(TestJobStatus.Succeeded, Jobs[next].Status);
