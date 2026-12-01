@@ -803,6 +803,36 @@ class GraphQueries:
                 (identity,),
             )
 
+    def snapshots(self, *, after: str = "", limit: int = 100) -> dict:
+        with self.store._connect() as connection:
+            # Mutation receipts are optional in older and read-only graphs. The
+            # schema check and page share one read transaction.
+            exclude_receipts = ""
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_mutations'"
+            ).fetchone():
+                exclude_receipts = (
+                    "AND s.id NOT IN (SELECT before_snapshot FROM graph_mutations) "
+                    "AND s.id NOT IN (SELECT after_snapshot FROM graph_mutations "
+                    "WHERE after_snapshot IS NOT NULL) "
+                )
+            rows, next_after = self.store._id_page(
+                connection,
+                "SELECT s.id,s.name,s.revision,s.created FROM graph_snapshots s "
+                "WHERE s.id>? AND s.state='ready' AND NOT EXISTS "
+                "(SELECT 1 FROM graph_queries q WHERE q.id=s.id AND q.abandoned=1) "
+                + exclude_receipts
+                + "ORDER BY s.id LIMIT ?",
+                after,
+                limit,
+            )
+            return {
+                "snapshots": [
+                    {key: row[key] for key in ("id", "name", "revision", "created")} for row in rows
+                ],
+                "next_after": next_after,
+            }
+
     def delete_snapshot(self, identity: str) -> bool:
         with self.store._connect(write=True) as connection:
             if not connection.execute(

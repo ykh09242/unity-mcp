@@ -28,7 +28,8 @@ from services.registry import mcp_for_unity_tool
         "cycle detection. path {node,target,direction?,limit?,cursor?} finds a shortest evidence "
         "path, returning its edges in target-to-start order; path_found=null means searching, false"
         " means unreachable. snapshot {name?,limit?,cursor?} captures a graph revision; continue "
-        "until its state is ready. diff {before,after,limit?,cursor?} compares snapshot IDs, with "
+        "until its state is ready. snapshots {after?,limit?} lists saved IDs, names and revisions; "
+        "pass next_after as after until null. diff {before,after,limit?,cursor?} compares snapshot IDs, with "
         "historical evidence reauthorized on each page. An empty page is not completion when "
         "next_cursor is present. Follow cursors to null for a complete result; stop earlier when "
         "the requested scope is answered. release_query {id} releases a query_id; delete_snapshot "
@@ -102,6 +103,7 @@ async def manage_reference_graph(
         "impact",
         "path",
         "snapshot",
+        "snapshots",
         "diff",
         "release_query",
         "delete_snapshot",

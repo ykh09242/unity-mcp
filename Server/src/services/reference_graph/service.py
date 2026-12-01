@@ -1448,6 +1448,7 @@ class ReferenceGraphService:
             "snapshot",
             "diff",
             "release_query",
+            "snapshots",
             "delete_snapshot",
         }:
             queries = await drained_thread(workspace.queries)
@@ -1683,6 +1684,7 @@ class ReferenceGraphService:
                             "snapshot",
                             "diff",
                             "release_query",
+                            "snapshots",
                             "delete_snapshot",
                             "begin_mutation",
                             "add_mutation_targets",

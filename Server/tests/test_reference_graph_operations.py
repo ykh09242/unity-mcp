@@ -1026,3 +1026,57 @@ async def test_cleanup_rolls_back_partial_reclamation(setup, monkeypatch):
         assert first["obsolete_queries_removed"] + second["obsolete_queries_removed"] == 1
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_snapshots_after_reconnect_list_only_saved_user_history(setup, monkeypatch):
+    from services.reference_graph.mutations import MutationReceipts
+    from tests.test_reference_graph_mutations import begin
+
+    service, ctx = setup
+
+    async def call(action, **options):
+        result = await manage_reference_graph(ctx, action, options)
+        assert result["success"], result
+        return result["data"]
+
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        workspace = entry.workspace
+        first = (await call("snapshot", name="repeat"))["snapshot"]
+        await call("release_query", id=first["id"])
+        for identity in "ab":
+            workspace.store.put_declaration(
+                identity, "owner", Edge("target", "manual"), expected_version=0
+            )
+        second = (await call("snapshot", name="repeat"))["snapshot"]
+        await call("snapshot", name="partial", limit=1)
+        abandoned = workspace.queries().snapshot(name="abandoned")["snapshot"]["id"]
+        workspace.queries().abandon(abandoned)
+        receipts = MutationReceipts(workspace)
+        receipt = begin(receipts)
+        receipts.finish(receipt, "accepted", "tool_response")
+        receipts.complete(
+            receipt, {"epoch": "epoch", "revision": 3}, workspace.store.status()["revision"]
+        )
+        await service.aclose()
+        service = ReferenceGraphService(service.root, send=service.send)
+        monkeypatch.setattr(service, "start", lambda *_, **__: None)
+        ctx.fastmcp._reference_graph_service = service
+        page = await call("snapshots", limit=1)
+        assert page["next_after"] == page["snapshots"][0]["id"]
+        other_page = await call("snapshots", limit=1, after=page["next_after"])
+        assert other_page["next_after"] is None
+        recovered = sorted(
+            page["snapshots"] + other_page["snapshots"], key=lambda item: item["revision"]
+        )
+        assert [(row["name"], row["revision"], row["id"]) for row in recovered] == [
+            ("repeat", item["revision"], item["id"]) for item in (first, second)
+        ]
+        assert (await call("delete_snapshot", id=recovered[1]["id"]))["deleted"]
+        assert [row["id"] for row in (await call("snapshots"))["snapshots"]] == [first["id"]]
+        ctx.instance = "other"
+        assert (await call("snapshots"))["snapshots"] == []
+    finally:
+        await service.aclose()

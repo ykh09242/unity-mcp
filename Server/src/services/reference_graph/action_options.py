@@ -78,6 +78,7 @@ GRAPH_ACTION_OPTIONS: Final = {
         ("node",), ("direction", "limit", "cursor", "max_depth", "consistency", "commit")
     ),
     "path": GraphOptions(("node", "target"), ("direction", "limit", "cursor", "consistency")),
+    "snapshots": GraphOptions(optional=("after", "limit")),
     "snapshot": GraphOptions(optional=("name", "limit", "cursor", "consistency")),
     "diff": GraphOptions(("before", "after"), ("limit", "cursor")),
     "release_query": GraphOptions(("id",)),
