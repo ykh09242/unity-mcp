@@ -15,6 +15,7 @@ from cli.utils.config import (
 )
 from cli.utils.connection import (
     PUBLIC_CONNECTION_ERROR,
+    InventoryError,
     UnityConnectionError,
     handle_unity_errors,
     print_connection_error,
@@ -236,12 +237,16 @@ def status(ctx: Context, ready: bool):
             "host": config.host,
             "port": config.port,
             "instances": [],
+            "instance_discovery": False,
         }
         if connected:
             try:
                 instances_result = run_list_instances(config)
-                if isinstance(instances_result, dict):
-                    result["instances"] = instances_result.get("instances", [])
+                result["instances"] = instances_result["instances"]
+                result["instance_discovery"] = True
+            except InventoryError as error:
+                result["warning_code"] = error.code
+                result["warning"] = str(error)
             except UnityConnectionError:
                 result["warning"] = f"Could not retrieve Unity instances: {PUBLIC_CONNECTION_ERROR}"
         else:
@@ -259,7 +264,7 @@ def status(ctx: Context, ready: bool):
         # Try to get Unity instances
         try:
             result = run_list_instances(config)
-            instances = result.get("instances", []) if isinstance(result, dict) else []
+            instances = result["instances"]
             if instances:
                 click.echo("\nConnected Unity instances:")
                 for inst in instances:

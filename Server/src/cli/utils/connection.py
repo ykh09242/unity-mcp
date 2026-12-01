@@ -15,6 +15,7 @@ import click
 import httpx
 
 from cli.utils.config import get_config, CLIConfig
+from cli.utils.instance_inventory import InstanceInventory
 from cli.utils.project_context import exact_hash, is_loopback
 from core.local_auth import LOCAL_AUTH_HEADER, read_local_auth_token
 from models.unity_response import normalize_unity_response
@@ -31,6 +32,20 @@ class UnityConnectionError(Exception):
 
 class UnityCommandTimeoutError(UnityConnectionError):
     """Raised when a Unity command HTTP request times out."""
+
+
+class InventoryError(UnityConnectionError):
+    """Only fixed diagnostics cross the CLI inventory boundary."""
+
+    messages = {
+        "invalid_instance_inventory": "Instance discovery returned an invalid inventory.",
+        "instance_authentication_rejected": "Authentication rejected; verify the selected server credentials.",
+        "instance_discovery_failed": "Instance discovery failed; verify the server and authentication.",
+    }
+
+    def __init__(self, code: str):
+        super().__init__(self.messages[code])
+        self.code = code
 
 
 class UnityCommandError(Exception):
@@ -79,8 +94,10 @@ def print_connection_error(error: UnityConnectionError, format_type: str) -> Non
             format_output(
                 {
                     "success": False,
-                    "code": "connection_error",
-                    "error": PUBLIC_CONNECTION_ERROR,
+                    "code": error.code if isinstance(error, InventoryError) else "connection_error",
+                    "error": str(error)
+                    if isinstance(error, InventoryError)
+                    else PUBLIC_CONNECTION_ERROR,
                 },
                 "json",
             )
@@ -447,47 +464,40 @@ def run_check_connection(config: Optional[CLIConfig] = None) -> bool:
     return asyncio.run(check_connection(config))
 
 
-async def list_unity_instances(config: Optional[CLIConfig] = None) -> Dict[str, Any]:
-    """List available Unity instances.
-
-    Args:
-        config: Optional CLI configuration
-
-    Returns:
-        Dict with list of Unity instances
-    """
+async def list_unity_instances(
+    config: Optional[CLIConfig] = None, *, target: dict | None = None
+) -> Dict[str, Any]:
+    """Return a validated public inventory and, when supported, selection evidence."""
     cfg = config or get_config()
-
     url = _server_url(cfg, "/api/instances")
-
     try:
         async with _http_client(cfg) as client:
-            response = await client.get(
-                url, headers=_auth_headers(cfg), timeout=min(cfg.timeout, 10)
-            )
-            response.raise_for_status()
-            data = response.json()
-            if "instances" in data:
-                return data
-    except httpx.ConnectError as e:
-        raise UnityConnectionError(
-            f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "
-            f"Make sure the server is running and Unity is connected.\n"
-            f"Error: {e}"
-        )
-    except httpx.TimeoutException:
-        raise UnityConnectionError(
-            "Connection to Unity timed out while listing instances. "
-            "Unity may be busy or unresponsive."
-        )
-    except httpx.HTTPStatusError as e:
-        raise UnityConnectionError(
-            f"HTTP error from server: {e.response.status_code} - {e.response.text}"
-        )
-    except Exception as e:
-        raise UnityConnectionError(f"Unexpected error: {e}")
-
-    raise UnityConnectionError("Failed to list Unity instances")
+            headers = {**_auth_headers(cfg), "Accept-Encoding": "identity"}
+            for method in ("POST", "GET") if target is not None else ("GET",):
+                async with client.stream(
+                    method,
+                    url,
+                    headers=headers,
+                    json=target if method == "POST" else None,
+                    timeout=min(cfg.timeout, 10),
+                ) as response:
+                    if method == "POST" and response.status_code in (404, 405):
+                        continue  # Older servers only support inventory listing.
+                    if response.status_code in (401, 403):
+                        raise InventoryError("instance_authentication_rejected")
+                    response.raise_for_status()
+                    try:
+                        data = await InstanceInventory.read(response)
+                    except ValueError:
+                        raise InventoryError("invalid_instance_inventory") from None
+                    if method == "GET":
+                        data.pop("target_ready", None)
+                    return data
+    except InventoryError:
+        raise
+    except (UnityConnectionError, httpx.HTTPError, OSError, ValueError):
+        raise InventoryError("instance_discovery_failed") from None
+    raise InventoryError("instance_discovery_failed")
 
 
 def run_list_instances(config: Optional[CLIConfig] = None) -> Dict[str, Any]:

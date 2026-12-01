@@ -25,7 +25,7 @@ def list_instances():
     config = get_config()
 
     result = run_list_instances(config)
-    instances = result.get("instances", []) if isinstance(result, dict) else []
+    instances = result["instances"]
 
     if config.format != "text":
         click.echo(format_output(result if config.format == "json" else instances, config.format))
