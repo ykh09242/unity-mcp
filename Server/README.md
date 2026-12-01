@@ -38,7 +38,7 @@ Stable fork versions begin at **1.0.0**, independently of the upstream `10.3.0` 
 
 The Editor normally manages launch and configuration. For a manual launch, set
 `UNITY_MCP_SERVER_SOURCE` to the exact `mcpServerSource` value in your installed
-Unity package's `package.json`. The checkout also records its [source snapshot](https://github.com/ykh09242/unity-mcp/archive/ee2e44414f358a55afdafbe33fb6f1036f92911f.zip#subdirectory=Server).
+Unity package's `package.json`. The checkout also records its [source snapshot](https://github.com/ykh09242/unity-mcp/archive/33a0d961b3b720bf7be02923796ccda8e1a85877.zip#subdirectory=Server).
 
 ```bash
 uvx --python ">=3.11" --from "${UNITY_MCP_SERVER_SOURCE:?Set the installed package source first}" mcp-for-unity --transport http --http-host 127.0.0.1 --http-port 8080
