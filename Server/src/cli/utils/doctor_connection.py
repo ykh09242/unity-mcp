@@ -17,14 +17,33 @@ from cli.utils.config import CLIConfig
 from cli.utils.connection import UnityConnectionError, _auth_headers, _server_url
 from models.doctor import (
     EXACT_TARGET_PATTERN,
+    SOURCE_MISMATCH_ACTIONS,
     DoctorCLIReceipt,
     DoctorResourceResponse,
     DoctorToolInventory,
+    ServerLaunchOwner,
 )
 from transport.local_project_context import project_root_digest
 
 _DOCTOR_URI: Final = "mcpforunity://doctor"
 _TARGET: Final = re.compile(EXACT_TARGET_PATTERN)
+_SOURCE_MISMATCH_GUIDANCE: Final[dict[ServerLaunchOwner, str]] = {
+    "editor_http": (
+        "In the owning Unity Editor's Editor connection panel, use Stop Server and Start Server. "
+        "Reconnect the Editor and clients after the server restarts."
+    ),
+    "external_http": (
+        "Restart the HTTP process at this endpoint through the terminal, service or deployment "
+        "that launched it. Reconnect the Editor and clients to that endpoint."
+    ),
+    "client_stdio": (
+        "Review the selected MCP client's stdio launch command and restart that server process. "
+        "Reconnect the client after its server restarts."
+    ),
+    "unknown": (
+        "Identify the launcher that owns this server process before changing or restarting it."
+    ),
+}
 
 
 class DiagnosticLimit(ValueError):
@@ -529,6 +548,13 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
         not consistent_source
         or set(receipt.checks) != expected_checks
         or (
+            receipt.source_mismatch_owner is not None
+            and (
+                receipt.source_comparison != "mismatch"
+                or source.next_action != SOURCE_MISMATCH_ACTIONS[receipt.source_mismatch_owner]
+            )
+        )
+        or (
             guard is not None
             and (
                 (guard.status == "unavailable" and guard.generation is not None)
@@ -578,6 +604,7 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
             discovery="passed",
         )
     failed = next((check for check in receipt.checks.values() if check.status == "failed"), None)
+    guidance = None
     root_verified = expected_root is None or (guard is not None and guard.status == "matched")
     if expected_root is not None and guard is not None and guard.status == "mismatch":
         reason, action, overall, code = "project_mismatch", "select_exact_instance", "failed", 1
@@ -590,7 +617,14 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
         )
     elif failed is not None:
         reason = failed.reason
-        action = "restart_client_server" if reason == "source_mismatch" else "inspect_editor"
+        action = "inspect_editor"
+        if reason == "source_mismatch":
+            owner = receipt.source_mismatch_owner or "unknown"
+            action = SOURCE_MISMATCH_ACTIONS[owner]
+            guidance = (
+                _SOURCE_MISMATCH_GUIDANCE[owner]
+                + " Verify the intended source and preserve intentional overrides and manual entries."
+            )
         overall, code = "failed", 1
     elif not receipt.connection_verified:
         reason, action, overall, code = "source_unavailable", "retry_later", "incomplete", 3
@@ -625,6 +659,7 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
             "native_read": "passed" if receipt.connection_verified else "unknown",
         },
         data=receipt,
+        source_mismatch_guidance=guidance,
     )
 
 

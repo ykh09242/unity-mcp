@@ -1278,6 +1278,7 @@ Examples:
         admit_bound_launch,
         check_pending_launch,
         prepare_managed_launch,
+        server_launch_owner,
     )
 
     launch_gate = (
@@ -1376,6 +1377,12 @@ Examples:
 
     # CLI default detection and lifespan I/O consume one original startup budget.
     mcp._unity_startup_deadline = startup_deadline
+    mcp._unity_server_launch_owner = server_launch_owner(
+        config.transport_mode,
+        remote_hosted=config.http_remote_hosted,
+        editor_launch_gate=launch_gate is not None,
+        lifecycle_hint=bool(args.unity_instance_token or args.pidfile),
+    )
 
     # Determine transport mode
     if config.transport_mode == "http":

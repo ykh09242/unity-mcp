@@ -90,6 +90,49 @@ async def test_same_semver_does_not_replace_source_comparison(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "transport,remote,gate,hint,owner,action",
+    [
+        ("http", False, True, True, "editor_http", "restart_editor_http_server"),
+        ("http", False, False, False, "external_http", "restart_external_http_server"),
+        ("http", True, False, False, "external_http", "restart_external_http_server"),
+        ("stdio", False, False, False, "client_stdio", "restart_client_server"),
+        ("http", False, False, True, "unknown", "verify_selected_source"),
+    ],
+)
+async def test_source_mismatch_names_the_launcher_for_the_sdk_request(
+    command_hub, monkeypatch, transport, remote, gate, hint, owner, action
+):
+    from core.server_build import ServerBuild
+    import services.doctor as doctor
+    from transport.local_server_lifecycle import server_launch_owner
+
+    # Given: the installed server differs from an intentionally overridden project pin.
+    monkeypatch.setattr(doctor, "RUNNING_SERVER", ServerBuild("2.7.0", "d" * 40, "c" * 32))
+    values = observations()
+    values["get_project_info"]["mcpPackage"].update(
+        effectiveSourceKind="override_pin", effectiveServerCommit="e" * 40
+    )
+    await install_native_replies(command_hub, values)
+    server = doctor_server()
+    server._unity_server_launch_owner = server_launch_owner(
+        transport, remote_hosted=remote, editor_launch_gate=gate, lifecycle_hint=hint
+    )
+
+    # When: the public doctor resource reports the source mismatch.
+    async with Client(server, mode="legacy") as client:
+        await client.call_tool("select_fixture")
+        data = await read_doctor(client)
+
+    # Then: it directs recovery to the process owner and retains the override pin.
+    assert data["source_comparison"] == "mismatch"
+    assert data["source_mismatch_owner"] == owner
+    assert data["checks"]["source"]["next_action"] == action
+    assert data["package"]["effective_source_kind"] == "override_pin"
+    assert data["package"]["effective_server_commit"] == "e" * 40
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 async def test_idle_editor_with_native_recovery_never_passes_readiness(command_hub, mode):
     replies = observations()

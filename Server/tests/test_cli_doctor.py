@@ -250,6 +250,8 @@ async def test_optional_inventory_deadline_preserves_completed_source_mismatch(
     assert len(clients) == 1 and not clients[0].is_connected()
     assert receipt.connection_verified and receipt.reason == "source_mismatch"
     assert receipt.data.source_comparison == "mismatch"
+    assert receipt.next_action == "verify_selected_source"
+    assert "Identify the launcher" in receipt.source_mismatch_guidance
     assert receipt.tool_inventory.received is None
 
 

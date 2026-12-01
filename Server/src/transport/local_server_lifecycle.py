@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from models.doctor import ServerLaunchOwner
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 import uvicorn
@@ -16,6 +17,25 @@ import uvicorn
 from transport.plugin_hub import PluginHub
 
 _LAUNCH_CANCELLED = "Managed launch was cancelled before the server became ready."
+
+
+def server_launch_owner(
+    transport: str | None,
+    *,
+    remote_hosted: bool,
+    editor_launch_gate: bool,
+    lifecycle_hint: bool,
+) -> ServerLaunchOwner:
+    """Distinguish the launch path and keep partial legacy handshakes unknown."""
+    if transport == "stdio" and not remote_hosted:
+        return "client_stdio"
+    if transport != "http":
+        return "unknown"
+    if remote_hosted:
+        return "external_http"
+    if editor_launch_gate:
+        return "editor_http"
+    return "unknown" if lifecycle_hint else "external_http"
 
 
 def prepare_managed_launch(instance_token: str | None, pid_file: str) -> Path | None:

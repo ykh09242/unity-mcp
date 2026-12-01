@@ -84,9 +84,22 @@ an older server may send no build metadata at all. The existing `debug_request_c
 tool also reports the process-frozen version and sanitized build identity. HTTP clients
 can inspect the existing MCP initialize server version and `/health` metadata.
 
-Restart the affected client's MCP connection to load the selected server. Reconfigure
-only when intending to change its source, and preserve deliberate manual version pins.
-The editor does not terminate or restart externally owned clients for this diagnostic.
+### Server source mismatch
+
+Use the `source_mismatch_owner` in `mcpforunity://doctor` or the CLI receipt
+when available. It describes the server that answered the diagnostic. For a
+shared HTTP endpoint, confirm ownership in **Editor connection** before restarting.
+
+| Server owner | Recovery |
+|---|---|
+| `editor_http` | In the owning Editor, use **Stop Server** and **Start Server**. Connect the Editor and clients to the restarted server. |
+| `external_http` | Use the terminal, service, or deployment that launched the HTTP endpoint. After restarting it, reconnect the Editor and clients to that endpoint. |
+| `client_stdio` | Review the affected MCP client's stdio launch command. Restart the stdio server through that client or its configured launcher, then reconnect. |
+| `unknown` or absent | Identify the owning launcher. In Unity, **Stop Server** indicates that the Editor recognizes its listener, and **MCP server managed elsewhere** points to an external process. Review the launch configuration before making any changes. |
+
+Verify the intended source in the owning launch configuration. Use the installed
+package's `mcpServerSource` when it is the intended pin. Preserve deliberate
+overrides and manually managed entries. Rerun the diagnostic on the same path.
 
 ## "No Unity Instances Found"
 

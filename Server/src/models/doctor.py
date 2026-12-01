@@ -13,6 +13,19 @@ SafeVersion = Annotated[str, Field(pattern=r"^[0-9][0-9A-Za-z+_.-]{0,79}$")]
 Commit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
 Generation = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Identifier = Annotated[str, Field(max_length=256, pattern=r"^[^\x00-\x1f\x7f]*$")]
+ServerLaunchOwner = Literal["editor_http", "external_http", "client_stdio", "unknown"]
+SourceMismatchAction = Literal[
+    "restart_editor_http_server",
+    "restart_external_http_server",
+    "restart_client_server",
+    "verify_selected_source",
+]
+SOURCE_MISMATCH_ACTIONS: Final[dict[ServerLaunchOwner, SourceMismatchAction]] = {
+    "editor_http": "restart_editor_http_server",
+    "external_http": "restart_external_http_server",
+    "client_stdio": "restart_client_server",
+    "unknown": "verify_selected_source",
+}
 
 
 class DoctorModel(BaseModel):
@@ -40,6 +53,7 @@ class DoctorCheck(DoctorModel):
     ]
     next_action: (
         RecoveryAction
+        | SourceMismatchAction
         | Literal[
             "none",
             "retry_later",
@@ -47,8 +61,6 @@ class DoctorCheck(DoctorModel):
             "reconnect_unity",
             "inspect_editor",
             "inspect_native_work_then_restart_editor",
-            "restart_client_server",
-            "verify_selected_source",
             "use_authenticated_client",
         ]
     )
@@ -111,6 +123,9 @@ class DoctorReceipt(DoctorModel):
     source_recovery: RecoveryDiagnostic | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    source_mismatch_owner: ServerLaunchOwner | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     project_guard: DoctorProjectGuard | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -171,21 +186,23 @@ class DoctorCLIReceipt(DoctorModel):
         "project_guard_unsupported",
         "project_guard_unavailable",
     ]
-    next_action: Literal[
-        "none",
-        "select_exact_instance",
-        "start_selected_server",
-        "use_authenticated_client",
-        "update_selected_server",
-        "retry_later",
-        "restart_client_server",
-        "verify_selected_source",
-        "install_declared_dependencies",
-        "inspect_editor",
-    ]
+    next_action: (
+        SourceMismatchAction
+        | Literal[
+            "none",
+            "select_exact_instance",
+            "start_selected_server",
+            "use_authenticated_client",
+            "update_selected_server",
+            "retry_later",
+            "install_declared_dependencies",
+            "inspect_editor",
+        ]
+    )
     stages: dict[
         Literal["dependency", "discovery", "native_read"],
         Literal["passed", "failed", "unknown", "not_checked"],
     ] = Field(default_factory=dict)
     data: DoctorReceipt | None = None
     tool_inventory: DoctorToolInventory | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_mismatch_guidance: str | None = Field(default=None, exclude_if=lambda v: v is None)

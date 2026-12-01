@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from core.server_build import RUNNING_SERVER
 from core.config import config
 from models.doctor import (
+    SOURCE_MISMATCH_ACTIONS,
     DoctorCheck,
     DoctorLimits,
     DoctorPackage,
@@ -16,6 +17,7 @@ from models.doctor import (
     DoctorReceipt,
     DoctorServer,
     DoctorTarget,
+    ServerLaunchOwner,
 )
 from services.capabilities import _capture_project_capabilities
 from services.source_recovery_diagnostics import RecoveryObservations, classify_source_recovery
@@ -122,13 +124,18 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
         )
         package = DoctorPackage()
     comparison = "unknown"
+    source_owner: ServerLaunchOwner | None = None
     actual_commit = _commit(RUNNING_SERVER.source_commit)
     if verified and actual_commit and package.effective_server_commit:
         comparison = "matched" if actual_commit == package.effective_server_commit else "mismatch"
+        if comparison == "mismatch":
+            source_owner = getattr(
+                getattr(ctx, "fastmcp", None), "_unity_server_launch_owner", "unknown"
+            )
         checks["source"] = DoctorCheck(
             status="passed" if comparison == "matched" else "failed",
             reason="observed" if comparison == "matched" else "source_mismatch",
-            next_action="none" if comparison == "matched" else "restart_client_server",
+            next_action=SOURCE_MISMATCH_ACTIONS[source_owner] if source_owner else "none",
         )
     match capabilities.readiness.status:
         case "ready":
@@ -166,6 +173,7 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
         verified = False
         package = DoctorPackage()
         comparison = "unknown"
+        source_owner = None
         checks["target"] = DoctorCheck(
             status="unknown", reason="source_unavailable", next_action="retry_later"
         )
@@ -212,6 +220,7 @@ async def query_doctor(ctx: Context) -> DoctorReceipt:
         source_comparison=comparison,
         checks=checks,
         project_guard=project_guard,
+        source_mismatch_owner=source_owner,
         source_recovery=classify_source_recovery(
             RecoveryObservations(
                 observed_at_unix_ms=int(time.time() * 1000),
