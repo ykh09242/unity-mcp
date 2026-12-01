@@ -1786,6 +1786,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             public Task Response;
             private readonly CommandAdmission cancellation = new CommandAdmission();
             private Timer deadlineTimer;
+            private CancellationTokenSource delivery;
             private bool deadlineExpired;
             private readonly object cancellationGate = new object();
             private CancellationTokenRegistration connectionCancellation;
@@ -1819,15 +1820,34 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 lock (cancellationGate)
                 {
+                    if (!RequestCancellation.IsCancellationRequested)
+                    {
+                        cancellation.Retire();
+                        // Cancel an in-flight send off the receive loop, even after the
+                        // handler settled. Never restart a partially transmitted result.
+                        delivery?.CancelAfter(TimeSpan.Zero);
+                    }
                     if (cancellationFinished)
                         return Task.CompletedTask;
                     if (cancellationTask == null)
                     {
-                        cancellation.Retire();
                         Progress?.Close();
                         cancellationTask = Task.Run(() => Deadline.Cancel());
                     }
                     return cancellationTask;
+                }
+            }
+
+            public CancellationToken BeginDelivery(CancellationToken ownerToken)
+            {
+                lock (cancellationGate)
+                {
+                    delivery = CancellationTokenSource.CreateLinkedTokenSource(ownerToken);
+                    // Healthy delivery shares the timer armed at admission. Only an
+                    // already interrupted request needs a fresh chance to send its reply.
+                    if (RequestCancellation.IsCancellationRequested)
+                        delivery.CancelAfter(FinalResultDeliveryTimeout);
+                    return delivery.Token;
                 }
             }
 
@@ -1841,7 +1861,6 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     cancellationFinished = true;
                     pending = cancellationTask;
                 }
-                deadlineTimer?.Dispose();
                 connectionCancellation.Dispose();
                 try
                 {
@@ -1854,6 +1873,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             public void Dispose()
             {
                 deadlineTimer?.Dispose();
+                delivery?.Dispose();
                 connectionCancellation.Dispose();
                 cancellation.Dispose();
                 Deadline.Dispose();
@@ -1897,7 +1917,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     await progressTask.ConfigureAwait(false);
                     progressStop?.Dispose();
                 }
-                await SendBoundedCommandResultAsync(request.Id, response, token, request.Timing).ConfigureAwait(false);
+                await SendOwnedCommandResultAsync(request.Id, response, token, request.BeginDelivery(token), request.Timing).ConfigureAwait(false);
                 request.Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
 
                 async Task<object> RunCommandAsync()
@@ -2098,27 +2118,18 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private Task SendCommandResultAsync(string id, object result, CancellationToken token) => SendTimedCommandResultAsync(id, result, token, null);
 
         private Task SendTimedCommandResultAsync(string id, object result, CancellationToken token, CommandPhaseTiming timing) =>
-            SendCommandResultCoreAsync(id, result, token, timing, SendFrameAsync);
+            SendOwnedCommandResultAsync(id, result, token, token, timing);
 
-        private async Task SendBoundedCommandResultAsync(string id, object result, CancellationToken ownerToken, CommandPhaseTiming timing)
-        {
-            // A final timeout/cancellation response needs its own delivery budget. Keep
-            // generation ownership separate: a linked send token is not a connection ID.
-            using var delivery = CancellationTokenSource.CreateLinkedTokenSource(ownerToken);
-            delivery.CancelAfter(FinalResultDeliveryTimeout);
-            await SendOwnedCommandResultCoreAsync(id, result, ownerToken, delivery.Token, timing, (buffer, type, sendToken) =>
-                    SendOwnedFrameAsync(buffer, type, ownerToken, sendToken)
-                )
-                .ConfigureAwait(false);
-        }
-
-        private Task SendCommandResultCoreAsync(
+        private Task SendOwnedCommandResultAsync(
             string id,
             object result,
-            CancellationToken token,
-            CommandPhaseTiming timing,
-            Func<ArraySegment<byte>, WebSocketMessageType, CancellationToken, Task> sendFrame
-        ) => SendOwnedCommandResultCoreAsync(id, result, token, token, timing, sendFrame);
+            CancellationToken ownerToken,
+            CancellationToken deliveryToken,
+            CommandPhaseTiming timing
+        ) =>
+            SendOwnedCommandResultCoreAsync(id, result, ownerToken, deliveryToken, timing, (buffer, type, sendToken) =>
+                SendOwnedFrameAsync(buffer, type, ownerToken, sendToken)
+            );
 
         private Task SendOwnedCommandResultCoreAsync(
             string id,
@@ -2304,7 +2315,18 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         throw new InvalidOperationException("WebSocket is not open");
                     }
 
-                    await socket.SendAsync(buffer, type, true, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await socket.SendAsync(buffer, type, true, token).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // A failed write can leave an incomplete WebSocket message.
+                        // Retire the captured socket before releasing the writer.
+                        socket.Abort();
+                        throw;
+                    }
                 }
                 finally
                 {

@@ -281,8 +281,8 @@ namespace MCPForUnityTests.Editor.Services
             Func<ArraySegment<byte>, WebSocketMessageType, CancellationToken, Task> writer = (bytes, type, _) => Record(actual, bytes, type);
             try
             {
-                var send = typeof(WebSocketTransportClient).GetMethod("SendCommandResultCoreAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-                await (Task)send.Invoke(client, new object[] { id, probe, current.Token, timing, writer });
+                var send = typeof(WebSocketTransportClient).GetMethod("SendOwnedCommandResultCoreAsync", BindingFlags.Instance | BindingFlags.NonPublic);
+                await (Task)send.Invoke(client, new object[] { id, probe, current.Token, current.Token, timing, writer });
                 timing.ExecutionDone();
                 timing.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
                 Assert.AreEqual(1, probe.Reads);
@@ -352,6 +352,7 @@ namespace MCPForUnityTests.Editor.Services
         {
             using var client = CreateTimingClient(false);
             using var original = new CancellationTokenSource();
+            using var delivery = CancellationTokenSource.CreateLinkedTokenSource(original.Token);
             using var replacement = new CancellationTokenSource();
             using var originalSocket = new ClientWebSocket();
             using var replacementSocket = new ClientWebSocket();
@@ -362,8 +363,8 @@ namespace MCPForUnityTests.Editor.Services
             bool held = true;
             try
             {
-                var send = typeof(WebSocketTransportClient).GetMethod("SendBoundedCommandResultAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-                var pending = (Task)send.Invoke(client, new object[] { "owned-generation-result", new { done = true }, original.Token, null });
+                var send = typeof(WebSocketTransportClient).GetMethod("SendOwnedCommandResultAsync", BindingFlags.Instance | BindingFlags.NonPublic);
+                var pending = (Task)send.Invoke(client, new object[] { "owned-generation-result", new { done = true }, original.Token, delivery.Token, null });
                 Assert.IsFalse(pending.IsCompleted);
                 Assert.AreEqual(1, GetField(client, "_activeSends"));
                 SetField(client, "_connectionCts", replacement);
@@ -385,6 +386,61 @@ namespace MCPForUnityTests.Editor.Services
             {
                 if (held)
                     writer.Release();
+                client.ForceStop();
+            }
+        }
+
+        [Test]
+        public async Task PartialChunkedResultStopsAtReplacementGeneration()
+        {
+            RequireOwnedProgressEditor();
+            using var originalPeer = new ProgressWirePeer();
+            using var replacementPeer = new ProgressWirePeer();
+            using var originalSocket = await originalPeer.ConnectBare();
+            using var replacementSocket = await replacementPeer.ConnectBare();
+            using var client = CreateTimingClient(false);
+            using var original = new CancellationTokenSource();
+            using var replacement = new CancellationTokenSource();
+            using var delivery = CancellationTokenSource.CreateLinkedTokenSource(original.Token);
+            SetField(client, "_connectionCts", original);
+            SetField(client, "_socket", originalSocket);
+            SetField(client, "_largeResultNegotiated", true);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var frame = typeof(WebSocketTransportClient).GetMethod("SendOwnedFrameAsync", flags);
+            int sent = 0;
+            async Task WriteThenReplace(ArraySegment<byte> bytes, WebSocketMessageType type, CancellationToken sendToken)
+            {
+                await (Task)frame.Invoke(client, new object[] { bytes, type, original.Token, sendToken });
+                if (++sent == 2)
+                {
+                    SetField(client, "_connectionCts", replacement);
+                    SetField(client, "_socket", replacementSocket);
+                }
+            }
+            try
+            {
+                string id = Guid.NewGuid().ToString("D");
+                Func<ArraySegment<byte>, WebSocketMessageType, CancellationToken, Task> writer = WriteThenReplace;
+                var send = typeof(WebSocketTransportClient).GetMethod("SendOwnedCommandResultCoreAsync", flags);
+                var pending = (Task)
+                    send.Invoke(client, new object[] { id, new { payload = new string('x', 512 * 1024) }, original.Token, delivery.Token, null, writer });
+                try
+                {
+                    await pending;
+                    Assert.Fail("Later chunks must reject the replaced generation.");
+                }
+                catch (OperationCanceledException) { }
+                Assert.AreEqual(2, sent, "The original peer received only the descriptor and first binary message.");
+                await originalPeer.Message(message => message.Value<string>("type") == "result_start" && message.Value<string>("id") == id);
+                var result = typeof(WebSocketTransportClient).GetMethod("SendTimedCommandResultAsync", flags);
+                string next = Guid.NewGuid().ToString("D");
+                await (Task)result.Invoke(client, new object[] { next, new { done = true }, replacement.Token, null });
+                Assert.IsTrue((await replacementPeer.Result(next))["result"].Value<bool>("done"));
+                originalPeer.AssertHealthy();
+                replacementPeer.AssertHealthy();
+            }
+            finally
+            {
                 client.ForceStop();
             }
         }
@@ -921,7 +977,88 @@ namespace MCPForUnityTests.Editor.Services
                 EditorApplication.delayCall -= (EditorApplication.CallbackFunction)callback;
         }
 
-        [TestCase("completed")]
+        [TestCase("release")]
+        [TestCase("expire")]
+        [TestCase("cancel")]
+        public async Task CompletedCommandDeliveryUsesOriginalDeadlineAcrossWriterWait(string transition)
+        {
+            RequireOwnedProgressEditor();
+            using var handlers = new ProgressHandlerScope();
+            using var peer = new ProgressWirePeer();
+            using var client = peer.CreateClient();
+            string payload = new string('x', 2 * 1024 * 1024);
+            const string name = "__slow_final_delivery";
+            int calls = 0;
+            handlers.Set(
+                name,
+                new MCPForUnity.Editor.Tools.HandlerInfo(
+                    name,
+                    _ =>
+                    {
+                        calls++;
+                        return new { payload };
+                    },
+                    null
+                )
+            );
+            var writer = (SemaphoreSlim)GetField(client, "_sendLock");
+            bool held = false;
+            try
+            {
+                Assert.IsTrue(await client.StartAsync());
+                await peer.Negotiate(false);
+                await writer.WaitAsync();
+                held = true;
+                string id = Guid.NewGuid().ToString("D");
+                peer.Send(
+                    new JObject
+                    {
+                        ["type"] = "execute",
+                        ["id"] = id,
+                        ["name"] = name,
+                        ["timeout"] = transition == "expire" ? 3 : 30,
+                    }
+                );
+                await AwaitControlCondition(() => calls == 1 && (int)GetField(client, "_activeSends") > 0);
+                var work = (ConnectionCommandWork)GetField(client, "_commandWork");
+                Task drained = work.DrainAsync();
+                if (transition == "release")
+                {
+                    await Task.Delay(2500);
+                    Assert.IsFalse(drained.IsCompleted, "The caller's deadline still leaves time to deliver the completed response.");
+                }
+                else
+                {
+                    if (transition == "cancel")
+                        peer.Send(new JObject { ["type"] = "cancel", ["id"] = id });
+                    Assert.AreSame(
+                        drained,
+                        await Task.WhenAny(drained, Task.Delay(5000)),
+                        "The admitted deadline or wire cancellation must release the blocked send."
+                    );
+                }
+                writer.Release();
+                held = false;
+                if (transition == "release")
+                {
+                    var descriptor = await peer.Message(message => message.Value<string>("type") == "result_start" && message.Value<string>("id") == id);
+                    Assert.AreEqual(33, descriptor.Value<int>("chunk_count"));
+                    Assert.AreEqual(payload, (await peer.Result(id)).SelectToken("result.result.payload").Value<string>());
+                }
+                await peer.Barrier();
+                Assert.IsFalse(peer.Remaining().Any(message => message.Value<string>("id") == id));
+                Assert.AreEqual(1, calls);
+                Assert.AreEqual(1, peer.RegisteredCount);
+                peer.AssertHealthy();
+            }
+            finally
+            {
+                if (held)
+                    writer.Release();
+                await StopOwnedProgressClient(client);
+            }
+        }
+
         [TestCase("expired")]
         [TestCase("canceled")]
         public async Task HeldFinalWriterHasBoundedDeliveryButRetainsActualHandlerOwner(string outcome)
@@ -940,7 +1077,7 @@ namespace MCPForUnityTests.Editor.Services
                     if (Interlocked.Increment(ref calls) > 1)
                         return Task.FromResult<object>(new { complete = true });
                     entered.TrySetResult(true);
-                    return outcome == "completed" ? Task.FromResult<object>(new { complete = true }) : release.Task;
+                    return release.Task;
                 }));
             SemaphoreSlim writer = null;
             bool held = false;
@@ -971,13 +1108,10 @@ namespace MCPForUnityTests.Editor.Services
                 peer.Execute(next, "batch_execute", command, false);
                 var work = (ConnectionCommandWork)GetField(client, "_commandWork");
                 var observation = System.Diagnostics.Stopwatch.StartNew();
-                if (outcome != "completed")
-                {
-                    await Task.Delay(3500);
-                    Assert.AreEqual(1, calls, "A delivery timeout cannot release the actual unfinished mutation.");
-                    Assert.IsFalse(work.DrainAsync().IsCompleted);
-                    release.TrySetResult(new { complete = true });
-                }
+                await Task.Delay(3500);
+                Assert.AreEqual(1, calls, "A delivery timeout cannot release the actual unfinished mutation.");
+                Assert.IsFalse(work.DrainAsync().IsCompleted);
+                release.TrySetResult(new { complete = true });
                 while (calls < 2 && observation.ElapsedMilliseconds < 5000)
                     await Task.Delay(10);
                 Assert.AreEqual(2, calls, "A held final writer must stop retaining FIFO after its bounded delivery attempt and actual execution settle.");
