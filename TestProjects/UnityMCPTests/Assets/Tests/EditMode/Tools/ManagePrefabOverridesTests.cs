@@ -411,6 +411,50 @@ namespace MCPForUnity.Tests.EditMode.Tools
             Assert.IsFalse((bool)result["data"]["verification"]["observed_values"]["selected"][0]["still_overridden"]);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RemainingPropertyCountIncludesGameObjectOverrides(bool retainSize)
+        {
+            BoxCollider collider = instance.GetComponentInChildren<BoxCollider>();
+            collider.isTrigger = true;
+            if (retainSize)
+                collider.size = new Vector3(2, 3, 4);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
+            collider.gameObject.SetActive(false);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(collider.gameObject);
+
+            JObject result = Command("revert_overrides", new JArray(PropertyId("m_IsTrigger")));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.IsFalse(collider.isTrigger);
+            Assert.IsFalse(collider.gameObject.activeSelf);
+            JObject listing = Command("list_overrides");
+            Assert.IsTrue(listing.Value<bool>("success"), listing.ToString());
+            var paths = listing["data"]["entries"].Where(entry => (string)entry["kind"] == "property").Select(entry => (string)entry["propertyPath"]).ToArray();
+            CollectionAssert.AreEquivalent(retainSize ? new[] { "m_IsActive", "m_Size" } : new[] { "m_IsActive" }, paths);
+            JToken observed = result["data"]["verification"]["observed_values"];
+            Assert.IsTrue(observed.Value<bool>("remaining_count_exact"), observed.ToString());
+            Assert.AreEqual(paths.Length, observed.Value<int>("remaining_property_count"));
+        }
+
+        [Test]
+        public void RemainingPropertyCountIsPartialForLargeHierarchy()
+        {
+            BoxCollider collider = OverrideCollider();
+            string selected = PropertyId("m_IsTrigger");
+            for (int index = 0; index < 128; index++)
+                new GameObject("Added" + index).transform.SetParent(instance.transform, false);
+
+            JObject result = Command("revert_overrides", new JArray(selected));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.IsFalse(collider.isTrigger);
+            JToken verification = result["data"]["verification"];
+            Assert.IsFalse(verification.Value<bool>("complete"));
+            JToken observed = verification["observed_values"];
+            Assert.IsFalse(observed.Value<bool>("remaining_count_exact"));
+            Assert.LessOrEqual(observed.Value<int>("objects_scanned"), 128);
+            Assert.LessOrEqual(observed.Value<int>("fields_scanned"), 1024);
+        }
+
         [Test]
         public void Writes_RequireExplicitSelectionAndDestination()
         {

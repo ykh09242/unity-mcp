@@ -305,7 +305,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         overrideIds = selectedIds,
                         count = selected.Count,
                         dispositions = selected.Select(entry => new { overrideId = entry.Id, disposition = apply ? "applied" : "reverted" }).ToArray(),
-                        verification = ObserveRemaining(root, selected, apply),
+                        verification = ObserveRemaining(root, assetPath, selected, apply),
                     }
                 );
             }
@@ -328,7 +328,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             return value;
         }
 
-        private static JObject ObserveRemaining(GameObject root, List<Entry> selected, bool apply)
+        private static JObject ObserveRemaining(GameObject root, string assetPath, List<Entry> selected, bool apply)
         {
             try
             {
@@ -337,6 +337,11 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 int objects = 0,
                     fields = 0,
                     count = 0;
+                bool CountOverrides(Object instance) =>
+                    instance == null
+                    || PrefabUtility.GetCorrespondingObjectFromSourceAtPath(instance, assetPath) == null
+                    || VisitPropertyOverrides(instance, ref fields, 1024, property => count++);
+
                 bool complete = true;
                 while (remaining.Count > 0)
                 {
@@ -348,28 +353,11 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     }
                     for (int i = 0; i < current.childCount; i++)
                         remaining.Push(current.GetChild(i));
-                    foreach (Component component in current.GetComponents<Component>())
-                    {
-                        if (component == null)
-                            continue;
-                        using var serialized = new SerializedObject(component);
-                        using var property = serialized.GetIterator();
-                        while (property.Next(true))
-                        {
-                            if (++fields > 1024)
-                            {
-                                complete = false;
-                                break;
-                            }
-                            if (property.prefabOverride && !property.isDefaultOverride)
-                                count++;
-                        }
-                        if (!complete)
-                            break;
-                    }
+                    complete = CountOverrides(current.gameObject) && current.GetComponents<Component>().All(CountOverrides);
                     if (!complete)
                         break;
                 }
+                bool countExact = complete;
                 var findings = new JArray();
                 var dispositions = new JArray();
                 var fieldsToObserve = new PostEditVerification.Batch();
@@ -409,7 +397,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     {
                         ["selected"] = dispositions,
                         ["remaining_property_count"] = count,
-                        ["remaining_count_exact"] = complete,
+                        ["remaining_count_exact"] = countExact,
                         ["objects_scanned"] = objects,
                         ["fields_scanned"] = fields,
                         ["selected_field_verification"] = fieldReport,
@@ -422,6 +410,25 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             {
                 return PostEditVerification.Unavailable("selected_prefab_overrides", "post_mutation_observation_failed");
             }
+        }
+
+        private static bool VisitPropertyOverrides(Object instance, ref int visited, int limit, Action<SerializedProperty> visit)
+        {
+            using var serialized = new SerializedObject(instance);
+            using var property = serialized.GetIterator();
+            bool enter = true;
+            while (property.Next(enter))
+            {
+                if (visited >= limit)
+                    return false;
+                visited++;
+                // Serializable classes are containers. Expose overridden values once, at the same paths used for selection.
+                bool overridden = property.propertyType != SerializedPropertyType.Generic && property.prefabOverride && !property.isDefaultOverride;
+                enter = !overridden;
+                if (overridden)
+                    visit(property);
+            }
+            return true;
         }
 
         private static List<Entry> Collect(GameObject root, string assetPath, RemovedGameObjectApi removedObjects)
@@ -446,32 +453,19 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 Object source = PrefabUtility.GetCorrespondingObjectFromSourceAtPath(instance, assetPath);
                 if (source == null)
                     continue;
-                using var serialized = new SerializedObject(instance);
-                using var property = serialized.GetIterator();
-                bool enter = true;
-                while (property.Next(enter))
-                {
-                    if (++visited > MaxProperties)
-                        throw new InvalidOperationException($"Instance exceeds the {MaxProperties} serialized property inspection limit.");
-                    // Serializable classes are containers; expose their leaf property paths and values.
-                    if (property.propertyType == SerializedPropertyType.Generic)
-                    {
-                        enter = true;
-                        continue;
-                    }
-                    bool overridden = property.prefabOverride && !property.isDefaultOverride;
-                    enter = !overridden;
-                    if (!overridden)
-                        continue;
-                    var entry = new Entry
-                    {
-                        Kind = "property",
-                        Instance = instance,
-                        Asset = source,
-                        PropertyPath = property.propertyPath,
-                    };
-                    Add(entry);
-                }
+                bool complete = VisitPropertyOverrides(instance, ref visited, MaxProperties, property =>
+                    Add(
+                        new Entry
+                        {
+                            Kind = "property",
+                            Instance = instance,
+                            Asset = source,
+                            PropertyPath = property.propertyPath,
+                        }
+                    )
+                );
+                if (!complete)
+                    throw new InvalidOperationException($"Instance exceeds the {MaxProperties} serialized property inspection limit.");
             }
             foreach (var item in PrefabUtility.GetAddedComponents(root))
                 Add(new Entry { Kind = "added_component", Instance = item.instanceComponent });
