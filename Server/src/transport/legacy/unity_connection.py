@@ -23,7 +23,9 @@ from transport.legacy.port_discovery import (
     checked_lock,
     discovery_checks,
     exact_project_instance,
+    heartbeat_hash,
     match_bare_selector,
+    matches_project_id,
     open_status_snapshot,
 )
 import random
@@ -322,14 +324,21 @@ def read_status_file(target_hash: str | None = None) -> dict | None:
             for path in base_path.glob(pattern)
             if not target_hash or path.stem.endswith(target_hash)
         ]
+        legacy_path = None
+        if target_hash and re.fullmatch(r"[0-9a-f]{16}", target_hash):
+            legacy_path = base_path / f"unity-mcp-status-{target_hash[:8]}.json"
+            if legacy_path.is_file():
+                status_files.append(legacy_path)
         # A single target needs no metadata stat; ambiguous suffixes and an
         # untargeted read retain the existing most-recent-file precedence.
         if len(status_files) > 1:
             status_files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-        if not status_files:
-            return None
-        with open_status_snapshot(status_files[0]) as f:
-            return json.load(f)
+        for path in status_files:
+            with open_status_snapshot(path) as f:
+                data = json.load(f)
+            if path != legacy_path or heartbeat_hash(path, data)[0] == target_hash:
+                return data
+        return None
     except FileNotFoundError:
         logger.debug("Unity status file disappeared before it could be read")
         return None
@@ -1361,7 +1370,7 @@ class UnityConnection:
                 if self.instance_id is not None:
                     with discovery_checks(check_retry):
                         instances = stdio_port_registry.get_instances(force_refresh=True)
-                    target = next((inst for inst in instances if inst.id == self.instance_id), None)
+                    target = exact_project_instance(self.instance_id, instances)
                     if target is not None:
                         with self._command_lock(deadline, _cancelled):
                             previous = getattr(self.selected_target, "listener_generation", None)
@@ -1373,7 +1382,12 @@ class UnityConnection:
                                 self.disconnect()
                             self.port = target.port
                             self.selected_target = target
-            except (CommandResumeAbandoned, StdioAuthenticationError, TimeoutError):
+            except (
+                CommandResumeAbandoned,
+                ConflictingProjectIdentity,
+                StdioAuthenticationError,
+                TimeoutError,
+            ):
                 raise
             except Exception as de:
                 logger.debug(f"Port discovery failed: {de}")
@@ -1657,12 +1671,18 @@ class UnityConnectionPool:
                     # The fresh observation invalidates both earlier forms of
                     # positive metadata. In-flight commands retain their owners.
                     with selection.lock(self._pool_lock):
+                        invalid = {
+                            key
+                            for key, item in self._known_instances.items()
+                            if matches_project_id(identifier, item)
+                        }
                         self._known_instances = {
                             key: item
                             for key, item in self._known_instances.items()
-                            if key != identifier
+                            if key not in invalid
                         }
-                        self._target_refreshes.pop(identifier, None)
+                        for key in invalid:
+                            self._target_refreshes.pop(key, None)
                         self._last_full_scan = None
                     raise
                 selection.check()

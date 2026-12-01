@@ -947,7 +947,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     string dir = Environment.GetEnvironmentVariable("UNITY_MCP_STATUS_DIR");
                     if (string.IsNullOrWhiteSpace(dir))
                         dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unity-mcp");
-                    string statusFile = Path.Combine(dir, $"unity-mcp-status-{ComputeProjectHash(Application.dataPath)}.json");
+                    string statusFile = Path.Combine(dir, $"unity-mcp-status-{ProjectIdentityUtility.GetProjectHash()}.json");
                     if (File.Exists(statusFile))
                         File.Delete(statusFile);
                 }
@@ -2383,7 +2383,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unity-mcp");
                 }
                 Directory.CreateDirectory(dir);
-                string filePath = Path.Combine(dir, $"unity-mcp-status-{ComputeProjectHash(Application.dataPath)}.json");
+                string filePath = Path.Combine(dir, $"unity-mcp-status-{ProjectIdentityUtility.GetProjectHash()}.json");
 
                 string projectName = "Unknown";
                 try
@@ -2433,26 +2433,6 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 if (!heartbeatPublicationFailed)
                     McpLog.Info($"Stdio heartbeat publication failed ({ex.GetType().Name}, 0x{ex.HResult:X8}).", always: false);
                 heartbeatPublicationFailed = true;
-            }
-        }
-
-        private static string ComputeProjectHash(string input)
-        {
-            try
-            {
-                using var sha1 = System.Security.Cryptography.SHA1.Create();
-                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(input ?? string.Empty);
-                byte[] hashBytes = sha1.ComputeHash(bytes);
-                var sb = new System.Text.StringBuilder();
-                foreach (byte b in hashBytes)
-                {
-                    sb.Append(b.ToString("x2"));
-                }
-                return sb.ToString()[..8];
-            }
-            catch
-            {
-                return "default";
             }
         }
     }

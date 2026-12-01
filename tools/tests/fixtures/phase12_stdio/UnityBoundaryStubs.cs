@@ -82,6 +82,11 @@ namespace MCPForUnity.Editor.Constants
 
 namespace MCPForUnity.Editor.Helpers
 {
+    internal static class ProjectIdentityUtility
+    {
+        public static string GetProjectHash() => "0123456789abcdef";
+    }
+
     public static class McpLog
     {
         public static void Info(string text, bool always = true) { }

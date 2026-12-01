@@ -15,6 +15,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from importlib import import_module
+import hashlib
 import json
 import logging
 import os
@@ -55,11 +56,34 @@ def open_status_snapshot(path: Path) -> TextIO:
     return open(path, "r", encoding="utf-8", opener=open_shared)
 
 
+def heartbeat_hash(path: Path, data: dict) -> tuple[str, str | None]:
+    """Recover a native short filename alias only for a generation-bound matching Assets path."""
+    filename_hash = path.name.replace("unity-mcp-status-", "").replace(".json", "")
+    assets = data.get("project_path")
+    if (
+        not isinstance(assets, str)
+        or not assets
+        or re.fullmatch(r"[0-9a-f]{32}", str(data.get("listener_generation"))) is None
+    ):
+        return filename_hash, None
+    # Unity hashes the exact UTF-8 Application.dataPath, including its original case and separators.
+    try:
+        full = hashlib.sha1(assets.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+    except UnicodeEncodeError:
+        return filename_hash, None
+    if filename_hash in (full[:8], full):
+        return full, full[:8]
+    return filename_hash, None
+
+
 def selector_port(value: str, instances: list) -> int | None:
     """Keep full 16-digit identities and observed legacy 8-digit hashes out of port lookup."""
     if not value.isascii() or not value.isdigit() or len(value) == 16:
         return None
-    if len(value) == 8 and any(getattr(instance, "hash", None) == value for instance in instances):
+    if len(value) == 8 and any(
+        getattr(row, "hash", None) == value or getattr(row, "legacy_hash", None) == value
+        for row in instances
+    ):
         return None
     digits = value.lstrip("0") or "0"
     return int(digits) if len(digits) <= 5 else None
@@ -69,17 +93,24 @@ class ConflictingProjectIdentity(ConnectionError):
     """Current listener observations bind one exact selector to different project roots."""
 
 
+def matches_project_id(identifier: str, instance: UnityInstanceInfo) -> bool:
+    return instance.id == identifier or (
+        getattr(instance, "legacy_hash", None) is not None
+        and identifier == f"{instance.name}@{instance.legacy_hash}"
+    )
+
+
 def exact_project_instance(
     identifier: str, instances: list[UnityInstanceInfo]
 ) -> UnityInstanceInfo | None:
     """Select the newest viable endpoint only when the exact ID names one project path."""
     selected = None
     for instance in instances:
-        if instance.id != identifier:
+        if not matches_project_id(identifier, instance):
             continue
         if selected is None:
             selected = instance
-        elif instance.path != selected.path:
+        elif instance.path != selected.path or instance.id != selected.id:
             raise ConflictingProjectIdentity(
                 f"Multiple Unity project paths advertise the same instance ID '{identifier}'."
             )
@@ -101,7 +132,12 @@ def match_bare_selector(value: str, instances: list, *, stdio: bool):
             if (getattr(row, "hash", None) or "").lower().startswith(lookup)
         ]
         if stdio or len(value) == 8 or re.fullmatch(r"[0-9a-f]{16}", lookup):
-            matches = [row for row in matches if row.hash.lower() == lookup] or matches
+            matches = [
+                row
+                for row in matches
+                if row.hash.lower() == lookup
+                or (stdio and getattr(row, "legacy_hash", None) == lookup)
+            ] or matches
     if not matches and stdio:
         matches = [row for row in instances if getattr(row, "name", None) == value]
     if len(matches) > 1:
@@ -454,10 +490,14 @@ class PortDiscovery:
         entries = PortDiscovery._read_status_entries()
         target_ports = set()
         for path, data, _ in entries:
-            hash_value = path.name.replace("unity-mcp-status-", "").replace(".json", "")
+            hash_value, legacy_hash = heartbeat_hash(path, data)
             name = PortDiscovery._extract_project_name(data.get("project_path", ""))
             port = data.get("unity_port")
-            if f"{name}@{hash_value}" == instance_id and isinstance(port, int):
+            if isinstance(port, int) and (
+                f"{name}@{hash_value}" == instance_id
+                or legacy_hash
+                and f"{name}@{legacy_hash}" == instance_id
+            ):
                 target_ports.add(port)
         competing_entries = [
             entry
@@ -481,9 +521,7 @@ class PortDiscovery:
         for status_path, data, file_mtime in entries:
             check_discovery()
             try:
-                # Extract hash from filename: unity-mcp-status-{hash}.json
-                filename = status_path.name
-                hash_value = filename.replace("unity-mcp-status-", "").replace(".json", "")
+                hash_value, legacy_hash = heartbeat_hash(status_path, data)
 
                 # Extract information
                 project_path = data.get("project_path", "")
@@ -565,6 +603,7 @@ class PortDiscovery:
                     unity_version=data.get("unity_version"),
                     project_scoped_tools=data.get("project_scoped_tools", False),
                     listener_generation=generation,
+                    legacy_hash=legacy_hash,
                 )
 
                 instances_by_port[port] = (instance, freshness)

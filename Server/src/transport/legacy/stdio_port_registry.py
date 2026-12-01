@@ -8,7 +8,12 @@ import time
 
 from core.config import config
 from models.models import UnityInstanceInfo
-from transport.legacy.port_discovery import PortDiscovery, check_discovery, checked_lock
+from transport.legacy.port_discovery import (
+    PortDiscovery,
+    check_discovery,
+    checked_lock,
+    exact_project_instance,
+)
 
 logger = logging.getLogger("mcp-for-unity-server")
 
@@ -18,13 +23,13 @@ class StdioPortRegistry:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._instances: dict[str, UnityInstanceInfo] = {}
+        self._instances: list[UnityInstanceInfo] = []
         self._last_refresh: float | None = None
 
     def _refresh_locked(self) -> None:
         instances = PortDiscovery.discover_all_unity_instances()
         check_discovery()
-        self._instances = {inst.id: inst for inst in instances}
+        self._instances = instances
         self._last_refresh = time.time()
         logger.debug(f"STDIO port registry refreshed with {len(instances)} instance(s)")
 
@@ -37,14 +42,14 @@ class StdioPortRegistry:
                 and self._last_refresh is not None
                 and (now - self._last_refresh) < ttl
             ):
-                return list(self._instances.values())
+                return list(self._instances)
             self._refresh_locked()
-            return list(self._instances.values())
+            return list(self._instances)
 
     def get_instance(self, instance_id: str | None) -> UnityInstanceInfo | None:
         instances = self.get_instances()
         if instance_id:
-            return next((inst for inst in instances if inst.id == instance_id), None)
+            return exact_project_instance(instance_id, instances)
         if not instances:
             return None
 

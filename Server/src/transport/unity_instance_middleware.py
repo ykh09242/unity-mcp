@@ -43,7 +43,11 @@ from services.execution_receipt_identity import (
 )
 from transport.local_project_context import full_hash
 from transport.local_http_target import configured_default, select_local_session
-from transport.legacy.port_discovery import match_bare_selector, selector_port
+from transport.legacy.port_discovery import (
+    exact_project_instance,
+    match_bare_selector,
+    selector_port,
+)
 from services.registry import get_registered_tools
 from services.resource_inventory import connection_inventory_call
 from services.registry.capability_catalog import RESOURCE_INVENTORIES
@@ -199,6 +203,10 @@ def resolve_discovered_instance(value: str | int, instances: list, transport: st
 
     # Exact Name@hash match
     if "@" in value:
+        if transport == "stdio":
+            selected = exact_project_instance(value, instances)
+            if selected is not None:
+                return selected.id
         if value in ids:
             return value
         available = ", ".join(ids) or "none"

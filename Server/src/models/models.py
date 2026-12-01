@@ -103,13 +103,14 @@ class UnityInstanceInfo(BaseModel):
     id: str  # "ProjectName@hash" or fallback to hash
     name: str  # Project name extracted from path
     path: str  # Full project path (Assets folder)
-    hash: str  # 8-char hash of project path
+    hash: str  # Native 16-character project hash, or a legacy heartbeat identifier
     port: int  # TCP port
     status: str  # "running", "reloading", "offline"
     last_heartbeat: datetime | None = None
     unity_version: str | None = None
     project_scoped_tools: bool = False
     listener_generation: str | None = Field(default=None, exclude=True)  # Local stdio routing
+    legacy_hash: str | None = Field(default=None, exclude=True)  # Verified short stdio selector
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization"""

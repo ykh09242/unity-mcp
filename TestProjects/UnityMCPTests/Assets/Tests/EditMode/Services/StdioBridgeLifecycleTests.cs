@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
@@ -66,6 +67,7 @@ namespace MCPForUnityTests.Editor.Services
                 endpointMode.SetValue(null, false);
                 StdioBridgeHost.WriteHeartbeat(false, "first");
                 string path = Directory.GetFiles(directory, "unity-mcp-status-*.json").Single();
+                Assert.AreEqual($"unity-mcp-status-{ProjectIdentityUtility.GetProjectHash()}.json", Path.GetFileName(path));
                 check(path);
                 CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(directory));
             }
