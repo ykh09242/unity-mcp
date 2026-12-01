@@ -333,14 +333,6 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        internal void AbortBeforeExecute()
-        {
-            State["native_invoked"] = false;
-            State["released"] = true;
-            State["termination"] = "not_started";
-            Save();
-        }
-
         internal static JObject CorruptState(string jobId) =>
             new JObject
             {

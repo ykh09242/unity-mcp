@@ -36,7 +36,7 @@ namespace MCPForUnityTests.Editor.Services
                     Assert.AreEqual("native_test_cleanup", (string)snapshot["activity"]["phase"]);
                 control.State["termination"] = "unknown";
                 Assert.IsTrue(TestJobManager.NativeRecoveryRequired);
-                control.AbortBeforeExecute();
+                control.RetireQueued();
                 Assert.IsTrue(jobs[id].Control.Released);
                 snapshot = (JObject)
                     typeof(EditorStateCache)

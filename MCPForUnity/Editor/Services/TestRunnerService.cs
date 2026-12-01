@@ -366,7 +366,6 @@ namespace MCPForUnity.Editor.Services
                 appliedNoThrottling = true;
                 TestRunnerNoThrottle.ApplyNoThrottlingPreemptive();
                 TestJobManager.MarkRunExecuting(jobId);
-                nativeControl?.MarkExecuting();
                 _leafResults.Clear();
                 completionSource = new TaskCompletionSource<TestRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _trackedJobId = jobId;
@@ -374,6 +373,7 @@ namespace MCPForUnity.Editor.Services
                 _runCompletionSource = completionSource;
                 runTask = completionSource.Task;
                 TestRunStatus.MarkStarted(mode);
+                nativeControl?.MarkExecuting();
                 nativeInvoked = true;
                 string nativeGuid = ExecuteForTests != null ? ExecuteForTests(settings) : _testRunnerApi.Execute(settings);
                 nativeControl?.BindGuid(nativeGuid);
@@ -381,7 +381,7 @@ namespace MCPForUnity.Editor.Services
             catch
             {
                 if (!nativeInvoked)
-                    nativeControl?.AbortBeforeExecute();
+                    nativeControl?.RetireQueued();
                 if (completionSource != null && _runCompletionSource == completionSource)
                 {
                     CheckpointObservedResults(_trackedJobId);

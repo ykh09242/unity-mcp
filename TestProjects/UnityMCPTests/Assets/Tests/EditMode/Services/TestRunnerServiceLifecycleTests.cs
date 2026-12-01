@@ -375,6 +375,43 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task QueuedWaiterCannotReleaseNativeOwnershipAcquiredBeforeItContinues()
+        {
+            var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
+            gate.Wait();
+            const string guid = "fedcba0987654321fedcba0987654321";
+            var idle = new JObject
+            {
+                ["global_active"] = false,
+                ["registered"] = new JArray(),
+                ["active"] = new JArray(),
+                ["serialized_active"] = new JArray(),
+            };
+            var originalFactory = NativeTestRunControl.FactoryOverride;
+            try
+            {
+                NativeTestRunControl.DisableForTests = false;
+                NativeTestRunControl.FactoryOverride = (id, timeout) => new NativeTestRunControl(id, timeout, () => 10, () => idle, _ => true);
+                string id = TestJobManager.StartJob(TestMode.EditMode);
+                var control = TestJobManager.ControlFor(id);
+                control.MarkExecuting();
+                control.BindGuid(guid);
+                gate.Release();
+                await ExpectFailure(_runner.LastRun, "already executing or unknown");
+                Assert.IsTrue(TestJobManager.NativeAdmissionBlocked);
+                Assert.IsTrue((bool)control.State["native_invoked"]);
+                Assert.AreEqual(guid, control.NativeGuid);
+                control.ObserveFinal(guid);
+                InvokeJobManager("OnNativeControlEditorUpdate");
+                Assert.IsFalse(TestJobManager.NativeAdmissionBlocked);
+            }
+            finally
+            {
+                NativeTestRunControl.FactoryOverride = originalFactory;
+            }
+        }
+
+        [Test]
         public void TrackedDispatchWithoutGuidControlRemainsFencedUntilTerminalCallback()
         {
             int dispatches = 0;
