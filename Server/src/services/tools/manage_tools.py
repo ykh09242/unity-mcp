@@ -464,8 +464,9 @@ async def search_unity_tools(
     entries, visible = await _catalog_inventory(
         ctx, get_registered_tools(), getattr(ctx.fastmcp, "_tool_discovery", None)
     )
-    # Resolve the caller's inventory on its MCP context before browsing declarations.
-    resources = await _catalog_resources(ctx)
+    # Ranked search uses the resource inventory for equivalence and term evidence.
+    tools_only_browse = request.selection == "agent" and request.route_surfaces == "tools"
+    resources = [] if tools_only_browse else await _catalog_resources(ctx)
     observations = _observation_domains(resources)
     outcome = await asyncio.to_thread(
         search_catalog,

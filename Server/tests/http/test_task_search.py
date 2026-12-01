@@ -1,6 +1,7 @@
 """Real MCP search sees the final visibility cap without modifying selection."""
 
 import json
+from unittest.mock import AsyncMock
 
 from fastmcp import Client
 import pytest
@@ -8,6 +9,111 @@ from starlette.testclient import TestClient
 
 from tests.http.test_discovery_profiles import discovery_server, names  # noqa: F401
 from tests.http.test_mcp_skills import skills_http, skills_server  # noqa: F401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_tools_only_agent_search_pages_without_resource_catalog_access(
+    discovery_server, monkeypatch, mode
+):
+    from services.tools.manage_tools import search_unity_tools
+
+    server, _ = discovery_server[0]("core")
+    server.tool(search_unity_tools)
+    uri = "mcpforunity://scene/cameras"
+    server.resource(uri, name="camera_inventory")(lambda: "camera inventory")
+    server.resource(uri + "/{camera_id}", name="camera_by_id")(lambda camera_id: camera_id)
+    inventory = {}
+    for name in (
+        "list_resources",
+        "list_resource_templates",
+        "get_resource",
+        "_check_resource_access",
+    ):
+        inventory[name] = AsyncMock(wraps=getattr(server, name))
+        monkeypatch.setattr(server, name, inventory[name])
+
+    async with Client(server, mode=mode, cache=False) as client:
+        for tool, prefix in (
+            ("search_unity_tools", {}),
+            ("manage_tools", {"action": "search"}),
+        ):
+            request = {
+                **prefix,
+                "selection": "agent",
+                "route_surfaces": "tools",
+                "host_tool_names": ["inspect_probe", "manage_tools"],
+                "query": "inspect probe",
+                "limit": 1,
+            }
+            first = (await client.call_tool(tool, request)).structured_content
+            next_call = first["next_call"]
+            second = (
+                await client.call_tool(next_call["tool"], next_call["arguments"])
+            ).structured_content
+            family_ref = first["open_family"]
+            family = (
+                await client.call_tool(
+                    family_ref["tool"],
+                    {**family_ref["arguments"], family_ref["set_argument"]: "inspect_probe"},
+                )
+            ).structured_content
+            assert [
+                (page["offset"], page["total"], page["next_offset"]) for page in (first, second)
+            ] == [
+                (0, 2, 1),
+                (1, 2, None),
+            ]
+            assert [row["family"] for page in (first, second) for row in page["families"]] == [
+                "inspect_probe",
+                "manage_tools",
+            ]
+            assert family["view"] == "operations"
+            assert family["operations"][0]["invoke"] == {"tool": "inspect_probe", "arguments": {}}
+        assert all(probe.await_count == 0 for probe in inventory.values())
+
+        ranked = (
+            await client.call_tool(
+                "search_unity_tools", {"query": "inspect_probe", "route_surfaces": "tools"}
+            )
+        ).structured_content
+        assert ranked["route_groups"][0]["representative"]["tool"] == "inspect_probe"
+        assert all(probe.await_count > 0 for probe in inventory.values())
+        for probe in inventory.values():
+            probe.reset_mock()
+
+        both = (
+            await client.call_tool(
+                "search_unity_tools",
+                {
+                    "selection": "agent",
+                    "query": "inspect probe",
+                    "host_tool_names": ["inspect_probe", "manage_tools"],
+                    "limit": 20,
+                },
+            )
+        ).structured_content
+        assert {row["kind"] for row in both["families"]} == {
+            "tool",
+            "resource",
+            "resource_template",
+        }
+        assert [row for row in both["families"] if row["kind"] == "tool"] == [
+            *first["families"],
+            *second["families"],
+        ]
+        assert all(probe.await_count > 0 for probe in inventory.values())
+        for probe in inventory.values():
+            probe.reset_mock()
+
+        resource_page = (
+            await client.call_tool(
+                "search_unity_tools",
+                {"selection": "agent", "route_surfaces": "resources", "family": uri},
+            )
+        ).structured_content
+        assert resource_page["operations"][0]["uri"] == uri
+        assert all(probe.await_count > 0 for probe in inventory.values())
 
 
 @pytest.mark.asyncio
