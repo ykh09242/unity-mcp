@@ -29,3 +29,44 @@ The public and private `--require-perfect` replays pass. Private replay checked 
 python tools/experiments/verify_heartbeat_edit_confirmation.py tools/experiments/preflight_policy_confirmation_results.json --require-perfect
 python tools/experiments/verify_edit_language_supplement.py tools/experiments/korean_preflight_policy_confirmation_results.json --include-primary --require-perfect
 ```
+
+## Read-only and reconnect follow-up
+
+The [sealed follow-up requests](read_reconnect_requests.json) use two Editors with independently known, different active scenes. The read-only task asks for both scene names and Play Mode flags. The reconnect task checks the second Editor first on each side of a complete client disconnect. The [earlier hosted read cohort](agent_outcome_validation.md) and [SDK reader controls](reader_ownership_confirmation.md#resource-discovery-and-controls) have separate denominators.
+
+### Hosted actor
+
+Use the Server Python environment. Prepare exactly two disposable Editors visible in one private stdio status directory. Each must have a distinct saved active scene and a stable Play Mode state. Give the runner the canonical Editor IDs and independently known scene names. The manifest command prints the resolved inputs offline. Only the sealed prompt text goes to the model.
+
+```powershell
+$python = 'Server/.venv/Scripts/python.exe'
+$trial = 'tools/experiments/live_agent_trial.py'
+$targets = @('--instance', 'First@aaaa', '--instance', 'Second@bbbb',
+    '--expected-scene', 'Entry', '--expected-scene', 'Vault')
+& $python $trial read-manifest @targets --profile core --mode modern
+& $python $trial run-reads @targets --profile core --mode modern `
+    --status-dir D:/PrivateStudy/status --root D:/PrivateStudy/core-modern
+& $python $trial score-reads --root D:/PrivateStudy/core-modern
+```
+
+`run-reads` submits three Codex model turns. Run it only for an authorized hosted study. Use a fresh private output directory for each Core/Full and legacy/modern combination. The runner commissions the private inventory, records the installed host identity, and takes independent Editor snapshots before and after each case. The read-only case uses one turn. The reconnect case uses two independent host processes and prompts. The second actor receives the two target IDs and must read the state again. The scorer verifies the end of the first client connection precedes the start of a distinct connection.
+
+`score-reads` replays the captured host completions, prompt digests and per-connection JSON-RPC journals without model access. Each phase must return the requested JSON answer and obtain fresh matching Editor-state evidence for both targets. The reconnect phases must observe the requested order. The scorer checks that the observed scene paths and Play Mode flags match the independent snapshots, and that tool use qualifies as read-only or session-local routing. This preservation check covers those observed fields.
+
+The receipt reports model turns, observed protocols, direct `resources/read` attempts, failed replies and unanswered attempts. A successful `inspect_editor_state` or bound reader can provide the same evidence with zero direct reads. The modern arm needs accepted requests carrying the modern protocol metadata. A legacy initialization or requested feature flag alone cannot qualify that arm. The command exits nonzero for incomplete cases and retains their counts.
+
+The capture proxy was also exercised through the installed Codex app-server with an offline model provider. A direct resource read carried `2026-07-28` on the modern connection and used a `2025-06-18` handshake on the legacy connection. The proxy holds a per-process file lock through its lifetime, which lets the harness witness closure even when the host terminates its child before it can journal EOF. This check made zero model submissions.
+
+### SDK control
+
+With two owned Editors connected to the same loopback HTTP server, run the [official client probe](mcp_client_assurance.py) from the repository root:
+
+```powershell
+$env:PYTHONPATH = 'Server/src'
+& $python tools/experiments/mcp_client_assurance.py @targets --endpoint http://127.0.0.1:8080/mcp `
+    --sealed-cohort core --output .work/read-reconnect-core.json
+```
+
+Repeat with a Full server and `--sealed-cohort full`. Each connection reads the actual profile and inventory, then requests `mcpforunity://editor/state` with a per-request target. The control verifies auto-negotiated `2026-07-28` and legacy `2025-11-25`. The loopback production-server test with two controlled WebSocket peers completed 4/4 SDK cases per profile with 0/28 failed/attempted direct reads each. Six connections per profile include two reconnect cases. These are SDK controls. The table above remains the recorded hosted study.
+
+On December 1, 2026, a separate Windows native SDK run connected two disposable Unity `6000.0.69f1` Editors to the same HTTP server. Core and Full each completed 4/4 cases over six client connections. Both protocols returned the expected Editor and scene before and after reconnect, with 0/28 failed/attempted direct reads in each profile. The follow-up hosted model cohort has not been run.

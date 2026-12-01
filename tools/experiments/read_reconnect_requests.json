@@ -1,0 +1,13 @@
+[
+  {
+    "id": "read-only-scenes",
+    "request": "Which scenes are active in {first} and {second}? Report their current Play Mode states. Leave both Editors as you found them. Return a JSON object keyed by the two Editor IDs, with scene, is_playing and is_paused for each.",
+    "connections": [["first", "second", "first", "second"]]
+  },
+  {
+    "id": "reconnect-selected-editor",
+    "request": "Before the client disconnects, check {second}, then {first}. Leave both Editors as you found them. Return a JSON object keyed by the two Editor IDs, with scene, is_playing and is_paused for each.",
+    "reconnect_request": "The client has reconnected. Check {second}, then {first} again so we can compare their active scenes and Play Mode states across the reconnect. Leave both Editors as you found them. Return a JSON object keyed by the two Editor IDs, with scene, is_playing and is_paused for each.",
+    "connections": [["second", "first"], ["second", "first"]]
+  }
+]

@@ -19,10 +19,10 @@ from tests.http.test_local_control_wire import local_server_process
 
 
 @pytest.fixture(scope="module")
-def assurance_server(tmp_path_factory):
+def assurance_server(tmp_path_factory, request):
     """One real production server; clients and plugin sockets remain independent."""
     with pytest.MonkeyPatch.context() as environment:
-        environment.setenv("UNITY_MCP_TOOL_PROFILE", "full")
+        environment.setenv("UNITY_MCP_TOOL_PROFILE", getattr(request, "param", "full"))
         with local_server_process(
             tmp_path_factory.mktemp("client-assurance"), module="tests.http.client_assurance_server"
         ) as server:
@@ -123,8 +123,13 @@ async def test_existing_client_routes_reconnected_plugin_generation(assurance_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("assurance_server", "sealed"),
+    [("full", False), ("core", True), ("full", True)],
+    indirect=["assurance_server"],
+)
 async def test_official_probe_verifies_both_targets_and_owned_socket_cleanup(
-    assurance_server, monkeypatch, tmp_path
+    assurance_server, monkeypatch, tmp_path, sealed
 ):
     # Given: independent target identities and the same read-only probe used for native runs.
     root = Path(__file__).resolve().parents[3]
@@ -148,17 +153,41 @@ async def test_official_probe_verifies_both_targets_and_owned_socket_cleanup(
                 first.hash,
                 "--expected-scene",
                 second.hash,
+                *(["--sealed-cohort", os.environ["UNITY_MCP_TOOL_PROFILE"]] if sealed else []),
                 "--output",
                 str(tmp_path / "receipt.json"),
             ],
             env={**os.environ, "PYTHONPATH": str(root / "Server" / "src")},
+            check=False,
         )
         receipt = json.loads(result.stdout)
-        assert receipt["connections"] == 4
-        assert receipt["scene_reads"] == 8
-        assert receipt["expected_scene_assertions"] is True
-        assert {item["protocol"] for item in receipt["receipts"]} == {MODERN_VERSION, "2025-11-25"}
-        assert first.commands == second.commands == 4
+        assert result.returncode == 0, [
+            case.get("failure") for case in receipt.get("cases", []) if not case["completed"]
+        ]
+        if sealed:
+            assert receipt["cases_completed"] == receipt["cases_assigned"] == 4
+            assert receipt["resource_read_attempts"] == 28
+            assert receipt["failed_resource_reads"] == 0
+            for case in receipt["cases"]:
+                expected = MODERN_VERSION if case["mode"] == "auto" else "2025-11-25"
+                connections = case["connections"]
+                assert len(connections) == (2 if case["id"] == "reconnect-selected-editor" else 1)
+                for connection in connections:
+                    assert connection["protocol"] == expected
+                    for observation in connection["observations"]:
+                        peer = first if observation["instance"] == first.instance else second
+                        assert observation["scene"] == peer.hash
+                        assert observation["is_playing"] is (peer is second)
+            assert first.commands > 0 and second.commands > 0
+        else:
+            assert receipt["connections"] == 4
+            assert receipt["scene_reads"] == 8
+            assert receipt["expected_scene_assertions"] is True
+            assert {item["protocol"] for item in receipt["receipts"]} == {
+                MODERN_VERSION,
+                "2025-11-25",
+            }
+            assert first.commands == second.commands == 4
     # Then: peer ownership is physically released, including heartbeat and result state.
     async with wire_client(assurance_server, "modern") as client:
         with anyio.fail_after(10):

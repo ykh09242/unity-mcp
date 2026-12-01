@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 import json
 from threading import Event, Thread
+import time
 
 import httpx2
 from mcp import Client
@@ -24,7 +25,7 @@ async def wire_client(server, mode: str, api_key: str | None = None) -> AsyncIte
     async with httpx2.AsyncClient(headers=headers, trust_env=False, timeout=20) as http:
         async with Client(
             streamable_http_client(f"{url}/mcp", http_client=http),
-            mode=MODERN_VERSION if mode == "modern" else "legacy",
+            mode=MODERN_VERSION if mode == "modern" else mode,
             read_timeout_seconds=20,
             cache=None,
         ) as client:
@@ -45,6 +46,22 @@ class ControlledPlugin:
         self.hold_next = False
         self.failure = None
         self.api_key = api_key
+
+    def command_data(self, name: str) -> dict:
+        if name == "get_editor_state":
+            return {
+                "observed_at_unix_ms": time.time_ns() // 1_000_000,
+                "unity": {"instance_id": self.instance},
+                "editor": {
+                    "active_scene": {"name": self.hash, "path": f"Assets/{self.hash}.unity"},
+                    "play_mode": {
+                        "is_playing": self.index == 2,
+                        "is_paused": False,
+                        "is_changing": False,
+                    },
+                },
+            }
+        return {"name": self.hash}
 
     @contextmanager
     def connected(self) -> Iterator["ControlledPlugin"]:
@@ -101,7 +118,7 @@ class ControlledPlugin:
                                             "id": message["id"],
                                             "result": {
                                                 "success": True,
-                                                "data": {"name": self.hash},
+                                                "data": self.command_data(message["name"]),
                                             },
                                         }
                                     )

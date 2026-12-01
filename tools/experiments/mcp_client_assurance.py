@@ -8,9 +8,11 @@ python tools/experiments/mcp_client_assurance.py --endpoint http://127.0.0.1:808
 import argparse
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from ipaddress import ip_address
 import json
 from pathlib import Path
+import sys
 import time
 from urllib.parse import urlsplit
 
@@ -21,7 +23,9 @@ from mcp.client.streamable_http import streamable_http_client
 
 from core.local_auth import LOCAL_AUTH_HEADER, read_local_auth_token
 
-MODERN_VERSION = "2026-07-28"
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.experiments.read_reconnect_cohort import MODERN_VERSION, run_cohort
 
 
 @asynccontextmanager
@@ -54,7 +58,7 @@ async def official_http_client(endpoint: str, mode: str) -> AsyncIterator[Client
     ) as http:
         async with Client(
             streamable_http_client(endpoint, http_client=http),
-            mode=MODERN_VERSION if mode == "modern" else "legacy",
+            mode=MODERN_VERSION if mode == "modern" else mode,
             read_timeout_seconds=30,
             cache=None,
         ) as client:
@@ -127,16 +131,37 @@ def main() -> None:
     parser.add_argument("--instance", action="append", required=True)
     parser.add_argument("--expected-scene", action="append")
     parser.add_argument("--mode", choices=("modern", "legacy", "both"), default="both")
-    parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--rounds", type=int)
+    parser.add_argument(
+        "--sealed-cohort",
+        choices=("core", "full"),
+        help="Run the frozen read-only and reconnect cases against the specified catalog",
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if not 1 <= args.rounds <= 10000:
-        parser.error("--rounds must be in 1..10000")
-    receipt = anyio.run(probe, args)
+    if args.sealed_cohort:
+        if args.rounds is not None or not args.expected_scene:
+            parser.error("The sealed cohort requires --expected-scene and a fixed round schedule")
+        modes = {"both": ("auto", "legacy"), "modern": ("auto",), "legacy": ("legacy",)}
+        receipt = anyio.run(
+            run_cohort,
+            partial(official_http_client, args.endpoint),
+            args.sealed_cohort,
+            modes[args.mode],
+            args.instance,
+            args.expected_scene,
+        )
+    else:
+        args.rounds = 2 if args.rounds is None else args.rounds
+        if not 1 <= args.rounds <= 10000:
+            parser.error("--rounds must be in 1..10000")
+        receipt = anyio.run(probe, args)
     payload = json.dumps(receipt, indent=2)
     if args.output is not None:
         args.output.write_text(payload + "\n", encoding="utf-8")
     print(payload)
+    if args.sealed_cohort and receipt["cases_completed"] != receipt["cases_assigned"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

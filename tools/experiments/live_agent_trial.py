@@ -88,7 +88,7 @@ def pairs():
     return rows
 
 
-def actor_command(codex, cwd, folder, server, instance, row, *, status_dir):
+def actor_command(codex, cwd, folder, server, instance, row, *, status_dir, cohort_mode=None):
     proxy = [
         "-B",
         "-X",
@@ -105,6 +105,8 @@ def actor_command(codex, cwd, folder, server, instance, row, *, status_dir):
         "--profile",
         row["profile"],
     ]
+    if cohort_mode:
+        proxy.append("--cohort-wire")
     cmd = [
         codex,
         "exec",
@@ -131,6 +133,10 @@ def actor_command(codex, cwd, folder, server, instance, row, *, status_dir):
         "shell_snapshot",
     ):
         cmd.extend(["--disable", feature])
+    if cohort_mode:
+        cmd.extend(["--enable" if cohort_mode == "modern" else "--disable", "mcp_2026_07_28"])
+        if cohort_mode == "modern":
+            cmd.extend(["-c", 'mcp_servers.unityMCP.env.CODEX_MCP_PROTOCOL_VERSION="2026-07-28"'])
     for key, value in {
         "project_doc_max_bytes": 0,
         "web_search": "disabled",
@@ -412,6 +418,10 @@ def run_lane(lane, assigned, receipts, codex, server, *, project_workspace=False
 
 
 def main():
+    if sys.argv[1:2] in (["read-manifest"], ["run-reads"], ["score-reads"]):
+        from tools.experiments.read_reconnect_host import main as hosted_reads
+
+        return hosted_reads(sys.argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("manifest", "run"))
     parser.add_argument(
