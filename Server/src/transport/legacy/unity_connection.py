@@ -27,6 +27,7 @@ from transport.legacy.port_discovery import (
     match_bare_selector,
     matches_project_id,
     open_status_snapshot,
+    stale_reload_is_ready,
 )
 import random
 import re
@@ -927,6 +928,37 @@ class UnityConnection:
             finally:
                 self._active_commands -= 1
 
+    def _reload_blocks_dispatch(
+        self, target_hash: str | None, check: Callable[[], float | None]
+    ) -> bool:
+        status = read_status_file(target_hash)
+        if not isinstance(status, dict) or not (
+            status.get("reloading") or status.get("reason") == "reloading"
+        ):
+            return False
+        selected = self.selected_target
+        if (
+            selected is None
+            or selected.id != self.instance_id
+            or self.port != selected.port
+            or self.port != status.get("unity_port")
+            or selected.path != status.get("project_path")
+            or selected.listener_generation != status.get("listener_generation")
+        ):
+            return True
+        session = self.authenticated_session
+        if self.sock is not None and (
+            session is None
+            or session.server_generation != selected.listener_generation
+            or self.session_generation != session.session_generation
+        ):
+            return True
+        with discovery_checks(check):
+            ready = stale_reload_is_ready(status, selected.hash)
+        check()
+        # A newly published reload takes precedence over the old record we proved stale.
+        return not ready or read_status_file(target_hash) != status
+
     def send_command(
         self,
         command_type: str,
@@ -999,30 +1031,6 @@ class UnityConnection:
             if maybe_hash:
                 target_hash = maybe_hash
 
-        # Only a first attempt can prove that reload prevented dispatch. Continue an
-        # existing invocation on its negotiated wire even if the status file lags.
-        try:
-            status = read_status_file(target_hash)
-            if (
-                status
-                and (status.get("reloading") or status.get("reason") == "reloading")
-                and not (_resume is not None and (_resume.dispatched or _resume.cancelled.is_set()))
-            ):
-                # Reload invalidates the socket; drop it under the I/O lock so this
-                # close is serialized against the send/recv block, then reconnect next call.
-                with self._command_lock(deadline, _cancelled):
-                    self.disconnect()
-                return MCPResponse(
-                    success=False,
-                    error="Unity is reloading; please retry",
-                    hint="retry",
-                    data={"reason": "reloading"},
-                )
-        except (CommandResumeAbandoned, TimeoutError):
-            raise
-        except Exception as exc:
-            logger.debug(f"Preflight status check failed: {exc}")
-
         for attempt in range(attempts + 1):
             check_cancelled()
             if deadline is not None and time.monotonic() >= deadline:
@@ -1041,6 +1049,19 @@ class UnityConnection:
             with self._command_lock(deadline, _cancelled):
                 try:
                     check_cancelled()
+                    # A dispatched continuation owns its negotiated wire. For new work,
+                    # verify a stale reload against this exact target before any write.
+                    continuing = _resume is not None and (
+                        _resume.dispatched or _resume.cancelled.is_set()
+                    )
+                    if not continuing and self._reload_blocks_dispatch(target_hash, check_retry):
+                        self.disconnect()
+                        return MCPResponse(
+                            success=False,
+                            error="Unity is reloading; please retry",
+                            hint="retry",
+                            data={"reason": "reloading"},
+                        )
                     # Discard stale sockets left over from a previous domain reload
                     # so we reconnect instead of writing to a dead connection.
                     self._ensure_live_connection()

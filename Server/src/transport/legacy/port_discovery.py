@@ -16,10 +16,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from importlib import import_module
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 import socket
@@ -28,6 +30,8 @@ import time
 from typing import TextIO
 
 from models.models import UnityInstanceInfo
+from transport.legacy import stdio_credentials
+from transport.legacy.stdio_auth import authentication_proof
 
 logger = logging.getLogger("mcp-for-unity-server")
 _discovery_check: ContextVar[Callable[[], float | None] | None] = ContextVar(
@@ -56,24 +60,54 @@ def open_status_snapshot(path: Path) -> TextIO:
     return open(path, "r", encoding="utf-8", opener=open_shared)
 
 
+def native_project_hash(assets: object) -> str | None:
+    if not isinstance(assets, str) or not assets:
+        return None
+    # Unity hashes the exact UTF-8 Application.dataPath, including its original case and separators.
+    try:
+        return hashlib.sha1(assets.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+    except UnicodeEncodeError:
+        return None
+
+
 def heartbeat_hash(path: Path, data: dict) -> tuple[str, str | None]:
     """Recover a native short filename alias only for a generation-bound matching Assets path."""
     filename_hash = path.name.replace("unity-mcp-status-", "").replace(".json", "")
-    assets = data.get("project_path")
-    if (
-        not isinstance(assets, str)
-        or not assets
-        or re.fullmatch(r"[0-9a-f]{32}", str(data.get("listener_generation"))) is None
-    ):
+    if re.fullmatch(r"[0-9a-f]{32}", str(data.get("listener_generation"))) is None:
         return filename_hash, None
-    # Unity hashes the exact UTF-8 Application.dataPath, including its original case and separators.
-    try:
-        full = hashlib.sha1(assets.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-    except UnicodeEncodeError:
-        return filename_hash, None
-    if filename_hash in (full[:8], full):
+    full = native_project_hash(data.get("project_path"))
+    if full and filename_hash in (full[:8], full):
         return full, full[:8]
     return filename_hash, None
+
+
+def heartbeat_time(data: dict) -> datetime | None:
+    try:
+        return datetime.fromisoformat(data["last_heartbeat"].replace("Z", "+00:00")).astimezone(
+            timezone.utc
+        )
+    except (AttributeError, KeyError, ValueError, OverflowError, OSError):
+        return None
+
+
+def stale_reload_is_ready(data: dict, project: str) -> bool:
+    stamp = heartbeat_time(data)
+    generation = data.get("listener_generation")
+    if (
+        data.get("reloading") is not True
+        or data.get("reason") not in (None, "reloading")
+        or stamp is None
+        or (datetime.now(timezone.utc) - stamp).total_seconds() < 60
+        or type(data.get("unity_port")) is not int
+        or not isinstance(generation, str)
+        or not re.fullmatch(r"[0-9a-f]{32}", generation)
+        or native_project_hash(data.get("project_path")) != project
+    ):
+        return False
+    return (
+        PortDiscovery._try_probe_unity_mcp(data["unity_port"], readiness=(generation, project))
+        is True
+    )
 
 
 def selector_port(value: str, instances: list) -> int | None:
@@ -233,7 +267,7 @@ class PortDiscovery:
         return hashed
 
     @staticmethod
-    def _try_probe_unity_mcp(port: int) -> str | bool:
+    def _try_probe_unity_mcp(port: int, *, readiness: tuple[str, str] | None = None) -> str | bool:
         """Return the advertised v2 launch, True for a legacy pong, or False on failure.
         Current greetings identify candidates without authenticating a disposable peer.
         Only recognized legacy peers receive a ping.
@@ -269,6 +303,15 @@ class PortDiscovery:
                         remaining_time()
                         return chunk
 
+                def receive_exact(count: int) -> bytes:
+                    result = bytearray()
+                    while len(result) < count:
+                        chunk = receive(count - len(result))
+                        if not chunk:
+                            raise EOFError("Discovery peer closed the frame")
+                        result.extend(chunk)
+                    return bytes(result)
+
                 try:
                     # Read one bounded complete line, including fragmented TCP greetings.
                     handshake = bytearray()
@@ -284,9 +327,37 @@ class PortDiscovery:
                     banner = bytes(handshake).decode("ascii").rstrip("\r\n")
                     current = re.fullmatch(
                         r"WELCOME UNITY-MCP 2 FRAMING=1 AUTH=HMAC-SHA256 "
-                        r"SERVER=([0-9a-f]{32}) CHALLENGE=[0-9a-f]{64}",
+                        r"SERVER=([0-9a-f]{32}) CHALLENGE=([0-9a-f]{64})",
                         banner,
                     )
+                    if readiness is not None:
+                        expected, project = readiness
+                        if not current or current[1] != expected:
+                            return False
+                        token = stdio_credentials.read_stdio_token(expected)
+                        if not token:
+                            return False
+                        nonce = secrets.token_hex(32)
+                        fields = [expected, current[2], nonce, project]
+                        payload = json.dumps(
+                            {
+                                "type": "observe_readiness",
+                                "version": 2,
+                                "project_hash": project,
+                                "client_nonce": nonce,
+                                "proof": authentication_proof(token, ["observe", *fields]),
+                            }
+                        ).encode("ascii")
+                        s.settimeout(remaining_time())
+                        s.sendall(struct.pack(">Q", len(payload)) + payload)
+                        header = receive_exact(8)
+                        length = struct.unpack(">Q", header)[0]
+                        if not 1 <= length <= 1024:
+                            return False
+                        proof = json.loads(receive_exact(length)).get("ready_proof")
+                        return isinstance(proof, str) and hmac.compare_digest(
+                            proof, authentication_proof(token, ["ready", *fields])
+                        )
                     if current:
                         # Authentication would replace the active authenticated client.
                         return current[1]
@@ -317,27 +388,13 @@ class PortDiscovery:
                     s.sendall(header + payload)
 
                     # 3. Receive framed response
-                    # Helper to receive exact number of bytes
-                    def _recv_exact(expected: int) -> bytes | None:
-                        chunks = bytearray()
-                        while len(chunks) < expected:
-                            chunk = receive(expected - len(chunks))
-                            if not chunk:
-                                return None
-                            chunks.extend(chunk)
-                        return bytes(chunks)
-
-                    response_header = _recv_exact(8)
-                    if response_header is None:
-                        return False
+                    response_header = receive_exact(8)
 
                     response_length = struct.unpack(">Q", response_header)[0]
                     if response_length > 10000:  # Sanity check
                         return False
 
-                    response = _recv_exact(response_length)
-                    if response is None:
-                        return False
+                    response = receive_exact(response_length)
                     return _is_pong_reply(json.loads(response))
                 except Exception as e:
                     logger.debug(f"Port probe failed for {port}: {e}")
@@ -527,7 +584,7 @@ class PortDiscovery:
                 project_path = data.get("project_path", "")
                 project_name = PortDiscovery._extract_project_name(project_path)
                 port = data.get("unity_port")
-                is_reloading = data.get("reloading", False)
+                is_reloading = data.get("reloading", False) or data.get("reason") == "reloading"
                 generation = data.get("listener_generation")
                 if data.get("reason") in ("starting", "start_failed", "stopped", "port_busy"):
                     continue
@@ -539,15 +596,7 @@ class PortDiscovery:
                     continue  # This Editor has not published a bound launch.
 
                 # Parse last_heartbeat
-                last_heartbeat = None
-                heartbeat_str = data.get("last_heartbeat")
-                if heartbeat_str:
-                    try:
-                        last_heartbeat = datetime.fromisoformat(
-                            heartbeat_str.replace("Z", "+00:00")
-                        ).astimezone(timezone.utc)
-                    except Exception:
-                        pass
+                last_heartbeat = heartbeat_time(data)
 
                 # Verify port is actually responding
                 if isinstance(port, int) and port not in probes_by_port:
@@ -557,6 +606,12 @@ class PortDiscovery:
                     continue
                 if probe is True and "listener_generation" in data:
                     continue
+                if (
+                    is_reloading
+                    and isinstance(probe, str)
+                    and stale_reload_is_ready(data, hash_value)
+                ):
+                    is_reloading = False
 
                 if not probe:
                     # If Unity says it's reloading and the status is fresh, don't drop the instance.

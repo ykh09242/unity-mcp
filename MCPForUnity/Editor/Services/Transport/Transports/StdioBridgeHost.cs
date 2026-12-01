@@ -875,6 +875,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                             CancelQueuedCommand(id, commandQueue[id]);
                     }
                     launch = authentication;
+                    launch?.ObserveHeartbeat(null);
                     authentication = null;
                     toClose = activeClients.Concat(authenticatingClients).ToArray();
                     activeClients.Clear();
@@ -2373,17 +2374,27 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         public static void WriteHeartbeat(bool reloading, string reason = null)
         {
-            if (ownedEndpoint)
-                return;
             try
             {
+                string projectHash = ProjectIdentityUtility.GetProjectHash();
+                authentication?.ObserveHeartbeat(
+                    !reloading
+                    && (reason == null || reason == "ready")
+                    && !IsCompiling()
+                    && !EditorStateCache.IsDomainReloadPending
+                    && !EditorApplication.isUpdating
+                        ? projectHash
+                        : null
+                );
+                if (ownedEndpoint)
+                    return;
                 string dir = Environment.GetEnvironmentVariable("UNITY_MCP_STATUS_DIR");
                 if (string.IsNullOrWhiteSpace(dir))
                 {
                     dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unity-mcp");
                 }
                 Directory.CreateDirectory(dir);
-                string filePath = Path.Combine(dir, $"unity-mcp-status-{ProjectIdentityUtility.GetProjectHash()}.json");
+                string filePath = Path.Combine(dir, $"unity-mcp-status-{projectHash}.json");
 
                 string projectName = "Unknown";
                 try

@@ -1035,6 +1035,82 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [TestCase("ready")]
+        [TestCase("reload")]
+        [TestCase("wrong-project")]
+        public void StaleHeartbeatRecovery_ObservesReadyProjectWithoutCommandAdmission(string observation)
+        {
+            AssertIdle();
+            string token = new string('e', 64);
+            try
+            {
+                StdioBridgeHost.StartOwned(0, token);
+                using var active = Connect(StdioBridgeHost.GetCurrentPort(), token);
+                using var observer = new TcpClient();
+                Assert.IsTrue(observer.ConnectAsync("127.0.0.1", StdioBridgeHost.GetCurrentPort()).Wait(5000));
+                observer.ReceiveTimeout = 5000;
+                var stream = observer.GetStream();
+                ReadGreeting(stream, out string generation, out string challenge);
+                string nonce = new string('f', 64);
+                string project = observation == "wrong-project" ? new string('f', 16) : ProjectIdentityUtility.GetProjectHash();
+                StdioBridgeHost.WriteHeartbeat(observation == "reload");
+                Send(
+                    stream,
+                    new JObject
+                    {
+                        ["type"] = "observe_readiness",
+                        ["version"] = 2,
+                        ["client_nonce"] = nonce,
+                        ["project_hash"] = project,
+                        ["proof"] = StdioBridgeAuthentication.Proof(token, "observe", generation, challenge, nonce, project),
+                    }.ToString(Formatting.None)
+                );
+                if (observation == "ready")
+                    Assert.AreEqual(
+                        StdioBridgeAuthentication.Proof(token, "ready", generation, challenge, nonce, project),
+                        (string)ReadReply(stream)["ready_proof"]
+                    );
+                Assert.AreEqual(-1, stream.ReadByte(), "Observation must close without entering command admission.");
+                Send(active.GetStream(), "ping");
+                Assert.AreEqual("pong", (string)ReadReply(active.GetStream())["result"]?["message"]);
+            }
+            finally
+            {
+                StdioBridgeHost.Stop();
+            }
+        }
+
+        private static void ReadGreeting(NetworkStream stream, out string generation, out string challenge)
+        {
+            var line = new StringBuilder();
+            int value;
+            while ((value = stream.ReadByte()) != '\n')
+            {
+                Assert.GreaterOrEqual(value, 0);
+                line.Append((char)value);
+            }
+            string[] fields = line.ToString().Split(' ');
+            generation = fields.Single(field => field.StartsWith("SERVER=", StringComparison.Ordinal)).Substring(7);
+            challenge = fields.Single(field => field.StartsWith("CHALLENGE=", StringComparison.Ordinal)).Substring(10);
+        }
+
+        private static JObject ReadReply(NetworkStream stream)
+        {
+            ulong length = 0;
+            for (int i = 0; i < 8; i++)
+                length = (length << 8) | (uint)stream.ReadByte();
+            Assert.Less(length, 1024);
+            var bytes = new byte[(int)length];
+            int read = 0;
+            while (read < bytes.Length)
+            {
+                int count = stream.Read(bytes, read, bytes.Length - read);
+                Assert.Greater(count, 0);
+                read += count;
+            }
+            return JObject.Parse(Encoding.UTF8.GetString(bytes));
+        }
+
         internal static TcpClient Connect(int port, string token)
         {
             var client = new TcpClient();
@@ -1043,16 +1119,7 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.IsTrue(client.ConnectAsync("127.0.0.1", port).Wait(5000));
                 client.ReceiveTimeout = 5000;
                 var stream = client.GetStream();
-                var line = new StringBuilder();
-                int value;
-                while ((value = stream.ReadByte()) != '\n')
-                {
-                    Assert.GreaterOrEqual(value, 0);
-                    line.Append((char)value);
-                }
-                string[] fields = line.ToString().Split(' ');
-                string generation = fields.Single(field => field.StartsWith("SERVER=", StringComparison.Ordinal)).Substring(7);
-                string challenge = fields.Single(field => field.StartsWith("CHALLENGE=", StringComparison.Ordinal)).Substring(10);
+                ReadGreeting(stream, out string generation, out string challenge);
                 string nonce = new string('a', 64);
                 Send(
                     stream,
@@ -1064,19 +1131,7 @@ namespace MCPForUnityTests.Editor.Services
                         ["proof"] = StdioBridgeAuthentication.Proof(token, "client", generation, challenge, nonce),
                     }.ToString(Formatting.None)
                 );
-                ulong length = 0;
-                for (int i = 0; i < 8; i++)
-                    length = (length << 8) | (uint)stream.ReadByte();
-                Assert.Less(length, 1024);
-                var bytes = new byte[(int)length];
-                int read = 0;
-                while (read < bytes.Length)
-                {
-                    int count = stream.Read(bytes, read, bytes.Length - read);
-                    Assert.Greater(count, 0);
-                    read += count;
-                }
-                Assert.AreEqual("authenticated", (string)JObject.Parse(Encoding.UTF8.GetString(bytes))["type"]);
+                Assert.AreEqual("authenticated", (string)ReadReply(stream)["type"]);
                 return client;
             }
             catch

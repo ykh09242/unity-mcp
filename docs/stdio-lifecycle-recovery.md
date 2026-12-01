@@ -7,6 +7,14 @@ Explicit Start clears the stop intent. Reload teardown uses a separate internal
 stop path, so a running session remains eligible for the existing reload recovery.
 Neither path changes connection settings or transfers intent to another Editor.
 
+A reload heartbeat blocks new commands for at least 60 seconds. After that,
+discovery and command admission can request a read-only readiness proof from
+the same listener generation for the complete project hash. The listener
+signs the observation when its Editor main thread reported ready within the
+last two seconds, with compilation, assembly reload and asset import idle.
+The observation closes its own socket before command admission. An older
+listener or an unavailable proof leaves the reload gate in effect.
+
 Stop closes admission immediately. An already executing command retains its input
 reservation and execution ownership until the handler and its cancellation callbacks
 actually settle. A replacement listener may start during that drain. A canceled

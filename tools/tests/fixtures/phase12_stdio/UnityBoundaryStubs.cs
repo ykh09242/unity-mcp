@@ -35,6 +35,7 @@ namespace UnityEditor
     {
         public delegate void CallbackFunction();
         public static double timeSinceStartup = 20;
+        public static bool isUpdating => false;
         public static CallbackFunction update,
             quitting,
             delayCall;
@@ -112,6 +113,8 @@ namespace MCPForUnity.Editor.Helpers
     public static class EditorStateCache
     {
         public static bool GetActualIsCompiling() => false;
+
+        public static bool IsDomainReloadPending => false;
     }
 
     public static class PortManager

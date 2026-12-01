@@ -54,6 +54,15 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private readonly string token;
         private readonly StdioLaunchCredential credential;
         private const int MaxAuthFrame = 1024;
+        private volatile string readyProject;
+        private long readyAt;
+
+        // The Editor main thread samples readiness every half-second, even if the status file is locked.
+        internal void ObserveHeartbeat(string projectHash)
+        {
+            readyProject = projectHash;
+            Interlocked.Exchange(ref readyAt, System.Diagnostics.Stopwatch.GetTimestamp());
+        }
 
         internal StdioBridgeAuthentication(string token, bool publish)
         {
@@ -163,7 +172,6 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
             if (
                 request["type"]?.Type != JTokenType.String
-                || (string)request["type"] != "authenticate"
                 || request["version"]?.Type != JTokenType.Integer
                 || request["version"].ToString(Formatting.None) != "2"
                 || request["client_nonce"]?.Type != JTokenType.String
@@ -172,11 +180,28 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 return null;
             string nonce = (string)request["client_nonce"];
             string proof = (string)request["proof"];
-            if (
-                !Regex.IsMatch(nonce, "\\A[0-9a-f]{64}\\z")
-                || !Regex.IsMatch(proof, "\\A[0-9a-f]{64}\\z")
-                || !EqualProof(proof, Proof(token, "client", Generation, challenge, nonce))
-            )
+            if (!Regex.IsMatch(nonce, "\\A[0-9a-f]{64}\\z") || !Regex.IsMatch(proof, "\\A[0-9a-f]{64}\\z"))
+                return null;
+            if ((string)request["type"] == "observe_readiness")
+            {
+                // This observation cannot admit a client, replace a socket or dispatch a command.
+                string project = request["project_hash"]?.Type == JTokenType.String ? (string)request["project_hash"] : null;
+                if (
+                    project != null
+                    && Regex.IsMatch(project, "\\A[0-9a-f]{16}\\z")
+                    && EqualProof(proof, Proof(token, "observe", Generation, challenge, nonce, project))
+                    && System.Diagnostics.Stopwatch.GetTimestamp() - Interlocked.Read(ref readyAt) < 2 * System.Diagnostics.Stopwatch.Frequency
+                    && project == readyProject
+                )
+                    await WriteAcknowledgementAsync(
+                            stream,
+                            new JObject { ["ready_proof"] = Proof(token, "ready", Generation, challenge, nonce, project) },
+                            deadline.Token
+                        )
+                        .ConfigureAwait(false);
+                return null;
+            }
+            if ((string)request["type"] != "authenticate" || !EqualProof(proof, Proof(token, "client", Generation, challenge, nonce)))
                 return null;
             string session = Guid.NewGuid().ToString("N");
             bool progress = OffersCapability(request["capabilities"], CommandProgressBuffer.Capability);
