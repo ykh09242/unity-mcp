@@ -5,6 +5,7 @@ using System.IO;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Models;
+using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.Prefabs;
 using MCPForUnity.Runtime.Helpers;
 using MCPForUnityTests.Editor.Helpers;
@@ -184,6 +185,53 @@ namespace MCPForUnityTests.Editor.Tools
             StringAssert.Contains(expected, result.Value<string>("error"));
             CollectionAssert.AreEqual(before, Bytes(path));
             Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+        }
+
+        [Test]
+        public void GenericPrefabModifyRejectsAmbiguityAndPersistsOnlyTheIndexedCollider()
+        {
+            var source = Source();
+            source.AddComponent<BoxCollider>();
+            source.AddComponent<BoxCollider>();
+            string path = Seed(source, "GenericIndexedWrite");
+            byte[] before = Bytes(path);
+            var first = new JObject { ["isTrigger"] = true };
+            var properties = new JObject
+            {
+                ["BoxCollider[0]"] = first,
+                ["BoxCollider"] = new JObject { ["isTrigger"] = true },
+            };
+            var request = new JObject
+            {
+                ["action"] = "modify",
+                ["path"] = path,
+                ["properties"] = properties,
+            };
+            LogAssert.Expect(LogType.Error, new Regex("\\[ManageAsset\\] Action 'modify' failed.*ambiguous", RegexOptions.Singleline));
+            var rejected = JObject.FromObject(ManageAsset.HandleCommand(request));
+            Failure(rejected);
+            StringAssert.Contains("BoxCollider[index]", (string)rejected["error"]);
+            CollectionAssert.AreEqual(before, Bytes(path));
+            var loaded = AssetDatabase.LoadAssetAtPath<GameObject>(path).GetComponents<BoxCollider>();
+            Assert.AreEqual(2, loaded.Length);
+            Assert.IsFalse(loaded[0].isTrigger);
+            Assert.IsFalse(loaded[1].isTrigger);
+
+            request["properties"] = new JObject { ["Collider[1]"] = new JObject { ["isTrigger"] = true } };
+            Success(JObject.FromObject(ManageAsset.HandleCommand(request)));
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            var contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                var colliders = contents.GetComponents<BoxCollider>();
+                Assert.AreEqual(2, colliders.Length);
+                Assert.IsFalse(colliders[0].isTrigger);
+                Assert.IsTrue(colliders[1].isTrigger);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
         }
 
         [Test]

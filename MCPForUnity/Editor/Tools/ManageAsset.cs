@@ -569,15 +569,12 @@ namespace MCPForUnity.Editor.Tools
                             "The same prefab asset is open in a dirty Prefab Stage. Save or discard its pending edits before modifying the asset."
                         );
                     var assignments = new List<(string name, Func<object> get, Action<object> set, object previous, object next)>();
+                    var components = gameObject.GetComponents<Component>();
                     foreach (var entry in properties.Properties())
                     {
                         if (!(entry.Value is JObject componentProperties) || !componentProperties.HasValues)
                             throw new ArgumentException($"Component '{entry.Name}' must contain a non-empty properties object.");
-                        if (!ComponentResolver.TryResolve(entry.Name, out var componentType, out var error))
-                            throw new ArgumentException($"Could not resolve component '{entry.Name}': {error}");
-                        var component = gameObject.GetComponent(componentType);
-                        if (component == null)
-                            throw new ArgumentException($"Component '{entry.Name}' not found on '{gameObject.name}'.");
+                        var component = ManagePrefabs.SelectPrefabComponent(entry.Name, components);
                         PrepareObjectProperties(component, componentProperties, assignments);
                     }
                     modified = ApplyPreparedAssignments(assignments);
