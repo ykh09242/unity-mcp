@@ -8,6 +8,7 @@ Editor discovery, user configuration and external connections are prohibited.
 
 import argparse
 import asyncio
+from base64 import urlsafe_b64encode
 from importlib import import_module
 from importlib.metadata import distribution, version
 import json
@@ -16,7 +17,9 @@ import logging
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import sysconfig
 from tempfile import TemporaryDirectory
 from typing import Final
 from urllib.parse import urlsplit
@@ -214,20 +217,121 @@ async def check_http(root: Path) -> list[str]:
     return passed
 
 
-def check_cli() -> list[str]:
-    """Invoke the installed public CLI parser without dispatching any command."""
-    from click.testing import CliRunner
-    from cli.main import cli
+def check_cli(root: Path) -> list[str]:
+    """Exercise the distribution's installed console launcher in a guarded subprocess."""
+    prefix = Path(sys.prefix).resolve()
+    scripts = Path(sysconfig.get_path("scripts")).resolve()
+    launcher = scripts / ("unity-mcp.exe" if os.name == "nt" else "unity-mcp")
+    installed = distribution("ykh09242-unity-mcp-server")
+    entries = installed.entry_points.select(group="console_scripts", name="unity-mcp")
+    label = "Installed unity-mcp console script"
+    if [entry.value for entry in entries] != ["cli.main:main"]:
+        raise RuntimeError(f"{label}: expected the distribution entry point cli.main:main")
+    if (
+        sys.prefix == sys.base_prefix
+        or not scripts.is_relative_to(prefix)
+        or not launcher.is_file()
+        or launcher.resolve() != launcher
+    ):
+        raise RuntimeError(f"{label}: missing or outside the virtual environment: {launcher}")
+    record = next(
+        (
+            path
+            for path in installed.files or ()
+            if path.name == launcher.name
+            and Path(installed.locate_file(path)).resolve() == launcher
+        ),
+        None,
+    )
+    if record is None or record.hash is None or record.hash.mode != "sha256":
+        raise RuntimeError(f"{label}: missing SHA256 in the distribution RECORD: {launcher}")
+    digest = urlsafe_b64encode(hashlib.sha256(launcher.read_bytes()).digest()).decode().rstrip("=")
+    if digest != record.hash.value:
+        raise RuntimeError(f"{label}: SHA256 differs from the distribution RECORD: {launcher}")
 
-    runner = CliRunner()
-    help_result = runner.invoke(cli, ["--help"])
-    assert help_result.exit_code == 0 and "Unity MCP" in help_result.output
-    assert all(name in help_result.output for name in ("gameobject", "scene", "doctor"))
-    malformed = runner.invoke(cli, ["--no-project-context", "raw", "read_console", "not-json"])
-    assert malformed.exit_code != 0 and "Invalid JSON params" in malformed.output
-    scalar = runner.invoke(cli, ["--no-project-context", "raw", "read_console", "[]"])
-    assert scalar.exit_code != 0 and "expected an object" in scalar.output
-    return ["help_catalog", "raw_json_parse_error", "raw_json_object_required"]
+    cwd = root / "cli"
+    cwd.mkdir()
+    guard = root / "cli-guard"
+    guard.mkdir()
+    receipt = guard / "started"
+    # Python audit hooks are process-local. Install the child hook before CLI imports
+    # and require proof it ran in the selected environment on every invocation.
+    (guard / "sitecustomize.py").write_text(
+        "from pathlib import Path\n"
+        "import sys\n"
+        f"if Path(sys.prefix).resolve() != Path({str(prefix)!r}):\n"
+        "    sys.exit('Console script started the wrong Python environment')\n"
+        "def reject_socket(event, _args):\n"
+        "    if event.startswith('socket.'):\n"
+        "        raise RuntimeError('Archive CLI validation must not use sockets: ' + event)\n"
+        "sys.addaudithook(reject_socket)\n"
+        f"Path({str(receipt)!r}).touch()\n",
+        encoding="utf-8",
+    )
+    env = {
+        name: str(cwd)
+        for name in (
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "UNITY_MCP_LOG_DIR",
+        )
+    }
+    if os.name == "nt":
+        # CreateProcess/Python need the Windows system directory even with an absolute launcher.
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    env.update(
+        PATH=str(scripts),
+        PYTHONPATH=str(guard),
+        PYTHONSAFEPATH="1",
+        PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONUTF8="1",
+        PYTHONWARNINGS=",".join(sys.warnoptions),
+        DISABLE_TELEMETRY="true",
+        UNITY_MCP_TELEMETRY_ENABLED="false",
+    )
+    raw = ("--no-project-context", "raw", "read_console")
+    cases = (
+        ("help_catalog", ("--help",), True, ("Unity MCP", "gameobject", "scene", "doctor")),
+        ("raw_json_parse_error", (*raw, "not-json"), False, ("Invalid JSON params",)),
+        ("raw_json_object_required", (*raw, "[]"), False, ("expected an object",)),
+    )
+    passed = []
+    for name, args, success, expected_output in cases:
+        receipt.unlink(missing_ok=True)
+        try:
+            result = subprocess.run(
+                [str(launcher), *args],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"{label}: failed to launch {name}: {error}") from error
+        output = result.stdout + result.stderr
+        if (
+            not receipt.is_file()
+            or (result.returncode == 0) != success
+            or not all(marker in output for marker in expected_output)
+        ):
+            raise RuntimeError(
+                f"{label}: {name} failed (exit {result.returncode}): {output[-2000:]}"
+            )
+        passed.append(name)
+    return passed
 
 
 def check_mcp(root: Path, forbidden: Path) -> dict:
@@ -290,7 +394,7 @@ async def check_behavior(root: Path, forbidden: Path) -> tuple[dict[str, str], d
     origins = installed_origins(forbidden)
     return origins, {
         "http": await check_http(root),
-        "cli": check_cli(),
+        "cli": check_cli(root),
         "mcp": check_mcp(root, forbidden),
     }
 

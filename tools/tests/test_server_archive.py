@@ -27,6 +27,123 @@ def archive_checker():
     return module
 
 
+@pytest.mark.parametrize(
+    "launcher_state, diagnostic",
+    [
+        ("working", None),
+        ("missing", "missing or outside the virtual environment"),
+        ("misdirected", "expected the distribution entry point"),
+        ("corrupt", "SHA256 differs from the distribution RECORD"),
+        ("broken", "broken launcher target"),
+        ("network", "Archive CLI validation must not use sockets"),
+    ],
+)
+def test_archive_cli_checks_the_installed_console_script(tmp_path, launcher_state, diagnostic):
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is required to create a real platform console script")
+    # Use actual installer-generated .exe and POSIX scripts, with no dependency resolution.
+    archive = tmp_path / "ykh09242_unity_mcp_server-0.0.0-py3-none-any.whl"
+    metadata = "ykh09242_unity_mcp_server-0.0.0.dist-info"
+    entry = "other" if launcher_state == "misdirected" else "main"
+    body = {
+        "broken": "    raise RuntimeError('broken launcher target')\n",
+        "network": "    import socket\n    socket.socket().close()\n",
+    }.get(launcher_state, "")
+    contents = {
+        "cli/__init__.py": "",
+        "cli/main.py": (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "def main():\n"
+            "    assert Path.cwd() == Path.home()\n"
+            "    assert 'UNITY_MCP_HOST' not in os.environ\n"
+            f"{body}"
+            "    if sys.argv[1:] == ['--help']:\n"
+            "        print('Unity MCP: gameobject, scene, doctor')\n"
+            "        return\n"
+            "    print('Invalid JSON params: expected an object'\n"
+            "          if sys.argv[-1] == '[]' else 'Invalid JSON params', file=sys.stderr)\n"
+            "    sys.exit(2)\n"
+            "def other():\n"
+            "    raise SystemExit(0)\n"
+        ),
+        f"{metadata}/METADATA": "Metadata-Version: 2.1\nName: ykh09242-unity-mcp-server\nVersion: 0.0.0\n",
+        f"{metadata}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{metadata}/entry_points.txt": f"[console_scripts]\nunity-mcp = cli.main:{entry}\n",
+    }
+    with zipfile.ZipFile(archive, "w") as wheel:
+        for name, content in contents.items():
+            wheel.writestr(name, content)
+        record = f"{metadata}/RECORD"
+        wheel.writestr(record, "".join(f"{name},,\n" for name in [*contents, record]))
+
+    environment = tmp_path / "archive environment"
+    scripts = environment / ("Scripts" if os.name == "nt" else "bin")
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
+    launcher = scripts / ("unity-mcp.exe" if os.name == "nt" else "unity-mcp")
+    for args in (
+        ["venv", "--no-config", "--offline", "--python", sys.executable, str(environment)],
+        [
+            "pip",
+            "install",
+            "--no-config",
+            "--offline",
+            "--no-deps",
+            "--python",
+            str(python),
+            str(archive),
+        ],
+    ):
+        setup = subprocess.run(
+            [uv, "--cache-dir", str(tmp_path / "uv-cache"), *args],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert setup.returncode == 0, setup.stdout + setup.stderr
+
+    if launcher_state == "missing":
+        external = tmp_path / launcher.name
+        launcher.rename(external)
+    if launcher_state == "corrupt":
+        launcher.write_bytes(b"not an executable")
+    result = subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "import json, runpy, sys; from pathlib import Path; "
+            "probe = runpy.run_path(sys.argv[1]); "
+            "print(json.dumps(probe['check_cli'](Path.cwd())))",
+            str(PROBE),
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": os.pathsep.join((str(tmp_path), os.environ["PATH"])),
+            "UNITY_MCP_HOST": "config-from-parent.invalid",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if launcher_state == "working":
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == [
+            "help_catalog",
+            "raw_json_parse_error",
+            "raw_json_object_required",
+        ]
+    else:
+        assert result.returncode != 0
+        assert "Installed unity-mcp console script" in result.stderr
+        assert diagnostic in result.stderr
+
+
 @pytest.mark.parametrize("mismatch", ["pin", "url", "subdirectory", "editable", "vcs"])
 @pytest.mark.parametrize("archive_info", [{}, {"hashes": {}}, {"hashes": {"sha256": "b" * 64}}])
 def test_selected_archive_requires_matching_installed_origin(mismatch, archive_info):
