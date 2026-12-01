@@ -113,6 +113,7 @@ def test_compile_order_helper_keeps_bounded_concurrency_and_complete_targets():
         "tools/unity-versions.json",
         "tools/unity_ci.py",
         "tools/compile_matrix.py",
+        "tools/ci_scope.py",
         "tools/optional-module-paths.txt",
     }
     triggers = config.get("on", config.get(True))
@@ -125,6 +126,48 @@ def test_compile_order_helper_keeps_bounded_concurrency_and_complete_targets():
         ("3", "${{ inputs.max_parallel == '2' && 2 || 3 }}"),
     }
     assert "win/osx/linux" in jobs["compile"]["name"]
+
+
+def test_qualification_calls_the_full_compile_matrix_without_push_path_dependencies():
+    qualification = workflow("release-qualification.yml")
+    caller = qualification["jobs"]["compile"]
+    assert caller["uses"] == "./.github/workflows/compile-check.yml"
+    assert caller["with"] == {"ref": "${{ github.sha }}"}
+    assert caller["if"] == (
+        "github.ref == 'refs/heads/beta' && "
+        "(vars.UNITY_RUN_LICENSED_TESTS == 'true' || github.event_name == 'workflow_dispatch')"
+    )
+    assert "needs" not in caller and "secrets" not in caller
+
+    config = workflow("compile-check.yml")
+    trigger = config.get("on", config.get(True))["workflow_call"]
+    assert trigger["inputs"]["ref"]["required"] and "secrets" not in trigger
+    assert trigger["outputs"]["checked_sha"]["value"] == "${{ jobs.compile.outputs.checked_sha }}"
+    jobs = config["jobs"]
+    assert jobs["compile"]["outputs"]["checked_sha"] == (
+        "${{ steps.main.outcome == 'success' && steps.candidate.outputs.checked_sha || '' }}"
+    )
+    assert caller["permissions"] == jobs["performance_report"]["permissions"]
+    assert "${{ github.workflow }}" in config["concurrency"]["group"]
+    steps = {step.get("id"): step for step in jobs["compile"]["steps"]}
+    assert steps["candidate"]["name"] == "Record checked candidate"
+    assert "tools/compile-check.sh" in steps["main"]["run"]
+    assert "if" not in steps["main"] and not steps["main"].get("continue-on-error")
+
+
+def test_only_an_independent_licensed_push_can_delegate_compilation():
+    jobs = workflow("compile-check.yml")["jobs"]
+    scope = next(step for step in jobs["matrix"]["steps"] if step.get("id") == "scope")
+    assert scope["if"] == (
+        "github.event_name == 'push' && vars.UNITY_RUN_LICENSED_TESTS == 'true' && !inputs.ref"
+    )
+    assert scope["run"] == "python3 tools/ci_scope.py select"
+    assert (
+        jobs["matrix"]["outputs"]["delegated"]
+        == "${{ steps.scope.outputs.qualification_selected }}"
+    )
+    assert jobs["compile"]["if"] == "needs.matrix.outputs.delegated != 'true'"
+    assert "needs.compile.result != 'skipped'" in jobs["performance_report"]["if"]
 
 
 @pytest.mark.parametrize(

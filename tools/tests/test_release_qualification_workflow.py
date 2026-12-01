@@ -27,6 +27,7 @@ def workflow(name):
 
 def passing_qualification_results(gate):
     results = {name: {"result": "success"} for name in gate["needs"]}
+    results["compile"]["outputs"] = {"checked_sha": PACKAGE_COMMIT}
     results["identity"]["outputs"] = {"selected_server": SERVER_COMMIT}
     results["selected_server"]["outputs"] = {"tested_sha": SERVER_COMMIT}
     results["upm"]["outputs"] = {"checked_sha": PACKAGE_COMMIT}
@@ -173,6 +174,7 @@ def test_qualification_reuses_exact_sha_and_selected_pair_with_full_native_scope
     gate = jobs["qualification"]
     assert set(gate["needs"]) == {
         "identity",
+        "compile",
         "selected_server",
         "bridge",
         "reload",
@@ -344,6 +346,7 @@ def test_player_delegation_requires_the_qualification_commit():
     "job",
     [
         "identity",
+        "compile",
         "selected_server",
         "bridge",
         "reload",
@@ -371,6 +374,7 @@ def test_qualification_gate_requires_every_actual_success(monkeypatch, tmp_path,
         exec(compile(program, "qualification-gate", "exec"), {})
         text = summary.read_text(encoding="utf-8")
         assert PACKAGE_COMMIT in text
+        assert "Unity compile matrix" in text
         assert SERVER_COMMIT in text
         assert "Windows standalone Player (Mono, standard)" in text
         assert "Windows native package shapes" in text
@@ -381,19 +385,26 @@ def test_qualification_gate_requires_every_actual_success(monkeypatch, tmp_path,
         assert not summary.exists()
 
 
+@pytest.mark.parametrize(
+    "job,evidence",
+    [
+        ("compile", "exact-SHA Unity compile matrix"),
+        ("package_shapes", "exact-SHA Windows native package shapes"),
+    ],
+)
 @pytest.mark.parametrize("tested_sha", [None, "", SERVER_COMMIT])
-def test_qualification_requires_package_shape_evidence_at_receiving_sha(
-    monkeypatch, tmp_path, tested_sha
+def test_qualification_requires_evidence_at_receiving_sha(
+    monkeypatch, tmp_path, job, evidence, tested_sha
 ):
     gate = workflow("release-qualification.yml")["jobs"]["qualification"]
     program = next(step["run"] for step in gate["steps"] if step.get("id") == "require")
     results = passing_qualification_results(gate)
-    results["package_shapes"]["outputs"] = {} if tested_sha is None else {"checked_sha": tested_sha}
+    results[job]["outputs"] = {} if tested_sha is None else {"checked_sha": tested_sha}
     monkeypatch.setenv("JOB_RESULTS", json.dumps(results))
     monkeypatch.setenv("QUALIFICATION_SHA", PACKAGE_COMMIT)
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    with pytest.raises(SystemExit, match="exact-SHA Windows native package shapes"):
+    with pytest.raises(SystemExit, match=evidence):
         exec(compile(program, "qualification-gate", "exec"), {})
     assert not summary.exists()
 

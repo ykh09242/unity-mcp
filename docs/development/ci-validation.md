@@ -240,6 +240,12 @@ The selected-server Python job verifies the immutable server checkout independen
 
 With `UNITY_RUN_LICENSED_TESTS=true`, qualification requires all of these jobs:
 
+- The license-free compile matrix for every supported Unity version on Windows, macOS
+  and Linux targets. Each row verifies the receiving checkout before compiling. The
+  final gate requires matrix success and a matching checked SHA. Qualification invokes
+  the matrix directly even when the ordinary compile workflow's push paths do not match
+  or qualification was dispatched manually. On overlapping licensed beta pushes, the
+  standalone run delegates when its checked push range confirms qualification was selected.
 - The [focused selected-server Python suite](../../website/docs/contributing/releases.md#validate-the-selected-server-commit).
   Its checkout and test evidence use S, the immutable server commit selected by the receiving
   package. The final gate compares its tested SHA to that selection.

@@ -13,6 +13,16 @@ name: Compile Check (no license)
 # It does NOT replace unity-tests.yml: this compiles, it does not run tests.
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Exact receiving commit to compile for qualification."
+        type: string
+        required: true
+    outputs:
+      checked_sha:
+        description: "Checkout SHA emitted by the compiled rows. Qualification also requires job success."
+        value: ${{ jobs.compile.outputs.checked_sha }}
   workflow_dispatch:
     inputs:
       ref:
@@ -43,6 +53,7 @@ on:
       - tools/compile-optional-modules.sh
       - tools/optional-module-paths.txt
       - tools/compile_matrix.py
+      - tools/ci_scope.py
       - tools/compile-defines.txt
       - tools/compile-refs/**
       - tools/fixtures/play_scenario_lifecycle/Assets/**/*.cs
@@ -73,7 +84,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: compile-check-${{ github.event.pull_request.number || github.ref }}
+  # A direct run must never cancel a qualification that called this workflow.
+  group: compile-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -81,6 +93,7 @@ jobs:
     name: Compute Unity compile matrix
     runs-on: ubuntu-26.04
     outputs:
+      delegated: ${{ steps.scope.outputs.qualification_selected }}
       versions: ${{ steps.set.outputs.versions }}
       optional_modules: ${{ steps.optional.outputs.enabled }}
     steps:
@@ -91,6 +104,7 @@ jobs:
             tools/unity-versions.json
             tools/unity_ci.py
             tools/compile_matrix.py
+            tools/ci_scope.py
             tools/optional-module-paths.txt
           sparse-checkout-cone-mode: false
           fetch-depth: 2
@@ -106,6 +120,13 @@ jobs:
             test "$actual" = "$CANDIDATE_REF"
           fi
           printf 'Checked candidate: `%s` (requested `%s`)\n' "$actual" "$CANDIDATE_REF" >> "$GITHUB_STEP_SUMMARY"
+
+      # Only an independently triggered, licensed push may delegate. If the push
+      # range is unavailable or ambiguous, ci_scope keeps this compile active.
+      - name: Check whether qualification owns this beta push
+        id: scope
+        if: github.event_name == 'push' && vars.UNITY_RUN_LICENSED_TESTS == 'true' && !inputs.ref
+        run: python3 tools/ci_scope.py select
 
       - name: Select all supported Unity channels
         id: set
@@ -136,6 +157,9 @@ jobs:
   compile:
     name: Compile ${{ matrix.unity.channel }} Unity ${{ matrix.unity.version }} (win/osx/linux)
     needs: [matrix]
+    if: needs.matrix.outputs.delegated != 'true'
+    outputs:
+      checked_sha: ${{ steps.main.outcome == 'success' && steps.candidate.outputs.checked_sha || '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -150,6 +174,7 @@ jobs:
           persist-credentials: false
 
       - name: Record checked candidate
+        id: candidate
         shell: bash
         env:
           CANDIDATE_REF: ${{ inputs.ref || github.sha }}
@@ -159,6 +184,7 @@ jobs:
           if [[ "$CANDIDATE_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
             test "$actual" = "$CANDIDATE_REF"
           fi
+          echo "checked_sha=$actual" >> "$GITHUB_OUTPUT"
           printf 'Checked candidate: `%s` (requested `%s`)\n' "$actual" "$CANDIDATE_REF" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Identify Unity compiler cache
@@ -259,6 +285,7 @@ jobs:
           python3 tools/run_dotnet.py test "$tests" --no-restore -p:TreatWarningsAsErrors=true
 
       - name: Compile [compile:${{ matrix.unity.version }}:main]
+        id: main
         env:
           UNITY_VERSION: ${{ matrix.unity.version }}
           UNITY_IMAGE: ${{ steps.sdk.outputs.runtime_image }}
@@ -374,7 +401,7 @@ jobs:
   performance_report:
     name: Compile timing report
     needs: [compile]
-    if: always() && !cancelled()
+    if: always() && !cancelled() && needs.compile.result != 'skipped'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: true

@@ -138,6 +138,7 @@ def test_candidate_attestation_checks_resolved_sha_and_records_actual_commit(
         if item.get("name") == "Record checked candidate"
     )
     summary = tmp_path / "summary.md"
+    output = tmp_path / "output.txt"
     result = subprocess.run(
         [bash, "-c", step["run"]],
         cwd=ROOT,
@@ -145,6 +146,7 @@ def test_candidate_attestation_checks_resolved_sha_and_records_actual_commit(
             **os.environ,
             "CANDIDATE_REF": actual if requested == "actual" else requested,
             "GITHUB_STEP_SUMMARY": summary.as_posix(),
+            "GITHUB_OUTPUT": output.as_posix(),
         },
         capture_output=True,
         text=True,
@@ -153,5 +155,6 @@ def test_candidate_attestation_checks_resolved_sha_and_records_actual_commit(
     assert (result.returncode == 0) is success, result.stderr
     if success:
         assert actual in summary.read_text()
+        assert output.read_text().strip() == f"checked_sha={actual}"
     else:
-        assert not summary.exists()
+        assert not summary.exists() and not output.exists()
