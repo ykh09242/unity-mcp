@@ -375,6 +375,27 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void TrackedDispatchWithoutGuidControlRemainsFencedUntilTerminalCallback()
+        {
+            int dispatches = 0;
+            SetSchedule(_ =>
+            {
+                dispatches++;
+                throw new InvalidOperationException("Native dispatch outcome unknown.");
+            });
+            string id = TestJobManager.StartJob(TestMode.EditMode);
+            Assert.AreEqual("Native dispatch outcome unknown.", ObserveFailure(_runner.LastRun).Message);
+            typeof(TestJobManager).GetMethod("FinalizeFromTask", StaticPrivate).Invoke(null, new object[] { id, _runner.LastRun });
+            Assert.AreEqual(TestJobStatus.Failed, Jobs[id].Status);
+            Assert.IsNull(TestJobManager.CurrentJobId);
+            Assert.AreEqual(id, SessionState.GetString(RetiredRunSessionKey, ""));
+            Assert.Throws<InvalidOperationException>(() => TestJobManager.StartJob(TestMode.EditMode));
+            Assert.AreEqual(1, dispatches);
+            _service.OnError("Late native terminal callback");
+            Assert.IsFalse(TestRunnerService.HasRetiredRun);
+        }
+
+        [Test]
         public void PlayModeExecuteFailure_RestoresThrottleAndPlayModeOptions()
         {
             TestRunnerNoThrottle.WritePreference("ApplicationIdleTime", 17);
@@ -825,6 +846,125 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void OrdinaryAdmissionBudgetsNativeControlWithFiltersBeforeDispatch()
+        {
+            var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
+            gate.Wait();
+            var options = new TestFilterOptions { TestNames = Enumerable.Repeat("Suite.", 32).ToArray() };
+            string baseline = TestJobManager.StartJob(TestMode.EditMode, options);
+            var row = JObject.Parse(SessionState.GetString("MCPForUnity.TestJobsV1", ""))["jobs"][0];
+            int remaining = 4096 - System.Text.Encoding.UTF8.GetByteCount(row.ToString(Newtonsoft.Json.Formatting.None));
+            options.TestNames = options.TestNames.Select((prefix, i) => prefix + new string('x', (remaining - 64) / 32) + i.ToString("D2")).ToArray();
+            TestJobManager.CancelJob(baseline);
+            // The same list really fits without a native-control envelope.
+            string withoutControl = TestJobManager.StartJob(TestMode.EditMode, options);
+            TestJobManager.CancelJob(withoutControl);
+            gate.Release();
+
+            const string guid = "fedcba0987654321fedcba0987654321";
+            bool running = false;
+            JObject View() =>
+                new JObject
+                {
+                    ["registered"] = running ? new JArray(guid) : new JArray(),
+                    ["active"] = running ? new JArray(guid) : new JArray(),
+                    ["serialized_active"] = running ? new JArray(guid) : new JArray(),
+                    ["global_active"] = running,
+                };
+            var oldFactory = NativeTestRunControl.FactoryOverride;
+            try
+            {
+                NativeTestRunControl.DisableForTests = false;
+                NativeTestRunControl.FactoryOverride = (id, timeout) => new NativeTestRunControl(id, timeout, () => 10, View, _ => true);
+                MCPServiceLocator.Register<ITestRunnerService>(_service);
+                int dispatches = 0;
+                SetSchedule(settings =>
+                {
+                    dispatches++;
+                    CollectionAssert.AreEqual(new[] { "Suite.Valid" }, settings.filters.Single().testNames);
+                    running = true;
+                    return guid;
+                });
+                var failure = Assert.Throws<InvalidOperationException>(() => TestJobManager.StartJob(TestMode.EditMode, options));
+                StringAssert.Contains("bounded metadata", failure.Message);
+                Assert.IsNull(TestJobManager.CurrentJobId);
+                Assert.IsFalse(TestJobManager.NativeAdmissionBlocked);
+                Assert.IsEmpty(SessionState.GetString("MCPForUnity.TestAdmissionWriteV1", ""));
+                Assert.Zero(dispatches);
+                string next = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Suite.Valid" } });
+                Assert.AreEqual(1, dispatches);
+                _service.RunFinished(null);
+                Assert.AreEqual(TestJobStatus.Succeeded, Jobs[next].Status);
+                running = false;
+                Jobs[next].Control.ObserveFinal(guid);
+                InvokeJobManager("OnNativeControlEditorUpdate");
+                Assert.IsFalse(TestJobManager.NativeAdmissionBlocked);
+            }
+            finally
+            {
+                NativeTestRunControl.FactoryOverride = oldFactory;
+            }
+        }
+
+        [TestCase("queued", false)]
+        [TestCase("queued", true)]
+        [TestCase("executing", false)]
+        [TestCase("executing", true)]
+        public void FailedUninvokedWritePublishesRollbackAndAllowsNextJob(string phase, bool afterWrite)
+        {
+            int dispatches = 0;
+            SetSchedule(settings =>
+            {
+                dispatches++;
+                CollectionAssert.AreEqual(new[] { "Suite.Valid" }, settings.filters.Single().testNames);
+                _service.RunFinished(null);
+                return "fedcba0987654321fedcba0987654321";
+            });
+            bool injected = false;
+            var write = TestJobManager.WriteHistory;
+            try
+            {
+                TestJobManager.WriteHistory = (key, json) =>
+                {
+                    var envelope = JObject.Parse(json);
+                    if (!injected && (string)envelope["jobs"].FirstOrDefault()?["run_admission"]?["phase"] == phase)
+                    {
+                        injected = true;
+                        if (afterWrite)
+                            write(key, json);
+                        throw new IOException("Injected metadata write failure.");
+                    }
+                    write(key, json);
+                };
+                if (phase == "queued")
+                {
+                    var admission = TestJobAdmission.Unknown;
+                    Assert.Throws<InvalidOperationException>(() => TestJobManager.StartJob(out admission, TestMode.EditMode, null, 0, 0, null));
+                    Assert.AreEqual(TestJobAdmission.NotCreated, admission);
+                }
+                else
+                {
+                    string id = TestJobManager.StartJob(TestMode.EditMode);
+                    Assert.AreEqual(TestJobStatus.Failed, Jobs[id].Status);
+                    Assert.AreEqual("failed", (string)JObject.Parse(SessionState.GetString("MCPForUnity.TestJobsV1", ""))["jobs"][0]["status"]);
+                }
+                Assert.IsTrue(injected);
+                Assert.IsEmpty(SessionState.GetString("MCPForUnity.TestAdmissionWriteV1", ""));
+                Assert.IsNull(TestJobManager.CurrentJobId);
+                InvokeJobManager("TryRestoreFromSessionState");
+                InvokeJobManager("ResumeQueuedJobsAfterReload");
+                Assert.Zero(dispatches);
+                string next = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Suite.Valid" } });
+                Assert.AreEqual(1, dispatches);
+                Assert.AreEqual(TestJobStatus.Succeeded, Jobs[next].Status);
+            }
+            finally
+            {
+                TestJobManager.WriteHistory = write;
+            }
+        }
+
+        [Test]
         public void QueuedRun_PersistsExactFiltersBeforeWaitingForAdmission()
         {
             var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
@@ -927,15 +1067,17 @@ namespace MCPForUnityTests.Editor.Services
             var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
             gate.Wait();
             string id = TestJobManager.StartJob(TestMode.EditMode);
-            // Exceed the bounded row size to force the guarded fence snapshot to fail.
-            Jobs[id].RunAdmission["filters"] = new JObject
+            // Neither the executing fence nor its known-uninvoked rollback can be confirmed.
+            var write = TestJobManager.WriteHistory;
+            try
             {
-                ["TestNames"] = new JArray(new string('x', 5000)),
-                ["GroupNames"] = JValue.CreateNull(),
-                ["CategoryNames"] = JValue.CreateNull(),
-                ["AssemblyNames"] = JValue.CreateNull(),
-            };
-            Assert.Throws<InvalidOperationException>(() => TestJobManager.MarkRunExecuting(id));
+                TestJobManager.WriteHistory = (_, __) => { };
+                Assert.Throws<InvalidOperationException>(() => TestJobManager.MarkRunExecuting(id));
+            }
+            finally
+            {
+                TestJobManager.WriteHistory = write;
+            }
             Assert.AreEqual(id, SessionState.GetString("MCPForUnity.TestAdmissionWriteV1", ""));
             // The last durable history still says queued; the write marker denies replay.
             Jobs.Clear();

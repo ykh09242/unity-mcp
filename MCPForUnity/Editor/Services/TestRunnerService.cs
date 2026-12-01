@@ -382,14 +382,19 @@ namespace MCPForUnity.Editor.Services
             {
                 if (!nativeInvoked)
                     nativeControl?.AbortBeforeExecute();
-                // Execute can throw before RunFinished is delivered. Release this run's
-                // completion source so a later request can retry instead of staying busy.
                 if (completionSource != null && _runCompletionSource == completionSource)
                 {
                     CheckpointObservedResults(_trackedJobId);
-                    _trackedJobId = null;
-                    if (_activeRunOwner == this)
-                        _activeRunOwner = null;
+                    // Without GUID control, keep the callback owner if Execute threw after
+                    // dispatch. The caller's failed task does not prove the native run ended.
+                    if (nativeInvoked && jobId != null && nativeControl == null)
+                        PreserveNativeOwnership(jobId);
+                    else
+                    {
+                        _trackedJobId = null;
+                        if (_activeRunOwner == this)
+                            _activeRunOwner = null;
+                    }
                     _runCompletionSource = null;
                     _leafResults.Clear();
                 }

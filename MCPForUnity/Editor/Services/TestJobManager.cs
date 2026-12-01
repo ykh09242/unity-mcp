@@ -93,6 +93,7 @@ namespace MCPForUnity.Editor.Services
         private static long _lastPersistUnixMs;
         private static bool _controlMonitor;
         private static readonly HashSet<string> ResumingJobs = new();
+        internal static Action<string, string> WriteHistory = SessionState.SetString;
         private static TestJobResultStore ResultStoreOverride = null;
         private static TestJobResultStore _resultStore;
         internal static TestJobResultStore ResultStore
@@ -562,23 +563,20 @@ namespace MCPForUnity.Editor.Services
             try
             {
                 PersistedState snapshot;
+                HashSet<string> expiredIds;
                 lock (LockObj)
                 {
                     // Bound completed results in memory as well as SessionState. An active
                     // run must survive even when it is older than the completed history.
-                    if (Jobs.Count > MaxJobsToKeep)
-                    {
-                        var expiredIds = Jobs
-                            .Values.Where(j => j.Status != TestJobStatus.Running && (j.NativeControl == null || (bool?)j.NativeControl["released"] == true))
-                            .OrderBy(j => j.LastUpdateUnixMs)
-                            .Take(Jobs.Count - MaxJobsToKeep)
-                            .Select(j => j.JobId)
-                            .ToList();
-                        foreach (string id in expiredIds)
-                            Jobs.Remove(id);
-                    }
+                    expiredIds = Jobs
+                        .Values.Where(j => j.Status != TestJobStatus.Running && (j.NativeControl == null || (bool?)j.NativeControl["released"] == true))
+                        .OrderBy(j => j.LastUpdateUnixMs)
+                        .Take(Jobs.Count - MaxJobsToKeep)
+                        .Select(j => j.JobId)
+                        .ToHashSet();
                     var jobs = Jobs
-                        .Values.OrderByDescending(j => j.LastUpdateUnixMs)
+                        .Values.Where(j => !expiredIds.Contains(j.JobId))
+                        .OrderByDescending(j => j.LastUpdateUnixMs)
                         .Select(j => new PersistedJob
                         {
                             job_id = j.JobId,
@@ -607,7 +605,7 @@ namespace MCPForUnity.Editor.Services
                             reload_generation = j.ReloadGeneration,
                             result_availability = j.ResultAvailability,
                             native_control = j.NativeControl,
-                            run_admission = j.RunAdmission,
+                            run_admission = j.Status != TestJobStatus.Running ? null : j.RunAdmission,
                         })
                         .ToList();
 
@@ -635,10 +633,14 @@ namespace MCPForUnity.Editor.Services
                     throw new InvalidDataException("Test job metadata exceeds its byte limit.");
                 if (validateOnly)
                     return true;
-                SessionState.SetString(SessionKeyCurrentJobId, snapshot.current_job_id ?? string.Empty);
-                SessionState.SetString(SessionKeyJobs, encoded);
-                if (SessionState.GetString(SessionKeyJobs, "") != encoded)
+                string current = snapshot.current_job_id ?? string.Empty;
+                SessionState.SetString(SessionKeyCurrentJobId, current);
+                WriteHistory(SessionKeyJobs, encoded);
+                if (SessionState.GetString(SessionKeyJobs, "") != encoded || SessionState.GetString(SessionKeyCurrentJobId, "") != current)
                     return false;
+                lock (LockObj)
+                    foreach (string id in expiredIds)
+                        Jobs.Remove(id);
                 _lastPersistUnixMs = now;
                 return true;
             }
@@ -678,8 +680,15 @@ namespace MCPForUnity.Editor.Services
             job.Control = NativeTestRunControl.Create(id, timeoutMs);
             if (job.Control != null)
             {
+                job.NativeControl = job.Control.State;
+                if (!PersistToSessionState(force: true))
+                {
+                    job.Control.Dispose();
+                    job.Control = null;
+                    job.NativeControl = null;
+                    throw new InvalidOperationException("Test job native control could not be persisted before execution.");
+                }
                 BindControl(job);
-                PersistToSessionState(force: true);
             }
             return job.Control;
         }
@@ -750,12 +759,10 @@ namespace MCPForUnity.Editor.Services
                 job.FinishedUnixMs = job.LastUpdateUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if (_currentJobId == id)
                     _currentJobId = null;
-                if (!PersistAdmissionTransition(id))
-                {
-                    TestRunnerService.RetireJob(id, "Test job cancellation could not be persisted.");
-                    throw new InvalidOperationException("Test job cancellation could not be confirmed.");
-                }
+                bool persisted = PersistAdmissionTransition(id);
                 TestRunnerService.RetireJob(id, "Test job cancelled before native execution.");
+                if (!persisted && !PersistAdmissionTransition(id, retryUninvokedWrite: true))
+                    throw new InvalidOperationException("Test job cancellation could not be confirmed.");
                 return new
                 {
                     job_id = id,
@@ -920,6 +927,7 @@ namespace MCPForUnity.Editor.Services
                 },
             };
 
+            var runner = MCPServiceLocator.Tests;
             // Single lock scope for check-and-set to avoid TOCTOU race
             lock (LockObj)
             {
@@ -933,17 +941,17 @@ namespace MCPForUnity.Editor.Services
                 Jobs[jobId] = job;
                 _currentJobId = jobId;
             }
-            if (runTimeoutMs > 0)
+            if (runTimeoutMs > 0 || runner is TestRunnerService)
             {
                 job.Control = NativeTestRunControl.Create(jobId, runTimeoutMs);
-                if (job.Control == null)
+                if (job.Control == null && runTimeoutMs > 0)
                 {
                     Jobs.Remove(jobId);
                     _currentJobId = null;
                     admission = TestJobAdmission.NotCreated;
                     throw new NotSupportedException("unsupported_native_test_control");
                 }
-                BindControl(job);
+                job.NativeControl = job.Control?.State;
             }
             // A deterministic serialization or size rejection has not made the
             // initial admission uncertain, so it must not leave the write marker set.
@@ -957,11 +965,15 @@ namespace MCPForUnity.Editor.Services
             }
             if (!PersistAdmissionTransition(jobId))
             {
-                job.Control?.RetireQueued();
+                job.Control?.Dispose();
                 Jobs.Remove(jobId);
                 _currentJobId = null;
+                if (PersistAdmissionTransition(jobId, retryUninvokedWrite: true))
+                    admission = TestJobAdmission.NotCreated;
                 throw new InvalidOperationException("Test job admission could not be persisted.");
             }
+            if (job.Control != null)
+                BindControl(job);
 
             // This domain already owns the original waiter; only a later domain may resume it.
             ResumingJobs.Add(jobId);
@@ -970,7 +982,7 @@ namespace MCPForUnity.Editor.Services
             Task<TestRunResult> task;
             try
             {
-                task = MCPServiceLocator.Tests.RunTestsAsync(mode, FiltersFor(job.RunAdmission));
+                task = runner.RunTestsAsync(mode, FiltersFor(job.RunAdmission));
             }
             catch (Exception ex)
             {
@@ -985,13 +997,14 @@ namespace MCPForUnity.Editor.Services
             return jobId;
         }
 
-        private static bool PersistAdmissionTransition(string id)
+        private static bool PersistAdmissionTransition(string id, bool retryUninvokedWrite = false)
         {
             // If the snapshot write fails after the marker, a later domain cannot
             // interpret an older queued snapshot as permission to run.
             try
             {
-                if (!string.IsNullOrEmpty(SessionState.GetString(SessionKeyAdmissionWrite, "")))
+                string pending = SessionState.GetString(SessionKeyAdmissionWrite, "");
+                if (pending != "" && (!retryUninvokedWrite || pending != id))
                     return false;
                 SessionState.SetString(SessionKeyAdmissionWrite, id);
                 if (SessionState.GetString(SessionKeyAdmissionWrite, "") != id || !PersistToSessionState(force: true))
@@ -1057,8 +1070,17 @@ namespace MCPForUnity.Editor.Services
             )
                 throw new InvalidOperationException("Test job failed to initialize (tests did not start within timeout)");
             job.RunAdmission["phase"] = "executing";
+            // The local ExecutionSettings now own the filters. An executing job must never replay them.
+            job.RunAdmission["filters"] = JValue.CreateNull();
             if (!PersistAdmissionTransition(id))
-                throw new InvalidOperationException("Test job execution fence could not be persisted.");
+            {
+                var error = new InvalidOperationException("Test job execution fence could not be persisted.");
+                job.Control?.RetireQueued();
+                FinalizeFromTask(id, Task.FromException<TestRunResult>(error));
+                // Only a verified terminal replacement can clear this job's failed-write marker.
+                PersistAdmissionTransition(id, retryUninvokedWrite: true);
+                throw error;
+            }
         }
 
         private static void ResumeQueuedJobsAfterReload()

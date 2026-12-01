@@ -327,7 +327,8 @@ namespace MCPForUnity.Editor.Services
             State["native_invoked"] = true;
             if (!Save())
             {
-                State["observation_lost"] = true;
+                // Execute has not been called. The caller retires this control on failure.
+                State["native_invoked"] = false;
                 throw new InvalidOperationException("Native ownership could not be persisted before execution.");
             }
         }
