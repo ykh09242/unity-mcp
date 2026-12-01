@@ -168,11 +168,14 @@ collection or execution. [GitHub Actions jobs API](https://docs.github.com/en/re
 
 [`distribution-canary.yml`](../../.github/workflows/distribution-canary.yml) runs Python
 3.11 probes on Linux, Windows and Intel macOS, plus Linux Python 3.14 and 3.15 probes, each Monday
-at 04:23 UTC and supports manual dispatch. Each row selects the
-immutable `mcpServerSource` from the checked commit's `MCPForUnity/package.json`, using the
-shared source-pin validator to require consistent launcher metadata. Scheduled runs use
-the default branch; manual runs use the selected workflow branch. The selected launcher
-commit and server archive commit appear separately in the run summary and retained report.
+at 04:23 UTC and supports manual dispatch. Each row selects the immutable
+`mcpServerSource` from its launcher commit's `MCPForUnity/package.json`, using the shared
+source-pin validator to require consistent launcher metadata. The fork's weekly run
+checks both the scheduled `beta` commit and the latest published stable fork release.
+The stable job uses the public Git tag resolved once for the run and reads that exact
+commit's metadata, even when its pin differs from beta. Drafts, previews and inherited
+upstream releases are excluded. Manual runs use the selected workflow ref.
+Each lane reports its launcher ref, launcher commit and server archive commit together.
 Source-pin changes in PRs to main/beta and pushes to beta select the complete matrix above,
 as do scheduled, manual and reusable qualification runs. Each platform executes the full
 installed behavior probe; a Linux-only archive smoke does not qualify a changed pin. Candidate archive
@@ -186,11 +189,11 @@ and dependency versions before running those probes. It leaves `PY_KEY_VALUE_DIS
 unset for the current pin so the probes use default type checks. On Python 3.15, the canary sets
 the flag to `true` only when a historical archive resolves `py-key-value-aio` 0.4.x. The run
 summary and `runtime-type-checks.json` record the applied setting and resolved versions.
-Each OS/Python artifact retains source identity,
-install output, toolchain versions, every
-resolved distribution version, and successful probe reports for 30 days. Installation or
-probe failures fail the job; this read-only check publishes no package and does not run
-the complete test matrix. Its purpose is to detect dependency changes between source commits.
+Each OS/Python artifact retains source identity, install output, toolchain versions,
+every resolved distribution version, and successful probe reports for 30 days. Stable
+jobs and artifacts carry a stable label. The existing archive attempt history follows the
+primary canary matrix. Both lanes fail their own job on installation or probe errors.
+The read-only check detects dependency changes between source commits.
 
 The candidate container job first runs `--help` with the image's unchanged entrypoint and
 environment under `--network none`, bounded to 60 seconds. Its subsequent registration

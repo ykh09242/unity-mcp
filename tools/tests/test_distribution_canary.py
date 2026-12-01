@@ -3,22 +3,24 @@
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from fork_release_tag import REMOTE, latest_stable_tag, resolve_stable_tag
 
 from tests.test_check_source_pin_drift import commit, set_pin
 from tests.test_check_source_pin_drift import history as history  # noqa: PLC0414 - pytest fixture
-from tests.test_update_source_pins import put
+from tests.test_update_source_pins import git, put
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def selection(
-    repo: Path, temporary: Path, expected_sha: str | None = None
+    repo: Path, temporary: Path, expected_sha: str | None = None, **environment: str
 ) -> subprocess.CompletedProcess[str]:
     config = yaml.safe_load(
         (ROOT / ".github/workflows/distribution-canary.yml").read_text(encoding="utf-8")
@@ -34,8 +36,10 @@ def selection(
             "PYTHONPATH": str(ROOT / "tools"),
             "GITHUB_OUTPUT": str(temporary / "output"),
             "GITHUB_STEP_SUMMARY": str(temporary / "summary"),
+            "CANARY_LANE": "candidate",
             "EXPECTED_SHA": expected_sha
             or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
+            **environment,
         },
         capture_output=True,
         text=True,
@@ -66,12 +70,137 @@ def test_canary_rejects_mutable_committed_source_before_install(history, tmp_pat
     assert not (repo / ".tmp/distribution-canary/source.json").exists()
 
 
+def test_weekly_lanes_use_distinct_committed_launcher_pins(history, tmp_path):
+    repo, stable_pin, stable = history
+    tag = "ykh09242-v1.0.0"
+    git(repo, "tag", "--no-sign", "-am", "stable fixture", tag, stable)
+    put(repo, "Server/src/main.py", "# beta change\n")
+    beta_pin = commit(repo)
+    set_pin(repo, beta_pin)
+    beta = commit(repo)
+    source_file = repo / ".tmp/distribution-canary/source.json"
+
+    stable_result = selection(
+        repo,
+        tmp_path,
+        CANARY_LANE="stable",
+        STABLE_RELEASE_TAG=tag,
+        STABLE_RELEASE_SHA=resolve_stable_tag(tag, remote=repo.as_uri()),
+        GIT_CONFIG_COUNT="1",
+        GIT_CONFIG_KEY_0=f"url.{repo.as_uri()}.insteadOf",
+        GIT_CONFIG_VALUE_0=REMOTE,
+    )
+    assert stable_result.returncode == 0, stable_result.stderr
+    stable_source = json.loads(source_file.read_text())
+    beta_result = selection(repo, tmp_path, CANARY_LANE="beta", GITHUB_REF="refs/heads/beta")
+    assert beta_result.returncode == 0, beta_result.stderr
+    beta_source = json.loads(source_file.read_text())
+
+    for report, lane, ref, package, pin in (
+        (stable_source, "stable", tag, stable, stable_pin),
+        (beta_source, "beta", "refs/heads/beta", beta, beta_pin),
+    ):
+        assert report == {
+            "lane": lane,
+            "launcher_ref": ref,
+            "checked_commit": package,
+            "server_commit": pin,
+            "server_source": f"{REMOTE.removesuffix('.git')}/archive/{pin}.zip#subdirectory=Server",
+        }
+
+
+def test_weekly_stable_selection_ignores_newer_preview_draft_and_upstream_releases():
+    def release(tag, day, **fields):
+        return {
+            "tag_name": tag,
+            "published_at": f"2026-12-{day:02}T03:21:00Z",
+            "prerelease": False,
+            "draft": False,
+            **fields,
+        }
+
+    releases = [
+        [
+            release("v10.0.0", 20),
+            release("ykh09242-v2.8.0-beta.1", 21),
+            release("ykh09242-v2.8.0", 22, draft=True),
+            release("ykh09242-v2.9.0", 23, prerelease=True),
+        ],
+        [release("ykh09242-v2.7.0", 16), release("ykh09242-v2.6.0", 8)],
+    ]
+    assert latest_stable_tag(releases) == "ykh09242-v2.7.0"
+
+
+@pytest.mark.parametrize("lane,pin", [("stable", "a" * 40), ("beta", "b" * 40)])
+def test_cold_installer_attributes_rejected_archive_to_its_lane(tmp_path, lane, pin):
+    uv = shutil.which("uv")
+    pwsh = shutil.which("pwsh")
+    if not uv or not pwsh:
+        pytest.skip("uv and PowerShell are required to exercise the installer step")
+    config = yaml.safe_load((ROOT / ".github/workflows/distribution-canary.yml").read_text())
+    job = config["jobs"]["stable_canary" if lane == "stable" else "canary"]
+    install = next(step["run"] for step in job["steps"] if step.get("id") == "archive_install")
+    evidence = tmp_path / ".tmp/distribution-canary"
+    evidence.mkdir(parents=True)
+    script = tmp_path / "install.ps1"
+    script.write_text(
+        """
+function uv {
+    if ($args[0] -ne 'pip') {
+        & $env:CANARY_TEST_REAL_UV @args
+    } elseif ($args[1] -eq 'install' -and $args[-1] -like ('*/archive/' + ('a' * 40) + '.zip*')) {
+        'fixture archive unavailable'
+        $global:LASTEXITCODE = 13
+    } else {
+        'fixture archive resolves'
+        $global:LASTEXITCODE = 0
+    }
+}
+"""
+        + install,
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CANARY_TEST_REAL_UV": uv,
+            "CANARY_LANE": lane,
+            "GITHUB_ENV": str(tmp_path / "github.env"),
+            "PYTHON_VERSION": sys.executable,
+            "RUNNER_TEMP": str(tmp_path),
+            "SERVER_SOURCE": f"https://example.test/archive/{pin}.zip#subdirectory=Server",
+            "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+            "UV_OFFLINE": "1",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    if lane == "stable":
+        assert result.returncode != 0
+        assert "Unlocked stable canary installation failed" in result.stderr
+        assert "fixture archive unavailable" in (evidence / "install.log").read_text()
+        assert not (tmp_path / "github.env").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "fixture archive resolves" in (evidence / "resolved.txt").read_text()
+        assert "CANARY_PYTHON=" in (tmp_path / "github.env").read_text()
+
+
 def test_canary_schedules_supported_platform_floor_and_separate_evidence():
     # Given the shipped archive's scheduled validation configuration.
     config = yaml.safe_load(
         (ROOT / ".github/workflows/distribution-canary.yml").read_text(encoding="utf-8")
     )
     job = config["jobs"]["canary"]
+    stable = config["jobs"]["stable_canary"]
+    assert stable["strategy"]["matrix"] == job["strategy"]["matrix"]
+    assert stable["steps"] == job["steps"]
 
     # When GitHub expands the matrix, every supported platform must check Python 3.11.
     rows = job["strategy"]["matrix"]["include"]
