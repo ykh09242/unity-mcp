@@ -52,15 +52,20 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       sha: ${{ steps.release.outputs.sha }}
     steps:
+      # Resolve the public stable tag with the same checked tooling as the canary matrix.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Resolve the stable tag to a public Git commit
         id: release
         env:
+          EXPECTED_SHA: ${{ inputs.ref || github.sha }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/fork_release_tag.py
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 tools/fork_release_tag.py
 
   canary:
     # Reusable workflows retain the caller event. Qualification explicitly owns
