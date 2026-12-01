@@ -24,7 +24,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         internal static int ActiveSubscriptionCount => _attached ? 3 : 0;
         internal static bool IsBusy => _runner != null && (_runner.Running || !_finalized);
         private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        private static PlayScenarioSuiteStore Store => new PlayScenarioSuiteStore(Path.GetDirectoryName(Application.dataPath));
+        private static string _storeRoot;
+        private static string StoreRoot => _storeRoot ??= Path.GetDirectoryName(Application.dataPath);
+        private static PlayScenarioSuiteStore Store => new PlayScenarioSuiteStore(StoreRoot);
 
         static PlayScenarioSuiteService() => Restore();
 
@@ -113,16 +115,28 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     return new SuccessResponse("Existing suite.", Snapshot(previous));
                 }
             }
-            if (_runner?.Running == true || PlayScenarioService.IsBusy)
+            if (IsBusy || PlayScenarioService.IsBusy)
                 return new ErrorResponse("play_scenario_busy", new { suite_id = _runner?.State.Report.SuiteId });
             if (!EditorReady)
                 return new ErrorResponse("Wait for the editor to finish compiling, importing or changing Play Mode.");
             if (NativeOperationBarriers.TryGetScenarioBlocker(null, null, out var blocker))
                 return new ErrorResponse(blocker.Reason, blocker.Recovery);
+            // Until the receipt is durable the terminal checkpoint is the only record of this run.
+            var completed = _runner?.State.Report;
+            if (completed?.ReportError != null && completed.ReportPath == null && RememberUnpublishedSuite(completed) is string storageError)
+                return new ErrorResponse(
+                    storageError,
+                    new
+                    {
+                        suite_created = false,
+                        requested_suite_id = suiteId,
+                        completed_suite_id = completed.SuiteId,
+                    }
+                );
             PlayScenarioSuiteDefinition suite = Store.Get(name);
             PlayScenarioSuiteState state = PlayScenarioSuiteRunner.Create(
                 suite,
-                suite.Resolve(new PlayScenarioStore(Path.GetDirectoryName(Application.dataPath))),
+                suite.Resolve(new PlayScenarioStore(StoreRoot)),
                 repeats,
                 timeout,
                 revision,
@@ -262,6 +276,19 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
         }
 
+        private static string RememberUnpublishedSuite(PlayScenarioSuiteReport report)
+        {
+            try
+            {
+                Store.RememberUnpublishedSuite(report.SuiteId);
+                return null;
+            }
+            catch (Exception exception)
+            {
+                return PlayScenarioEngine.Bounded("Could not retain completed suite_id " + report.SuiteId + ": " + exception.Message, 1024);
+            }
+        }
+
         private static void FinalizeReport()
         {
             PlayScenarioSuiteReport report = _runner.State.Report;
@@ -272,6 +299,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             catch (Exception exception)
             {
                 report.ReportError = Bounded("Suite report persistence failed: " + exception.Message);
+                if (report.ReportPath == null && RememberUnpublishedSuite(report) is string storageError)
+                    report.ReportError = PlayScenarioEngine.Bounded(report.ReportError, 3071) + " " + storageError;
                 report.Error = report.Error ?? report.ReportError;
                 if (report.Status == "succeeded")
                     report.Status = "failed";

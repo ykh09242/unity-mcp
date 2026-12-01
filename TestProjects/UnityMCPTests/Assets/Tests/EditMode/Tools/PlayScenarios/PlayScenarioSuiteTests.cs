@@ -739,6 +739,86 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.AreEqual(path, suites.GetReport(report.SuiteId).ReportPath);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnpublishedSuiteIdCannotReplayAfterAnotherSuiteReplacesItsCheckpoint(bool receiptAlsoFails)
+        {
+            var suite = new PlayScenarioSuiteDefinition
+            {
+                Name = "suite",
+                Scenarios = new List<string> { "first" },
+            };
+            suites.Save(suite);
+            scenarios.Save(Definition("first"));
+            var harness = new Harness(suite, suiteId: Guid.NewGuid().ToString("N"));
+            harness.Runner.Tick(1001, true);
+            harness.Complete("succeeded", null);
+            harness.Runner.Tick(1002, true);
+            var original = harness.Runner.State.Report;
+            Assert.AreEqual("succeeded", original.Status);
+            string folder = Path.Combine(root, PlayScenarioSuiteStore.Reports);
+            string blocked = Path.Combine(folder, original.SuiteId + ".json");
+            string receipt = Path.Combine(folder, "retired.ids");
+            Directory.CreateDirectory(blocked);
+            if (receiptAlsoFails)
+                Directory.CreateDirectory(receipt);
+
+            const string session = "MCPForUnity.PlayScenarioSuite.V1";
+            string[] keys = { session, session + ".definition.0", session + ".definition.1" };
+            var saved = keys.Select(key => SessionState.GetString(key, "")).ToArray();
+            Type service = typeof(PlayScenarioSuiteService);
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var storeRoot = service.GetField("_storeRoot", flags);
+            object previousRoot = storeRoot.GetValue(null);
+            WithCurrentSuite(harness.Runner, false, () =>
+            {
+                storeRoot.SetValue(null, root);
+                try
+                {
+                    service.GetMethod("FinalizeReport", flags).Invoke(null, null);
+                    Assert.That(original.ReportError, Does.Contain("Suite report persistence failed"));
+                    Assert.IsNull(original.ReportPath);
+                    var originalRequest = PythonRunWire(original);
+                    Assert.IsInstanceOf<SuccessResponse>(ManagePlayScenario.HandleCommand(originalRequest));
+                    Directory.Delete(blocked);
+
+                    if (receiptAlsoFails)
+                    {
+                        var before = SessionState.GetString(session, "");
+                        var refused = (ErrorResponse)ManagePlayScenario.HandleCommand(new JObject { ["action"] = "suite_run", ["name"] = suite.Name });
+                        var disposition = JObject.FromObject(refused.Data);
+                        Assert.AreEqual(false, (bool?)disposition["suite_created"]);
+                        Assert.AreEqual(original.SuiteId, (string)disposition["completed_suite_id"]);
+                        Assert.AreEqual(before, SessionState.GetString(session, ""));
+                        Assert.AreSame(harness.Runner, service.GetField("_runner", flags).GetValue(null));
+                        Directory.Delete(receipt);
+                    }
+                    else
+                        Assert.Throws<InvalidOperationException>(() => new PlayScenarioSuiteStore(root).FindReportForStart(original.SuiteId));
+
+                    var next = (JObject)originalRequest.DeepClone();
+                    string nextId = Guid.NewGuid().ToString("N");
+                    next["suite_id"] = nextId;
+                    var admitted = ManagePlayScenario.HandleCommand(next);
+                    Assert.IsInstanceOf<SuccessResponse>(admitted, JObject.FromObject(admitted).ToString());
+                    service.GetMethod("Quit", flags).Invoke(null, null);
+                    Assert.AreEqual("cancelled", suites.GetReport(nextId).Status);
+                    service.GetMethod("Restore", flags).Invoke(null, null);
+                    var replay = (ErrorResponse)ManagePlayScenario.HandleCommand(originalRequest);
+                    StringAssert.Contains("suite_id was already used", replay.Error);
+                    Assert.AreEqual(nextId, ((PlayScenarioSuiteRunner)service.GetField("_runner", flags).GetValue(null)).State.Report.SuiteId);
+                    Assert.AreEqual(1, harness.Starts);
+                }
+                finally
+                {
+                    service.GetMethod("Detach", flags).Invoke(null, null);
+                    storeRoot.SetValue(null, previousRoot);
+                    for (int i = 0; i < keys.Length; i++)
+                        SessionState.SetString(keys[i], saved[i]);
+                }
+            });
+        }
+
         [TestCase("release\\candidate")]
         [TestCase("release/candidate")]
         [TestCase("boundary")]

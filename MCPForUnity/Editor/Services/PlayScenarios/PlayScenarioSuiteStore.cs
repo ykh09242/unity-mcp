@@ -122,6 +122,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return history.FindForStart(suiteId, GetReport, "suite_id");
         }
 
+        internal void RememberUnpublishedSuite(string suiteId)
+        {
+            lock (Gate)
+                history.Retire(suiteId);
+        }
+
         public IReadOnlyList<PlayScenarioSuiteReport> ListReports(string name = null)
         {
             if (name != null)
