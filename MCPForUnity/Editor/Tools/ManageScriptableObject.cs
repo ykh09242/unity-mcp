@@ -1527,7 +1527,10 @@ namespace MCPForUnity.Editor.Tools
         {
             var warnings = new List<string>();
             var results = new List<object>(patches.Count);
-            bool anyChanged = false;
+            bool anyCommitted = false;
+            // Unity saves the entire asset file, including all its sub-assets.
+            bool alreadyDirty =
+                saveAssets && AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(target)).Any(asset => asset != null && EditorUtility.IsDirty(asset));
 
             using var so = new SerializedObject(target);
             so.Update();
@@ -1574,7 +1577,6 @@ namespace MCPForUnity.Editor.Tools
                 }
 
                 var patchResult = ApplyPatch(so, propertyPath, op, patchObj, out bool changed, excludedReferencePath);
-                anyChanged |= changed;
                 // The legacy changed flag also means a successful setter attempt. Unity's
                 // commit result distinguishes retained serialized changes from successful no-ops,
                 // including growth staged before an already-null reference assignment.
@@ -1585,6 +1587,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(target));
                         committed = so.ApplyModifiedProperties();
+                        anyCommitted |= committed;
                     }
                     catch (Exception exception)
                     {
@@ -1623,13 +1626,15 @@ namespace MCPForUnity.Editor.Tools
                 so.Update();
             }
 
-            if (anyChanged)
+            if (anyCommitted)
             {
                 try
                 {
                     AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(target));
                     EditorUtility.SetDirty(target);
-                    if (saveAssets)
+                    if (alreadyDirty)
+                        warnings.Add("Changes were applied in the Editor. Save the asset explicitly to include its pre-existing unsaved edits.");
+                    else if (saveAssets)
                         AssetDatabase.SaveAssetIfDirty(target);
                 }
                 catch (Exception exception)

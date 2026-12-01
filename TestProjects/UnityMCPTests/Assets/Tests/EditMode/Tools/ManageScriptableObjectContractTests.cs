@@ -814,6 +814,64 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(Directory.Exists(physical + "/Nested"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SameValuePatch_PreservesDiskBytesAndDirtyState(bool alreadyDirty)
+        {
+            byte[] bytes = File.ReadAllBytes(_path);
+            if (alreadyDirty)
+            {
+                _asset.textValue = "pending user edit";
+                EditorUtility.SetDirty(_asset);
+            }
+            int dirty = EditorUtility.GetDirtyCount(_asset);
+            var response = Modify(new JObject { ["path"] = "intValue", ["value"] = _asset.intValue });
+            var receipt = response["data"]["results"][0];
+            Assert.AreEqual("skipped", (string)receipt["status"], response.ToString());
+            Assert.AreEqual("unchanged", (string)receipt["skip_reason"]);
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(_asset));
+            Assert.AreEqual(alreadyDirty, EditorUtility.IsDirty(_asset));
+            Assert.AreEqual(alreadyDirty ? "pending user edit" : "fixture", _asset.textValue);
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(_path));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ChangedPatch_DefersSaveForExistingDirtyMainOrSubAsset(bool dirtySubAsset)
+        {
+            var pending = _asset;
+            if (dirtySubAsset)
+            {
+                pending = ScriptableObject.CreateInstance<ScriptableObjectContractDefinition>();
+                AssetDatabase.AddObjectToAsset(pending, _asset);
+                EditorUtility.SetDirty(_asset);
+                AssetDatabase.SaveAssetIfDirty(_asset);
+            }
+            byte[] bytes = File.ReadAllBytes(_path);
+            pending.textValue = "pending user edit";
+            EditorUtility.SetDirty(pending);
+
+            var response = Modify(new JObject { ["path"] = "intValue", ["value"] = 42 });
+            Assert.AreEqual("applied", (string)response["data"]["results"][0]["status"], response.ToString());
+            Assert.That((string)response["data"]["warnings"][0], Does.Contain("unsaved"));
+            Assert.AreEqual(42, _asset.intValue);
+            Assert.AreEqual("pending user edit", pending.textValue);
+            Assert.IsTrue(EditorUtility.IsDirty(_asset));
+            Assert.IsTrue(EditorUtility.IsDirty(pending));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(_path));
+        }
+
+        [Test]
+        public void IndexedGrowth_WithSameLeafValue_SavesPreviouslyCleanAsset()
+        {
+            byte[] bytes = File.ReadAllBytes(_path);
+            var response = Modify(new JObject { ["path"] = "materials[3]", ["ref"] = JValue.CreateNull() });
+            Assert.AreEqual("applied", (string)response["data"]["results"][0]["status"], response.ToString());
+            Assert.AreEqual(4, _asset.materials.Length);
+            Assert.IsFalse(EditorUtility.IsDirty(_asset));
+            CollectionAssert.AreNotEqual(bytes, File.ReadAllBytes(_path));
+        }
+
         [Test]
         public void MissingSetValue_DoesNotGrowArray()
         {
