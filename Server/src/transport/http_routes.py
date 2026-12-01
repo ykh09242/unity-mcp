@@ -21,7 +21,7 @@ from core.server_runtime import ServerRuntime
 from services.addressable_prefab import prefab_parameters
 from services.execution_receipt_context import owned_to_thread
 from services.execution_receipt_identity import ReceiptConflict, ReceiptInvalid
-from services.tools.test_selectors import validate_test_selectors
+from services.test_selectors import validate_test_selectors
 from transport.execution_receipts import rest_receipt_control
 from transport.local_http_target import (
     configured_default,

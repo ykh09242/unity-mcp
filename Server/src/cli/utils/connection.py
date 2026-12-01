@@ -23,7 +23,7 @@ from models.unity_response import normalize_unity_response
 from models.connection_diagnosis import no_unity_instances_response
 from services.animator_actions import guarded_animator_batch_member, guarded_animator_parameters
 from services.execution_receipt_identity import ReceiptOptions
-from services.tools.test_selectors import is_test_cleanup, validate_test_selectors
+from services.test_selectors import is_test_cleanup, validate_test_selectors
 
 
 class UnityConnectionError(Exception):

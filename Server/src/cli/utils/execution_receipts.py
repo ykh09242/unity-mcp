@@ -14,7 +14,7 @@ from cli.utils.connection import (
 from cli.utils.input_errors import CLIInputError
 from cli.utils.project_context import exact_hash
 from services.execution_receipt_identity import HEX_ID, JsonValue, ReceiptInvalid, ReceiptOptions
-from services.tools.test_selectors import is_test_cleanup
+from services.test_selectors import is_test_cleanup
 
 
 def execution_options(

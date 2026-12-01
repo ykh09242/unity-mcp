@@ -25,7 +25,7 @@ from services.tools.preflight import RefreshIfDirty, preflight
 from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import wait_for_test_job
-from services.tools.test_selectors import validate_test_selectors
+from services.test_selectors import validate_test_selectors
 import transport.unity_transport as unity_transport
 from transport.legacy.unity_connection import (
     async_send_command_with_retry,
