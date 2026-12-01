@@ -29,7 +29,7 @@ from services.tools.test_selectors import is_test_cleanup, validate_test_selecto
 class UnityConnectionError(Exception):
     """Raised when connection to Unity fails."""
 
-    pass
+    code = "connection_error"
 
 
 class UnityCommandTimeoutError(UnityConnectionError):
@@ -45,9 +45,10 @@ class InventoryError(UnityConnectionError):
         "instance_discovery_failed": "Instance discovery failed; verify the server and authentication.",
     }
 
-    def __init__(self, code: str):
-        super().__init__(self.messages[code])
-        self.code = code
+    def __init__(self, reason: str):
+        super().__init__(self.messages[reason])
+        self.reason = reason
+        self.code = reason if reason == "invalid_instance_inventory" else "connection_error"
 
 
 class UnityCommandError(Exception):
@@ -96,9 +97,9 @@ def print_connection_error(error: UnityConnectionError, format_type: str) -> Non
             format_output(
                 {
                     "success": False,
-                    "code": error.code if isinstance(error, InventoryError) else "connection_error",
+                    "code": error.code,
                     "error": str(error)
-                    if isinstance(error, InventoryError)
+                    if error.code == "invalid_instance_inventory"
                     else PUBLIC_CONNECTION_ERROR,
                 },
                 "json",

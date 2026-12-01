@@ -38,7 +38,13 @@ def test_status_formats_health_failures_and_environment_precedence(tmp_path):
                 raise httpx.ConnectError("controlled discovery transport failure", request=request)
             if current == "instances_failure":
                 return httpx.Response(503, json={"error": "controlled discovery failure"})
-            return httpx.Response(200, json={"instances": [] if current == "empty" else copy.deepcopy(rows)})
+            payload = {"instances": [] if current == "empty" else copy.deepcopy(rows)}
+            if request.method == "POST":
+                selector = json.loads(request.content)["unity_instance"]
+                payload["target_ready"] = any(
+                    selector == f"{row['project']}@{row['hash']}" for row in payload["instances"]
+                )
+            return httpx.Response(200, json=payload)
         connection.httpx.AsyncClient = lambda **_options: client_type(transport=httpx.MockTransport(respond))
         connection._auth_headers = lambda config: {}
         runner = CliRunner()

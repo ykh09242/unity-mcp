@@ -5,7 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class InstanceRow(BaseModel):
-    model_config = ConfigDict(strict=True)
+    # Healthy row metadata is part of the existing machine-readable listing.
+    model_config = ConfigDict(strict=True, extra="allow")
     project: str = Field(min_length=1, max_length=256)
     hash: str = Field(min_length=1, max_length=256)
     session_id: str = Field(default="", max_length=256)
@@ -46,5 +47,5 @@ class InstanceInventory(BaseModel):
         inventory = cls.model_validate_json(body)
         if not inventory.success or (inventory.target_ready and not inventory.instances):
             raise ValueError("Invalid inventory result")
-        # Drop unrelated response fields rather than relaying arbitrary server diagnostics.
+        # Drop unrelated envelope fields rather than relaying server diagnostics.
         return inventory.model_dump(exclude_unset=True)

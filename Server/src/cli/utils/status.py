@@ -52,7 +52,7 @@ async def _readiness(config: CLIConfig) -> ReadinessResult:
     except connection.InventoryError as error:
         result["code"] = error.code
         result["error"] = str(error)
-        if error.code == "instance_authentication_rejected":
+        if error.reason == "instance_authentication_rejected":
             result["authentication"] = "rejected"
         elif error.code == "invalid_instance_inventory":
             result["authentication"] = "accepted"

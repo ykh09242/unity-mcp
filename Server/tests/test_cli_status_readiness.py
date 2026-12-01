@@ -10,11 +10,14 @@ from cli.main import cli
 from cli.utils import connection
 
 
-def test_older_inventory_server_cannot_confirm_target(monkeypatch):
+@pytest.mark.parametrize("selection", [[], ["--instance", "Neighbor@abcdef0123456789"]])
+def test_older_inventory_server_cannot_confirm_target(monkeypatch, selection):
     def respond(request):
         if request.method == "POST":
             return httpx.Response(405)
-        return httpx.Response(200, json={"instances": [{"project": "Neighbor", "hash": "abc"}]})
+        return httpx.Response(
+            200, json={"instances": [{"project": "Neighbor", "hash": "abcdef0123456789"}]}
+        )
 
     client_type = httpx.AsyncClient
     monkeypatch.setattr(
@@ -22,7 +25,7 @@ def test_older_inventory_server_cannot_confirm_target(monkeypatch):
     )
     monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
     result = CliRunner().invoke(
-        cli, ["--no-project-context", "--format", "json", "status", "--ready"]
+        cli, ["--no-project-context", "--format", "json", *selection, "status", "--ready"]
     )
     assert result.exit_code == 1
     report = json.loads(result.stdout)

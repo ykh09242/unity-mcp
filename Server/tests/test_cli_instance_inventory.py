@@ -69,13 +69,13 @@ def test_empty_legacy_and_current_inventory_remain_healthy(monkeypatch, success)
         assert "No Unity instances currently connected" in result.output
 
 
-def test_inventory_filters_unrelated_fields_and_bounds_response(monkeypatch):
+def test_inventory_preserves_row_metadata_filters_envelope_and_bounds_response(monkeypatch):
     args = ["--no-project-context", "--format", "json", "instance", "list"]
-    row = {"project": "Team\u00a0Game", "hash": "abc", "private": "PRIVATE"}
+    row = {"project": "Team\u00a0Game", "hash": "abc", "extra": {"active": False}}
     inventory_wire(monkeypatch, json.dumps({"instances": [row], "private": "PRIVATE"}).encode())
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0
-    assert json.loads(result.stdout) == {"instances": [{"project": row["project"], "hash": "abc"}]}
+    assert json.loads(result.stdout) == {"instances": [row]}
     for reply in (
         json.dumps({"instances": [row] * 257}).encode(),
         b" " * (2 * 1024 * 1024) + b'{"instances":[]}',
@@ -86,11 +86,18 @@ def test_inventory_filters_unrelated_fields_and_bounds_response(monkeypatch):
         assert json.loads(result.stdout)["code"] == "invalid_instance_inventory"
 
 
-def test_inventory_http_error_body_is_private_in_text_and_json(monkeypatch):
-    inventory_wire(monkeypatch, b"PRIVATE", 500)
+@pytest.mark.parametrize("status", [401, 403, 500, 503])
+def test_inventory_http_error_body_is_private_in_text_and_json(monkeypatch, status):
+    inventory_wire(monkeypatch, b"PRIVATE", status)
     for output_format in ("text", "json"):
         result = CliRunner().invoke(
             cli, ["--no-project-context", "--format", output_format, "instance", "list"]
         )
         assert result.exit_code == 1
-        assert "PRIVATE" not in result.output and "Instance discovery failed" in result.output
+        assert "PRIVATE" not in result.output
+        if output_format == "json":
+            assert json.loads(result.stdout) == {
+                "success": False,
+                "code": "connection_error",
+                "error": connection.PUBLIC_CONNECTION_ERROR,
+            }

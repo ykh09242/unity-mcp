@@ -15,7 +15,6 @@ from cli.utils.config import (
 )
 from cli.utils.connection import (
     PUBLIC_CONNECTION_ERROR,
-    InventoryError,
     UnityConnectionError,
     handle_unity_errors,
     print_connection_error,
@@ -244,11 +243,14 @@ def status(ctx: Context, ready: bool):
                 instances_result = run_list_instances(config)
                 result["instances"] = instances_result["instances"]
                 result["instance_discovery"] = True
-            except InventoryError as error:
-                result["warning_code"] = error.code
-                result["warning"] = str(error)
-            except UnityConnectionError:
-                result["warning"] = f"Could not retrieve Unity instances: {PUBLIC_CONNECTION_ERROR}"
+            except UnityConnectionError as error:
+                if error.code == "invalid_instance_inventory":
+                    result["warning_code"] = error.code
+                    result["warning"] = str(error)
+                else:
+                    result["warning"] = (
+                        f"Could not retrieve Unity instances: {PUBLIC_CONNECTION_ERROR}"
+                    )
         else:
             result["error"] = f"Cannot connect to Unity MCP server at {config.host}:{config.port}"
         click.echo(format_output(result, config.format))
