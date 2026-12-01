@@ -22,6 +22,7 @@ import time
 import threading
 from copy import deepcopy
 
+from services.reference_graph import response_budget
 from services.reference_graph.response_budget import GraphResponseTooLarge, PageBudget, bounded_rows
 
 
@@ -1020,28 +1021,41 @@ class GraphStore:
             except GraphResponseTooLarge:
                 # A whole row exceeds even an empty page. Read its CAS fields
                 # in the same transaction without fetching the payload or owner.
-                rows, next_after = self._id_page(
-                    connection,
-                    "SELECT id,version,deleted FROM declarations WHERE id>? ORDER BY id LIMIT ?",
-                    after,
-                    1,
-                )
-                row = rows[0]
-                return {
-                    "declarations": [
-                        {
-                            "id": row["id"],
-                            "version": row["version"],
-                            "deleted": bool(row["deleted"]),
-                            "details_omitted": "response_byte_limit",
-                        }
-                    ],
-                    "next_after": next_after,
-                }
+                return self._compact_declaration_page(connection, after)
             return {
                 "declarations": [self._declaration(row) for row in rows],
                 "next_after": next_after,
             }
+
+    @staticmethod
+    def _compact_declaration_page(connection, after: str) -> dict:
+        # Even an unescaped ID needs its UTF-8 bytes once in the record and
+        # again in next_after when another row follows. Reject impossible IDs
+        # within SQLite before copying them into Python.
+        row = connection.execute(
+            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= ? / (1+more) THEN id END AS id,"
+            "version,deleted,more FROM (SELECT d.id,d.version,d.deleted,"
+            "EXISTS(SELECT 1 FROM declarations later WHERE later.id>d.id) AS more "
+            "FROM declarations d WHERE d.id>? ORDER BY d.id LIMIT 1)",
+            (response_budget.MAX_GRAPH_RESPONSE_BYTES, after),
+        ).fetchone()
+        if row["id"] is None:
+            raise GraphResponseTooLarge()
+        page = {
+            "declarations": [
+                {
+                    "id": row["id"],
+                    "version": row["version"],
+                    "deleted": bool(row["deleted"]),
+                    "details_omitted": "response_byte_limit",
+                }
+            ],
+            "next_after": row["id"] if row["more"] else None,
+        }
+        # Charge actual JSON escaping and both occurrences when present. The
+        # service repeats admission on the final envelope with its graph status.
+        response_budget.require_response(page)
+        return page
 
     @staticmethod
     def _id_page(connection, statement: str, after: str, limit: int) -> tuple[list, str | None]:

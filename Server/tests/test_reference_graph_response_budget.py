@@ -633,3 +633,68 @@ async def test_oversized_declaration_details_do_not_block_version_recovery(setup
         assert restored["version"] == 3
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_declaration_page_recovers_large_accepted_id_and_next_row(setup, monkeypatch):
+    from services.tools.manage_reference_graph import manage_reference_graph
+
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_RESERVATION_BYTES", str(64 * 1024**2))
+    service, ctx = setup
+    identity = "a" * 1_400_000
+    try:
+        for value in (identity, "z"):
+            result = await manage_reference_graph(
+                ctx,
+                "declare",
+                {
+                    "id": value,
+                    "owner": "owner",
+                    "edge": {"target": "target", "kind": "manual"},
+                    "expected_version": 0,
+                },
+            )
+            assert result["success"], result.get("message")
+        first = await manage_reference_graph(ctx, "declarations", {"limit": 100})
+        assert first["success"], first.get("message")
+        data = first["data"]
+        assert data["declarations"][0]["id"] == data["next_after"] == identity
+        assert data["declarations"][0]["version"] == 1
+        assert len(json.dumps(first).encode()) < 3_000_000
+        final = await manage_reference_graph(ctx, "declarations", {"after": data["next_after"]})
+        assert final["success"], final.get("message")
+        assert final["data"]["next_after"] is None
+        assert [row["id"] for row in final["data"]["declarations"]] == ["z"]
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_compact_declaration_admission_counts_escaping_and_cursor_near_wire_limit(
+    setup, monkeypatch
+):
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_RESERVATION_BYTES", str(128 * 1024**2))
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        ceiling = response_budget.MAX_GRAPH_RESPONSE_BYTES
+        # Each quote occupies two wire bytes and occurs in both the ID and cursor.
+        near = "a" + '"' * (ceiling // 4 - 2048)
+        over = "b" + '"' * (ceiling // 4)
+        for identity in (near, over, "z"):
+            store.put_declaration(identity, "owner", Edge("target", "manual"), expected_version=0)
+        first = await service.execute(ctx, "declarations", {"limit": 1})
+        assert first["data"]["next_after"] == near
+        assert ceiling - 8192 < len(json.dumps(first, ensure_ascii=False).encode()) <= ceiling
+        with pytest.raises(GraphResponseTooLarge):
+            await service.execute(ctx, "declarations", {"after": near})
+        # The same formerly oversize ID is deliverable when it has no successor
+        # and therefore needs no second wire occurrence.
+        with store._connect(write=True) as db:
+            db.execute("DELETE FROM declarations WHERE id='z'")
+        last = (await service.execute(ctx, "declarations", {"after": near}))["data"]
+        assert last["declarations"][0]["id"] == over and last["next_after"] is None
+    finally:
+        await service.aclose()
