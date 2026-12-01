@@ -35,9 +35,17 @@ namespace MCPForUnity.Editor.Tools
                     job.ResultArtifact["finished_unix_ms"] = job.FinishedUnixMs;
                     job.ExportMetadataPending = true;
                 }
-                if (job.ResultArtifact["exports"]?[format] == null)
-                    job.ExportMetadataPending = true;
-                JObject chunk = TestJobResultExport.Read(TestJobManager.ResultStore, job.JobId, job.ResultArtifact, format, (string)parameters["cursor"]);
+                var previousEvidence = job.ResultArtifact["exports"]?[format];
+                JObject chunk;
+                try
+                {
+                    chunk = TestJobResultExport.Read(TestJobManager.ResultStore, job.JobId, job.ResultArtifact, format, (string)parameters["cursor"]);
+                }
+                finally
+                {
+                    if (!ReferenceEquals(previousEvidence, job.ResultArtifact["exports"]?[format]))
+                        job.ExportMetadataPending = true;
+                }
                 // No successful chunk may escape until its original digest is durable across reload.
                 if (job.ExportMetadataPending)
                 {

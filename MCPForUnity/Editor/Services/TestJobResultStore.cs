@@ -117,6 +117,8 @@ namespace MCPForUnity.Editor.Services
                         return false;
                 if ((long)value["count"] > 10000 || (long)value["truncated_result_count"] > (long)value["count"])
                     return false;
+                if (value["export_revision"] is JToken revision && (revision.Type != JTokenType.Integer || (long)revision != 2))
+                    return false;
                 if (value["exports"] != null)
                 {
                     if (value["exports"] is not JObject exports || exports.Count > 2)
@@ -125,6 +127,7 @@ namespace MCPForUnity.Editor.Services
                         if (
                             (entry.Name != "json" && entry.Name != "junit")
                             || entry.Value is not JObject evidence
+                            || evidence["revision"] is JToken exportVersion && (exportVersion.Type != JTokenType.Integer || (long)exportVersion != 2)
                             || !Regex.IsMatch((string)evidence["sha256"] ?? "", "\\A[a-f0-9]{64}\\z")
                             || (string)evidence["source_sha256"] != (string)value["sha256"]
                             || evidence["total_bytes"]?.Type != JTokenType.Integer
@@ -628,7 +631,15 @@ namespace MCPForUnity.Editor.Services
             {
                 Checked(directory);
                 JObject owner = Owner(directory);
-                var allowed = new HashSet<string>(StringComparer.Ordinal) { ".owner.json", "manifest.json", "export.json", "export.junit" };
+                var allowed = new HashSet<string>(StringComparer.Ordinal)
+                {
+                    ".owner.json",
+                    "manifest.json",
+                    "export.json",
+                    "export.junit",
+                    "export.v2.json",
+                    "export.v2.junit",
+                };
                 string manifestPath = Checked(Path.Combine(directory, "manifest.json"));
                 if (File.Exists(manifestPath))
                 {

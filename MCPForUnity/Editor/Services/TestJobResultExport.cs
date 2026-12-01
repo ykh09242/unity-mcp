@@ -40,28 +40,51 @@ namespace MCPForUnity.Editor.Services
             lock (store.Gate)
             {
                 JObject manifest = store.Manifest(jobId, descriptor);
+                var summary = manifest["summary"].ToObject<TestRunSummary>();
+                var states = (JObject)manifest["state_counts"];
+                int capturedFailures = (int)states["failed"] + (int)states["error"];
+                bool suiteOnlyFailure = capturedFailures == 0 && summary.Failed == 0 && TestJobManager.ClassifySummary(summary) == TestJobStatus.Failed;
+                bool revised = suiteOnlyFailure || (int?)descriptor["export_revision"] == 2;
                 string identity = jobId + ":" + (string)descriptor["generation"] + ":" + format + ":";
+                if (revised)
+                    identity += "v2:";
                 long offset = 0;
                 if (
                     cursor != null
                     && (!cursor.StartsWith(identity, StringComparison.Ordinal) || !long.TryParse(cursor.Substring(identity.Length), out offset) || offset < 0)
                 )
                     throw new ArgumentException("Invalid or stale export cursor.");
-                string path = store.ExportPath(jobId, descriptor, format);
+                string path = store.ExportPath(jobId, descriptor, revised ? "v2." + format : format);
                 JObject evidence = descriptor["exports"]?[format] as JObject;
+                // Only retire an authenticated legacy file. Its receipt cannot authenticate
+                // the corrected projection, and its old byte offsets cannot continue it.
+                if (revised && evidence != null && evidence["revision"] == null)
+                {
+                    string legacy = store.ExportPath(jobId, descriptor, format);
+                    if (File.Exists(legacy))
+                    {
+                        using (var old = new FileStream(legacy, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            if (old.Length != (long)evidence["total_bytes"] || BuildIndex(store, old, identity).Sha256 != (string)evidence["sha256"])
+                                throw new InvalidDataException("Cached export integrity mismatch.");
+                        File.Delete(store.CheckPath(legacy));
+                    }
+                    evidence = null;
+                }
                 string indexIdentity = identity + (string)descriptor["sha256"];
                 BlockIndex index;
                 if (evidence == null)
                 {
                     if (File.Exists(store.CheckPath(path)))
                         throw new InvalidDataException("Untrusted cached export.");
-                    index = Generate(store, jobId, descriptor, manifest, format, path, indexIdentity);
+                    index = Generate(store, jobId, descriptor, manifest, format, path, indexIdentity, suiteOnlyFailure || summary.Failed > capturedFailures);
                     evidence = new JObject
                     {
                         ["sha256"] = index.Sha256,
                         ["total_bytes"] = index.TotalBytes,
                         ["source_sha256"] = descriptor["sha256"],
                     };
+                    if (revised)
+                        evidence["revision"] = 2;
                     if (descriptor["exports"] == null)
                         descriptor["exports"] = new JObject();
                     descriptor["exports"][format] = evidence;
@@ -167,7 +190,8 @@ namespace MCPForUnity.Editor.Services
             JObject manifest,
             string format,
             string path,
-            string indexIdentity
+            string indexIdentity,
+            bool missingFailure
         )
         {
             // Admit the complete owned generation before creating a new temporary export.
@@ -214,17 +238,9 @@ namespace MCPForUnity.Editor.Services
                         writer.WriteAttributeString("name", "Unity " + (string)manifest["mode"]);
                         writer.WriteAttributeString(
                             "tests",
-                            (
-                                (int)manifest["count"]
-                                + (
-                                    (int)manifest["summary"]["failed"] > (int)manifest["state_counts"]["failed"] + (int)manifest["state_counts"]["error"]
-                                        ? 1
-                                        : 0
-                                )
-                            ).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                            ((int)manifest["count"] + (missingFailure ? 1 : 0)).ToString(System.Globalization.CultureInfo.InvariantCulture)
                         );
                         JObject states = (JObject)manifest["state_counts"];
-                        bool missingFailure = (int)manifest["summary"]["failed"] > (int)states["failed"] + (int)states["error"];
                         writer.WriteAttributeString("failures", ((int)states["failed"]).ToString(System.Globalization.CultureInfo.InvariantCulture));
                         writer.WriteAttributeString(
                             "errors",

@@ -486,7 +486,10 @@ namespace MCPForUnity.Editor.Services
 
                         var status = RestoredStatus(pj);
                         if (pj.artifact != null && status != ParseStatus(pj.status))
+                        {
                             pj.artifact["status"] = status.ToString().ToLowerInvariant();
+                            pj.artifact["export_revision"] = 2;
+                        }
                         Jobs[pj.job_id] = new TestJob
                         {
                             JobId = pj.job_id,

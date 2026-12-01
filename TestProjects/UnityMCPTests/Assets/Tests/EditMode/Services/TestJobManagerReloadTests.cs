@@ -1140,6 +1140,15 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(1, (int)manifest["summary"]["passed"]);
             Assert.Zero((int)manifest["summary"]["failed"]);
             Assert.AreEqual("Passed", TestJobManager.ResultStore.Results(job.JobId, job.ResultArtifact).Single().State);
+            var export = JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "junit" }));
+            Assert.IsTrue((bool)export["success"]);
+            var xml = new System.Xml.XmlDocument { XmlResolver = null };
+            xml.LoadXml((string)export["data"]["content"]);
+            Assert.AreEqual("2", xml.DocumentElement.GetAttribute("tests"));
+            Assert.AreEqual("0", xml.DocumentElement.GetAttribute("failures"));
+            Assert.AreEqual("1", xml.DocumentElement.GetAttribute("errors"));
+            Assert.AreEqual(1, xml.SelectNodes("/testsuite/testcase[@name='unity_run_evidence']/error").Count);
+            Assert.AreEqual("0", ((System.Xml.XmlElement)xml.SelectSingleNode("//property[@name='unity_summary_failed']")).GetAttribute("value"));
 
             // An older package could persist this same authoritative summary as succeeded.
             var history = JObject.Parse(SessionState.GetString(JobsKey, ""));
@@ -1149,6 +1158,86 @@ namespace MCPForUnityTests.Editor.Services
             InvokeManager("TryRestoreFromSessionState");
             Assert.AreEqual(TestJobStatus.Failed, _jobs[job.JobId].Status);
             Assert.AreEqual("failed", (string)_jobs[job.JobId].ResultArtifact["status"]);
+        }
+
+        [TestCase("json")]
+        [TestCase("junit")]
+        public void MigratedSuiteFailureInvalidatesGreenExportAndItsByteCursor(string format)
+        {
+            var job = AddJob();
+            string output = new string('x', 10000);
+            var rows = Enumerable.Range(0, 8).Select(i => new TestRunTestResult("Pass" + i, "Suite.Pass" + i, "Passed", 0, null, null, output)).ToArray();
+            TestJobManager.FinalizeCurrentJobFromRunFinished(new TestRunResult(new TestRunSummary(8, 8, 0, 0, 0, "Failed(Child)"), rows));
+            var descriptor = job.ResultArtifact;
+            var store = TestJobManager.ResultStore;
+            string padding = string.Concat(rows.Select(r => r.Output));
+            string green =
+                format == "json"
+                    ? new JObject
+                    {
+                        ["status"] = "succeeded",
+                        ["summary"] = JObject.FromObject(job.RetainedSummary.ToSerializable()),
+                        ["output"] = padding,
+                    }.ToString()
+                    : "<testsuite tests='8' errors='0' failures='0'><system-out>" + padding + "</system-out></testsuite>";
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(green);
+            string oldDigest = TestJobResultStore.Hash(bytes);
+            string path = store.ExportPath(job.JobId, descriptor, format);
+            File.WriteAllBytes(path, bytes);
+            descriptor["exports"] = new JObject
+            {
+                [format] = new JObject
+                {
+                    ["sha256"] = oldDigest,
+                    ["source_sha256"] = descriptor["sha256"],
+                    ["total_bytes"] = bytes.Length,
+                },
+            };
+            job.Status = TestJobStatus.Succeeded;
+            descriptor["status"] = "succeeded";
+            InvokeManager("PersistToSessionState", true);
+            InvokeManager("TryRestoreFromSessionState");
+            string oldCursor = job.JobId + ":" + (string)descriptor["generation"] + ":" + format + ":65536";
+            JObject Export(string cursor = null)
+            {
+                var args = new JObject { ["job_id"] = job.JobId, ["format"] = format };
+                if (cursor != null)
+                    args["cursor"] = cursor;
+                return JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(args));
+            }
+            Assert.IsFalse((bool)Export(oldCursor)["success"]);
+            Assert.IsTrue(File.Exists(path), "Reject a stale cursor before changing the cache.");
+            JObject first = Export();
+            Assert.IsTrue((bool)first["success"]);
+            Assert.IsTrue((bool)first["data"]["has_more"]);
+            string next = (string)first["data"]["next_cursor"];
+            Assert.AreNotEqual(oldCursor, next);
+            Assert.AreNotEqual(oldDigest, (string)first["data"]["sha256"]);
+            Assert.IsFalse((bool)Export(oldCursor)["success"]);
+            // Only the persisted receipt may authorize the next chunk after a reload.
+            ManagerField("ResultStoreOverride").SetValue(null, TestJobResultStoreTests.NewStore(_resultRoot));
+            InvokeManager("TryRestoreFromSessionState");
+            JObject second = Export(next);
+            Assert.IsTrue((bool)second["success"]);
+            Assert.IsFalse((bool)second["data"]["has_more"]);
+            Assert.AreEqual((string)first["data"]["sha256"], (string)second["data"]["sha256"]);
+            string content = (string)first["data"]["content"] + (string)second["data"]["content"];
+            Assert.AreEqual((string)first["data"]["sha256"], TestJobResultStore.Hash(System.Text.Encoding.UTF8.GetBytes(content)));
+            if (format == "json")
+            {
+                var document = JObject.Parse(content);
+                Assert.AreEqual("failed", (string)document["status"]);
+                Assert.AreEqual(8, (int)document["summary"]["passed"]);
+                Assert.Zero((int)document["summary"]["failed"]);
+            }
+            else
+            {
+                var document = new System.Xml.XmlDocument { XmlResolver = null };
+                document.LoadXml(content);
+                Assert.AreEqual("9", document.DocumentElement.GetAttribute("tests"));
+                Assert.AreEqual("1", document.DocumentElement.GetAttribute("errors"));
+                Assert.NotNull(document.SelectSingleNode("//testcase[@name='unity_run_evidence']/error"));
+            }
         }
 
         [TestCase(false)]
