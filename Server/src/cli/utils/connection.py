@@ -171,6 +171,12 @@ def _server_url(config: CLIConfig, path: str) -> str:
     return f"http://{host}:{config.port}{path}"
 
 
+def valid_project_target(config: CLIConfig, *, receipt_control: bool = False) -> bool:
+    return is_loopback(config.host) and (
+        receipt_control or exact_hash(config.unity_instance) is not None
+    )
+
+
 def _http_client(config: CLIConfig) -> httpx.AsyncClient:
     warn_if_remote_host(config)
     # A loopback launch token must never reach an intermediary selected by HTTP_PROXY.
@@ -303,9 +309,7 @@ async def send_command(
 
     if guarded:
         # Receipt controls authorize stored records without dispatching to a live Editor.
-        if not is_loopback(cfg.host) or (
-            command_type != "get_execution_receipt" and exact_hash(cfg.unity_instance) is None
-        ):
+        if not valid_project_target(cfg, receipt_control=command_type == "get_execution_receipt"):
             raise click.UsageError(
                 "Project context requires a local server and a complete explicit instance hash."
             )

@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 from cli.main import cli
 from cli.utils import connection
 from core.config import config
-from main import _select_local_session, create_mcp_server
+from main import create_mcp_server
 from transport.models import SessionDetails, SessionList
 from transport.plugin_hub import PluginHub
 
@@ -75,41 +75,52 @@ def test_authenticated_healthy_server_without_editor_retains_bounded_cli_diagnos
 
 
 @pytest.mark.parametrize(
-    "catalog,selector,expected",
+    "catalog,selector,expected,default",
     [
-        ([], None, None),
-        ([("Sample", "abcdef1234567890")], None, "session-1"),
-        ([("Sample", "abcdef1234567890")], "", "session-1"),
-        ([("Sample", "abcdef1234567890")], "Sample", "session-1"),
-        ([("Sample", "abcdef1234567890")], "abcdef1234567890", "session-1"),
-        ([("Sample", "abcdef1234567890")], "Sample@abcdef1234567890", "session-1"),
-        ([("Sample", "abcdef1234567890")], "Other@abcdef1234567890", None),
-        ([("Sample", "abcdef1234567890")], "@abcdef1234567890", None),
-        ([("Sample", "abcdef1234567890")], "abcd", None),
-        ([("Sample", "abcdef1234567890")], "Sample@abcd", None),
-        ([("Sample", "abcdef1234567890")], "session-1", None),
-        ([("Sample", "abcdef1234567890")], "Sample@", None),
-        ([("Sample", "abcdef1234567890")], " Sample ", None),
-        ([("Sample", "abcdef1234567890")], " abcdef1234567890 ", None),
-        ([("Sample", "abcdef1234567890")], "Sample@missing", None),
-        ([("Game@2026", "abcdef1234567890")], "Game@2026", None),
-        ([("Game@2026", "abcdef1234567890")], "Game@2026@abcdef1234567890", "session-1"),
-        ([("Sample", "aaaa"), ("Other", "bbbb")], None, None),
-        ([("Sample", "aaaa"), ("Other", "bbbb")], "Other", "session-2"),
-        ([("Sample", "aaaa"), ("Sample", "bbbb")], "Sample", None),
-        ([("Sample", "aaaa"), ("Sample", "bbbb")], "Sample@bbbb", "session-2"),
-        ([("bbbb", "aaaa"), ("Other", "bbbb")], "bbbb", "session-2"),
-        ([("bbbb", "aaaa"), ("Other", "bbbb"), ("Third", "bbbb")], "bbbb", None),
-        ([("Sample", "aaaa"), ("Other", "aaaa")], "aaaa", None),
-        ([("Sample", "aaaa"), ("Other", "aaaa")], "Other@aaaa", None),
-        ([("Sample", "aaaa"), ("Other", "aaaa")], "Other", "session-2"),
-        ([("Other", "bbbb"), ("Other", "aaaa")], "Different@bbbb", None),
+        (catalog, selector, expected, None)
+        for catalog, selector, expected in [
+            ([], None, None),
+            ([("Sample", "abcdef1234567890")], None, "session-1"),
+            ([("Sample", "abcdef1234567890")], "", "session-1"),
+            ([("Sample", "abcdef1234567890")], "Sample", "session-1"),
+            ([("Sample", "abcdef1234567890")], "abcdef1234567890", "session-1"),
+            ([("Sample", "abcdef1234567890")], "Sample@abcdef1234567890", "session-1"),
+            ([("Sample", "abcdef1234567890")], "Other@abcdef1234567890", None),
+            ([("Sample", "abcdef1234567890")], "@abcdef1234567890", None),
+            ([("Sample", "abcdef1234567890")], "abcd", None),
+            ([("Sample", "abcdef1234567890")], "Sample@abcd", None),
+            ([("Sample", "abcdef1234567890")], "session-1", None),
+            ([("Sample", "abcdef1234567890")], "Sample@", None),
+            ([("Sample", "abcdef1234567890")], " Sample ", None),
+            ([("Sample", "abcdef1234567890")], " abcdef1234567890 ", None),
+            ([("Sample", "abcdef1234567890")], "Sample@missing", None),
+            ([("Game@2026", "abcdef1234567890")], "Game@2026", None),
+            ([("Game@2026", "abcdef1234567890")], "Game@2026@abcdef1234567890", "session-1"),
+            ([("Sample", "aaaa"), ("Other", "bbbb")], None, None),
+            ([("Sample", "aaaa"), ("Other", "bbbb")], "Other", "session-2"),
+            ([("Sample", "aaaa"), ("Sample", "bbbb")], "Sample", None),
+            ([("Sample", "aaaa"), ("Sample", "bbbb")], "Sample@bbbb", "session-2"),
+            ([("bbbb", "aaaa"), ("Other", "bbbb")], "bbbb", "session-2"),
+            ([("bbbb", "aaaa"), ("Other", "bbbb"), ("Third", "bbbb")], "bbbb", None),
+            ([("Sample", "aaaa"), ("Other", "aaaa")], "aaaa", None),
+            ([("Sample", "aaaa"), ("Other", "aaaa")], "Other@aaaa", None),
+            ([("Sample", "aaaa"), ("Other", "aaaa")], "Other", "session-2"),
+            ([("Other", "bbbb"), ("Other", "aaaa")], "Different@bbbb", None),
+        ]
+    ]
+    + [
+        ([("Sample", "aaaa")], None, None, "Offline@bbbb"),
+        ([("Sample", "aaaa")], None, "session-1", "Sample@aaaa"),
+        ([("Sample", "aaaa"), ("Other", "bbbb")], None, "session-2", "Other@bbbb"),
+        ([("Sample", "aaaa"), ("Other", "bbbb")], None, None, "Offline@cccc"),
+        ([("Sample", "aaaa"), ("Other", "bbbb")], "Sample@aaaa", "session-1", "Other@bbbb"),
     ],
 )
 def test_readiness_agrees_with_forwarded_local_command(
-    selection_client, monkeypatch, catalog, selector, expected
+    selection_client, monkeypatch, catalog, selector, expected, default
 ):
     # Given real inventory serialization and a recorder at the Editor boundary.
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", default or "")
     sessions = SessionList(
         sessions={
             f"session-{index}": SessionDetails(
@@ -154,7 +165,6 @@ def test_readiness_agrees_with_forwarded_local_command(
     forwarded = json.loads(requests[-1].content)
     assert requests[-1].url.path == "/api/command"
     assert forwarded.get("unity_instance") == (selector or None)
-    assert _select_local_session(sessions, forwarded.get("unity_instance"))[0] == expected
     assert command.exit_code == (0 if expected else 1), (command.exception, command.output)
     if expected:
         assert dispatch.await_args.args == (expected, "manage_scene", {})

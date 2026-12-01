@@ -109,6 +109,59 @@ def payload(root, target=A_HASH, command="owned_mutation", params=None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target,root_index,expected",
+    [(None, 0, False), ("Same", 0, False), (A_HASH, 1, False), (B_HASH, 1, True)],
+)
+async def test_cli_readiness_observes_the_guarded_command_target(
+    environment, monkeypatch, target, root_index, expected
+):
+    from pathlib import Path
+    from click.testing import CliRunner
+    from cli.main import cli
+    from cli.utils import connection
+
+    _, _, a, b, client = environment
+    root = Path((a, b)[root_index].root)
+    (root / "Assets").mkdir(parents=True)
+    (root / "ProjectSettings").mkdir()
+    (root / "ProjectSettings/ProjectVersion.txt").touch()
+    loop = asyncio.get_running_loop()
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        forward = client.request(
+            request.method,
+            request.url.path,
+            content=request.content,
+            headers={"Content-Type": request.headers.get("Content-Type", "application/json")},
+        )
+        return asyncio.run_coroutine_threadsafe(forward, loop).result(timeout=5)
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        connection, "_http_client", lambda _: client_type(transport=httpx.MockTransport(respond))
+    )
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "Same@" + A_HASH)
+    args = ["--expect-project", str(root), "--format", "json"]
+    if target:
+        args += ["--instance", target]
+    ready = await asyncio.to_thread(CliRunner().invoke, cli, [*args, "status", "--ready"])
+    assert ready.exit_code == (0 if expected else 1), ready.output
+    assert json.loads(ready.stdout)["target_ready"] is expected
+    assert str(root) not in ready.output
+    assert [request.url.path for request in requests] == ["/health", "/api/instances"]
+    assert all(str(root) not in request.content.decode() for request in requests)
+    assert a.executes == b.executes == []
+
+    command = await asyncio.to_thread(CliRunner().invoke, cli, [*args, "raw", "owned_mutation"])
+    assert (command.exit_code == 0) is expected, command.output
+    assert a.executes == [] and len(b.executes) == int(expected)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("target", [A_HASH, "Same@" + A_HASH])
 async def test_guarded_same_name_projects_route_only_exact_expected_root(environment, target):
     # Given: two same-name peers on the same actual app endpoint.

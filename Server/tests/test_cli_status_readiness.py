@@ -10,6 +10,26 @@ from cli.main import cli
 from cli.utils import connection
 
 
+def test_older_inventory_server_cannot_confirm_target(monkeypatch):
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(405)
+        return httpx.Response(200, json={"instances": [{"project": "Neighbor", "hash": "abc"}]})
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        connection, "_http_client", lambda _: client_type(transport=httpx.MockTransport(respond))
+    )
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    result = CliRunner().invoke(
+        cli, ["--no-project-context", "--format", "json", "status", "--ready"]
+    )
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    assert report["instance_discovery"] and not report["target_ready"]
+    assert "update the selected server" in report["error"]
+
+
 @pytest.mark.parametrize("output_format", ["json", "table", "text"])
 @pytest.mark.parametrize(
     ("health", "discovery", "rows", "selector", "ready", "authentication", "discovered"),
@@ -43,7 +63,7 @@ def test_requested_readiness_reports_each_boundary(
             {"project": "Fixture", "hash": "0123456789abcdef", "unity_version": "6000.fixture"},
             {"project": "Fixture", "hash": "fedcba9876543210", "unity_version": "6000.fixture"},
         ][:rows]
-        return httpx.Response(status, json={"instances": instances})
+        return httpx.Response(status, json={"instances": instances, "target_ready": ready})
 
     client_type = httpx.AsyncClient
     monkeypatch.setattr(
@@ -98,7 +118,11 @@ def test_status_resolves_owned_credentials_without_escaping_errors(
         assert request.url.path == "/api/instances"
         assert request.headers["X-Unity-MCP-Token"] == token
         return httpx.Response(
-            200, json={"instances": [{"project": "Fixture", "hash": "0123456789abcdef"}]}
+            200,
+            json={
+                "instances": [{"project": "Fixture", "hash": "0123456789abcdef"}],
+                "target_ready": True,
+            },
         )
 
     client_type = httpx.AsyncClient

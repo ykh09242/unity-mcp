@@ -29,9 +29,10 @@ from transport.local_http_target import (
 )
 from transport.local_project_context import (
     ContextCommand,
+    InventoryTarget,
     LocalProjectContext,
     full_hash,
-    normalized_root,
+    project_root_digest,
     local_project_context,
 )
 from transport.local_server_lifecycle import request_local_shutdown
@@ -257,12 +258,25 @@ def install_http_routes(
             except ReceiptConflict:
                 return JSONResponse(LocalProjectContext().refuse("project_context_invalid"))
 
+        async def capture_guarded_target(context, instance, root_digest):
+            target_hash = full_hash(instance) if instance else None
+            if target_hash is None or not root_digest:
+                context.refuse("project_context_invalid")
+                return None
+            selected = await PluginHub.capture_local_project_context(
+                context, target_hash, root_digest
+            )
+            if (
+                selected
+                and "@" in instance
+                and _normalize_instance_token(instance)[0] != selected[1].project
+            ):
+                context.refuse("project_context_mismatch")
+                return None
+            return selected
+
         async def context_command(body: ContextCommand, *, started_at: float) -> JSONResponse:
-            target_hash = full_hash(body.unity_instance)
-            root = normalized_root(body.expected_project.root)
             context = LocalProjectContext()
-            if target_hash is None or root is None:
-                return JSONResponse(context.refuse("project_context_invalid"))
             policy_command = body.type
             policy_params = body.params
             if body.type == "execute_custom_tool":
@@ -279,17 +293,15 @@ def install_http_routes(
             context_token = local_project_context.set(context)
             try:
                 async with scope:
-                    selected = await PluginHub.capture_local_project_context(
-                        context, target_hash, root
+                    selected = await capture_guarded_target(
+                        context,
+                        body.unity_instance,
+                        project_root_digest(body.expected_project.root),
                     )
                     if selected is None:
                         return JSONResponse(
                             context.refuse(context.refusal or "project_context_unavailable")
                         )
-                    if "@" in body.unity_instance:
-                        instance_name, _ = _normalize_instance_token(body.unity_instance)
-                        if not instance_name or instance_name != selected[1].project:
-                            return JSONResponse(context.refuse("project_context_mismatch"))
                     result = await _execute_cli_command(
                         body.type, body.params, body.unity_instance, _selected=selected
                     )
@@ -447,10 +459,21 @@ def install_http_routes(
                 )
             return JSONResponse(bound_response(result))
 
-        @mcp.custom_route("/api/instances", methods=["GET"])
-        async def cli_instances_route(_: Request) -> JSONResponse:
-            """REST endpoint to list connected Unity instances."""
+        @mcp.custom_route("/api/instances", methods=["GET", "POST"])
+        async def cli_instances_route(request: Request) -> JSONResponse:
+            """Inventory and optional read-only selection against local command rules."""
             try:
+                target = None
+                if request.method == "POST":
+                    body = bytearray()
+                    async for chunk in request.stream():
+                        if len(body) + len(chunk) > 4096:
+                            return JSONResponse({"success": False}, status_code=413)
+                        body.extend(chunk)
+                    try:
+                        target = InventoryTarget.model_validate_json(body)
+                    except ValueError:
+                        return JSONResponse({"success": False}, status_code=400)
                 sessions = await PluginHub.get_sessions()
                 instances = []
                 for session_id, details in sessions.sessions.items():
@@ -463,9 +486,25 @@ def install_http_routes(
                             "connected_at": details.connected_at,
                         }
                     )
-                return JSONResponse({"success": True, "instances": instances})
-            except Exception as e:
-                return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+                payload = {"success": True, "instances": instances}
+                if target is not None:
+                    if target.expected_project_root_sha256 is None:
+                        selected, _ = _select_local_session(
+                            sessions, target.unity_instance, default=configured_default()
+                        )
+                    else:
+                        selected = await capture_guarded_target(
+                            LocalProjectContext(),
+                            target.unity_instance,
+                            target.expected_project_root_sha256,
+                        )
+                    payload["target_ready"] = selected is not None
+                return JSONResponse(payload)
+            except Exception as error:
+                logger.error("CLI inventory failed (%s)", type(error).__name__)
+                return JSONResponse(
+                    {"success": False, "error": "Instance discovery failed"}, status_code=500
+                )
 
         @mcp.custom_route("/api/custom-tools", methods=["GET"])
         async def cli_custom_tools_route(request: Request) -> JSONResponse:

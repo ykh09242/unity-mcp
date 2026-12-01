@@ -87,7 +87,10 @@ def remote_wire(monkeypatch):
         if request.url.path == "/health":
             return httpx.Response(200, json={"status": "healthy"})
         if request.url.path == "/api/instances":
-            return httpx.Response(200, json={"instances": [{"project": "Owned", "hash": "owned"}]})
+            return httpx.Response(
+                200,
+                json={"instances": [{"project": "Owned", "hash": "owned"}], "target_ready": True},
+            )
         if request.url.path == "/api/custom-tools":
             return httpx.Response(200, json={"success": True, "tools": []})
         return httpx.Response(200, json={"success": True, "data": {}})

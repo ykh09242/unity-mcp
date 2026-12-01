@@ -61,6 +61,7 @@ from transport.local_project_context import (
     local_project_context,
     full_hash,
     normalized_root,
+    project_root_digest,
     ProjectSelection,
     LocalProjectContext,
 )
@@ -1490,7 +1491,7 @@ class PluginHub(WebSocketEndpoint):
     # ------------------------------------------------------------------
     @classmethod
     async def capture_local_project_context(
-        cls, context: LocalProjectContext, target_hash: str, root: str
+        cls, context: LocalProjectContext, target_hash: str, root_digest: str
     ) -> tuple[str, SessionDetails] | None:
         """Capture one local registration while owning the same lock as replacement/admission."""
         lock = cls._lock
@@ -1509,7 +1510,7 @@ class PluginHub(WebSocketEndpoint):
             if actual_root is None:
                 context.refuse("project_context_unavailable")
                 return None
-            if actual_root != root:
+            if project_root_digest(actual_root) != root_digest:
                 context.refuse("project_context_mismatch")
                 return None
             generation = getattr(websocket.state, "plugin_generation", None)
@@ -1517,7 +1518,13 @@ class PluginHub(WebSocketEndpoint):
                 context.refuse("project_context_unavailable")
                 return None
             context.selection = ProjectSelection(
-                registry, session_id, websocket, generation, root, target_hash, session.user_id
+                registry,
+                session_id,
+                websocket,
+                generation,
+                actual_root,
+                target_hash,
+                session.user_id,
             )
             details = SessionDetails(
                 project=session.project_name,

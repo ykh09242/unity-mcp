@@ -44,6 +44,14 @@ class ProjectExpectation(BaseModel):
     root: str = Field(min_length=1, max_length=4096)
 
 
+class InventoryTarget(BaseModel):
+    """Read-only selection request. No filesystem path appears on the wire."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    unity_instance: str | None = Field(default=None, min_length=1, max_length=256)
+    expected_project_root_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
 class ReceiptCommand(BaseModel):
     """Strict envelope used only by explicit optional receipt requests."""
 

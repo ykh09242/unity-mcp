@@ -81,4 +81,8 @@ refusal, and implicit selection of a sole Editor remain available. Existing
 `--expect-project` checks continue to apply independently. The guarded
 `/api/context-command` route also requires a composite's name to match its captured
 Editor; it retains its structured `project_context_mismatch` refusal with HTTP 200
-and no dispatch. CLI `status --ready` applies the same composite rule.
+and no dispatch. CLI `status --ready` asks the authenticated local server to check
+these rules through a read-only `POST /api/instances`. The check honors the server's
+configured default and any explicit CLI override. A project guard requires the
+explicit full hash and sends a digest of the normalized expected root. A server
+that only supports listing instances can report discovery, but cannot confirm readiness.

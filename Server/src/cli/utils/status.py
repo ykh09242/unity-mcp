@@ -7,6 +7,7 @@ import httpx
 
 from cli.utils import connection
 from cli.utils.config import CLIConfig
+from transport.local_project_context import project_root_digest
 
 JsonValue = None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
 
@@ -21,28 +22,6 @@ class ReadinessResult(TypedDict):
     port: int
     instances: list[dict[str, JsonValue]]
     error: str
-
-
-def _target_available(instances: list[dict[str, JsonValue]], selector: str | None) -> bool:
-    """Mirror local command selection after the CLI omits an empty selector."""
-    if not selector:
-        return len(instances) == 1
-    # Inventory hash is the registered project_hash, not the transport session_id.
-    # Keep this precedence aligned with main._select_local_session without importing
-    # the server application (and its process-wide initialization) into the CLI.
-    instance_hash = selector.rpartition("@")[2] if "@" in selector else selector
-    matches = [instance for instance in instances if instance.get("hash") == instance_hash]
-    if matches:
-        if "@" in selector:
-            instance_name = selector.rpartition("@")[0]
-            if not instance_name or any(
-                instance.get("project") != instance_name for instance in matches
-            ):
-                return False
-        return len(matches) == 1
-    if "@" in selector:
-        return False
-    return sum(instance.get("project") == selector for instance in instances) == 1
 
 
 async def _readiness(config: CLIConfig) -> ReadinessResult:
@@ -62,11 +41,26 @@ async def _readiness(config: CLIConfig) -> ReadinessResult:
     result["error"] = "Instance discovery failed; verify the server and authentication."
     try:
         async with connection._http_client(config) as client:
-            response = await client.get(
-                connection._server_url(config, "/api/instances"),
-                headers=connection._auth_headers(config),
-                timeout=min(config.timeout, 10),
-            )
+            url = connection._server_url(config, "/api/instances")
+            options = {
+                "headers": connection._auth_headers(config),
+                "timeout": min(config.timeout, 10),
+            }
+            guarded = config.expected_project_root is not None
+            valid_guard = not guarded or connection.valid_project_target(config)
+            probe = {"unity_instance": config.unity_instance or None}
+            if guarded and valid_guard:
+                digest = project_root_digest(config.expected_project_root)
+                valid_guard = digest is not None
+                probe["expected_project_root_sha256"] = digest
+            if valid_guard:
+                response = await client.post(url, json=probe, **options)
+            if not valid_guard or response.status_code in (404, 405):
+                # Older servers expose inventory but cannot confirm their selection policy.
+                response = await client.get(url, **options)
+                confirmed = False
+            else:
+                confirmed = True
         if response.status_code in (401, 403):
             result["authentication"] = "rejected"
             result["error"] = "Authentication rejected; verify the selected server credentials."
@@ -83,12 +77,22 @@ async def _readiness(config: CLIConfig) -> ReadinessResult:
             return result
         result["instances"] = instances
         result["instance_discovery"] = True
-        result["target_ready"] = _target_available(instances, config.unity_instance)
+        if not valid_guard:
+            result["error"] = (
+                "Project context requires a local server and a complete explicit instance hash."
+            )
+            return result
+        if not confirmed or type(payload.get("target_ready")) is not bool:
+            result["error"] = (
+                "Server could not confirm target selection; update the selected server."
+            )
+            return result
+        result["target_ready"] = payload["target_ready"]
         result["success"] = result["target_ready"]
         result["error"] = (
             ""
             if result["success"]
-            else "No unique Unity target is ready; verify --instance and discovery."
+            else "No Unity target satisfies the current instance and project selection."
         )
     except (connection.UnityConnectionError, httpx.HTTPError, ValueError, OSError):
         # Do not echo response bodies, authentication material or rejected selectors.
