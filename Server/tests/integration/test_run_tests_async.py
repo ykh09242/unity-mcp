@@ -63,7 +63,21 @@ async def test_run_tests_async_forwards_params(monkeypatch):
 @pytest.mark.parametrize(
     "selector", ["test_names", "group_names", "category_names", "assembly_names"]
 )
-@pytest.mark.parametrize("empty", [[], "  ", ["", " "], "[]", ['["", " "]'], ["", "[]"]])
+@pytest.mark.parametrize(
+    "empty",
+    [
+        [],
+        "  ",
+        ["", " "],
+        "[]",
+        ['["", " "]'],
+        ["", "[]"],
+        "['', ' ']",
+        "['', /* empty */ ]",
+        r"['\u0020', '\t',]",
+        "[// no names\n]",
+    ],
+)
 async def test_explicit_empty_selector_never_starts_or_refreshes_tests(
     monkeypatch, selector, empty
 ):
@@ -75,6 +89,8 @@ async def test_explicit_empty_selector_never_starts_or_refreshes_tests(
     )
     monkeypatch.setattr(mod, "preflight", gate)
     monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", sender)
+    select_target = AsyncMock(side_effect=AssertionError("empty filters do not select an Editor"))
+    monkeypatch.setattr(mod, "get_unity_instance_from_context", select_target)
 
     response = await mod.run_tests(DummyContext(), **{selector: empty})
 
@@ -83,6 +99,7 @@ async def test_explicit_empty_selector_never_starts_or_refreshes_tests(
     assert response.data["test_job_created"] is False
     gate.assert_not_awaited()
     sender.assert_not_awaited()
+    select_target.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -93,6 +110,9 @@ async def test_explicit_empty_selector_never_starts_or_refreshes_tests(
         ('["One", "Two"]', ['["One", "Two"]']),
         ('["[]"]', ['["[]"]']),
         ("[ABC]", ["[ABC]"]),
+        ("['One', /* note */ 'Two',]", ["['One', /* note */ 'Two',]"]),
+        ("['//literal']", ["['//literal']"]),
+        ("['an\\'escaped quote']", ["['an\\'escaped quote']"]),
     ],
 )
 async def test_test_selectors_keep_nonblank_members_and_omit_unspecified_filters(

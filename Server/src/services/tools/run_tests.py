@@ -25,7 +25,7 @@ from services.tools.preflight import RefreshIfDirty, preflight
 from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import wait_for_test_job
-from services.tools.utils import parse_json_payload
+from services.tools.test_selectors import validate_test_selectors
 import transport.unity_transport as unity_transport
 from transport.legacy.unity_connection import (
     async_send_command_with_retry,
@@ -458,21 +458,6 @@ class GetTestJobResponse(MCPResponse):
     data: GetTestJobData | None = None
 
 
-def _test_filter_names(value: str | list[str]) -> list[str]:
-    names = [value] if isinstance(value, str) else [name.strip() for name in value]
-    names = [name for name in names if name.strip()]
-    if len(names) == 1:
-        # Unity unwraps a stringified array once. Validate its contents without
-        # changing the wire encoding, so a literal bracketed name stays literal.
-        decoded = parse_json_payload(names[0])
-        if isinstance(decoded, list) and (
-            not all(isinstance(name, str) for name in decoded)
-            or not any(name.strip() for name in decoded)
-        ):
-            return []
-    return names
-
-
 def native_test_cleanup_pending(data: dict[str, Any]) -> bool | None:
     control = data.get("native_control")
     if not isinstance(control, dict) or not control:
@@ -542,6 +527,22 @@ async def run_tests(
 
     if type(refresh_if_dirty) is not bool:
         return MCPResponse(success=False, message="refresh_if_dirty must be a boolean.")
+    params: dict[str, Any] = {"mode": mode}
+    if not clear_stuck:
+        for wire_name, supplied in (
+            ("testNames", test_names),
+            ("groupNames", group_names),
+            ("categoryNames", category_names),
+            ("assemblyNames", assembly_names),
+        ):
+            if supplied is not None:
+                params[wire_name] = (
+                    [supplied]
+                    if isinstance(supplied, str)
+                    else [name.strip() for name in supplied if name.strip()]
+                )
+        if error := validate_test_selectors(params):
+            return MCPResponse(success=False, error=error, data={"test_job_created": False})
     observation_target = await prepare_wait(ctx, wait_timeout)
     if clear_stuck and wait_timeout:
         return MCPResponse(success=False, error="wait_timeout requires starting a test job")
@@ -577,24 +578,6 @@ async def run_tests(
 
     if type(require_source_freshness) is not bool:
         return MCPResponse(success=False, error="require_source_freshness must be a boolean")
-
-    params: dict[str, Any] = {"mode": mode}
-    for field, wire_name, supplied in (
-        ("test_names", "testNames", test_names),
-        ("group_names", "groupNames", group_names),
-        ("category_names", "categoryNames", category_names),
-        ("assembly_names", "assemblyNames", assembly_names),
-    ):
-        if supplied is None:
-            continue
-        names = _test_filter_names(supplied)
-        if not names:
-            return MCPResponse(
-                success=False,
-                error=f"{field} requires a non-blank string or a list of strings containing one.",
-                data={"test_job_created": False},
-            )
-        params[wire_name] = names
 
     gate = await preflight(
         ctx, requires_no_tests=True, wait_for_no_compile=True, refresh_if_dirty=refresh_if_dirty
