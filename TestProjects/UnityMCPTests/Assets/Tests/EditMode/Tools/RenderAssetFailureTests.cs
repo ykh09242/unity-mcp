@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Runtime.Helpers;
@@ -10,7 +9,6 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace MCPForUnityTests.Editor.Tools
@@ -489,7 +487,6 @@ namespace MCPForUnityTests.Editor.Tools
             Texture original = AssetDatabase.LoadAssetAtPath<Texture>(_texturePath);
             _material.SetTexture(property, original);
             string missingPath = _root + "/Missing.png";
-            LogAssert.Expect(LogType.Error, new Regex("\\[ManageAsset\\] Action 'modify' failed.*Texture not found", RegexOptions.Singleline));
 
             var response = JObject.FromObject(
                 ManageAsset.HandleCommand(
@@ -506,7 +503,7 @@ namespace MCPForUnityTests.Editor.Tools
             );
 
             Assert.IsFalse(response.Value<bool>("success"), response.ToString());
-            StringAssert.Contains(missingPath, response.ToString());
+            StringAssert.Contains("Texture not found at path: " + missingPath, response.Value<string>("error"));
             Assert.AreSame(original, _material.GetTexture(property));
         }
 
