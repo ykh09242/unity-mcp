@@ -89,39 +89,64 @@ class MutationReceipts:
             return paths
 
     def _owners(self, connection, identity, probes):
+        # The write transaction owns this connection and its page-local owner set.
+        connection.execute(
+            "CREATE TEMP TABLE new_mutation_owners(owner TEXT PRIMARY KEY) WITHOUT ROWID"
+        )
         for probe in probes:
             path = probe["path"]
             connection.execute(
-                "INSERT OR IGNORE INTO graph_mutation_owners SELECT ?, 'asset:'||guid FROM graph_assets WHERE path=? OR (path>=? AND path<?)",
-                (identity, path, path + "/", path + "0"),
+                "INSERT OR IGNORE INTO new_mutation_owners SELECT 'asset:'||guid FROM graph_assets WHERE path=? OR (path>=? AND path<?)",
+                (path, path + "/", path + "0"),
             )
             if probe.get("guid"):
                 connection.execute(
-                    "INSERT OR IGNORE INTO graph_mutation_owners VALUES (?,?)",
-                    (identity, "asset:" + probe["guid"]),
+                    "INSERT OR IGNORE INTO new_mutation_owners VALUES (?)",
+                    ("asset:" + probe["guid"],),
                 )
+        connection.execute(
+            "DELETE FROM new_mutation_owners WHERE EXISTS (SELECT 1 FROM graph_mutation_owners old "
+            "WHERE old.receipt=? AND old.owner=new_mutation_owners.owner)",
+            (identity,),
+        )
+        connection.execute(
+            "INSERT INTO graph_mutation_owners SELECT ?,owner FROM new_mutation_owners", (identity,)
+        )
 
     def _capture(self, connection, identity, snapshot=None):
-        snapshot = snapshot or uuid.uuid4().hex
-        revision = GraphQueries._revision(connection)
-        sources = _json(GraphQueries._sources(connection))
-        connection.execute(
-            "INSERT OR IGNORE INTO graph_snapshots(id,name,revision,state,captured,sources,created,visibility) VALUES (?,?,?,'ready',0,?,?,'mutation')",
-            (snapshot, "Mutation incident evidence", revision, sources, time.time()),
-        )
+        if snapshot is None:
+            snapshot = uuid.uuid4().hex
+            revision = GraphQueries._revision(connection)
+            sources = _json(GraphQueries._sources(connection))
+            connection.execute(
+                "INSERT INTO graph_snapshots(id,name,revision,state,captured,sources,created,visibility) VALUES (?,?,?,'ready',0,?,?,'mutation')",
+                (snapshot, "Mutation incident evidence", revision, sources, time.time()),
+            )
+            owners = "SELECT owner FROM graph_mutation_owners WHERE receipt=?"
+            params = (identity,)
+        else:
+            owners = "SELECT owner FROM new_mutation_owners"
+            params = ()
+        # Find incoming and outgoing IDs through their indexes before reading evidence.
+        # Shared edges can be incident to another owner on this or an earlier page.
         rows = connection.execute(
-            _SELECT
-            + "(e.owner IN (SELECT owner FROM graph_mutation_owners WHERE receipt=?) OR e.target IN (SELECT owner FROM graph_mutation_owners WHERE receipt=?)) ORDER BY e.id",
-            (identity, identity),
+            f"WITH owners AS ({owners}), incident AS ("
+            "SELECT id FROM edges WHERE owner IN (SELECT owner FROM owners) UNION "
+            "SELECT id FROM edges WHERE target IN (SELECT owner FROM owners)) "
+            + _SELECT
+            + "e.id IN (SELECT id FROM incident) AND NOT EXISTS "
+            "(SELECT 1 FROM graph_snapshot_edges old WHERE old.snapshot=? AND old.id=e.id)",
+            (*params, snapshot),
         )
+        captured = 0
         for row in rows:
             connection.execute(
-                "INSERT OR IGNORE INTO graph_snapshot_edges VALUES (?,?,?)",
+                "INSERT INTO graph_snapshot_edges VALUES (?,?,?)",
                 (snapshot, row["id"], _json(GraphQueries._evidence(row))),
             )
+            captured += 1
         connection.execute(
-            "UPDATE graph_snapshots SET captured=(SELECT count(*) FROM graph_snapshot_edges WHERE snapshot=?) WHERE id=?",
-            (snapshot, snapshot),
+            "UPDATE graph_snapshots SET captured=captured+? WHERE id=?", (captured, snapshot)
         )
         return snapshot
 
@@ -151,8 +176,9 @@ class MutationReceipts:
         # Upgrade only the requested legacy owners; do not re-read a whole large
         # project merely because receipt support became available.
         changed = connection.execute(
-            "UPDATE graph_assets SET dirty=1 WHERE dirty=0 AND 'asset:'||guid IN (SELECT owner FROM graph_mutation_owners WHERE receipt=?) AND guid NOT IN (SELECT guid FROM graph_collected_versions)",
-            (identity,),
+            "UPDATE graph_assets SET dirty=1 WHERE dirty=0 AND guid IN "
+            "(SELECT substr(owner,7) FROM new_mutation_owners) AND guid NOT IN "
+            "(SELECT guid FROM graph_collected_versions)"
         ).rowcount
         if changed:
             self.store._bump(connection)
@@ -371,10 +397,10 @@ class MutationReceipts:
                 raise RevisionConflict("Graph changed before receipt publication")
             # Include newly imported GUIDs and descendants without materializing
             # the target or incident-edge set in Python.
-            for target in connection.execute(
+            targets = connection.execute(
                 "SELECT path FROM graph_mutation_targets WHERE receipt=?", (identity,)
-            ):
-                self._owners(connection, identity, [{"path": target[0]}])
+            )
+            self._owners(connection, identity, ({"path": row["path"]} for row in targets))
             snapshot = self._capture(connection, identity)
             checked = {
                 "revision": revision,

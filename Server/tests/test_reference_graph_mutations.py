@@ -542,6 +542,103 @@ def test_append_target_pages_has_no_total_target_cap(graph):
     assert receipts.release(identity)
 
 
+def test_append_decodes_each_incident_edge_once_across_pages(graph, monkeypatch):
+    from services.reference_graph.queries import GraphQueries
+    from tests.test_reference_graph_sql_work import measure
+
+    workspace, receipts = graph
+    targets = [{**probe(), "path": f"Assets/{i}.asset", "guid": f"{i:032x}"} for i in range(16)]
+    for target in targets:
+        workspace.store.put_declaration(
+            target["guid"],
+            "asset:" + target["guid"],
+            Edge("outside", "declared"),
+            expected_version=0,
+        )
+    decoded = []
+    evidence = GraphQueries._evidence
+
+    def record(row):
+        decoded.append(row["id"])
+        return evidence(row)
+
+    monkeypatch.setattr(GraphQueries, "_evidence", staticmethod(record))
+    capture = receipts._capture
+    steps = []
+
+    def measured_capture(connection, *args):
+        result, vm_steps, _ = measure(connection, lambda: capture(connection, *args))
+        steps.append(vm_steps)
+        return result
+
+    monkeypatch.setattr(receipts, "_capture", measured_capture)
+    baseline = {"epoch": "epoch", "revision": 3}
+    receipt = receipts.begin(targets[:1], baseline)["id"]
+    for target in targets[1:]:
+        receipts.add(receipt, [target], baseline)
+    assert len(decoded) == 16
+    assert len(set(decoded)) == 16
+    print(f"incremental incident capture VM instructions per page: {steps[1:]}")
+    assert max(steps[1:]) <= min(steps[1:]) * 2
+    receipts.add(receipt, targets, baseline)
+    assert len(decoded) == 16
+    with workspace.store._connect() as db:
+        assert (
+            db.execute(
+                "SELECT captured FROM graph_snapshots JOIN graph_mutations ON before_snapshot=graph_snapshots.id "
+                "WHERE graph_mutations.id=?",
+                (receipt,),
+            ).fetchone()[0]
+            == 16
+        )
+
+
+def test_append_shared_edge_rollback_and_after_capture(graph, monkeypatch):
+    from services.reference_graph.queries import GraphQueries
+
+    workspace, receipts = graph
+    store = workspace.store
+    second = {**probe(), "path": "Assets/Sub/Second.asset", "guid": "b" * 32}
+    workspace.record_page(
+        "worker", [{**second, "kind": "asset", "source_format": "none"}], {}, "seen"
+    )
+    owner, other = "asset:" + GUID, "asset:" + second["guid"]
+    store.put_declaration("shared", owner, Edge(other, "declared"), expected_version=0)
+    store.put_declaration("self", other, Edge(other, "declared"), expected_version=0)
+    identity = begin(receipts)
+    baseline = {"epoch": "epoch", "revision": 3}
+    page = [second, {"path": "Assets/Sub", "folder": True}]
+    evidence = GraphQueries._evidence
+    decoded = []
+
+    def verify_row(row):
+        assert row["owner"] == other
+        decoded.append(row["id"])
+        return evidence(row)
+
+    with monkeypatch.context() as patch:
+
+        def interrupted(row):
+            verify_row(row)
+            raise InterruptedError("capture interrupted")
+
+        patch.setattr(GraphQueries, "_evidence", staticmethod(interrupted))
+        with pytest.raises(InterruptedError):
+            receipts.add(identity, page, baseline)
+        assert receipts.read(identity)["targets"] == 1
+        patch.setattr(GraphQueries, "_evidence", staticmethod(verify_row))
+        assert receipts.add(identity, page, baseline)["targets"] == 3
+        assert decoded == ["declared:self"] * 2
+    store.remove_declaration("shared", expected_version=1)
+    with pytest.raises(RevisionConflict, match="Graph changed"):
+        receipts.add(identity, [second], baseline)
+    receipts.finish(identity, "accepted", "tool_response")
+    receipts.complete(identity, baseline, store.status()["revision"])
+    assert [(item["id"], item["change"]) for item in receipts.diff(identity)["changes"]] == [
+        ("declared:shared", "removed")
+    ]
+
+
 def test_previous_import_of_same_path_cannot_certify_later_unimported_bytes(graph):
     workspace, receipts = graph
     identity = begin(receipts)
