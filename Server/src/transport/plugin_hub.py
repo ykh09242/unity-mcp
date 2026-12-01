@@ -4588,7 +4588,12 @@ class PluginHub(WebSocketEndpoint):
 
         project_name = pinned.project_name if pinned is not None else None
         target_hash: str | None = None
-        if pinned is None and unity_instance is None and (default := configured_default()):
+        default = configured_default() if pinned is None and unity_instance is None else None
+        if default and full_hash(default) is not None:
+            # A native project identity remains exact while its socket is absent.
+            # Use the same project-scoped reconnect wait as an explicit selector.
+            unity_instance = default
+        elif default:
             catalog = await cls.get_sessions(user_id=user_id)
             if cls._registry is not registry or config.http_remote_hosted:
                 raise NoUnitySessionError("Unity plugin server routing changed")

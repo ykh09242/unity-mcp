@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 import transport.legacy.unity_connection as unity_connection
@@ -17,6 +19,39 @@ from transport.unity_transport import send_with_unity_instance
 class DummyMiddlewareContext:
     def __init__(self, ctx):
         self.fastmcp_context = ctx
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", ["Main@abcdef0123456789", "abcdef0123456789"])
+async def test_offline_exact_http_default_waits_only_for_its_project(
+    command_hub, monkeypatch, selector
+):
+    from transport.plugin_hub import NoUnitySessionError, PluginHub
+
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", selector)
+    monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "2")
+    with pytest.raises(NoUnitySessionError):
+        await PluginHub._resolve_session_id(None, retry_on_reload=False)
+    registry = command_hub.registry
+    waiting = asyncio.Event()
+    wait_for_change = registry.wait_for_change
+
+    async def observe(event, timeout):
+        assert event is registry.project_change_event("abcdef0123456789", None)
+        assert 0 < timeout <= 2
+        waiting.set()
+        return await wait_for_change(event, timeout)
+
+    monkeypatch.setattr(registry, "wait_for_change", observe)
+    pending = asyncio.create_task(PluginHub._resolve_session_id(None))
+    try:
+        await asyncio.wait_for(waiting.wait(), 1)
+        await registry.register("neighbor", "Main", "fff0000123456789", "6000")
+        await registry.register("restored", "Main", "abcdef0123456789", "6000")
+        assert await pending == "restored"
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
 
 
 @pytest.mark.asyncio
