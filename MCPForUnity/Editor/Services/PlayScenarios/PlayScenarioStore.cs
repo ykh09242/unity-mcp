@@ -115,6 +115,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             JObject value = ToJson(run);
             value["report_path"] = relative;
             ValidateReport(value);
+            PlayScenarioReportSummary.PutHeaderFirst(value);
             byte[] bytes = Encode(value, ReportLimit);
             lock (gate)
             {
@@ -165,25 +166,31 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         public IReadOnlyList<PlayScenarioRun> ListReports(string name = null, int limit = 20)
         {
+            lock (gate)
+                return ListReportSummaries(name, limit).Select(summary => GetReport(summary.JobId)).ToList().AsReadOnly();
+        }
+
+        internal IReadOnlyList<PlayScenarioReportSummary> ListReportSummaries(string name = null, int limit = 20)
+        {
             if (name != null)
                 PlayScenarioDefinition.ValidateName(name);
             if (limit < 1 || limit > 20)
                 throw new ArgumentException("Report limit must be between 1 and 20.");
             lock (gate)
             {
-                var reports = new List<PlayScenarioRun>();
+                var reports = new List<PlayScenarioReportSummary>();
                 foreach (string file in Files(Reports, 20))
                 {
-                    PlayScenarioRun run = GetReport(Path.GetFileNameWithoutExtension(file));
-                    if (run.Status != "running" && (name == null || run.RequestedName == name || run.Scenario.Name == name))
-                        reports.Add(run);
+                    string id = Path.GetFileNameWithoutExtension(file);
+                    ValidateJobId(id);
+                    using (var stream = new FileStream(Checked(file), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        var summary = PlayScenarioReportSummary.Read(stream, id);
+                        if (summary.Status != "running" && summary.Matches(name))
+                            reports.Add(summary);
+                    }
                 }
-                return reports
-                    .OrderByDescending(run => run.FinishedUnixMs ?? run.StartedUnixMs)
-                    .ThenBy(run => run.JobId, StringComparer.Ordinal)
-                    .Take(limit)
-                    .ToList()
-                    .AsReadOnly();
+                return reports.OrderByDescending(run => run.SortTime).ThenBy(run => run.JobId, StringComparer.Ordinal).Take(limit).ToList().AsReadOnly();
             }
         }
 
@@ -368,7 +375,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             State((string)value["execution_environment"], "editor", "player");
             ValidateQueryCounts((JObject)value["query_counts"]);
             ValidateTimeline(value, repeats);
-            State((string)value["status"], "running", "succeeded", "failed", "timed_out", "cancelled");
+            ValidateRunStatus((string)value["status"]);
             State((string)value["phase"], "starting", "executing", "settling", "cleaning", "finished");
             ValidateIterationResults(value, repeats);
             if (value["pending_status"].Type != JTokenType.Null)
@@ -739,6 +746,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (((string)value[key])?.Length > maximum)
                 throw new ArgumentException(key + " exceeds its report bound.");
         }
+
+        internal static void ValidateRunStatus(string status) => State(status, "running", "succeeded", "failed", "timed_out", "cancelled");
 
         private static void State(string value, params string[] allowed)
         {

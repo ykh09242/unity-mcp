@@ -385,6 +385,55 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
         }
 
         [Test]
+        public void HistoryReadsABoundedPrefixAndLoadsOnlyReturnedReportBodies()
+        {
+            var large = Run(new string('a', 32));
+            large.Scenario = Definition("route--legacy");
+            large.Logs = Enumerable.Range(0, 50).Select(_ => new PlayScenarioLog { StackTrace = new string('s', 2048) }).ToList();
+            string path = Path.Combine(root, store.SaveReport(large));
+            using (var stream = File.OpenRead(path))
+            {
+                Assert.Greater(stream.Length, 100 * 1024);
+                Assert.AreEqual(large.JobId, PlayScenarioReportSummary.Read(stream, large.JobId).JobId);
+                Assert.LessOrEqual(stream.Position, 4096, "History must stop at the compact header even for an unrequested name containing '--'.");
+            }
+            var newest = Run(new string('b', 32));
+            newest.FinishedUnixMs = large.FinishedUnixMs + 1;
+            store.SaveReport(newest);
+            File.AppendAllText(path, " {}");
+            var reopened = new PlayScenarioStore(root);
+            CollectionAssert.AreEqual(new[] { newest.JobId, large.JobId }, reopened.ListReportSummaries().Select(row => row.JobId));
+            Assert.AreEqual(newest.JobId, reopened.ListReports(limit: 1).Single().JobId);
+            Assert.Catch(() => reopened.ListReports(large.Scenario.Name), "A selected report still goes through full validation.");
+        }
+
+        [Test]
+        public void LegacyHistoryProjectsReorderedFieldsAndOptionalDatasetNames()
+        {
+            var run = Run(new string('c', 32));
+            run.RequestedName = "route";
+            run.RequestedDataset = "large";
+            run.Scenario = Definition("route--large");
+            run.FinishedUnixMs = null;
+            string path = Path.Combine(root, store.SaveReport(run));
+            var oldReport = JObject.FromObject(run);
+            var requested = oldReport.Property("requested_name");
+            requested.Remove();
+            oldReport.Add(requested);
+            File.WriteAllText(path, oldReport.ToString(Formatting.None));
+            var row = store.ListReportSummaries("route").Single();
+            Assert.AreEqual(run.JobId, row.JobId);
+            Assert.AreEqual(run.StartedUnixMs, row.SortTime);
+            Assert.AreEqual(run.JobId, store.ListReportSummaries("route--large").Single().JobId);
+
+            oldReport.Remove("requested_name");
+            oldReport.Remove("requested_dataset");
+            File.WriteAllText(path, oldReport.ToString(Formatting.None));
+            Assert.IsEmpty(store.ListReportSummaries("route"));
+            Assert.AreEqual(run.JobId, store.ListReports("route--large").Single().JobId);
+        }
+
+        [Test]
         public void DatasetHistoryMatchesTheSavedNameAndExactMaterializedOrLegacyNames()
         {
             foreach (string dataset in new[] { "small", "large" })

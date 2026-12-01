@@ -1153,6 +1153,9 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.IsNull(Field<PopupField<string>>("baselineReport"));
             Click("refreshReports");
             Assert.AreEqual(2, Field<PopupField<string>>("baselineReport").choices.Count);
+            var candidate = store.GetReport(new string('b', 32));
+            candidate.MetricsSummary = "Updated after refreshing history";
+            store.SaveReport(candidate);
             Click("compareReports");
             string text = string.Join("\n", Field<ScrollView>("reportComparison").Query<Label>().ToList().Select(label => label.text));
             StringAssert.Contains("failed", text);
@@ -1161,6 +1164,11 @@ namespace MCPForUnityTests.Editor.Windows
             StringAssert.Contains("200 ms", text);
             StringAssert.Contains("polls", text);
             StringAssert.Contains("Synthetic warning", text);
+            StringAssert.Contains(candidate.MetricsSummary, text);
+            File.Delete(Path.Combine(root, candidate.ReportPath));
+            Click("viewReportDetails");
+            Assert.IsEmpty(Field<ScrollView>("reportComparison").Query<Label>().ToList());
+            StringAssert.Contains(candidate.JobId, Field<Label>("scenarioMessage").text);
             Assert.AreEqual(0, reads);
             Assert.IsFalse(window.IsPolling);
             Assert.IsFalse(window.hasUnsavedChanges);

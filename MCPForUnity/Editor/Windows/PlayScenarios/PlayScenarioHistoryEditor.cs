@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Services.PlayScenarios;
 using Newtonsoft.Json;
@@ -16,7 +15,6 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         private readonly Action<string, bool> message;
         private readonly VisualElement controls;
         private readonly ScrollView comparison;
-        private IReadOnlyList<PlayScenarioRun> reports = new List<PlayScenarioRun>();
 
         internal PlayScenarioHistoryEditor(VisualElement parent, PlayScenarioStore store, Func<string> scenarioName, Action<string, bool> message)
         {
@@ -38,7 +36,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         {
             try
             {
-                reports = store.ListReports(scenarioName());
+                var reports = store.ListReportSummaries(scenarioName());
                 controls.Clear();
                 comparison.Clear();
                 if (reports.Count == 0)
@@ -52,10 +50,36 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 controls.Add(baseline);
                 controls.Add(candidate);
                 controls.Add(
-                    new Button(() => Compare(reports[baseline.index], reports[candidate.index])) { text = "Compare reports", name = "compareReports" }
+                    new Button(() => ReadSelection(reports[candidate.index].JobId, reports[baseline.index].JobId))
+                    {
+                        text = "Compare reports",
+                        name = "compareReports",
+                    }
                 );
-                controls.Add(new Button(() => ShowDetails(reports[candidate.index])) { text = "View candidate details", name = "viewReportDetails" });
+                controls.Add(new Button(() => ReadSelection(reports[candidate.index].JobId)) { text = "View candidate details", name = "viewReportDetails" });
                 controls.Add(new Label("Newest reports first. Comparing stored data does not query the scene or running job."));
+            }
+            catch (Exception exception)
+            {
+                message(exception.Message, true);
+            }
+        }
+
+        private void ReadSelection(string candidateId, string baselineId = null)
+        {
+            comparison.Clear();
+            if (candidateId == baselineId)
+            {
+                Add("Choose two different reports to compare.");
+                return;
+            }
+            try
+            {
+                var candidate = store.GetReport(candidateId);
+                if (baselineId == null)
+                    ShowDetails(candidate);
+                else
+                    Compare(store.GetReport(baselineId), candidate);
             }
             catch (Exception exception)
             {
@@ -171,7 +195,6 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
 
         private void ShowDetails(PlayScenarioRun selected)
         {
-            comparison.Clear();
             Add(selected.JobId + ": " + selected.Status);
             foreach (var step in selected.Steps)
                 Add(Key(step) + " " + step.Name + ": " + step.Status + "; " + QuerySummary(JObject.FromObject(step.QueryCounts, JsonSerializer.Create())));
@@ -199,12 +222,6 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
 
         private void Compare(PlayScenarioRun baseline, PlayScenarioRun candidate)
         {
-            comparison.Clear();
-            if (baseline.JobId == candidate.JobId)
-            {
-                Add("Choose two different reports to compare.");
-                return;
-            }
             Add($"Baseline {baseline.JobId}: {baseline.Status}; candidate {candidate.JobId}: {candidate.Status}");
             if (
                 JObject.FromObject(baseline.Scenario, JsonSerializer.Create()).ToString(Formatting.None)
