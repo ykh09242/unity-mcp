@@ -63,6 +63,17 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 var fields = new JObject();
                 while (reader.Read())
                 {
+                    if (reader.TokenType == JsonToken.EndObject && reader.Depth == 0)
+                    {
+                        // Only a complete legacy object establishes that absent launch options were omitted.
+                        if (reader.Read())
+                            throw new InvalidDataException("Stored JSON has trailing content.");
+                        fields["requested_name"] = fields["requested_name"] ?? JValue.CreateNull();
+                        fields["requested_dataset"] = fields["requested_dataset"] ?? JValue.CreateNull();
+                        if (fields.Count == HeaderFields.Length + 1)
+                            return new PlayScenarioReportSummary(id, fields);
+                        break;
+                    }
                     if (reader.TokenType != JsonToken.PropertyName)
                         continue;
                     string path = reader.Path;
@@ -79,15 +90,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     JsonToken expected = path == "finished_unix_ms" || path == "started_unix_ms" ? JsonToken.Integer : JsonToken.String;
                     if (reader.TokenType != expected && !(nullable && reader.TokenType == JsonToken.Null))
                         throw new InvalidDataException("Invalid report history field: " + path);
+                    if (reader.TokenType == JsonToken.Integer && !long.TryParse(reader.Value.ToString(), out _))
+                        throw new ArgumentException("Invalid report integer: " + path);
                     fields.Add(path, new JValue(reader.Value));
                     if (fields.Count == HeaderFields.Length + 1)
                         return new PlayScenarioReportSummary(id, fields);
                 }
-                // Legacy files may omit either launch option or place it after the rest of the report.
-                fields["requested_name"] = fields["requested_name"] ?? JValue.CreateNull();
-                fields["requested_dataset"] = fields["requested_dataset"] ?? JValue.CreateNull();
-                if (fields.Count == HeaderFields.Length + 1)
-                    return new PlayScenarioReportSummary(id, fields);
                 throw new InvalidDataException("Incomplete stored report history fields.");
             }
         }

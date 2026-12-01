@@ -460,6 +460,36 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
         }
 
         [Test]
+        public void HistoryRequiresTheEndOfALegacyObjectBeforeInferringAbsentLaunchOptions()
+        {
+            var run = Run(new string('e', 32));
+            string path = Path.Combine(root, store.SaveReport(run));
+            var legacy = JObject.Parse(File.ReadAllText(path));
+            legacy.Remove("requested_name");
+            legacy.Remove("requested_dataset");
+            string json = legacy.ToString(Formatting.None);
+            Assert.IsTrue(json.EndsWith("}"));
+            File.WriteAllText(path, json.Substring(0, json.Length - 1) + ",");
+            Assert.Catch(() => store.GetReport(run.JobId));
+            Assert.Throws<InvalidDataException>(() => store.ListReportSummaries());
+        }
+
+        [TestCase("started_unix_ms", "9223372036854775808")]
+        [TestCase("started_unix_ms", "-9223372036854775809")]
+        [TestCase("finished_unix_ms", "9223372036854775808")]
+        [TestCase("finished_unix_ms", "-9223372036854775809")]
+        public void HistoryChecksEachTimestampAgainstTheSigned64BitRange(string field, string integer)
+        {
+            var run = Run(new string('f', 32));
+            string path = Path.Combine(root, store.SaveReport(run));
+            var saved = JObject.Parse(File.ReadAllText(path));
+            saved[field] = JToken.Parse(integer);
+            File.WriteAllText(path, saved.ToString(Formatting.None));
+            Assert.Throws<ArgumentException>(() => store.GetReport(run.JobId));
+            Assert.Throws<ArgumentException>(() => store.ListReportSummaries());
+        }
+
+        [Test]
         public void DatasetHistoryMatchesTheSavedNameAndExactMaterializedOrLegacyNames()
         {
             foreach (string dataset in new[] { "small", "large" })
