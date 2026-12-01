@@ -868,7 +868,7 @@ namespace MCPForUnityTests.EditMode.Windows
         private static void Invoke(object target, string method, params object[] args) =>
             target.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).Invoke(target, args);
 
-        private sealed class OwnedPanel : IDisposable
+        internal sealed class OwnedPanel : IDisposable
         {
             private readonly UnityEngine.ScriptableObject owner;
             private readonly IPanel panel;

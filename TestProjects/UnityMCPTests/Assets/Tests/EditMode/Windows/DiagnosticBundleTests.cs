@@ -124,13 +124,24 @@ namespace MCPForUnityTests.EditMode.Windows
         private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
         private static Type WindowType => typeof(MCPForUnityEditorWindow).Assembly.GetType("MCPForUnity.Editor.Windows.McpDiagnosticWindow");
 
-        private static EditorWindow Create(Func<int, JObject> source)
+        private McpCatalogSearchTests.OwnedPanel headlessPanel;
+
+        [TearDown]
+        public void DisposeHeadlessPanel()
+        {
+            headlessPanel?.Dispose();
+            headlessPanel = null;
+        }
+
+        private EditorWindow Create(Func<int, JObject> source)
         {
             Assert.IsNotNull(WindowType);
             var window = (EditorWindow)ScriptableObject.CreateInstance(WindowType);
             WindowType.GetMethod("Configure", Instance).Invoke(window, new object[] { source });
-            // Nonvisual cases drive the same UI Toolkit controls in a headless Editor.
-            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+            // Toggle.value dispatches its ChangeEvent through the panel, including in headless tests.
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                headlessPanel = new McpCatalogSearchTests.OwnedPanel(window.rootVisualElement);
+            else
                 window.ShowUtility();
             WindowType.GetMethod("CreateGUI", Instance).Invoke(window, null);
             return window;
