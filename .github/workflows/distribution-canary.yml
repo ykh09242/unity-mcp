@@ -23,6 +23,7 @@ on:
       - tools/check_release_evidence.py
       - tools/fork_release_tag.py
       - tools/ci_archive_attempts.py
+      - tools/ci_job_history.py
       - tools/ci_archive_evidence.py
       - tools/ci_archive_install_report.py
       - tools/ci_archive_install_history.py

@@ -16,6 +16,7 @@ from check_release_evidence import (
     require,
     table,
 )
+from ci_job_history import same_successful_execution
 from ci_test_performance import github_api
 from fork_release_tag import REMOTE, resolve_stable_tag
 
@@ -54,18 +55,73 @@ def claimed_package_commit(notes: str) -> str:
     return label
 
 
-def successful_job(jobs: list[dict], name: str, required_steps: frozenset[str]) -> dict | None:
-    matches = [job for job in jobs if job["name"].rsplit(" / ", 1)[-1] == name]
-    if len(matches) != 1:
-        return None
-    job = matches[0]
-    if job["status"] != "completed" or job["conclusion"] != "success":
-        return None
+def all_run_jobs(url: str, fetch) -> list[dict]:
+    """Fetch the complete Actions job inventory, including earlier executions."""
+    jobs: list[dict] = []
+    ids: set[int] = set()
+    total = None
+    for page in range(1, 51):
+        data = json.loads(fetch(f"{url}/jobs?filter=all&per_page=10&page={page}"))
+        count, batch = data["total_count"], data["jobs"]
+        require(
+            type(count) is int
+            and 0 <= count <= 500
+            and total in (None, count)
+            and isinstance(batch, list)
+            and len(batch) == min(10, count - len(jobs)),
+            "Incomplete public Windows UPM job inventory",
+        )
+        total = count
+        for job in batch:
+            job_id = job["id"]
+            require(
+                type(job_id) is int and job_id > 0 and job_id not in ids,
+                "Invalid or duplicate public Windows UPM job inventory identity",
+            )
+            ids.add(job_id)
+            jobs.append(job)
+        if len(jobs) == total:
+            return jobs
+    raise EvidenceError("Public Windows UPM job inventory exceeds limit")
+
+
+def successful_job(job: dict, run_id: int, sha: str, required_steps: frozenset[str]) -> bool:
+    if (
+        job["run_id"] != run_id
+        or job["head_sha"] != sha
+        or job["status"] != "completed"
+        or job["conclusion"] != "success"
+    ):
+        return False
     passed = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
-    return job if required_steps <= passed else None
+    return required_steps <= passed
 
 
-def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int]:
+def latest_windows_install(jobs: list[dict], run_id: int, attempt: int, sha: str) -> dict | None:
+    by_attempt: dict[int, list[dict]] = {}
+    for job in jobs:
+        if job["name"].rsplit(" / ", 1)[-1] == WINDOWS_JOB:
+            number = job["run_attempt"]
+            if type(number) is not int or not 0 < number <= attempt:
+                return None
+            by_attempt.setdefault(number, []).append(job)
+
+    earlier_successes: list[dict] = []
+    latest = None
+    for _, rows in sorted(by_attempt.items()):
+        successes = [job for job in rows if successful_job(job, run_id, sha, WINDOWS_STEPS)]
+        actual = successes[0] if len(rows) == 1 and successes else None
+        if actual is None or not any(
+            same_successful_execution(actual, earlier) for earlier in earlier_successes
+        ):
+            # A rerun can carry a success with a fresh job ID. Such a row does not
+            # replace a later execution's failed, skipped or ambiguous result.
+            latest = actual
+        earlier_successes.extend(successes)
+    return latest
+
+
+def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int]:
     base = f"repos/{REPOSITORY}/actions"
     runs = json.loads(
         fetch(
@@ -87,21 +143,20 @@ def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int]:
         run_id, attempt = run["id"], run["run_attempt"]
         if type(run_id) is not int or type(attempt) is not int or min(run_id, attempt) < 1:
             continue
-        jobs = json.loads(fetch(f"{base}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))[
-            "jobs"
-        ]
-        matching = [
+        jobs = all_run_jobs(f"{base}/runs/{run_id}", fetch)
+        gates = [
             job
             for job in jobs
-            if job["run_id"] == run_id and job["run_attempt"] == attempt and job["head_sha"] == sha
+            if job["run_attempt"] == attempt
+            and job["name"].rsplit(" / ", 1)[-1] == QUALIFICATION_GATE
         ]
-        if not successful_job(
-            matching, QUALIFICATION_GATE, frozenset({"Require every exact-SHA evidence job"})
+        if len(gates) != 1 or not successful_job(
+            gates[0], run_id, sha, frozenset({"Require every exact-SHA evidence job"})
         ):
             continue
-        windows = successful_job(matching, WINDOWS_JOB, WINDOWS_STEPS)
-        if windows and type(windows["id"]) is int and windows["id"] > 0:
-            return run_id, attempt, windows["id"]
+        windows = latest_windows_install(jobs, run_id, attempt, sha)
+        if windows:
+            return run_id, attempt, windows["run_attempt"], windows["id"]
     raise EvidenceError(
         f"No successful exact beta qualification with public Windows UPM evidence found for {sha}"
     )
@@ -119,7 +174,7 @@ def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> 
         actual == expected,
         f"Public Git tag {tag} resolves to {actual}, but release evidence specifies {expected}",
     )
-    run_id, attempt, windows_job_id = qualification_run(expected, fetch=fetch)
+    run_id, attempt, windows_attempt, windows_job_id = qualification_run(expected, fetch=fetch)
     return {
         "tag": tag,
         "package_commit": actual,
@@ -127,6 +182,7 @@ def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> 
         "qualification_run_id": run_id,
         "qualification_run_attempt": attempt,
         "windows_upm_job_id": windows_job_id,
+        "windows_upm_attempt": windows_attempt,
         "upm_url": f"{REMOTE}?path=/MCPForUnity#{tag}",
     }
 
@@ -145,7 +201,8 @@ def main() -> int:
                 f"Public UPM tag `{proof['tag']}` resolves to qualified package commit "
                 f"`{proof['package_commit']}`. "
                 f"[Qualification attempt]({run}/attempts/{proof['qualification_run_attempt']}) "
-                f"and [public Windows UPM job]({run}/job/{proof['windows_upm_job_id']}).\n"
+                f"and [public Windows UPM job from attempt {proof['windows_upm_attempt']}]"
+                f"({run}/job/{proof['windows_upm_job_id']}).\n"
             )
         print(payload, end="")
     except (
