@@ -68,7 +68,7 @@ class GraphQueries:
                 "CREATE TABLE IF NOT EXISTS graph_queries_schema(version INTEGER NOT NULL)"
             )
             version = connection.execute("SELECT version FROM graph_queries_schema").fetchone()
-            if version and version[0] not in (1, 2, 3, 4, 5, 6):
+            if version and version[0] not in (1, 2, 3, 4, 5, 6, 7):
                 raise ValueError("Unsupported graph query schema")
             if version is None:
                 for statement in (
@@ -109,6 +109,9 @@ class GraphQueries:
             if version is None or version[0] < 6:
                 path_proof.initialize_counters(connection)
                 connection.execute("UPDATE graph_queries_schema SET version=6")
+            if version is None or version[0] < 7:
+                snapshot_storage.initialize_history(connection)
+                connection.execute("UPDATE graph_queries_schema SET version=7")
             snapshot_storage.initialize(connection)
 
     @staticmethod
@@ -543,7 +546,7 @@ class GraphQueries:
                 return replay
             if created:
                 connection.execute(
-                    "INSERT INTO graph_snapshots VALUES (?,?,?,'capturing',0,?,?)",
+                    "INSERT INTO graph_snapshots(id,name,revision,state,captured,sources,created) VALUES (?,?,?,'capturing',0,?,?)",
                     (
                         job["id"],
                         name,
@@ -587,7 +590,8 @@ class GraphQueries:
                 snapshot_storage.finish(connection, job["id"])
             snapshot = dict(
                 connection.execute(
-                    "SELECT * FROM graph_snapshots WHERE id=?", (job["id"],)
+                    "SELECT id,name,revision,state,captured,sources,created FROM graph_snapshots WHERE id=?",
+                    (job["id"],),
                 ).fetchone()
             )
             snapshot["sources"] = json.loads(snapshot["sources"])
@@ -603,7 +607,8 @@ class GraphQueries:
         if not isinstance(identity, str) or not identity:
             raise InvalidGraphRequest("Snapshot id is required")
         row = connection.execute(
-            "SELECT * FROM graph_snapshots WHERE id=? AND state='ready'", (identity,)
+            "SELECT id,name,revision,state,captured,sources,created FROM graph_snapshots WHERE id=? AND state='ready'",
+            (identity,),
         ).fetchone()
         if row is None:
             raise InvalidGraphRequest("Snapshot is not ready or does not belong to this scope")
@@ -767,14 +772,9 @@ class GraphQueries:
 
     @staticmethod
     def _mutation_owned(connection, identity: str) -> bool:
-        if not connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_mutations'"
-        ).fetchone():
-            return False
         return (
             connection.execute(
-                "SELECT 1 FROM graph_mutations WHERE before_snapshot=? OR after_snapshot=? LIMIT 1",
-                (identity, identity),
+                "SELECT 1 FROM graph_snapshots WHERE id=? AND visibility='mutation'", (identity,)
             ).fetchone()
             is not None
         )
@@ -794,6 +794,10 @@ class GraphQueries:
         """Retire an undelivered first page; explicit cleanup reclaims it in batches."""
         with self.store._connect(write=True) as connection:
             connection.execute("UPDATE graph_queries SET abandoned=1 WHERE id=?", (identity,))
+            connection.execute(
+                "UPDATE graph_snapshots SET visibility='abandoned' WHERE id=? AND visibility='user'",
+                (identity,),
+            )
             # Cleanup can retire a finished query while its first response is
             # still being validated. Recreate only its cleanup marker if the
             # undisclosed ready snapshot survived; never reload evidence or a
@@ -805,24 +809,10 @@ class GraphQueries:
 
     def snapshots(self, *, after: str = "", limit: int = 100) -> dict:
         with self.store._connect() as connection:
-            # Mutation receipts are optional in older and read-only graphs. The
-            # schema check and page share one read transaction.
-            exclude_receipts = ""
-            if connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_mutations'"
-            ).fetchone():
-                exclude_receipts = (
-                    "AND s.id NOT IN (SELECT before_snapshot FROM graph_mutations) "
-                    "AND s.id NOT IN (SELECT after_snapshot FROM graph_mutations "
-                    "WHERE after_snapshot IS NOT NULL) "
-                )
             rows, next_after = self.store._id_page(
                 connection,
-                "SELECT s.id,s.name,s.revision,s.created FROM graph_snapshots s "
-                "WHERE s.id>? AND s.state='ready' AND NOT EXISTS "
-                "(SELECT 1 FROM graph_queries q WHERE q.id=s.id AND q.abandoned=1) "
-                + exclude_receipts
-                + "ORDER BY s.id LIMIT ?",
+                "SELECT id,name,revision,created FROM graph_snapshots "
+                "WHERE id>? AND state='ready' AND visibility='user' ORDER BY id LIMIT ?",
                 after,
                 limit,
             )

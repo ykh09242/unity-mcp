@@ -43,6 +43,30 @@ def initialize(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+def initialize_history(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(graph_snapshots)")}
+    if "visibility" not in columns:
+        connection.execute(
+            "ALTER TABLE graph_snapshots ADD COLUMN visibility TEXT NOT NULL DEFAULT 'user'"
+        )
+    connection.execute(
+        "UPDATE graph_snapshots SET visibility='abandoned' WHERE id IN "
+        "(SELECT id FROM graph_queries WHERE abandoned=1)"
+    )
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_mutations'"
+    ).fetchone():
+        for column in ("before_snapshot", "after_snapshot"):
+            connection.execute(
+                f"UPDATE graph_snapshots SET visibility='mutation' WHERE id IN "
+                f"(SELECT {column} FROM graph_mutations WHERE {column} IS NOT NULL)"
+            )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS graph_saved_snapshots ON graph_snapshots(id) "
+        "WHERE state='ready' AND visibility='user'"
+    )
+
+
 def begin(connection: sqlite3.Connection, identity: str, version: SnapshotVersion) -> None:
     row = connection.execute(
         "SELECT backing FROM graph_snapshot_versions v WHERE version=? AND NOT EXISTS (SELECT 1 FROM graph_reclamation r WHERE r.kind='snapshot' AND r.identity=v.backing)",

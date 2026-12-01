@@ -145,6 +145,68 @@ def test_incident_delta_is_paged_and_keeps_authored_evidence(graph):
     assert store.declarations()[0]["version"] == 2
 
 
+def test_saved_snapshot_listing_migrates_receipt_ownership_and_skips_hidden_history(graph):
+    from services.reference_graph.queries import GraphQueries
+    from tests.test_reference_graph_sql_work import measure
+
+    workspace, receipts = graph
+    store, queries = workspace.store, workspace.queries()
+    saved = sorted(
+        queries.snapshot(name="Mutation incident evidence")["snapshot"]["id"] for _ in range(2)
+    )
+    abandoned = queries.snapshot(name="undelivered")["snapshot"]["id"]
+    queries.abandon(abandoned)
+
+    def first_page_steps():
+        with store.read_snapshot(), store._connect() as db:
+            page, steps, _ = measure(db, lambda: queries.snapshots(limit=1))
+        assert [item["id"] for item in page["snapshots"]] == saved[:1]
+        assert page["next_after"] == saved[0]
+        return steps
+
+    small = first_page_steps()
+    # Reconstruct the v6 layout with before/after snapshots and pending receipts.
+    with store._connect(write=True) as db:
+        db.execute("DROP INDEX graph_saved_snapshots")
+        db.execute("ALTER TABLE graph_snapshots DROP COLUMN visibility")
+        db.execute("UPDATE graph_queries_schema SET version=6")
+        for index in range(5000):
+            receipt = f"000-{index}"
+            before, after = receipt + "-before", receipt + "-after" if index % 2 else None
+            for snapshot in (before, after):
+                if snapshot:
+                    db.execute(
+                        "INSERT INTO graph_snapshots VALUES (?,'',1,'ready',0,'{}',0)", (snapshot,)
+                    )
+            db.execute(
+                "INSERT INTO graph_mutations VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    receipt,
+                    "open" if after is None else "synchronized",
+                    "unknown",
+                    "not_reported",
+                    "{}",
+                    "{}",
+                    before,
+                    after,
+                    None,
+                    0,
+                ),
+            )
+    queries = GraphQueries(store)
+    large = first_page_steps()
+    print(f"saved snapshot page VM instructions before/after 5000 receipts: {small}/{large}")
+    assert large <= small * 2
+    page = queries.snapshots(limit=1, after=saved[0])
+    assert [item["id"] for item in page["snapshots"]] == saved[1:]
+    assert page["next_after"] is None
+    assert not queries.delete_snapshot("000-0-before")
+    assert not queries.delete_snapshot("000-1-after")
+    assert receipts.release("000-1")
+    assert queries.delete_snapshot(saved[1])
+    assert [item["id"] for item in queries.snapshots()["snapshots"]] == saved[:1]
+
+
 class Native:
     def __init__(self):
         self.revision = 0

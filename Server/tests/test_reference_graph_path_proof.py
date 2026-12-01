@@ -288,7 +288,7 @@ def test_proof_counter_migration_backfills_transactionally_then_resumes(
         )
     queries = GraphQueries(GraphStore(store.path, store.scope))
     with store._connect() as db:
-        assert db.execute("SELECT version FROM graph_queries_schema").fetchone()[0] == 6
+        assert db.execute("SELECT version FROM graph_queries_schema").fetchone()[0] == 7
         assert path_proof.marker(db, store.scope.key, job) == first["_search_proof"]
     result = queries.path(
         "owner", "missing", direction="outgoing", limit=260, cursor=first["next_cursor"]

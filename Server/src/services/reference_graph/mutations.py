@@ -106,7 +106,7 @@ class MutationReceipts:
         revision = GraphQueries._revision(connection)
         sources = _json(GraphQueries._sources(connection))
         connection.execute(
-            "INSERT OR IGNORE INTO graph_snapshots VALUES (?,?,?,'ready',0,?,?)",
+            "INSERT OR IGNORE INTO graph_snapshots(id,name,revision,state,captured,sources,created,visibility) VALUES (?,?,?,'ready',0,?,?,'mutation')",
             (snapshot, "Mutation incident evidence", revision, sources, time.time()),
         )
         rows = connection.execute(
