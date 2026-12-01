@@ -265,6 +265,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                         ["layer"] = go.layer,
                         ["tag"] = go.tag,
                         ["flags"] = (int)go.hideFlags,
+                        ["static_flags"] = (int)GameObjectUtility.GetStaticEditorFlags(go),
                         ["position"] = new JArray(transform.localPosition.x, transform.localPosition.y, transform.localPosition.z),
                         ["rotation"] = new JArray(transform.localRotation.x, transform.localRotation.y, transform.localRotation.z, transform.localRotation.w),
                         ["scale"] = new JArray(transform.localScale.x, transform.localScale.y, transform.localScale.z),

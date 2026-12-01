@@ -329,6 +329,25 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void StructuralDeleteRejectsChangedStaticFlags()
+        {
+            var child = new GameObject("Child");
+            child.transform.SetParent(root.transform, false);
+            string token = Token(Preview(new JObject { ["op"] = "delete", ["target"] = child.GetInstanceIDCompat() }));
+            StaticEditorFlags changed = GameObjectUtility.GetStaticEditorFlags(child) ^ StaticEditorFlags.BatchingStatic;
+            GameObjectUtility.SetStaticEditorFlags(child, changed);
+            int undo = Undo.GetCurrentGroup();
+
+            JObject response = Apply(token);
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("drifted", response.ToString());
+            Assert.AreEqual(1, root.transform.childCount);
+            Assert.AreEqual(child, root.transform.GetChild(0).gameObject);
+            Assert.AreEqual(changed, GameObjectUtility.GetStaticEditorFlags(child));
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+        }
+
+        [Test]
         public void HierarchyOrValueWriterAfterPreview_RejectsBeforeCreation()
         {
             string token = Token(
