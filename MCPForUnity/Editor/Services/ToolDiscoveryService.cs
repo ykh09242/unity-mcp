@@ -39,26 +39,38 @@ namespace MCPForUnity.Editor.Services
 
         internal JObject CaptureDiagnosticCounts()
         {
+            var catalog = ReadOnlyCatalog();
+            return catalog == null
+                ? null
+                : new JObject
+                {
+                    ["known"] = catalog._cachedTools.Count,
+                    ["enabled"] = catalog._cachedTools.Values.Count(tool => catalog.IsCachedToolEnabled(tool.Name, tool)),
+                };
+        }
+
+        internal bool? DiagnosticEnablement(string name)
+        {
+            var catalog = ReadOnlyCatalog();
+            return catalog != null && catalog._cachedTools.TryGetValue(name, out var tool) ? catalog.IsCachedToolEnabled(name, tool) : (bool?)null;
+        }
+
+        private ToolDiscoveryService ReadOnlyCatalog()
+        {
             if (!ToolConsentThread.IsMainThread)
                 return null;
-            ToolDiscoveryService catalog = this;
-            if (_cachedTools == null)
-            {
-                // Project missing defaults into memory using the normal migration and consent rules.
-                // Registration still owns persisting them when it performs its own discovery.
-                var defaults = new Dictionary<string, bool>(StringComparer.Ordinal);
-                catalog = new ToolDiscoveryService(
-                    key => defaults.ContainsKey(key) || hasPreference(key),
-                    (key, fallback) => defaults.TryGetValue(key, out bool value) ? value : getPreference(key, fallback),
-                    (key, value) => defaults[key] = value
-                );
-                catalog.EnsureToolsDiscovered();
-            }
-            return new JObject
-            {
-                ["known"] = catalog._cachedTools.Count,
-                ["enabled"] = catalog._cachedTools.Values.Count(tool => catalog.IsCachedToolEnabled(tool.Name, tool)),
-            };
+            if (_cachedTools != null)
+                return this;
+            // Project missing defaults into memory using the normal migration and consent rules.
+            // Registration still owns persisting them when it performs its own discovery.
+            var defaults = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var catalog = new ToolDiscoveryService(
+                key => defaults.ContainsKey(key) || hasPreference(key),
+                (key, fallback) => defaults.TryGetValue(key, out bool value) ? value : getPreference(key, fallback),
+                (key, value) => defaults[key] = value
+            );
+            catalog.EnsureToolsDiscovered();
+            return catalog;
         }
 
         private void EnsureToolsDiscovered()

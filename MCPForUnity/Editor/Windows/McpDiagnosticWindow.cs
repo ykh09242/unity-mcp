@@ -18,6 +18,7 @@ namespace MCPForUnity.Editor.Windows
         private Func<int, JObject> capture;
         internal Func<string, bool> OpenObservation;
         internal Func<string> GraphIdentity;
+        internal Func<bool?> GraphToolEnabled;
         internal Func<string, CancellationToken, Task<bool>> CollectGraph;
         private CancellationTokenSource graphRequest;
         internal TimeSpan GraphTimeout = TimeSpan.FromSeconds(10);
@@ -36,6 +37,7 @@ namespace MCPForUnity.Editor.Windows
             Func<int, JObject> capture,
             Func<string, bool> openObservation,
             Func<string> graphIdentity,
+            Func<bool?> graphToolEnabled,
             Func<string, CancellationToken, Task<bool>> collectGraph
         )
         {
@@ -43,6 +45,7 @@ namespace MCPForUnity.Editor.Windows
             window.Configure(capture);
             window.OpenObservation = openObservation;
             window.GraphIdentity = graphIdentity;
+            window.GraphToolEnabled = graphToolEnabled;
             window.CollectGraph = collectGraph;
             window.titleContent = new GUIContent("Diagnostic bundle");
             window.minSize = new Vector2(360, 320);
@@ -230,6 +233,7 @@ namespace MCPForUnity.Editor.Windows
             IVisualElementScheduledItem ownerWatch = null;
             var refresh = nextSteps.Q<Button>("diagnostics-" + McpDiagnosticBundle.RefreshGraphStatus);
             Button cancel = null;
+            graphRequest = request;
             try
             {
                 string owner = GraphIdentity?.Invoke();
@@ -238,7 +242,11 @@ namespace MCPForUnity.Editor.Windows
                     status.text = "Connect the HTTP bridge before collecting graph status.";
                     return;
                 }
-                graphRequest = request;
+                if (GraphToolEnabled?.Invoke() == false)
+                {
+                    status.text = "Enable Reference Graph (manage_reference_graph) in Tools, then choose Refresh graph status.";
+                    return;
+                }
                 refresh?.SetEnabled(false);
                 cancel = Action(nextSteps, "Cancel refresh", "diagnostics-cancel-graph", request.Cancel);
                 status.text = "Collecting graph status. The server may resume its configured watcher.";
@@ -365,6 +373,7 @@ namespace MCPForUnity.Editor.Windows
             StopGraphRequest();
             CollectGraph = null;
             GraphIdentity = null;
+            GraphToolEnabled = null;
             capture = null;
             OpenObservation = null;
             previewText = null;

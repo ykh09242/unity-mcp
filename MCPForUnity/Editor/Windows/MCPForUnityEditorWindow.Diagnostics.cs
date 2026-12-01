@@ -21,6 +21,7 @@ namespace MCPForUnity.Editor.Windows
                 categories => owner.TryGetTarget(out var window) && window != null ? window.CaptureDiagnosticInput(categories) : null,
                 action => owner.TryGetTarget(out var window) && window != null && window.guiCreated && window.OpenDiagnosticObservation(action),
                 () => owner.TryGetTarget(out var window) && window != null && window.guiCreated ? window.diagnosticGraph.Identity() : null,
+                () => (MCPServiceLocator.ToolDiscovery as ToolDiscoveryService)?.DiagnosticEnablement("manage_reference_graph"),
                 (identity, token) =>
                     owner.TryGetTarget(out var window) && window != null && window.guiCreated
                         ? window.CollectDiagnosticGraph(identity, token)

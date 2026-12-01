@@ -272,6 +272,68 @@ namespace MCPForUnityTests.EditMode.Windows
         }
 
         [Test]
+        public void DisabledGraphToolOffersLocalRecoveryWithoutChangingTheReviewedPreview()
+        {
+            var preferences = new Dictionary<string, bool>();
+            var tools = new ToolDiscoveryService(
+                preferences.ContainsKey,
+                (key, fallback) => preferences.TryGetValue(key, out bool value) ? value : fallback,
+                (key, value) => preferences[key] = value
+            );
+            int checks = 0,
+                requests = 0;
+            var window = Create(_ => new JObject { ["graph_transport"] = "http" });
+            try
+            {
+                Set(window, "GraphIdentity", (Func<string>)(() => "fixture-generation"));
+                Set(
+                    window,
+                    "GraphToolEnabled",
+                    (Func<bool?>)(
+                        () =>
+                        {
+                            checks++;
+                            return tools.DiagnosticEnablement("manage_reference_graph");
+                        }
+                    )
+                );
+                Set(
+                    window,
+                    "CollectGraph",
+                    (Func<string, CancellationToken, Task<bool>>)(
+                        (_, __) =>
+                        {
+                            requests++;
+                            return Task.FromException<bool>(new InvalidOperationException());
+                        }
+                    )
+                );
+                Click(window, "diagnostics-generate");
+                Assert.Zero(checks);
+                var root = window.rootVisualElement;
+                string reviewed = root.Q<TextField>("diagnostics-preview").value;
+                Click(window, "diagnostics-refresh_reference_graph_status");
+                Assert.AreEqual(1, checks);
+                Assert.Zero(requests);
+                Assert.IsEmpty(preferences);
+                var status = root.Q<Label>("diagnostics-status");
+                StringAssert.Contains("Enable Reference Graph (manage_reference_graph) in Tools", status.text);
+                Assert.AreEqual(reviewed, root.Q<TextField>("diagnostics-preview").value);
+                Assert.IsTrue(root.Q<Button>("diagnostics-copy").enabledSelf);
+                preferences[MCPForUnity.Editor.Constants.EditorPrefKeys.ToolEnabledPrefix + "manage_reference_graph"] = true;
+                Click(window, "diagnostics-refresh_reference_graph_status");
+                Assert.AreEqual(2, checks);
+                Assert.AreEqual(1, requests);
+                Assert.AreEqual("Could not collect graph status for this connection.", status.text);
+                Assert.AreEqual(reviewed, root.Q<TextField>("diagnostics-preview").value);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(window);
+            }
+        }
+
+        [Test]
         public void EmptyCatalogAndReceiptBelongToOneRegistrationEvenWhenTheSessionIdIsReused()
         {
             var state = new ToolSettingsState();
