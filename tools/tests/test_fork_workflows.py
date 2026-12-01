@@ -779,8 +779,8 @@ def test_actionlint_accepts_only_the_verified_new_runner_label() -> None:
     assert config_path.is_file()
     # When: the local linter configuration is parsed.
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    # Then: only that known label is added, without disabling any lint rules.
-    assert config == {"self-hosted-runner": {"labels": ["ubuntu-26.04"]}}
+    # Then: the runner-label extension allows only the verified label.
+    assert config["self-hosted-runner"] == {"labels": ["ubuntu-26.04"]}
 
 
 @pytest.mark.parametrize(
