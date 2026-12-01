@@ -899,12 +899,16 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var patch = new JObject { ["path"] = path, ["value"] = "not-a-number" };
             int dirty = EditorUtility.GetDirtyCount(_asset);
+            byte[] bytes = File.ReadAllBytes(_path);
+            var preview = Modify(patch, true);
+            Assert.IsFalse((bool)preview["data"]["valid"], preview.ToString());
             var response = Modify(patch);
             Assert.IsFalse((bool)response["data"]["results"][0]["ok"], response.ToString());
             CollectionAssert.AreEqual(new[] { 7, 8 }, _asset.items);
             Assert.AreEqual(1, _asset.groups.Length);
             CollectionAssert.AreEqual(new[] { 1, 2 }, _asset.groups[0].numbers);
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(_asset));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(_path));
         }
 
         [Test]
@@ -921,18 +925,48 @@ namespace MCPForUnityTests.Editor.Tools
         public void InvalidIndexedObjectReference_DoesNotGrowArrayOrWriteSibling()
         {
             int dirty = EditorUtility.GetDirtyCount(_asset);
-            var response = Modify(
-                new JObject
-                {
-                    ["path"] = "materials[3]",
-                    ["ref"] = new JObject { ["path"] = _root + "/Missing.mat" },
-                }
-            );
+            var patch = new JObject
+            {
+                ["path"] = "materials[3]",
+                ["ref"] = new JObject { ["path"] = _root + "/Missing.mat" },
+            };
+            var preview = Modify(patch, true);
+            Assert.IsFalse((bool)preview["data"]["valid"], preview.ToString());
+            var response = Modify(patch);
             Assert.IsFalse((bool)response["data"]["results"][0]["ok"], response.ToString());
             Assert.AreEqual(2, _asset.materials.Length);
             Assert.IsNull(_asset.materials[0]);
             Assert.IsNull(_asset.materials[1]);
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(_asset));
+        }
+
+        [TestCase("groups[2].numbers[3]", "Integer")]
+        [TestCase("groups[2].objectReference", "ObjectReference")]
+        public void DryRun_EmptyNestedArrayChecksNewLeafAndPreservesPendingEdits(string path, string propertyType)
+        {
+            byte[] bytes = File.ReadAllBytes(_path);
+            _asset.groups = Array.Empty<ScriptableObjectContractNested>();
+            EditorUtility.SetDirty(_asset);
+            int dirty = EditorUtility.GetDirtyCount(_asset);
+            var patch = new JObject { ["path"] = path };
+            if (propertyType == "Integer")
+                patch["value"] = 73;
+            else
+                patch["ref"] = new JObject { ["path"] = _path };
+
+            var preview = Modify(patch, true);
+            Assert.IsTrue((bool)preview["data"]["valid"], preview.ToString());
+            Assert.AreEqual(propertyType, (string)preview["data"]["validationResults"][0]["propertyType"]);
+            Assert.IsEmpty(_asset.groups);
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(_asset));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(_path));
+
+            var applied = Modify(patch);
+            Assert.IsTrue((bool)applied["data"]["results"][0]["ok"], applied.ToString());
+            if (propertyType == "Integer")
+                Assert.AreEqual(73, _asset.groups[2].numbers[3]);
+            else
+                Assert.AreSame(_asset, _asset.groups[2].objectReference);
         }
 
         [Test]

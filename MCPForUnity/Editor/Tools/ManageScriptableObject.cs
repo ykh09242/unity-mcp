@@ -1340,54 +1340,13 @@ namespace MCPForUnity.Editor.Tools
                 // For set operations, check if the property exists (or can be auto-grown)
                 using var prop = so.FindProperty(normalizedPath);
 
-                // Check if it's an auto-growable array element path
-                bool isAutoGrowable = false;
-                if (prop == null)
+                if (prop == null && normalizedPath.Contains(".Array.data["))
                 {
-                    var match = Regex.Match(normalizedPath, @"^(.+?)\.Array\.data\[(\d+)\]");
-                    if (match.Success)
-                    {
-                        string arrayPath = match.Groups[1].Value;
-                        using var arrayProp = so.FindProperty(arrayPath);
-                        if (arrayProp != null && arrayProp.isArray)
-                        {
-                            isAutoGrowable = true;
-                            // Get the element type info from existing elements or report as growable
-                            int targetIndex = int.Parse(match.Groups[2].Value);
-                            if (arrayProp.arraySize > 0)
-                            {
-                                using var sampleElement = arrayProp.GetArrayElementAtIndex(0);
-                                results.Add(
-                                    new
-                                    {
-                                        index = i,
-                                        propertyPath = normalizedPath,
-                                        op,
-                                        ok = true,
-                                        message = $"Will auto-grow array from {arrayProp.arraySize} to {targetIndex + 1}.",
-                                        elementType = sampleElement?.propertyType.ToString() ?? "unknown",
-                                    }
-                                );
-                            }
-                            else
-                            {
-                                results.Add(
-                                    new
-                                    {
-                                        index = i,
-                                        propertyPath = normalizedPath,
-                                        op,
-                                        ok = true,
-                                        message = $"Will auto-grow empty array to size {targetIndex + 1}.",
-                                    }
-                                );
-                            }
-                            continue;
-                        }
-                    }
+                    results.Add(PreviewIndexedSet(target, patchObj, i, normalizedPath, op));
+                    continue;
                 }
 
-                if (prop == null && !isAutoGrowable)
+                if (prop == null)
                 {
                     results.Add(
                         new
@@ -1462,6 +1421,63 @@ namespace MCPForUnity.Editor.Tools
             }
 
             return results;
+        }
+
+        private static object PreviewIndexedSet(UnityEngine.Object target, JObject patch, int index, string propertyPath, string op)
+        {
+            // This buffer is never applied. One appended element per missing index is enough
+            // to ask Unity for the serialized type, even when the requested index is very large.
+            using var preview = new SerializedObject(target);
+            var projectedPath = new System.Text.StringBuilder();
+            string growthMessage = null;
+            string elementType = null;
+            int start = 0;
+            // A set of .Array.size uses the resize operation, which requires an existing parent.
+            if (!propertyPath.EndsWith(".Array.size", StringComparison.Ordinal))
+            {
+                foreach (Match match in Regex.Matches(propertyPath, @"\.Array\.data\[(\d+)\]"))
+                {
+                    projectedPath.Append(propertyPath, start, match.Index - start);
+                    using var array = preview.FindProperty(projectedPath.ToString());
+                    if (array == null || !array.isArray)
+                    {
+                        return new
+                        {
+                            index,
+                            propertyPath,
+                            op,
+                            ok = false,
+                            message = $"Array not found: {propertyPath.Substring(0, match.Index)}",
+                        };
+                    }
+                    // The request-wide growth preflight checked the original index and allocation.
+                    int requestedIndex = int.Parse(match.Groups[1].Value);
+                    int projectedIndex = Math.Min(requestedIndex, array.arraySize);
+                    if (projectedIndex == array.arraySize)
+                    {
+                        growthMessage ??= $"Will auto-grow array from {array.arraySize} to {requestedIndex + 1}.";
+                        array.arraySize = projectedIndex + 1;
+                        using var element = array.GetArrayElementAtIndex(projectedIndex);
+                        elementType ??= element.propertyType.ToString();
+                    }
+                    projectedPath.Append($".Array.data[{projectedIndex}]");
+                    start = match.Index + match.Length;
+                }
+            }
+            projectedPath.Append(propertyPath, start, propertyPath.Length - start);
+            string path = projectedPath.ToString();
+            JObject result = JObject.FromObject(ApplyPatch(preview, path, op, patch, out _));
+            bool ok = result.Value<bool>("ok");
+            return new
+            {
+                index,
+                propertyPath,
+                op,
+                ok,
+                message = ok ? growthMessage ?? "Property found." : result.Value<string>("message")?.Replace(path, propertyPath),
+                propertyType = result.Value<string>("resolvedPropertyType"),
+                elementType,
+            };
         }
 
         private static JObject PatchVerification(UnityEngine.Object target, JArray patches, object results, List<string> warnings)
