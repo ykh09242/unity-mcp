@@ -33,19 +33,27 @@ unity-mcp asset search "t:Prefab" --path Assets/Characters --metadata-only --lim
 The native action is versioned as `search_metadata_v1` on `manage_asset`. An older Editor plugin
 refuses this action; the server and CLI return that refusal without falling back to loading search.
 
-Snapshots live only in the current Editor domain: at most four entries, 4,096 matching rows per
-entry and 8 MiB of aggregate accounted UTF8 row/key payload, including the snapshot under
-construction. Individual strings are limited to 4,096 characters and serialized rows to 64 KiB.
-Entries expire after a fixed 60 monotonic seconds from search start; reads do not extend expiry.
-Least recently used entries can be evicted earlier. These are retained-data and construction
-limits, not a process-heap ceiling: Unity's initial full `FindAssets` GUID array, its internal
-work, and transient response copies/serialization are outside the bound. Narrow folder/query
-scope for large projects.
+Snapshots belong to the current Editor domain.
 
-Observed imports, reimports, moves, deletes and domain reload discard snapshots. Relevant
-`manage_asset` mutation attempts also invalidate them before execution. Post-import callbacks
-run after imports complete, so external filesystem changes are not promised immediate notification
-before Unity refreshes/imports them. Existing server preflight remains enabled.
+| Limit | Value |
+| --- | ---: |
+| Snapshots per Editor domain | 4 |
+| Matching rows per snapshot | 250,000 |
+| Aggregate UTF-8 payload | 64 MiB |
+| Characters per string | 4,096 |
+| Serialized bytes per row | 64 KiB |
+| Lifetime from search start | 1,800 seconds |
+
+The payload budget includes the rows and keys currently being collected. Unity also allocates
+the initial `FindAssets` GUID array and transient serialization buffers. Narrow the search to a
+folder or asset type to reduce that work. Reads keep their original monotonic expiry deadline.
+The least recently used snapshot can be evicted earlier to make room.
+
+An observed import, reimport, move, deletion or domain reload discards snapshots. An asset edit
+also invalidates them when it reaches a write that can change the captured data, including a
+setter that throws after starting the write. An existing-folder no-op and a missing-target
+rejection before a write preserve the token. External filesystem changes are observed when
+Unity refreshes and imports them.
 
 Expired, evicted, invalidated or other-session tokens return `stale_search_snapshot`; start an
 explicit new metadata search. Changed query semantics return `search_snapshot_query_mismatch`.
