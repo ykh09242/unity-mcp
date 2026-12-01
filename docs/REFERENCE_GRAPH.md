@@ -222,7 +222,10 @@ Use `declarations` to read versions and `remove_declaration` to delete by `id` a
 writer cannot recreate a removed item accidentally. For a large collection, pass
 `{"limit":100}` to `declarations` and pass each returned `next_after` as `after`
 until null. Pages use ID order and can end early at the byte budget. Each row
-carries its current version when read. Retrying a write after a version conflict
+carries its current version when read. If an individual declaration's details
+exceed the page budget, its row contains `id`, `version`, `deleted` and
+`details_omitted: "response_byte_limit"`. Use that version to update, remove or
+recreate the declaration. Retrying a write after a version conflict
 requires reading the current version again. The empty-options form retains its
 original complete-list response and size limit.
 

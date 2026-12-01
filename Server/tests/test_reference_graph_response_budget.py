@@ -570,3 +570,66 @@ async def test_declaration_pages_preserve_versions_and_tombstones(setup, monkeyp
         assert len(single["declarations"]) == 1 and single["next_after"] == "a"
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_oversized_declaration_details_do_not_block_version_recovery(setup, monkeypatch):
+    from services.tools.manage_reference_graph import manage_reference_graph
+
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_RESERVATION_BYTES", str(64 * 1024**2))
+    service, ctx = setup
+
+    async def call(action, **options):
+        response = await manage_reference_graph(ctx, action, options)
+        assert response["success"], response
+        return response["data"]
+
+    try:
+        edge = {
+            "target": "target",
+            "kind": "manual",
+            "evidence": "x" * response_budget.MAX_PAGE_BYTES,
+        }
+        for identity in ("a-live", "b-deleted"):
+            await call("declare", id=identity, owner="owner", edge=edge, expected_version=0)
+        await call("remove_declaration", id="b-deleted", expected_version=1)
+        await call(
+            "declare",
+            id="c-small",
+            owner="owner",
+            edge={"target": "small", "kind": "manual"},
+            expected_version=0,
+        )
+
+        first = await call("declarations", limit=100)
+        assert first["declarations"] == [
+            {
+                "id": "a-live",
+                "version": 1,
+                "deleted": False,
+                "details_omitted": "response_byte_limit",
+            }
+        ]
+        second = await call("declarations", limit=100, after=first["next_after"])
+        assert second["declarations"] == [
+            {
+                "id": "b-deleted",
+                "version": 2,
+                "deleted": True,
+                "details_omitted": "response_byte_limit",
+            }
+        ]
+        final = await call("declarations", limit=100, after=second["next_after"])
+        assert final["next_after"] is None
+        assert final["declarations"][0]["id"] == "c-small"
+        assert final["declarations"][0]["edge"]["target"] == "small"
+        restored = await call(
+            "declare",
+            id="b-deleted",
+            owner="owner",
+            edge={"target": "restored", "kind": "manual"},
+            expected_version=second["declarations"][0]["version"],
+        )
+        assert restored["version"] == 3
+    finally:
+        await service.aclose()

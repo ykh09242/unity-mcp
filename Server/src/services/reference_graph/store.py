@@ -22,7 +22,7 @@ import time
 import threading
 from copy import deepcopy
 
-from services.reference_graph.response_budget import PageBudget, bounded_rows
+from services.reference_graph.response_budget import GraphResponseTooLarge, PageBudget, bounded_rows
 
 
 _graph_edit_fence: ContextVar[Callable[[], None] | None] = ContextVar(
@@ -1010,12 +1010,34 @@ class GraphStore:
 
     def declaration_page(self, *, after: str = "", limit: int = 100) -> dict:
         with self._connect() as connection:
-            rows, next_after = self._id_page(
-                connection,
-                "SELECT * FROM declarations WHERE id>? ORDER BY id LIMIT ?",
-                after,
-                limit,
-            )
+            try:
+                rows, next_after = self._id_page(
+                    connection,
+                    "SELECT * FROM declarations WHERE id>? ORDER BY id LIMIT ?",
+                    after,
+                    limit,
+                )
+            except GraphResponseTooLarge:
+                # A whole row exceeds even an empty page. Read its CAS fields
+                # in the same transaction without fetching the payload or owner.
+                rows, next_after = self._id_page(
+                    connection,
+                    "SELECT id,version,deleted FROM declarations WHERE id>? ORDER BY id LIMIT ?",
+                    after,
+                    1,
+                )
+                row = rows[0]
+                return {
+                    "declarations": [
+                        {
+                            "id": row["id"],
+                            "version": row["version"],
+                            "deleted": bool(row["deleted"]),
+                            "details_omitted": "response_byte_limit",
+                        }
+                    ],
+                    "next_after": next_after,
+                }
             return {
                 "declarations": [self._declaration(row) for row in rows],
                 "next_after": next_after,
