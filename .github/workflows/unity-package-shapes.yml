@@ -27,6 +27,7 @@ jobs:
     concurrency:
       group: unity-windows-player-license-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
       max-parallel: 1

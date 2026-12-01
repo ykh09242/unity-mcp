@@ -503,6 +503,7 @@ def test_qualified_player_keeps_existing_license_ownership_and_required_executio
         == {
             "group": "unity-windows-player-license-${{ github.repository }}",
             "cancel-in-progress": False,
+            "queue": "max",
         }
     )
     required = jobs["requiredPlayerE2E"]

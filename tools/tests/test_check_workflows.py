@@ -22,6 +22,37 @@ def test_workflow_lint_runs_independently_with_the_local_pinned_command():
     assert job["steps"][-1]["run"] == "python3 tools/check_workflows.py --download"
 
 
+def test_shared_windows_license_jobs_keep_all_waiting_jobs():
+    # GitHub Actions keeps one active job per group and replaces the pending job
+    # whenever another arrives under the default "single" queue policy.
+    group = "unity-windows-player-license-${{ github.repository }}"
+    workflows = checker.ROOT / ".github/workflows"
+    jobs = {}
+    for path in workflows.glob("*.y*ml"):
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in config["jobs"].items():
+            if job.get("concurrency", {}).get("group") == group:
+                jobs[path.name, name] = job
+
+    assert set(jobs) == {
+        ("unity-package-shapes.yml", "packageShapes"),
+        ("unity-player-tests.yml", "player"),
+        ("unity-upm-install.yml", "windowsPublicUpm"),
+        ("unity-windows-vfx.yml", "windowsVfx"),
+    }
+    arrivals = list(jobs)
+    pending = []
+    for name in arrivals[1:]:
+        if jobs[name]["concurrency"].get("queue", "single") == "single":
+            pending.clear()
+        pending.append(name)
+    assert pending == arrivals[1:]
+    for job in jobs.values():
+        assert job["concurrency"]["queue"] == "max"
+        assert job["concurrency"]["cancel-in-progress"] is False
+    assert jobs["unity-package-shapes.yml", "packageShapes"]["strategy"]["max-parallel"] == 1
+
+
 def test_uncached_tool_requires_explicit_download(tmp_path, monkeypatch):
     monkeypatch.setattr(checker, "urlopen", lambda *a, **kw: pytest.fail("Unexpected network"))
     with pytest.raises(ValueError, match="--download"):
