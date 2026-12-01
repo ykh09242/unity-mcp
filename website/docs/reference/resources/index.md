@@ -183,7 +183,7 @@ URI: mcpforunity://scene/gameobject/{instance_id}/components{?page_size,cursor,i
 
 **URI:** `mcpforunity://tests`
 
-Provides the first page of Unity tests (default 50 items). For mode filtering, read mcpforunity://tests/{mode}. Use the get_tests tool for name filtering and further pages.
+Provides the first page of Unity tests (default 50 items). For mode filtering, read mcpforunity://tests/{mode}. Read next_uri from the response to continue. The get_tests tool supports name filtering.
 
 URI: mcpforunity://tests
 
@@ -192,13 +192,24 @@ URI: mcpforunity://tests
 
 **URI:** `mcpforunity://tests/{mode}`
 
-Provides the first page of tests for a specific mode (EditMode or PlayMode). Use the get_tests tool for name filtering and further pages.
+Provides the first page of tests for a specific mode (EditMode or PlayMode). Read next_uri from the response to continue with the same mode. The get_tests tool supports name filtering.
 
 URI: mcpforunity://tests/{mode}
 
 **Parameters:**
 
-- `mode` (`Literal['EditMode', 'PlayMode']`, required) — The mode to filter tests by (EditMode or PlayMode).
+- `mode` (`Literal['EditMode', 'PlayMode']`, required) — The mode to filter tests by.
+
+## `get_tests_page`
+
+**URI:** `mcpforunity://tests/page/{mode}/{cursor}`
+
+Reads a page of Unity tests for All, EditMode, or PlayMode. Follow next_uri to read another page using the same mode and returned nextCursor.
+
+**Parameters:**
+
+- `mode` (`Literal['All', 'EditMode', 'PlayMode']`, required) — The test mode, or All for both modes.
+- `cursor` (`int`, required) — The previous nextCursor.
 
 ## `menu_items`
 

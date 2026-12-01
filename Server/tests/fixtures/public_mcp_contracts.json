@@ -19322,6 +19322,7 @@
                   "impact",
                   "path",
                   "snapshot",
+                  "snapshots",
                   "diff",
                   "release_query",
                   "delete_snapshot",
@@ -20513,6 +20514,385 @@
           "inputSchema": {
             "additionalProperties": false,
             "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "create"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "template": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "const": ""
+                            },
+                            {
+                              "pattern": "^(?:[eE][mM][pP][tT][yY]|[dD][eE][fF][aA][uU][lL][tT]|3[dD]_[bB][aA][sS][iI][cC]|2[dD]_[bB][aA][sS][iI][cC])(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "load"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "build_index": {
+                          "anyOf": [
+                            {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            {
+                              "pattern": "^\\s*[+-]?[0-9]+\\s*(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "anyOf": [
+                                {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                {
+                                  "pattern": "^\\s*(?:\\+?[0-9]+|-0+)\\s*(?![\\s\\S])",
+                                  "type": "string"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "save"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "path": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "pattern": "\\S",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "close_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "set_active_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "move_to_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "target"
+                      ]
+                    }
+                  ]
+                }
+              },
               {
                 "if": {
                   "properties": {
@@ -28437,6 +28817,385 @@
           "inputSchema": {
             "additionalProperties": false,
             "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "create"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "template": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "const": ""
+                            },
+                            {
+                              "pattern": "^(?:[eE][mM][pP][tT][yY]|[dD][eE][fF][aA][uU][lL][tT]|3[dD]_[bB][aA][sS][iI][cC]|2[dD]_[bB][aA][sS][iI][cC])(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "load"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "build_index": {
+                          "anyOf": [
+                            {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            {
+                              "pattern": "^\\s*[+-]?[0-9]+\\s*(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "anyOf": [
+                                {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                {
+                                  "pattern": "^\\s*(?:\\+?[0-9]+|-0+)\\s*(?![\\s\\S])",
+                                  "type": "string"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "save"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "path": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "pattern": "\\S",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "close_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "set_active_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "move_to_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "target"
+                      ]
+                    }
+                  ]
+                }
+              },
               {
                 "if": {
                   "properties": {
@@ -50762,6 +51521,7 @@
                   "impact",
                   "path",
                   "snapshot",
+                  "snapshots",
                   "diff",
                   "release_query",
                   "delete_snapshot",
@@ -51953,6 +52713,385 @@
           "inputSchema": {
             "additionalProperties": false,
             "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "create"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "template": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "const": ""
+                            },
+                            {
+                              "pattern": "^(?:[eE][mM][pP][tT][yY]|[dD][eE][fF][aA][uU][lL][tT]|3[dD]_[bB][aA][sS][iI][cC]|2[dD]_[bB][aA][sS][iI][cC])(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "load"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "build_index": {
+                          "anyOf": [
+                            {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            {
+                              "pattern": "^\\s*[+-]?[0-9]+\\s*(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "anyOf": [
+                                {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                {
+                                  "pattern": "^\\s*(?:\\+?[0-9]+|-0+)\\s*(?![\\s\\S])",
+                                  "type": "string"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "save"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "path": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "pattern": "\\S",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "close_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "set_active_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "move_to_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "target"
+                      ]
+                    }
+                  ]
+                }
+              },
               {
                 "if": {
                   "properties": {
@@ -59877,6 +61016,385 @@
           "inputSchema": {
             "additionalProperties": false,
             "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "create"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "template": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "const": ""
+                            },
+                            {
+                              "pattern": "^(?:[eE][mM][pP][tT][yY]|[dD][eE][fF][aA][uU][lL][tT]|3[dD]_[bB][aA][sS][iI][cC]|2[dD]_[bB][aA][sS][iI][cC])(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "load"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "build_index": {
+                          "anyOf": [
+                            {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            },
+                            {
+                              "pattern": "^\\s*[+-]?[0-9]+\\s*(?![\\s\\S])",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "build_index": {
+                              "anyOf": [
+                                {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                {
+                                  "pattern": "^\\s*(?:\\+?[0-9]+|-0+)\\s*(?![\\s\\S])",
+                                  "type": "string"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "build_index"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "save"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "path": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "pattern": "\\S",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "close_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "set_active_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "move_to_scene"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "allOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "scene_path": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_path"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "scene_name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scene_name"
+                          ]
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scene_name": {
+                              "type": "null"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "target"
+                      ]
+                    }
+                  ]
+                }
+              },
               {
                 "if": {
                   "properties": {
