@@ -12,6 +12,7 @@ using UnityEditor;
 using UnityEditor.TestTools.TestRunner.Api;
 using UnityEngine;
 using UnityEngine.TestTools;
+using NUnitInternal = NUnit.Framework.Internal;
 using RunState = UnityEditor.TestTools.TestRunner.Api.RunState;
 using TestMode = UnityEditor.TestTools.TestRunner.Api.TestMode;
 using TestStatus = UnityEditor.TestTools.TestRunner.Api.TestStatus;
@@ -1103,6 +1104,54 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(1, (int)JObject.FromObject(TestJobManager.Page(job, 100, null, false))["total_count"]);
         }
 
+        // Its passing method is registered only in the isolated NUnit work item below.
+        public class FailingFixtureTearDown
+        {
+            public void PassingCase() { }
+
+            [OneTimeTearDown]
+            public void FinishFixture() => throw new InvalidOperationException("Intentional fixture teardown failure.");
+        }
+
+        [Test]
+        public void SuiteTearDownFailureWithPassingLeafSurvivesCaptureAndHistoryRestore()
+        {
+            var fixtureType = typeof(FailingFixtureTearDown);
+            var fixture = new NUnitInternal.TestFixture(new NUnitInternal.TypeWrapper(fixtureType));
+            fixture.Add(new NUnitInternal.TestMethod(new NUnitInternal.MethodWrapper(fixtureType, nameof(FailingFixtureTearDown.PassingCase))));
+            var suite = new NUnitInternal.TestSuite("Suite");
+            suite.Add(fixture);
+            var work = NUnitInternal.Execution.WorkItem.CreateWorkItem(suite, NUnitInternal.TestFilter.Empty);
+            work.InitializeContext(new NUnitInternal.TestExecutionContext { Dispatcher = new NUnitInternal.Execution.SimpleWorkItemDispatcher() });
+            using var finished = new System.Threading.ManualResetEventSlim();
+            work.Completed += (_, __) => finished.Set();
+            work.Execute();
+            Assert.IsTrue(finished.Wait(TimeSpan.FromSeconds(10)));
+            Assert.AreEqual("Failed(Child)", work.Result.ResultState.ToString());
+
+            var factoryType = typeof(TestRunnerApi).Assembly.GetType("UnityEditor.TestTools.TestRunner.Api.TestAdaptorFactory", true);
+            var adapt = factoryType.GetMethod("Create", new[] { typeof(ITestResult) });
+            var callback = (ITestResultAdaptor)adapt.Invoke(Activator.CreateInstance(factoryType, true), new object[] { work.Result });
+            var job = AddJob();
+            RestoreCallbacks().RunFinished(callback);
+            Assert.AreEqual(TestJobStatus.Failed, job.Status);
+            Assert.AreEqual("failed", (string)job.ResultArtifact["status"]);
+            var manifest = TestJobManager.ResultStore.Manifest(job.JobId, job.ResultArtifact);
+            Assert.AreEqual("Failed(Child)", (string)manifest["summary"]["resultState"]);
+            Assert.AreEqual(1, (int)manifest["summary"]["passed"]);
+            Assert.Zero((int)manifest["summary"]["failed"]);
+            Assert.AreEqual("Passed", TestJobManager.ResultStore.Results(job.JobId, job.ResultArtifact).Single().State);
+
+            // An older package could persist this same authoritative summary as succeeded.
+            var history = JObject.Parse(SessionState.GetString(JobsKey, ""));
+            history["jobs"][0]["status"] = "succeeded";
+            history["jobs"][0]["artifact"]["status"] = "succeeded";
+            SessionState.SetString(JobsKey, history.ToString());
+            InvokeManager("TryRestoreFromSessionState");
+            Assert.AreEqual(TestJobStatus.Failed, _jobs[job.JobId].Status);
+            Assert.AreEqual("failed", (string)_jobs[job.JobId].ResultArtifact["status"]);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void InconclusiveLeavesSurviveCaptureAndHistoryRestore(bool reloadBetweenLeaves)
@@ -1257,7 +1306,8 @@ namespace MCPForUnityTests.Editor.Services
                 _children = children;
             }
 
-            public static ResultStub Suite(params ITestResultAdaptor[] children) => new ResultStub("Suite", "Failed", null, children);
+            public static ResultStub Suite(params ITestResultAdaptor[] children) =>
+                new ResultStub("Suite", children.Any(child => child.ResultState == "Failed") ? "Failed" : "Passed", null, children);
 
             public bool IsSuite { get; set; }
             public string TestId { get; set; }

@@ -315,8 +315,9 @@ namespace MCPForUnity.Editor.Services
             var summary = job.summary;
             if (status != TestJobStatus.Succeeded || summary == null)
                 return status;
-            if (ClassifySummary(summary) == TestJobStatus.Inconclusive)
-                return TestJobStatus.Inconclusive;
+            var outcome = ClassifySummary(summary);
+            if (outcome != TestJobStatus.Succeeded)
+                return outcome;
             bool legacy = !summary.ShouldSerializeInconclusive();
             if (legacy && job.result_availability != null && job.result_availability != "available")
                 return TestJobStatus.Inconclusive;
@@ -482,10 +483,13 @@ namespace MCPForUnity.Editor.Services
                             continue;
                         }
 
+                        var status = RestoredStatus(pj);
+                        if (pj.artifact != null && status != ParseStatus(pj.status))
+                            pj.artifact["status"] = status.ToString().ToLowerInvariant();
                         Jobs[pj.job_id] = new TestJob
                         {
                             JobId = pj.job_id,
-                            Status = RestoredStatus(pj),
+                            Status = status,
                             Mode = pj.mode,
                             StartedUnixMs = pj.started_unix_ms,
                             FinishedUnixMs = pj.finished_unix_ms,
@@ -1889,9 +1893,16 @@ namespace MCPForUnity.Editor.Services
 
         internal static TestJobStatus ClassifySummary(TestRunSummary summary) =>
             IsCancelledSummary(summary) ? TestJobStatus.Cancelled
-            : summary?.Failed > 0 ? TestJobStatus.Failed
-            : summary?.Inconclusive > 0 || string.Equals(summary?.ResultState, "Inconclusive", StringComparison.OrdinalIgnoreCase) ? TestJobStatus.Inconclusive
+            : summary?.Failed > 0 || HasRootStatus(summary?.ResultState, "Failed") ? TestJobStatus.Failed
+            : summary?.Inconclusive > 0 || HasRootStatus(summary?.ResultState, "Inconclusive") ? TestJobStatus.Inconclusive
             : TestJobStatus.Succeeded;
+
+        // NUnit serializes a status followed by an optional :Label and/or (FailureSite).
+        // A suite setup or teardown failure does not increment the failed leaf count.
+        private static bool HasRootStatus(string state, string status) =>
+            state != null
+            && state.StartsWith(status, StringComparison.OrdinalIgnoreCase)
+            && (state.Length == status.Length || state[status.Length] == ':' || state[status.Length] == '(');
 
         private static bool IsCancelledSummary(TestRunSummary summary)
         {
