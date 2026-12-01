@@ -995,16 +995,42 @@ class GraphStore:
             for row in rows:
                 if bounded:
                     budget.require(row)
-                declarations.append(
-                    {
-                        "id": row["id"],
-                        "owner": row["owner"],
-                        "version": row["version"],
-                        "deleted": bool(row["deleted"]),
-                        "edge": json.loads(row["payload"]),
-                    }
-                )
+                declarations.append(self._declaration(row))
             return declarations
+
+    @staticmethod
+    def _declaration(row) -> dict:
+        return {
+            "id": row["id"],
+            "owner": row["owner"],
+            "version": row["version"],
+            "deleted": bool(row["deleted"]),
+            "edge": json.loads(row["payload"]),
+        }
+
+    def declaration_page(self, *, after: str = "", limit: int = 100) -> dict:
+        with self._connect() as connection:
+            rows, next_after = self._id_page(
+                connection,
+                "SELECT * FROM declarations WHERE id>? ORDER BY id LIMIT ?",
+                after,
+                limit,
+            )
+            return {
+                "declarations": [self._declaration(row) for row in rows],
+                "next_after": next_after,
+            }
+
+    @staticmethod
+    def _id_page(connection, statement: str, after: str, limit: int) -> tuple[list, str | None]:
+        if not isinstance(after, str) or type(limit) is not int or not 1 <= limit <= 1000:
+            raise InvalidGraphRequest("Supply a string after and 1-1000 entries per page")
+        rows, budget = [], PageBudget()
+        for row in bounded_rows(connection, statement, (after, limit + 1)):
+            if len(rows) == limit or not budget.admit(row):
+                return rows, rows[-1]["id"]
+            rows.append(row)
+        return rows, None
 
     def put_rule(self, identity: str, payload: dict, *, expected_version: int) -> int:
         with self._connect(write=True, public_edit=True) as connection:

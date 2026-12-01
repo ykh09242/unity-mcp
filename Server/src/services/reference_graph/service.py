@@ -1477,6 +1477,8 @@ class ReferenceGraphService:
                 data = await cancellable_thread(produce_page)
             if action in {"explain", "impact", "path", "snapshot", "diff"}:
                 external_changed = await self._validate_exploration_page(workspace, data)
+        elif action == "declarations" and options:
+            data = await drained_thread(store.declaration_page, **options)
         elif action == "declarations":
             data = {
                 "declarations": await drained_thread(

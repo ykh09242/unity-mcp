@@ -96,7 +96,7 @@ GRAPH_ACTION_OPTIONS: Final = {
     "runtime_events": GraphOptions(("id",), ("after", "limit")),
     "runtime_handles": GraphOptions(("id",), ("after", "limit")),
     "runtime_release": GraphOptions(("id",)),
-    "declarations": GraphOptions(),
+    "declarations": GraphOptions(optional=("after", "limit")),
     "declare": GraphOptions(("id", "owner", "edge", "expected_version")),
     "remove_declaration": GraphOptions(("id", "expected_version")),
     "sources": GraphOptions(),

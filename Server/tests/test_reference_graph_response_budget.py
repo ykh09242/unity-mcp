@@ -528,3 +528,45 @@ async def test_response_admission_bounds_policy_before_decode(setup, monkeypatch
         assert workspace.policy()["exclude"] == ["x" * 10000]
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_declaration_pages_preserve_versions_and_tombstones(setup, monkeypatch):
+    service, ctx = setup
+    try:
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        for identity in "abcde":
+            store.put_declaration(
+                identity, "owner", Edge("target", "manual", evidence="x" * 3000), expected_version=0
+            )
+        store.remove_declaration("e", expected_version=1)
+        options, rows = {"limit": 100}, []
+        while True:
+            page = (await service.execute(ctx, "declarations", options))["data"]
+            rows.extend(page["declarations"])
+            if page["next_after"] is None:
+                break
+            assert options.get("after", "") < page["next_after"] == rows[-1]["id"]
+            options["after"] = page["next_after"]
+        assert "after" in options
+        assert [row["id"] for row in rows] == list("abcde")
+        assert [row["version"] for row in rows] == [1, 1, 1, 1, 2]
+        assert rows[-1]["deleted"]
+        result = await service.execute(
+            ctx,
+            "declare",
+            {
+                "id": "e",
+                "owner": "owner",
+                "edge": {"target": "new", "kind": "manual"},
+                "expected_version": rows[-1]["version"],
+            },
+        )
+        assert result["data"]["version"] == 3
+        single = (await service.execute(ctx, "declarations", {"limit": 1}))["data"]
+        assert len(single["declarations"]) == 1 and single["next_after"] == "a"
+    finally:
+        await service.aclose()

@@ -219,7 +219,12 @@ their keys and provenance.
 
 Use `declarations` to read versions and `remove_declaration` to delete by `id` and
 `expected_version`. Deleted declaration versions remain tombstones, so a stale
-writer cannot recreate a removed item accidentally.
+writer cannot recreate a removed item accidentally. For a large collection, pass
+`{"limit":100}` to `declarations` and pass each returned `next_after` as `after`
+until null. Pages use ID order and can end early at the byte budget. Each row
+carries its current version when read. Retrying a write after a version conflict
+requires reading the current version again. The empty-options form retains its
+original complete-list response and size limit.
 
 Explicit wrapper rules supplement automatic analysis:
 
