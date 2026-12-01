@@ -49,7 +49,7 @@ namespace MCPForUnity.Editor.Helpers
             return "remote-http-" + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(origin))).Replace("-", string.Empty).ToLowerInvariant();
         }
 
-        internal string Get(string origin)
+        internal string Get(string origin, bool migrate = true)
         {
             string identifier = Identifier(origin);
             string preference = EditorPrefKeys.RemoteApiKeyPrefix + origin;
@@ -58,13 +58,15 @@ namespace MCPForUnity.Editor.Helpers
                 if (secureStore().TryGet(identifier, out string key) && !string.IsNullOrEmpty(key))
                 {
                     // A confirmed stored value takes precedence over stale plaintext.
-                    deletePreference(preference);
+                    if (migrate)
+                        deletePreference(preference);
                     return key;
                 }
                 string legacy = readPreference(preference);
                 if (string.IsNullOrEmpty(legacy))
                     return string.Empty;
-                Save(origin, legacy);
+                if (migrate)
+                    Save(origin, legacy);
                 return legacy;
             }
             catch

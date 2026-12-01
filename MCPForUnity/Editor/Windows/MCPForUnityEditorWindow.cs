@@ -754,7 +754,7 @@ namespace MCPForUnity.Editor.Windows
             graphPanel?.EnableInClassList("hidden", panel != ActivePanel.ReferenceGraph);
             if (panel == ActivePanel.ReferenceGraph && graphSection == null)
             {
-                graphSection = new McpReferenceGraphSection(rootVisualElement.Q<VisualElement>("graph-container"));
+                graphSection = new McpReferenceGraphSection(rootVisualElement.Q<VisualElement>("graph-container"), diagnosticGraph: diagnosticGraph);
                 graphSection.DiagnosticsRequested += ShowDiagnostics;
             }
             graphSection?.SetVisible(panel == ActivePanel.ReferenceGraph);

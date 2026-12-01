@@ -93,23 +93,29 @@ namespace MCPForUnity.Editor.Windows
                 var source = snapshot["capabilities"] as JObject;
                 result["capabilities"] = new JObject
                 {
-                    ["tools"] = Catalog(source?["tools"] as JObject, true),
+                    ["tools"] = Catalog(source?["tools"] as JObject, true, source?["tool_application"] as JObject),
                     ["resources"] = Catalog(source?["resources"] as JObject, false),
                 };
             }
             if ((categories & Graph) != 0)
+            {
                 result["graph"] = GraphSummary(snapshot["graph"] as JObject)
                     ?? (
                         Allowed(snapshot["graph_transport"], "stdio") == "stdio"
                             ? Missing("graph_panel_requires_http", "inspect_graph_from_mcp_client")
                             : Missing("no_status_for_current_connection", RefreshGraphStatus)
                     );
+                if (result["graph"].Value<long?>("observed_at_unix_seconds") is long observed)
+                    result["graph"]["age_seconds"] = Math.Max(0L, now.ToUnixTimeSeconds() - observed);
+            }
             if ((categories & Operation) != 0)
-                result["operation"] = OperationSummary(snapshot["operation"] as JObject)
-                    ?? Missing(
-                        Boolean(snapshot["operation_selected"]).Value<bool?>() == true ? "selected_operation_no_longer_listed" : "no_operation_selected",
-                        SelectActivityJob
-                    );
+            {
+                var operation = OperationSummary(snapshot["operation"] as JObject);
+                bool selected = operation != null || Boolean(snapshot["operation_selected"]).Value<bool?>() == true;
+                operation ??= Missing(selected ? "selected_operation_no_longer_listed" : "no_operation_selected", SelectActivityJob);
+                operation["selected"] = selected;
+                result["operation"] = operation;
+            }
             return result;
         }
 
@@ -121,7 +127,7 @@ namespace MCPForUnity.Editor.Windows
                 ["next_action"] = nextAction,
             };
 
-        private static JObject Catalog(JObject source, bool tools)
+        private static JObject Catalog(JObject source, bool tools, JObject application = null)
         {
             var result = new JObject
             {
@@ -141,7 +147,7 @@ namespace MCPForUnity.Editor.Windows
                 result["server_confirmation_reason"] = "editor_access_enforced_locally";
                 return result;
             }
-            var application = source?["application"] as JObject;
+            application ??= source?["application"] as JObject;
             result["application"] = new JObject
             {
                 ["available"] = application != null,
@@ -160,6 +166,7 @@ namespace MCPForUnity.Editor.Windows
                 ),
                 ["desired_revision"] = Count(application?["desired_revision"]),
                 ["confirmed_revision"] = Count(application?["confirmed_revision"]),
+                ["server_catalog_revision"] = Count(application?["server_catalog_revision"]),
             };
             if (source != null && application == null)
                 result["application"]["reason"] = "no_tool_catalog_receipt";
@@ -174,6 +181,7 @@ namespace MCPForUnity.Editor.Windows
             {
                 ["available"] = true,
                 ["observation"] = "last_graph_status_for_connection",
+                ["observed_at_unix_seconds"] = UnixSeconds(graph["observed_at_unix_seconds"]),
                 ["revision"] = Count(graph["revision"]),
                 ["ready"] = Count(graph["ready"]),
                 ["pending"] = Count(graph["pending"]),

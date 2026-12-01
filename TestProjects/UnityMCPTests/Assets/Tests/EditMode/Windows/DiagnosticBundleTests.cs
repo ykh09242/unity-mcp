@@ -2,7 +2,9 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows;
@@ -246,36 +248,135 @@ namespace MCPForUnityTests.EditMode.Windows
         private sealed class Host : EditorWindow { }
 
         [Test]
-        public async Task MissingObservationsOfferScopedActionsWithoutReadingUntilRequested()
+        public void ColdCatalogCountsMatchNormalDiscoveryWithoutPersistingDefaults()
+        {
+            var prefs = new Dictionary<string, bool> { [MCPForUnity.Editor.Constants.EditorPrefKeys.ToolEnabledPrefix + "manage_scene"] = false };
+            bool Read(string key, bool fallback) => prefs.TryGetValue(key, out bool value) ? value : fallback;
+            var tools = new ToolDiscoveryService(prefs.ContainsKey, Read, (key, value) => prefs[key] = value);
+            var resources = new ResourceDiscoveryService(prefs.ContainsKey, Read, (key, value) => prefs[key] = value);
+            var toolCounts = tools.CaptureDiagnosticCounts();
+            var resourceCounts = resources.CaptureDiagnosticCounts();
+            Assert.AreEqual(1, prefs.Count, "Passive catalog discovery wrote preferences.");
+            var discoveredTools = tools.DiscoverAllTools();
+            Assert.Greater(discoveredTools.Count, 0);
+            Assert.AreEqual(discoveredTools.Count, (int)toolCounts["known"]);
+            Assert.AreEqual(discoveredTools.Count(tool => tools.IsToolEnabled(tool.Name)), (int)toolCounts["enabled"]);
+            var discoveredResources = resources.DiscoverAllResources();
+            Assert.Greater(discoveredResources.Count, 0);
+            Assert.AreEqual(discoveredResources.Count, (int)resourceCounts["known"]);
+            Assert.AreEqual(discoveredResources.Count, (int)resourceCounts["enabled"]);
+            resources.SetResourceEnabled(discoveredResources[0].Name, false);
+            Assert.AreEqual(discoveredResources.Count - 1, (int)resources.CaptureDiagnosticCounts()["enabled"]);
+        }
+
+        [Test]
+        public void EmptyCatalogAndReceiptBelongToOneRegistrationEvenWhenTheSessionIdIsReused()
+        {
+            var state = new ToolSettingsState();
+            object first = new(),
+                second = new();
+            state.SetConnection(first, "session", true, null);
+            string generation = state.Status.RegistrationGeneration;
+            Assert.AreEqual("pending", state.Status.Stage);
+            Assert.IsNull(state.Status.KnownTools);
+            var settings = state.Capture(new JArray(), new JObject());
+            Assert.Zero(state.Status.KnownTools.Value);
+            Assert.Zero(state.Status.LocallyEnabledTools.Value);
+            state.BeginAttempt(first);
+            var receipt = new JObject
+            {
+                ["type"] = "tool_settings_result",
+                ["session_id"] = "session",
+                ["settings_epoch"] = settings.Epoch,
+                ["desired_revision"] = settings.Revision,
+                ["status"] = "applied",
+                ["catalog_revision"] = 3,
+                ["enabled_tool_count"] = 0,
+            };
+            Assert.IsTrue(state.AcceptReceipt(first, receipt));
+            Assert.AreEqual("applied", state.Status.Stage);
+            Assert.AreEqual(3, state.Status.ServerCatalogRevision);
+            state.Disconnect(first);
+            state.SetConnection(second, "session", false, null);
+            Assert.AreNotEqual(generation, state.Status.RegistrationGeneration);
+            Assert.IsNull(state.Status.ConfirmedRevision);
+            Assert.IsNull(state.Status.KnownTools);
+            Assert.IsFalse(state.AcceptReceipt(first, receipt));
+            state.Capture(new JArray(), new JObject());
+            Assert.AreEqual("unconfirmed", state.Status.Stage);
+            Assert.AreEqual(0, state.Status.KnownTools);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task CancelledOrTimedOutRefreshCannotReplaceTheReviewedPreview(bool timeout)
+        {
+            var window = Create(_ => new JObject { ["graph_transport"] = "http" });
+            var late = new TaskCompletionSource<bool>();
+            CancellationToken request = default;
+            try
+            {
+                Set(window, "GraphIdentity", (Func<string>)(() => "fixture-generation"));
+                Set(window, "GraphTimeout", TimeSpan.FromMilliseconds(timeout ? 50 : 10000));
+                Set(
+                    window,
+                    "CollectGraph",
+                    (Func<string, CancellationToken, Task<bool>>)(
+                        (_, token) =>
+                        {
+                            request = token;
+                            return late.Task;
+                        }
+                    )
+                );
+                Click(window, "diagnostics-generate");
+                var root = window.rootVisualElement;
+                var preview = root.Q<TextField>("diagnostics-preview");
+                string reviewed = preview.value;
+                Click(window, "diagnostics-refresh_reference_graph_status");
+                if (!timeout)
+                    Click(window, "diagnostics-cancel-graph");
+                var status = root.Q<Label>("diagnostics-status");
+                string expected = timeout ? "Graph refresh timed out." : "Graph refresh cancelled.";
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (status.text != expected && DateTime.UtcNow < deadline)
+                    await Task.Yield();
+                Assert.AreEqual(expected, status.text);
+                Assert.IsTrue(request.IsCancellationRequested);
+                late.SetResult(true);
+                await Task.Yield();
+                Assert.AreEqual(reviewed, preview.value);
+                Assert.IsTrue(root.Q<Button>("diagnostics-copy").enabledSelf);
+                Assert.IsTrue(root.Q<Button>("diagnostics-refresh_reference_graph_status").enabledSelf);
+            }
+            finally
+            {
+                late.TrySetResult(true);
+                UnityEngine.Object.DestroyImmediate(window);
+            }
+        }
+
+        [Test]
+        public void MissingObservationsOfferScopedActionsWithoutReadingUntilRequested()
         {
             int requests = 0;
             string transport = "http";
-            var host = ScriptableObject.CreateInstance<Host>();
             EditorWindow window = null;
             try
             {
-                using var graph = new McpReferenceGraphSection(
-                    host.rootVisualElement,
-                    (action, _, __) =>
-                    {
-                        Assert.AreEqual("overview", action);
-                        requests++;
-                        return Task.FromResult(new JObject { ["graph_status"] = Sample()["graph"] });
-                    },
-                    () => "fixture-account"
-                );
-                window = Create(_ => new JObject { ["graph"] = graph.CaptureDiagnostics(), ["graph_transport"] = transport });
-                Task refresh = null;
+                var graph = new McpDiagnosticGraph(() => "fixture-account");
+                window = Create(_ => new JObject { ["graph"] = graph.Capture(), ["graph_transport"] = transport });
+                Set(window, "OpenObservation", (Func<string, bool>)(_ => throw new AssertionException("Graph collection opened another panel.")));
+                Set(window, "GraphIdentity", graph.Identity);
                 Set(
                     window,
-                    "OpenObservation",
-                    (Func<string, bool>)(
-                        action =>
+                    "CollectGraph",
+                    (Func<string, CancellationToken, Task<bool>>)(
+                        (owner, _) =>
                         {
-                            Assert.AreEqual("refresh_reference_graph_status", action);
-                            graph.SetVisible(true);
-                            refresh = graph.Run("overview", new JObject());
-                            return true;
+                            requests++;
+                            graph.Record(owner, new JObject { ["revision"] = 8, ["ready"] = 0 });
+                            return Task.FromResult(true);
                         }
                     )
                 );
@@ -297,20 +398,19 @@ namespace MCPForUnityTests.EditMode.Windows
                 root.Q<Toggle>("diagnostics-category-8").value = true;
                 Click(window, "diagnostics-generate");
                 Click(window, refreshName);
-                Assert.IsFalse(root.Q<Button>("diagnostics-copy").enabledSelf);
-                await refresh;
-                Click(window, "diagnostics-generate");
                 Assert.AreEqual(1, requests);
-                Assert.IsNull(root.Q<Button>(refreshName));
+                Assert.IsTrue(root.Q<Button>(refreshName).enabledSelf);
                 var report = JObject.Parse(root.Q<TextField>("diagnostics-preview").value);
                 Assert.IsTrue(report["graph"].Value<bool>("available"));
+                Assert.AreEqual(0, report["graph"].Value<int>("ready"));
+                Assert.Greater(report["graph"].Value<long>("observed_at_unix_seconds"), 0);
+                Assert.GreaterOrEqual(report["graph"].Value<int>("age_seconds"), 0);
                 Assert.AreEqual(8, report["graph"].Value<int>("revision"));
             }
             finally
             {
                 if (window != null)
                     UnityEngine.Object.DestroyImmediate(window);
-                UnityEngine.Object.DestroyImmediate(host);
             }
         }
 
@@ -420,8 +520,14 @@ namespace MCPForUnityTests.EditMode.Windows
                 var data = (JObject)capture.Invoke(owner, new object[] { 31 });
                 Assert.IsNotNull(data["versions"]);
                 Assert.AreEqual(JTokenType.Null, data["graph"].Type);
-                Assert.IsFalse(Build(data, 4)["capabilities"]["tools"].Value<bool>("available"));
-                Assert.IsFalse(Build(data, 4)["capabilities"]["resources"].Value<bool>("available"));
+                var report = Build(data, 31);
+                foreach (string catalog in new[] { "tools", "resources" })
+                {
+                    Assert.IsTrue(report["capabilities"][catalog].Value<bool>("available"), catalog);
+                    Assert.Greater(report["capabilities"][catalog].Value<int>("known"), 0, catalog);
+                }
+                Assert.IsFalse(report["operation"].Value<bool>("selected"));
+                Assert.AreEqual("no_operation_selected", (string)report["operation"]["reason"]);
                 Assert.AreSame(existing, field.GetValue(null));
             }
             finally

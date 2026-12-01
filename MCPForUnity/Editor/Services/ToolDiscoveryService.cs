@@ -37,6 +37,30 @@ namespace MCPForUnity.Editor.Services
             return _cachedTools.Values.ToList();
         }
 
+        internal JObject CaptureDiagnosticCounts()
+        {
+            if (!ToolConsentThread.IsMainThread)
+                return null;
+            ToolDiscoveryService catalog = this;
+            if (_cachedTools == null)
+            {
+                // Project missing defaults into memory using the normal migration and consent rules.
+                // Registration still owns persisting them when it performs its own discovery.
+                var defaults = new Dictionary<string, bool>(StringComparer.Ordinal);
+                catalog = new ToolDiscoveryService(
+                    key => defaults.ContainsKey(key) || hasPreference(key),
+                    (key, fallback) => defaults.TryGetValue(key, out bool value) ? value : getPreference(key, fallback),
+                    (key, value) => defaults[key] = value
+                );
+                catalog.EnsureToolsDiscovered();
+            }
+            return new JObject
+            {
+                ["known"] = catalog._cachedTools.Count,
+                ["enabled"] = catalog._cachedTools.Values.Count(tool => catalog.IsCachedToolEnabled(tool.Name, tool)),
+            };
+        }
+
         private void EnsureToolsDiscovered()
         {
             if (_cachedTools != null)

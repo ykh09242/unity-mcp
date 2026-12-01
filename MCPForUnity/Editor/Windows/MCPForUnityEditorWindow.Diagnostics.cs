@@ -1,7 +1,10 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
+using MCPForUnity.Editor.Windows.Components.ReferenceGraph;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -9,23 +12,36 @@ namespace MCPForUnity.Editor.Windows
 {
     public partial class MCPForUnityEditorWindow
     {
+        private readonly McpDiagnosticGraph diagnosticGraph = new(McpReferenceGraphClient.DiagnosticIdentity);
+
         private void ShowDiagnostics()
         {
             var owner = new WeakReference<MCPForUnityEditorWindow>(this);
             McpDiagnosticWindow.Open(
                 categories => owner.TryGetTarget(out var window) && window != null ? window.CaptureDiagnosticInput(categories) : null,
-                action => owner.TryGetTarget(out var window) && window != null && window.guiCreated && window.OpenDiagnosticObservation(action)
+                action => owner.TryGetTarget(out var window) && window != null && window.guiCreated && window.OpenDiagnosticObservation(action),
+                () => owner.TryGetTarget(out var window) && window != null && window.guiCreated ? window.diagnosticGraph.Identity() : null,
+                (identity, token) =>
+                    owner.TryGetTarget(out var window) && window != null && window.guiCreated
+                        ? window.CollectDiagnosticGraph(identity, token)
+                        : Task.FromResult(false)
             );
+        }
+
+        private async Task<bool> CollectDiagnosticGraph(string identity, CancellationToken token)
+        {
+            var response = await McpReferenceGraphClient.Send("status", new JObject(), token);
+            token.ThrowIfCancellationRequested();
+            if (this == null || !guiCreated || identity != diagnosticGraph.Identity() || response?["graph_status"] is not JObject graph)
+                return false;
+            diagnosticGraph.Record(identity, graph);
+            return true;
         }
 
         private bool OpenDiagnosticObservation(string action)
         {
             switch (action)
             {
-                case McpDiagnosticBundle.RefreshGraphStatus when EditorConfigurationCache.Instance.UseHttpTransport:
-                    SwitchPanel(ActivePanel.ReferenceGraph);
-                    _ = graphSection.Run("overview", new JObject());
-                    break;
                 case McpDiagnosticBundle.SelectActivityJob:
                     SwitchPanel(ActivePanel.Activity);
                     break;
@@ -63,14 +79,36 @@ namespace MCPForUnity.Editor.Windows
                 };
             }
             if ((categories & McpDiagnosticBundle.Capabilities) != 0)
+            {
+                var client = EditorConfigurationCache.Instance.UseHttpTransport
+                    ? MCPServiceLocator.ExistingTransportManager?.GetClient(TransportMode.Http)
+                    : null;
+                var status = ToolSettingsStatus.ForSession(client as IToolSettingsStatusSource, client?.State?.SessionId);
+                var tools =
+                    status?.KnownTools != null
+                        ? new JObject { ["known"] = status.KnownTools, ["enabled"] = status.LocallyEnabledTools }
+                        : (MCPServiceLocator.ToolDiscovery as ToolDiscoveryService)?.CaptureDiagnosticCounts()
+                            ?? (toolsLoaded ? toolsSection?.CaptureDiagnosticState() : null);
                 input["capabilities"] = new JObject
                 {
-                    ["tools"] = toolsLoaded ? toolsSection?.CaptureDiagnosticState() : null,
-                    ["resources"] = resourcesLoaded ? resourcesSection?.CaptureDiagnosticState() : null,
+                    ["tools"] = tools,
+                    ["tool_application"] =
+                        status == null
+                            ? null
+                            : new JObject
+                            {
+                                ["stage"] = status.Stage,
+                                ["desired_revision"] = status.DesiredRevision,
+                                ["confirmed_revision"] = status.ConfirmedRevision,
+                                ["server_catalog_revision"] = status.ServerCatalogRevision,
+                            },
+                    ["resources"] = (MCPServiceLocator.ResourceDiscovery as ResourceDiscoveryService)?.CaptureDiagnosticCounts()
+                        ?? (resourcesLoaded ? resourcesSection?.CaptureDiagnosticState() : null),
                 };
+            }
             if ((categories & McpDiagnosticBundle.Graph) != 0)
             {
-                input["graph"] = graphSection?.CaptureDiagnostics();
+                input["graph"] = diagnosticGraph.Capture();
                 input["graph_transport"] = EditorConfigurationCache.Instance.UseHttpTransport ? "http" : "stdio";
             }
             if ((categories & McpDiagnosticBundle.Operation) != 0)

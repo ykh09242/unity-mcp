@@ -6,6 +6,7 @@ using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Resources;
 using MCPForUnity.Editor.Tools;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 
 namespace MCPForUnity.Editor.Services
@@ -13,6 +14,20 @@ namespace MCPForUnity.Editor.Services
     public class ResourceDiscoveryService : IResourceDiscoveryService
     {
         private Dictionary<string, ResourceMetadata> _cachedResources;
+        private bool _preferencesInitialized;
+        private readonly Func<string, bool> hasPreference;
+        private readonly Func<string, bool, bool> getPreference;
+        private readonly Action<string, bool> setPreference;
+
+        public ResourceDiscoveryService()
+            : this(EditorPrefs.HasKey, EditorPrefs.GetBool, EditorPrefs.SetBool) { }
+
+        internal ResourceDiscoveryService(Func<string, bool> hasPreference, Func<string, bool, bool> getPreference, Action<string, bool> setPreference)
+        {
+            this.hasPreference = hasPreference;
+            this.getPreference = getPreference;
+            this.setPreference = setPreference;
+        }
 
         public List<ResourceMetadata> DiscoverAllResources()
         {
@@ -20,15 +35,26 @@ namespace MCPForUnity.Editor.Services
             return _cachedResources.Values.ToList();
         }
 
-        private void EnsureResourcesDiscovered()
+        internal JObject CaptureDiagnosticCounts()
         {
-            if (_cachedResources != null)
+            EnsureResourcesDiscovered(false);
+            return new JObject { ["known"] = _cachedResources.Count, ["enabled"] = _cachedResources.Keys.Count(IsResourceEnabled) };
+        }
+
+        private void EnsureResourcesDiscovered(bool initializePreferences = true)
+        {
+            _cachedResources ??= DiscoverResources();
+            if (initializePreferences && !_preferencesInitialized)
             {
-                return;
+                foreach (var metadata in _cachedResources.Values)
+                    EnsurePreferenceInitialized(metadata);
+                _preferencesInitialized = true;
             }
+        }
 
-            _cachedResources = new Dictionary<string, ResourceMetadata>();
-
+        private Dictionary<string, ResourceMetadata> DiscoverResources()
+        {
+            var resources = new Dictionary<string, ResourceMetadata>();
             var resourceTypes = ToolDiscoveryService.InRegistrationOrder(TypeCache.GetTypesWithAttribute<McpForUnityResourceAttribute>());
             foreach (var type in resourceTypes)
             {
@@ -53,16 +79,16 @@ namespace MCPForUnity.Editor.Services
                 var metadata = ExtractResourceMetadata(type, resourceAttr);
                 if (metadata != null)
                 {
-                    if (_cachedResources.ContainsKey(metadata.Name))
+                    if (resources.ContainsKey(metadata.Name))
                     {
                         McpLog.Warn($"Duplicate resource name '{metadata.Name}' from {type.FullName}; overwriting previous registration.");
                     }
-                    _cachedResources[metadata.Name] = metadata;
-                    EnsurePreferenceInitialized(metadata);
+                    resources[metadata.Name] = metadata;
                 }
             }
 
-            McpLog.Info($"Discovered {_cachedResources.Count} MCP resources via reflection", false);
+            McpLog.Info($"Discovered {resources.Count} MCP resources via reflection", false);
+            return resources;
         }
 
         public ResourceMetadata GetResourceMetadata(string resourceName)
@@ -91,9 +117,9 @@ namespace MCPForUnity.Editor.Services
             }
 
             string key = GetResourcePreferenceKey(resourceName);
-            if (EditorPrefs.HasKey(key))
+            if (hasPreference(key))
             {
-                return EditorPrefs.GetBool(key, true);
+                return getPreference(key, true);
             }
 
             // Default: all resources enabled
@@ -108,12 +134,13 @@ namespace MCPForUnity.Editor.Services
             }
 
             string key = GetResourcePreferenceKey(resourceName);
-            EditorPrefs.SetBool(key, enabled);
+            setPreference(key, enabled);
         }
 
         public void InvalidateCache()
         {
             _cachedResources = null;
+            _preferencesInitialized = false;
         }
 
         private ResourceMetadata ExtractResourceMetadata(Type type, McpForUnityResourceAttribute resourceAttr)
@@ -156,9 +183,9 @@ namespace MCPForUnity.Editor.Services
             }
 
             string key = GetResourcePreferenceKey(metadata.Name);
-            if (!EditorPrefs.HasKey(key))
+            if (!hasPreference(key))
             {
-                EditorPrefs.SetBool(key, true);
+                setPreference(key, true);
             }
         }
 

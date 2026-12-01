@@ -37,6 +37,12 @@ namespace MCPForUnity.Editor.Services
 
     public sealed class ToolSettingsStatus
     {
+        internal static ToolSettingsStatus ForSession(IToolSettingsStatusSource source, string sessionId)
+        {
+            var status = source?.Status;
+            return sessionId != null && status?.IsConnected == true && status.SessionId == sessionId ? status : null;
+        }
+
         public string Epoch { get; }
         public long DesiredRevision { get; }
         public long? ConfirmedRevision { get; }
@@ -47,6 +53,9 @@ namespace MCPForUnity.Editor.Services
         public string Message { get; }
         public bool IsConnected { get; }
         public bool CanRetry { get; }
+        internal string RegistrationGeneration { get; }
+        internal int? KnownTools { get; }
+        internal int? LocallyEnabledTools { get; }
 
         internal ToolSettingsStatus(
             string epoch,
@@ -58,7 +67,10 @@ namespace MCPForUnity.Editor.Services
             string reason,
             string message,
             bool connected,
-            bool retry
+            bool retry,
+            string generation = null,
+            int? knownTools = null,
+            int? locallyEnabledTools = null
         )
         {
             Epoch = epoch;
@@ -71,6 +83,9 @@ namespace MCPForUnity.Editor.Services
             Message = message;
             IsConnected = connected;
             CanRetry = retry;
+            RegistrationGeneration = generation;
+            KnownTools = knownTools;
+            LocallyEnabledTools = locallyEnabledTools;
         }
     }
 
@@ -87,6 +102,9 @@ namespace MCPForUnity.Editor.Services
         private ToolSettingsSnapshot _attempt;
         private bool _inFlight;
         private object _owner;
+        private string _generation;
+        private int? _knownTools;
+        private int? _locallyEnabledTools;
         private string _session;
         private bool _supported;
         private bool _dirty;
@@ -105,7 +123,21 @@ namespace MCPForUnity.Editor.Services
             get
             {
                 lock (_gate)
-                    return new ToolSettingsStatus(_epoch, _revision, _confirmed, _catalog, _session, _stage, _reason, _message, _owner != null, CanRetry());
+                    return new ToolSettingsStatus(
+                        _epoch,
+                        _revision,
+                        _confirmed,
+                        _catalog,
+                        _session,
+                        _stage,
+                        _reason,
+                        _message,
+                        _owner != null,
+                        CanRetry(),
+                        _generation,
+                        _knownTools,
+                        _locallyEnabledTools
+                    );
             }
         }
 
@@ -179,6 +211,8 @@ namespace MCPForUnity.Editor.Services
                         : "unconfirmed"
                     );
                 _dirty = false;
+                _knownTools = enablement.Count;
+                _locallyEnabledTools = enablement.Properties().Count(property => property.Value.Value<bool>());
                 snapshot = _desired;
             }
             NotifyStatusChanged();
@@ -190,7 +224,13 @@ namespace MCPForUnity.Editor.Services
             lock (_gate)
             {
                 _dirty = true;
-                SetStage(_owner != null && _supported ? "pending" : "saved");
+                _knownTools = _locallyEnabledTools = null;
+                SetStage(
+                    _owner == null ? "saved"
+                        : _supported ? "pending"
+                        : "unconfirmed",
+                    _owner != null && !_supported ? "unsupported_peer" : null
+                );
             }
             NotifyStatusChanged();
         }
@@ -206,6 +246,8 @@ namespace MCPForUnity.Editor.Services
                     _attempt = null;
                     _inFlight = false;
                     _confirmed = _catalog = null;
+                    _generation = Guid.NewGuid().ToString("N");
+                    _knownTools = _locallyEnabledTools = null;
                     _retryTask = null;
                 }
                 _owner = owner;
@@ -224,6 +266,9 @@ namespace MCPForUnity.Editor.Services
                 if (!ReferenceEquals(_owner, owner))
                     return;
                 _owner = null;
+                _generation = null;
+                _confirmed = _catalog = null;
+                _knownTools = _locallyEnabledTools = null;
                 _session = null;
                 _attempt = null;
                 _inFlight = false;
@@ -363,7 +408,10 @@ namespace MCPForUnity.Editor.Services
         public void PreparationFailed(string message)
         {
             lock (_gate)
+            {
+                _knownTools = _locallyEnabledTools = null;
                 SetStage("preparation_failed", "invalid_catalog", message);
+            }
             NotifyStatusChanged();
         }
 
@@ -373,6 +421,7 @@ namespace MCPForUnity.Editor.Services
             {
                 if (!ReferenceEquals(_owner, owner) || _epoch != expected.Epoch || _revision != expected.DesiredRevision)
                     return;
+                _knownTools = _locallyEnabledTools = null;
                 SetStage("preparation_failed", "capture_failed", CaptureFailureMessage(exceptionType));
             }
             NotifyStatusChanged();

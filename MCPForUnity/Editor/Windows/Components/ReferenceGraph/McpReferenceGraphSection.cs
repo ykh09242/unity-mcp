@@ -49,10 +49,10 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             respectGitignore;
         private readonly Func<string, JObject, CancellationToken, Task<JObject>> send;
         private readonly Func<string> connectionIdentity;
-        private JObject diagnosticGraph;
+        private readonly McpDiagnosticGraph diagnosticGraph;
         internal event Action DiagnosticsRequested;
 
-        internal JObject CaptureDiagnostics() => !disposed && IsCurrentIdentity() ? diagnosticGraph?.DeepClone() as JObject : null;
+        internal JObject CaptureDiagnostics() => disposed ? null : diagnosticGraph.Capture();
 
         private readonly List<Button> buttons = new();
         private readonly List<Button> sourceAccessButtons = new();
@@ -93,12 +93,14 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
         internal McpReferenceGraphSection(
             VisualElement root,
             Func<string, JObject, CancellationToken, Task<JObject>> send = null,
-            Func<string> connectionIdentity = null
+            Func<string> connectionIdentity = null,
+            McpDiagnosticGraph diagnosticGraph = null
         )
         {
             this.root = root;
             this.send = send ?? McpReferenceGraphClient.Send;
             this.connectionIdentity = connectionIdentity ?? McpReferenceGraphClient.Identity;
+            this.diagnosticGraph = diagnosticGraph ?? new McpDiagnosticGraph(connectionIdentity ?? McpReferenceGraphClient.DiagnosticIdentity);
             root.AddToClassList("graph-section");
             toolbar = Box(root, "graph-toolbar");
             AddButton(toolbar, "Refresh status", "graph-refresh", () => Run("overview", new JObject())).AddToClassList("graph-primary");
@@ -589,7 +591,6 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             drafts.Clear();
             QueueRelease(viewIdentity, viewScope, explorer.OwnedQueryId);
             explorer.Clear();
-            diagnosticGraph = null;
             viewScope = null;
             viewIdentity = null;
             identity.text = "Connection changed · refresh to verify this account";
@@ -735,6 +736,7 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                 Feedback(action, "Working… Stop waiting abandons this wait; server work may continue.");
             try
             {
+                string diagnosticOwner = diagnosticGraph.Identity();
                 JObject data = await send(action, options, cancellation.Token);
                 string responseScope = data.Value<string>("scope");
                 if (releaseKey != null && (responseScope ?? scope) == scope)
@@ -769,6 +771,7 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                         return;
                     }
                 }
+                diagnosticGraph.Record(diagnosticOwner, data["graph_status"] as JObject);
                 Render(data);
                 updated.RemoveFromClassList("hidden");
                 updated.text = "Updated " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
@@ -923,7 +926,6 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             summary.RemoveFromClassList("hidden");
             metrics.RemoveFromClassList("hidden");
             sourceSummary.RemoveFromClassList("hidden");
-            diagnosticGraph = McpDiagnosticBundle.GraphSummary(graph as JObject);
             long errors = graph?.Value<long?>("errors") ?? 0;
             string workerError = graph?.Value<string>("worker_error");
             string phase = graph["progress"]?.Value<string>("phase");
@@ -1104,7 +1106,6 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             StopWaiting();
             RetireQuery(viewIdentity, viewScope, explorer.OwnedQueryId);
             drafts.Clear();
-            diagnosticGraph = null;
             DiagnosticsRequested = null;
             EditorConfigurationCache.Instance.OnConfigurationChanged -= ConfigurationChanged;
             buttons.Clear();

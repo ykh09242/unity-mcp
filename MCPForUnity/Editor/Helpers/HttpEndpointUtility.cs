@@ -112,10 +112,10 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static ConnectionSettings CaptureConnectionSettings() => CaptureConnectionSettings(IsRemoteScope());
 
-        internal static ConnectionSettings CaptureConnectionSettings(bool remote)
+        internal static ConnectionSettings CaptureConnectionSettings(bool remote, bool migrateCredentials = true)
         {
             string baseUrl = remote ? ValidateRemoteConfigurationUrl() : GetLocalBaseUrl();
-            return new ConnectionSettings(baseUrl, remote, remote ? GetRemoteApiKey(baseUrl) : string.Empty);
+            return new ConnectionSettings(baseUrl, remote, remote ? GetRemoteApiKey(baseUrl, migrateCredentials) : string.Empty);
         }
 
         /// <summary>Authentication headers for generated native MCP client configurations.</summary>
@@ -143,10 +143,10 @@ namespace MCPForUnity.Editor.Helpers
             return $"{uri.Scheme.ToLowerInvariant()}://{uri.IdnHost.ToLowerInvariant()}:{uri.Port}";
         }
 
-        internal static string GetRemoteApiKey(string baseUrl)
+        internal static string GetRemoteApiKey(string baseUrl, bool migrate = true)
         {
             string origin = GetRemoteOrigin(baseUrl);
-            return origin == null ? string.Empty : RemoteKeys.Get(origin);
+            return origin == null ? string.Empty : RemoteKeys.Get(origin, migrate);
         }
 
         internal static void SaveRemoteApiKey(string baseUrl, string apiKey)

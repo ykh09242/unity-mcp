@@ -7,12 +7,48 @@ using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
 {
+    internal sealed class McpDiagnosticGraph
+    {
+        internal readonly Func<string> Identity;
+        private string observedIdentity;
+        private JObject observation;
+
+        internal McpDiagnosticGraph(Func<string> identity) => Identity = identity;
+
+        internal JObject Capture()
+        {
+            if (observation != null)
+            {
+                try
+                {
+                    if (observedIdentity != Identity())
+                        observation = null;
+                }
+                catch (Exception)
+                {
+                    observation = null;
+                }
+            }
+            return (JObject)observation?.DeepClone();
+        }
+
+        internal void Record(string owner, JObject status)
+        {
+            if (owner == null || owner != Identity() || status == null)
+                return;
+            observedIdentity = owner;
+            observation = McpDiagnosticBundle.GraphSummary(status);
+            observation["observed_at_unix_seconds"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        }
+    }
+
     internal static class McpReferenceGraphClient
     {
         internal sealed class GraphChangedException : InvalidOperationException
@@ -24,6 +60,8 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
         internal static string Identity()
         {
             using var sha = SHA256.Create();
+            // Comparing a cached observation must never migrate or delete a credential preference.
+            var settings = HttpEndpointUtility.CaptureConnectionSettings(HttpEndpointUtility.IsRemoteScope(), migrateCredentials: false);
             string material =
                 HttpEndpointUtility.GetBaseUrl()
                 + "\n"
@@ -35,8 +73,17 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                 + "\n"
                 + ProjectIdentityUtility.GetProjectHash()
                 + "\n"
-                + string.Join("\n", HttpEndpointUtility.GetAuthHeaders().OrderBy(p => p.Key).Select(p => p.Key + ":" + p.Value));
+                + string.Join("\n", settings.GetAuthHeaders().OrderBy(p => p.Key).Select(p => p.Key + ":" + p.Value));
             return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(material)));
+        }
+
+        internal static string DiagnosticIdentity()
+        {
+            if (!EditorConfigurationCache.Instance.UseHttpTransport)
+                return null;
+            var client = MCPServiceLocator.ExistingTransportManager?.GetClient(TransportMode.Http);
+            var status = ToolSettingsStatus.ForSession(client as IToolSettingsStatusSource, client?.State?.SessionId);
+            return status?.RegistrationGeneration == null ? null : Identity() + "/" + status.RegistrationGeneration;
         }
 
         internal static UnauthorizedAccessException AuthorizationFailure(int statusCode) =>

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -15,6 +17,10 @@ namespace MCPForUnity.Editor.Windows
     {
         private Func<int, JObject> capture;
         internal Func<string, bool> OpenObservation;
+        internal Func<string> GraphIdentity;
+        internal Func<string, CancellationToken, Task<bool>> CollectGraph;
+        private CancellationTokenSource graphRequest;
+        internal TimeSpan GraphTimeout = TimeSpan.FromSeconds(10);
         private string previewText;
         private readonly Dictionary<int, Toggle> categories = new();
         internal Action<string> CopyText = null;
@@ -26,11 +32,18 @@ namespace MCPForUnity.Editor.Windows
         private Button copy,
             save;
 
-        internal static void Open(Func<int, JObject> capture, Func<string, bool> openObservation)
+        internal static void Open(
+            Func<int, JObject> capture,
+            Func<string, bool> openObservation,
+            Func<string> graphIdentity,
+            Func<string, CancellationToken, Task<bool>> collectGraph
+        )
         {
             var window = CreateInstance<McpDiagnosticWindow>();
             window.Configure(capture);
             window.OpenObservation = openObservation;
+            window.GraphIdentity = graphIdentity;
+            window.CollectGraph = collectGraph;
             window.titleContent = new GUIContent("Diagnostic bundle");
             window.minSize = new Vector2(360, 320);
             window.Show();
@@ -40,6 +53,7 @@ namespace MCPForUnity.Editor.Windows
 
         internal void CreateGUI()
         {
+            StopGraphRequest();
             var root = rootVisualElement;
             root.Clear();
             categories.Clear();
@@ -136,6 +150,7 @@ namespace MCPForUnity.Editor.Windows
 
         private void InvalidatePreview()
         {
+            StopGraphRequest();
             previewText = null;
             preview?.SetValueWithoutNotify("");
             nextSteps?.Clear();
@@ -168,7 +183,10 @@ namespace MCPForUnity.Editor.Windows
                 copy.SetEnabled(true);
                 save.SetEnabled(true);
                 status.text = "Preview generated from available observations. Copy and Save export exactly this preview.";
-                OfferObservation(report["graph"]);
+                if ((string)report["operation"]?["reason"] == "no_operation_selected")
+                    status.text += " No job selected.";
+                if (report["graph"] != null && (string)input["graph_transport"] == "http" && CollectGraph != null)
+                    Action(nextSteps, "Refresh graph status", "diagnostics-" + McpDiagnosticBundle.RefreshGraphStatus, RefreshGraph);
                 OfferObservation(report["operation"]);
                 OfferObservation(report["capabilities"]?["tools"]);
                 OfferObservation(report["capabilities"]?["resources"]);
@@ -184,7 +202,6 @@ namespace MCPForUnity.Editor.Windows
             string action = section?.Value<string>("next_action");
             string label = action switch
             {
-                McpDiagnosticBundle.RefreshGraphStatus => "Refresh graph status",
                 McpDiagnosticBundle.SelectActivityJob => "Select a job in Activity",
                 McpDiagnosticBundle.OpenTools => "Open Tools",
                 McpDiagnosticBundle.OpenResources => "Open Resources",
@@ -193,6 +210,96 @@ namespace MCPForUnity.Editor.Windows
             if (label == null || OpenObservation == null)
                 return;
             Action(nextSteps, label, "diagnostics-" + action, () => OpenNextStep(action));
+        }
+
+        private void StopGraphRequest()
+        {
+            var request = graphRequest;
+            graphRequest = null;
+            request?.Cancel();
+        }
+
+        private async void RefreshGraph()
+        {
+            if (graphRequest != null)
+                return;
+            using var request = new CancellationTokenSource();
+            using var timeout = new CancellationTokenSource(GraphTimeout);
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(request.Token, timeout.Token);
+            var token = lifetime.Token;
+            IVisualElementScheduledItem ownerWatch = null;
+            var refresh = nextSteps.Q<Button>("diagnostics-" + McpDiagnosticBundle.RefreshGraphStatus);
+            Button cancel = null;
+            try
+            {
+                string owner = GraphIdentity?.Invoke();
+                if (owner == null)
+                {
+                    status.text = "Connect the HTTP bridge before collecting graph status.";
+                    return;
+                }
+                graphRequest = request;
+                refresh?.SetEnabled(false);
+                cancel = Action(nextSteps, "Cancel refresh", "diagnostics-cancel-graph", request.Cancel);
+                status.text = "Collecting graph status. The server may resume its configured watcher.";
+                ownerWatch = rootVisualElement
+                    .schedule.Execute(() =>
+                    {
+                        try
+                        {
+                            if (owner != GraphIdentity?.Invoke())
+                                request.Cancel();
+                        }
+                        catch (Exception)
+                        {
+                            request.Cancel();
+                        }
+                    })
+                    .Every(500);
+                Task<bool> collect = CollectGraph(owner, token);
+                // A cancelled HTTP/provider continuation must never replace a newer reviewed preview.
+                var ended = Task.Delay(Timeout.Infinite, token);
+                if (await Task.WhenAny(collect, ended) != collect)
+                {
+                    _ = collect.ContinueWith(
+                        task =>
+                        {
+                            _ = task.Exception;
+                        },
+                        TaskContinuationOptions.OnlyOnFaulted
+                    );
+                    token.ThrowIfCancellationRequested();
+                }
+                bool observed = await collect;
+                token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(graphRequest, request))
+                    return;
+                if (observed && owner == GraphIdentity?.Invoke())
+                {
+                    graphRequest = null;
+                    Generate();
+                }
+                else
+                    status.text = "Graph status was unavailable for this connection.";
+            }
+            catch (OperationCanceledException)
+            {
+                if (ReferenceEquals(graphRequest, request))
+                    status.text = timeout.IsCancellationRequested ? "Graph refresh timed out." : "Graph refresh cancelled.";
+            }
+            catch (Exception)
+            {
+                if (status != null && ReferenceEquals(graphRequest, request))
+                    status.text = "Could not collect graph status for this connection.";
+            }
+            finally
+            {
+                ownerWatch?.Pause();
+                cancel?.RemoveFromHierarchy();
+                refresh?.SetEnabled(true);
+                if (ReferenceEquals(graphRequest, request))
+                    graphRequest = null;
+            }
         }
 
         private void OpenNextStep(string action)
@@ -255,6 +362,9 @@ namespace MCPForUnity.Editor.Windows
 
         private void OnDisable()
         {
+            StopGraphRequest();
+            CollectGraph = null;
+            GraphIdentity = null;
             capture = null;
             OpenObservation = null;
             previewText = null;

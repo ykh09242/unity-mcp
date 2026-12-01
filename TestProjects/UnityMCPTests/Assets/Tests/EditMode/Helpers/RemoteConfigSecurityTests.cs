@@ -49,6 +49,23 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
+        public void ComparingGraphObservationsDoesNotMigrateOrDeleteStoredPreferences()
+        {
+            const string endpoint = "https://remote.example.test";
+            UnityEditor.EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, endpoint);
+            string origin = HttpEndpointUtility.GetRemoteOrigin(endpoint);
+            string preference = EditorPrefKeys.RemoteApiKeyPrefix + origin;
+            credentialScope.Preferences[preference] = "fixture-first";
+            string first = MCPForUnity.Editor.Windows.Components.ReferenceGraph.McpReferenceGraphClient.Identity();
+            Assert.AreEqual("fixture-first", credentialScope.Preferences[preference]);
+            Assert.IsFalse(credentialScope.Secure.TryGet(RemoteApiKeyStorage.Identifier(origin), out _));
+            credentialScope.Secure.Set(RemoteApiKeyStorage.Identifier(origin), "fixture-second");
+            string second = MCPForUnity.Editor.Windows.Components.ReferenceGraph.McpReferenceGraphClient.Identity();
+            Assert.AreNotEqual(first, second);
+            Assert.AreEqual("fixture-first", credentialScope.Preferences[preference]);
+        }
+
+        [Test]
         public void PlaintextRemoteCannotGenerateHeadersOrClientConfiguration()
         {
             Assert.Throws<InvalidOperationException>(() => HttpEndpointUtility.GetAuthHeaders());
