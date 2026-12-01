@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Annotated, Any, Literal
 
@@ -36,6 +37,13 @@ logger = logging.getLogger(__name__)
 
 # Default for the Unity Editor setting, included here for the tool description.
 DEFAULT_MAX_COMMANDS_PER_BATCH = 100
+
+# ReadEnvelope in BatchExecute.cs reports these messages without a separate reason code.
+_BATCH_INPUT_REJECTION = "One or more commands failed validation."
+_BATCH_CAP_REJECTION = re.compile(
+    r"A maximum of ([1-9][0-9]{0,3}) commands are allowed per batch "
+    rf"\(configurable in MCP Tools window, hard max {ABSOLUTE_MAX_COMMANDS_PER_BATCH}\)\."
+)
 
 # Settings are mutable and belong to a selected user's editor instance.
 _LIMIT_CACHE_TTL_SECONDS = 5.0
@@ -149,7 +157,7 @@ def invalidate_cached_max_commands() -> None:
 
 
 def _invalid_batch_preview_is_exact(
-    data: dict[str, Any], items: list[dict[str, Any]], commands: list[dict[str, Any]]
+    error: str, data: dict[str, Any], items: list[dict[str, Any]], commands: list[dict[str, Any]]
 ) -> bool:
     """Recognize whole-envelope rejection before any child could have started."""
     counts = {"requestedCount": len(items), "attemptedCount": 0, "notRunCount": len(items)}
@@ -185,12 +193,24 @@ def _invalid_batch_preview_is_exact(
     # A configured cap refusal has no legacy child diagnostics. ReadEnvelope
     # otherwise reports only rejected input members, in their original order.
     if "results" not in data:
-        return not {"callSuccessCount", "callFailureCount", "parallelApplied"}.intersection(data)
+        cap = _BATCH_CAP_REJECTION.fullmatch(error)
+        return (
+            cap is not None
+            and int(cap[1]) < len(commands)
+            and not {
+                "callSuccessCount",
+                "callFailureCount",
+                "parallelRequested",
+                "parallelApplied",
+                "maxParallelism",
+            }.intersection(data)
+        )
     results = data["results"]
     call_success_count = data.get("callSuccessCount")
     call_failure_count = data.get("callFailureCount")
     if (
-        not isinstance(results, list)
+        error != _BATCH_INPUT_REJECTION
+        or not isinstance(results, list)
         or not 1 <= len(results) <= len(commands)
         or type(call_success_count) is not int
         or call_success_count != 0
@@ -318,6 +338,7 @@ def _preview_reply_is_exact(
     if any(item["reason"] == "invalid_batch" for item in items):
         # Older peers label a pre-scope rejection as action_names even for targets.
         # They still have to prove the entire ordered batch was never started.
+        error = reply.get("error")
         return (
             (
                 validation["scope"] == scope
@@ -327,9 +348,9 @@ def _preview_reply_is_exact(
             and validation["complete"] is True
             and validation["valid"] is False
             and reply["success"] is False
-            and isinstance(reply.get("error"), str)
-            and bool(reply["error"])
-            and _invalid_batch_preview_is_exact(data, items, commands)
+            and isinstance(error, str)
+            and reply.get("code", error) == error
+            and _invalid_batch_preview_is_exact(error, data, items, commands)
         )
     if validation["scope"] != scope:
         return False

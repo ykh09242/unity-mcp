@@ -305,7 +305,16 @@ async def test_preview_old_or_malformed_peer_never_falls_back_to_execution(
         ("targets", "action_names", "reversed_results"),
         ("targets", "action_names", "missing_legacy_counts"),
         ("targets", "action_names", "orphaned_legacy_counts"),
+        ("targets", "action_names", "group_error_without_details"),
+        ("targets", "action_names", "execution_error_with_details"),
+        ("targets", "action_names", "cap_error_with_details"),
+        ("action_names", "action_names", "configured_cap"),
         ("targets", "action_names", "configured_cap"),
+        ("targets", "targets", "configured_cap"),
+        ("targets", "action_names", "zero_cap"),
+        ("targets", "action_names", "equal_cap"),
+        ("targets", "action_names", "higher_cap"),
+        ("targets", "action_names", "wrong_hard_cap"),
         ("targets", "targets", "boolean_count"),
         ("targets", "targets", "guard"),
     ],
@@ -318,6 +327,8 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
         {"tool": "manage_addressables", "params": {"action": "preview_prefab"}},
         {"tool": "MANAGE_ADDRESSABLES", "params": {"action": "CREATE_PREFAB"}},
     ]
+    if change == "group_error_without_details":
+        commands = [{"tool": "read_console", "params": {}}]
     outcomes = [
         {
             "index": index,
@@ -346,9 +357,9 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
             "parallelApplied": False,
             "maxParallelism": None,
             "outcomes": outcomes,
-            "requestedCount": 3,
+            "requestedCount": len(commands),
             "attemptedCount": 0,
-            "notRunCount": 3,
+            "notRunCount": len(commands),
             "executionStatus": "not_started",
             "rollbackPerformed": False,
             "validation": {
@@ -400,10 +411,26 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
     elif change == "orphaned_legacy_counts":
         del data["results"]
         data["callFailureCount"] = 0
-    elif change == "configured_cap":
+    elif change == "execution_error_with_details":
+        reply["error"] = "One or more commands failed."
+    elif change == "cap_error_with_details":
         reply["error"] = (
             "A maximum of 2 commands are allowed per batch (configurable in MCP Tools window, hard max 1000)."
         )
+    elif change in {
+        "configured_cap",
+        "group_error_without_details",
+        "zero_cap",
+        "equal_cap",
+        "higher_cap",
+        "wrong_hard_cap",
+    }:
+        cap = {"zero_cap": 0, "equal_cap": 3, "higher_cap": 4}.get(change, 2)
+        hard_cap = 1001 if change == "wrong_hard_cap" else 1000
+        if change != "group_error_without_details":
+            reply["error"] = (
+                f"A maximum of {cap} commands are allowed per batch (configurable in MCP Tools window, hard max {hard_cap})."
+            )
         for key in (
             "results",
             "callSuccessCount",
@@ -417,10 +444,11 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
         data["attemptedCount"] = False
     elif change == "guard":
         data["preview"] = {}
+    reply["code"] = reply["error"]
 
     send = AsyncMock(return_value=reply)
     monkeypatch.setattr(
-        batch_module, "_get_max_commands_from_editor_state", AsyncMock(return_value=25)
+        batch_module, "_get_max_commands_from_editor_state", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(batch_module, "send_with_unity_instance", send)
     result = await batch_module.batch_execute(
