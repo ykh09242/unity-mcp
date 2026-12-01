@@ -433,6 +433,32 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             Assert.AreEqual(run.JobId, store.ListReports("route--large").Single().JobId);
         }
 
+        [TestCase("wrong-route", null, false)]
+        [TestCase("wrong-route", null, true)]
+        [TestCase("real-route", "other", false)]
+        [TestCase(null, "other", true)]
+        public void HistoryRejectsRequestedNamesOrDatasetsThatDoNotMatchTheScenario(string requestedName, string dataset, bool legacy)
+        {
+            var run = Run(new string('e', 32));
+            run.Scenario = Definition("real-route");
+            string path = Path.Combine(root, store.SaveReport(run));
+            var saved = JObject.Parse(File.ReadAllText(path));
+            saved["requested_name"] = requestedName;
+            saved["requested_dataset"] = dataset;
+            if (legacy)
+            {
+                saved.Remove("requested_name");
+                saved.Remove("requested_dataset");
+                if (requestedName != null)
+                    saved.Add("requested_name", requestedName);
+                if (dataset != null)
+                    saved.Add("requested_dataset", dataset);
+            }
+            File.WriteAllText(path, saved.ToString(Formatting.None));
+            Assert.Throws<ArgumentException>(() => store.GetReport(run.JobId));
+            Assert.Throws<ArgumentException>(() => store.ListReportSummaries(requestedName ?? run.Scenario.Name));
+        }
+
         [Test]
         public void DatasetHistoryMatchesTheSavedNameAndExactMaterializedOrLegacyNames()
         {

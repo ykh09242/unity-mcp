@@ -8,7 +8,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 {
     internal sealed class PlayScenarioReportSummary
     {
-        private static readonly string[] HeaderFields = { "job_id", "status", "started_unix_ms", "finished_unix_ms", "requested_name" };
+        private static readonly string[] HeaderFields = { "job_id", "status", "started_unix_ms", "finished_unix_ms", "requested_name", "requested_dataset" };
 
         internal string JobId { get; }
         internal string Status { get; }
@@ -29,15 +29,15 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             ScenarioName = (string)fields["scenario.name"];
             PlayScenarioDefinition.ValidateName(ScenarioName);
             RequestedName = (string)fields["requested_name"];
-            if (RequestedName != null)
-                PlayScenarioDefinition.ValidateName(RequestedName);
+            PlayScenarioStore.ValidateRequestedScenario(ScenarioName, RequestedName, (string)fields["requested_dataset"]);
         }
 
         // Place the existing scalar fields at the front of the report's single atomic publication.
-        // Explicit null disambiguates an unrequested name without searching the rest of the JSON.
+        // Explicit nulls distinguish omitted launch options without searching the rest of the JSON.
         internal static void PutHeaderFirst(JObject report)
         {
             report["requested_name"] = report["requested_name"] ?? JValue.CreateNull();
+            report["requested_dataset"] = report["requested_dataset"] ?? JValue.CreateNull();
             MoveFirst((JObject)report["scenario"], "name");
             MoveFirst(report, "scenario");
             for (int i = HeaderFields.Length - 1; i >= 0; i--)
@@ -75,28 +75,21 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         reader.Skip();
                         continue;
                     }
-                    bool nullable = path == "finished_unix_ms" || path == "requested_name";
+                    bool nullable = path == "finished_unix_ms" || path == "requested_name" || path == "requested_dataset";
                     JsonToken expected = path == "finished_unix_ms" || path == "started_unix_ms" ? JsonToken.Integer : JsonToken.String;
                     if (reader.TokenType != expected && !(nullable && reader.TokenType == JsonToken.Null))
                         throw new InvalidDataException("Invalid report history field: " + path);
                     fields.Add(path, new JValue(reader.Value));
-                    if (Complete(fields))
+                    if (fields.Count == HeaderFields.Length + 1)
                         return new PlayScenarioReportSummary(id, fields);
                 }
-                // Legacy reports can omit requested_name entirely, including names containing "--".
-                if (fields.Count == HeaderFields.Length && fields.Property("requested_name") == null)
+                // Legacy files may omit either launch option or place it after the rest of the report.
+                fields["requested_name"] = fields["requested_name"] ?? JValue.CreateNull();
+                fields["requested_dataset"] = fields["requested_dataset"] ?? JValue.CreateNull();
+                if (fields.Count == HeaderFields.Length + 1)
                     return new PlayScenarioReportSummary(id, fields);
                 throw new InvalidDataException("Incomplete stored report history fields.");
             }
-        }
-
-        private static bool Complete(JObject fields)
-        {
-            if (fields.Count == HeaderFields.Length + 1)
-                return true;
-            // A differing requested name always yields a materialized "name--dataset".
-            // For an unsuffixed legacy name, the exact scenario name covers both filter cases.
-            return fields.Count == HeaderFields.Length && fields.Property("requested_name") == null && !((string)fields["scenario.name"]).Contains("--");
         }
     }
 }

@@ -355,16 +355,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (!(value["scenario"] is JObject scenario))
                 throw new ArgumentException("Report scenario is required.");
             PlayScenarioDefinition definition = PlayScenarioDefinition.Parse(scenario);
-            string requestedName = (string)value["requested_name"];
-            string requestedDataset = (string)value["requested_dataset"];
-            if (requestedName != null || requestedDataset != null)
-            {
-                PlayScenarioDefinition.ValidateName(requestedName);
-                if (requestedDataset != null)
-                    PlayScenarioDefinition.ValidateName(requestedDataset);
-                if (definition.Name != (requestedDataset == null ? requestedName : requestedName + "--" + requestedDataset))
-                    throw new ArgumentException("Report scenario does not match its requested name and dataset.");
-            }
+            ValidateRequestedScenario(definition.Name, (string)value["requested_name"], (string)value["requested_dataset"]);
             int repeats = PlayScenarioDefinition.Integer(value, "repeat_count", 1, PlayScenarioDefinition.MaximumRepeats, 0);
             if (repeats == 0)
                 throw new ArgumentException("Report repeat_count is required.");
@@ -748,6 +739,17 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         }
 
         internal static void ValidateRunStatus(string status) => State(status, "running", "succeeded", "failed", "timed_out", "cancelled");
+
+        internal static void ValidateRequestedScenario(string scenarioName, string requestedName, string requestedDataset)
+        {
+            if (requestedName == null && requestedDataset == null)
+                return;
+            PlayScenarioDefinition.ValidateName(requestedName);
+            if (requestedDataset != null)
+                PlayScenarioDefinition.ValidateName(requestedDataset);
+            if (scenarioName != (requestedDataset == null ? requestedName : requestedName + "--" + requestedDataset))
+                throw new ArgumentException("Report scenario does not match its requested name and dataset.");
+        }
 
         private static void State(string value, params string[] allowed)
         {
