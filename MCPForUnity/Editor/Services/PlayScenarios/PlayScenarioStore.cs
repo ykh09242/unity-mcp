@@ -111,12 +111,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (run == null)
                 throw new ArgumentNullException(nameof(run));
             ValidateJobId(run.JobId);
-            string relative = Reports + "/" + run.JobId + ".json";
+            string relative = ReportPath(run.JobId);
             JObject value = ToJson(run);
             value["report_path"] = relative;
             ValidateReport(value);
-            PlayScenarioReportSummary.PutHeaderFirst(value);
-            byte[] bytes = Encode(value, ReportLimit);
+            byte[] bytes = Encode(value, ReportLimit, compactReport: true);
             lock (gate)
             {
                 // Repair an interrupted eviction before adding another full report.
@@ -133,9 +132,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             ValidateJobId(jobId);
             lock (gate)
             {
-                JObject value = Read(Checked(Reports + "/" + jobId + ".json"), ReportLimit);
-                if (value[PlayScenarioReportSummary.IterationMarker]?.Type == JTokenType.Boolean)
-                    value.Remove(PlayScenarioReportSummary.IterationMarker);
+                JObject value = Read(Checked(ReportPath(jobId)), ReportLimit);
+                // Early beta writers used a separate flag before the schema-compatible encoding.
+                if (value["_history_has_iterations"]?.Type == JTokenType.Boolean)
+                    value.Remove("_history_has_iterations");
                 var legacyResourceChecks = (value["resource_checks"] as JArray)
                     ?.OfType<JObject>()
                     .Where(check => check.Property("retained_resources") == null)
@@ -327,13 +327,21 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
         }
 
-        private static byte[] Encode(JObject value, int maximum)
+        private static byte[] Encode(JObject value, int maximum, bool compactReport = false)
         {
-            string json = value.ToString(Formatting.None);
-            if (Utf8.GetByteCount(json) > maximum)
+            string json = compactReport ? PlayScenarioReportSummary.Serialize(value) : value.ToString(Formatting.None);
+            int byteCount = Utf8.GetByteCount(json);
+            if (byteCount > maximum)
+            {
+                // An ordinary encoding may still fit without the five extra bytes of the escaped key.
+                if (compactReport && byteCount - maximum <= 5)
+                    return Encode(value, maximum);
                 throw new ArgumentException("JSON exceeds its byte limit.");
+            }
             return Utf8.GetBytes(json);
         }
+
+        internal static string ReportPath(string jobId) => Reports + "/" + jobId + ".json";
 
         private static void ValidateJobId(string jobId)
         {
@@ -381,7 +389,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             Bound(value, "last_unexpected_log_error", 4096);
             Bound(value, "metrics_summary", 2048);
             string reportPath = (string)value["report_path"];
-            if (reportPath != null && reportPath != Reports + "/" + (string)value["job_id"] + ".json")
+            if (reportPath != null && reportPath != ReportPath((string)value["job_id"]))
                 throw new ArgumentException("Report path does not belong to its job.");
             if ((int)value["unexpected_log_count"] < 0)
                 throw new ArgumentException("Unexpected log count cannot be negative.");

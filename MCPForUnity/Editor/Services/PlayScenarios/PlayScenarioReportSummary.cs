@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using Newtonsoft.Json;
@@ -8,10 +9,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 {
     internal sealed class PlayScenarioReportSummary
     {
-        internal const string IterationMarker = "_history_has_iterations";
-        private const string WithIterations = ",\"" + IterationMarker + "\":true}";
-        private const string WithoutIterations = ",\"" + IterationMarker + "\":false}";
-        private static readonly string[] HeaderFields = { "job_id", "status", "started_unix_ms", "finished_unix_ms", "requested_name", "requested_dataset" };
+        // Both spellings decode to the existing report_path key in every JSON reader.
+        private const string WithIterations = @"\u0072eport_path";
+        private const string WithoutIterations = @"report_\u0070ath";
+        private static readonly string[] HeaderFields = { "job_id", "status", "started_unix_ms", "finished_unix_ms" };
 
         internal string JobId { get; }
         internal string Status { get; }
@@ -39,15 +40,15 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             PlayScenarioStore.ValidateRequestedScenario(ScenarioName, RequestedName, (string)fields["requested_dataset"]);
         }
 
-        // Place the existing scalar fields at the front of the report's single atomic publication.
-        // Explicit nulls distinguish omitted launch options without searching the rest of the JSON.
-        internal static void PutHeaderFirst(JObject report)
+        internal static string Serialize(JObject report)
         {
-            report["requested_name"] = report["requested_name"] ?? JValue.CreateNull();
-            report["requested_dataset"] = report["requested_dataset"] ?? JValue.CreateNull();
             MoveFirst((JObject)report["scenario"], "name");
             MoveFirst(report, "scenario");
             MoveFirst(report, "repeat_count");
+            if (report.Property("requested_name") != null)
+                MoveFirst(report, "requested_name");
+            if (report.Property("requested_dataset") != null)
+                MoveFirst(report, "requested_dataset");
             for (int i = HeaderFields.Length - 1; i >= 0; i--)
                 MoveFirst(report, HeaderFields[i]);
             bool hasIterations = report.Property("iteration_results") != null;
@@ -56,8 +57,18 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 MoveFirst(report, "iteration_results");
                 MoveFirst(report, "iteration_results_version");
             }
-            // The last property identifies this single-file storage layout, including explicit absence.
-            report.Add(IterationMarker, hasIterations);
+            using (var text = new StringWriter(CultureInfo.InvariantCulture))
+            using (var writer = new JsonTextWriter(text))
+            {
+                writer.WriteStartObject();
+                foreach (JProperty property in report.Properties())
+                    if (property.Name != "report_path")
+                        property.WriteTo(writer);
+                writer.WritePropertyName(hasIterations ? WithIterations : WithoutIterations, false);
+                writer.WriteValue((string)report["report_path"]);
+                writer.WriteEndObject();
+                return text.ToString();
+            }
         }
 
         private static void MoveFirst(JObject value, string key)
@@ -67,9 +78,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             value.AddFirst(property);
         }
 
-        private static bool? ReadIterationMarker(Stream stream)
+        private static bool? ReadIterationMarker(Stream stream, string id)
         {
-            int count = (int)Math.Min(stream.Length, WithoutIterations.Length);
+            string value = "\":\"" + PlayScenarioStore.ReportPath(id) + "\"}";
+            string withIterations = ",\"" + WithIterations + value;
+            string withoutIterations = ",\"" + WithoutIterations + value;
+            int count = (int)Math.Min(stream.Length, withoutIterations.Length);
             byte[] bytes = new byte[count];
             stream.Seek(-count, SeekOrigin.End);
             int offset = 0;
@@ -82,9 +96,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
             stream.Position = 0;
             string tail = Encoding.ASCII.GetString(bytes, 0, offset);
-            if (tail.EndsWith(WithIterations, StringComparison.Ordinal))
+            if (tail == withIterations)
                 return true;
-            if (tail.EndsWith(WithoutIterations, StringComparison.Ordinal))
+            if (tail == withoutIterations)
                 return false;
             return null;
         }
@@ -93,7 +107,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             if (stream.Length > PlayScenarioDefinition.MaximumReportBytes)
                 throw new InvalidDataException("Stored JSON exceeds its byte limit.");
-            bool? declaredIterations = ReadIterationMarker(stream);
+            bool? declaredIterations = ReadIterationMarker(stream, id);
             using (var text = new StreamReader(stream, new UTF8Encoding(false, true), false, 1024, true))
             using (var reader = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None, MaxDepth = 32 })
             {
@@ -108,14 +122,6 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         // Only a complete legacy object establishes that absent launch options were omitted.
                         if (reader.Read())
                             throw new InvalidDataException("Stored JSON has trailing content.");
-                        foreach (string optional in new[] { "requested_name", "requested_dataset" })
-                        {
-                            if (fields.Property(optional) == null)
-                            {
-                                fields.Add(optional, JValue.CreateNull());
-                                summaryFields++;
-                            }
-                        }
                         if (summaryFields == HeaderFields.Length + 1)
                             return new PlayScenarioReportSummary(id, fields);
                         break;
@@ -127,8 +133,6 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         throw new InvalidDataException("Incomplete stored report.");
                     if (path == "scenario" && reader.TokenType == JsonToken.StartObject)
                         continue;
-                    if (path == IterationMarker && reader.TokenType != JsonToken.Boolean)
-                        throw new InvalidDataException("Invalid report history storage marker.");
                     if (path == "repeat_count" || path == "iteration_results_version")
                     {
                         if (reader.TokenType != JsonToken.Integer || !int.TryParse(reader.Value.ToString(), out int number))
@@ -141,19 +145,21 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         fields.Add(path, ReadIterationRows(reader));
                         continue;
                     }
-                    if (path != "scenario.name" && Array.IndexOf(HeaderFields, path) < 0)
+                    bool launchOption = path == "requested_name" || path == "requested_dataset";
+                    if (!launchOption && path != "scenario.name" && Array.IndexOf(HeaderFields, path) < 0)
                     {
                         reader.Skip();
                         continue;
                     }
-                    bool nullable = path == "finished_unix_ms" || path == "requested_name" || path == "requested_dataset";
+                    bool nullable = path == "finished_unix_ms" || launchOption;
                     JsonToken expected = path == "finished_unix_ms" || path == "started_unix_ms" ? JsonToken.Integer : JsonToken.String;
                     if (reader.TokenType != expected && !(nullable && reader.TokenType == JsonToken.Null))
                         throw new InvalidDataException("Invalid report history field: " + path);
                     if (reader.TokenType == JsonToken.Integer && !long.TryParse(reader.Value.ToString(), out _))
                         throw new ArgumentException("Invalid report integer: " + path);
                     fields.Add(path, new JValue(reader.Value));
-                    summaryFields++;
+                    if (!launchOption)
+                        summaryFields++;
                     if (declaredIterations.HasValue && fields.Property("repeat_count") != null && summaryFields == HeaderFields.Length + 1)
                     {
                         bool hasRows = fields.Property("iteration_results") != null;
