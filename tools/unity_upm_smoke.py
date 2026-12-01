@@ -4,12 +4,12 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 if __package__:
     from tools import unity_ci_packages as packages
@@ -20,6 +20,8 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tools/unity-ci/upm-smoke"
 PACKAGE_FOLDER = "MCPForUnity"
+PUBLIC_UPM_URL = "https://github.com/ykh09242/unity-mcp.git"
+SMOKE_FIXTURE = "UntouchedUpmSmoke.UntouchedPackageInstallTests"
 
 
 def matrix(manifest: Path) -> list[packages.MatrixRow]:
@@ -51,6 +53,7 @@ def prepare(
     repo: Path = ROOT,
     git_revision: str | None = None,
     editor_workspace: Path | None = None,
+    public_git: bool = False,
 ) -> Path:
     """Stage a clean project resolving the local folder or an exact Git dependency."""
     packages.unity_numbers(unity_version)
@@ -77,6 +80,8 @@ def prepare(
         or git(repo, "rev-parse", "HEAD").decode().strip() != git_revision
     ):
         raise packages.PreparationError("Git smoke requires the exact checked-out candidate commit")
+    if public_git and (git_revision is None or editor_workspace is not None):
+        raise packages.PreparationError("Public Git smoke requires an exact commit and no mirror")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="upm-smoke-", dir=output.parent) as temporary:
         scratch = Path(temporary)
@@ -88,6 +93,9 @@ def prepare(
                     "Distributed package manifest changed during staging"
                 )
             dependency = "file:../../package"
+        elif public_git:
+            original = git(repo, "show", f"{git_revision}:{PACKAGE_FOLDER}/package.json")
+            dependency = f"{PUBLIC_UPM_URL}?path=/{PACKAGE_FOLDER}#{git_revision}"
         else:
             mirror = scratch / "source.git"
             git(repo, "init", "--bare", "--initial-branch=candidate", str(mirror))
@@ -138,25 +146,81 @@ def prepare(
     return output / "project"
 
 
-def check_git_lock(project: Path, revision: str) -> None:
-    """Require the direct UPM lock entry to select the same Git mirror, subfolder and commit."""
+def check_git_lock(project: Path, revision: str, *, public_git: bool = False) -> None:
+    """Require a direct Git dependency at the selected repository, subfolder and commit."""
     expected = packages.read_json(project / ".upm-smoke.json")
     name = expected["packageName"]
     request = packages.read_json(project / "Packages/manifest.json")["dependencies"][name]
     entry = packages.read_json(project / "Packages/packages-lock.json")["dependencies"][name]
+    suffix = f"?path=/{PACKAGE_FOLDER}#{revision}"
+    source_matches = (
+        request == PUBLIC_UPM_URL + suffix
+        if public_git
+        else request.startswith("file:///") and request.endswith("/source.git" + suffix)
+    )
     if (
         not re.fullmatch(r"[0-9a-f]{40}", revision)
         or expected["gitRevision"] != revision
-        or not request.startswith("file:///")
-        or not request.endswith(f"/source.git?path=/{PACKAGE_FOLDER}#{revision}")
+        or not source_matches
         or entry.get("version") != request
         or entry.get("source") != "git"
+        or type(entry.get("depth")) is not int
         or entry.get("depth") != 0
         or entry.get("hash") != revision
     ):
         raise packages.PreparationError(
             "UPM lock must select the candidate Git commit and package subfolder"
         )
+
+
+def run_windows(editor: Path, project: Path) -> int:
+    """Require the same native package tests on the public HTTPS UPM checkout."""
+    from check_unity_test_results import check_results
+    from player_e2e_process import Invocation, execute
+
+    project_path = project.resolve(strict=True)
+    evidence = project_path.parent / "native"
+    cache = project_path.parent / "upm-cache"
+    cache.mkdir(exist_ok=False)
+    results = evidence / "results.xml"
+    completed = execute(
+        Invocation(
+            [
+                str(editor.resolve()),
+                "-batchmode",
+                "-nographics",
+                "-projectPath",
+                str(project_path),
+                "-runTests",
+                "-testPlatform",
+                "EditMode",
+                "-testFilter",
+                SMOKE_FIXTURE,
+                "-testResults",
+                str(results),
+                "-logFile",
+                "-",
+            ],
+            evidence,
+            timeout=40 * 60,
+            environment={
+                "GIT_TERMINAL_PROMPT": "0",
+                "UPM_CACHE_ROOT": str(cache),
+                "UPM_NPM_CACHE_PATH": str(cache / "npm"),
+                "UPM_CACHE_PATH": str(cache / "packages"),
+                "UPM_GIT_LFS_CACHE_PATH": str(cache / "git-lfs"),
+            },
+        )
+    )
+    success = completed["actual_exit_code"] == 0 and not completed["forced_termination"]
+    return check_results(
+        results,
+        "success" if success else "failure",
+        [
+            SMOKE_FIXTURE + ".OriginalManifestImportsAndResolvesDependencies",
+            SMOKE_FIXTURE + ".GitCacheFingerprintCannotMaskAChangedManifestProperty",
+        ],
+    )
 
 
 def main() -> int:
@@ -168,33 +232,47 @@ def main() -> int:
     stage.add_argument("--unity-version", required=True)
     stage.add_argument("--output", type=Path, required=True)
     stage.add_argument(
-        "--git-revision", help="Install the exact checked-out commit from a bare mirror"
+        "--git-revision", help="Install the exact checked-out commit as a Git dependency"
     )
     stage.add_argument(
         "--editor-workspace", type=Path, help="Repository mount inside the Editor container"
     )
+    stage.add_argument("--public-git", action="store_true", help="Use the public fork HTTPS URL")
     lock = commands.add_parser("check-git-lock")
     lock.add_argument("--project", required=True, type=Path)
     lock.add_argument("--revision", required=True)
+    lock.add_argument("--public-git", action="store_true")
+    windows = commands.add_parser("run-windows")
+    windows.add_argument("--editor", required=True, type=Path)
+    windows.add_argument("--project", required=True, type=Path)
     args = parser.parse_args()
     try:
         if args.command == "matrix":
             print(json.dumps(matrix(args.manifest)))
         elif args.command == "check-git-lock":
-            check_git_lock(args.project, args.revision)
+            check_git_lock(args.project, args.revision, public_git=args.public_git)
+        elif args.command == "run-windows":
+            return run_windows(args.editor, args.project)
         else:
             project = prepare(
                 args.unity_version,
                 args.output,
                 git_revision=args.git_revision,
                 editor_workspace=args.editor_workspace,
+                public_git=args.public_git,
             )
             relative = project.relative_to(ROOT).as_posix()
             if output := os.environ.get("GITHUB_OUTPUT"):
                 with Path(output).open("a", encoding="utf-8") as stream:
                     stream.write(f"project_path={relative}\n")
             print(json.dumps({"project_path": relative}))
-    except (OSError, ValueError, KeyError, packages.PreparationError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        packages.PreparationError,
+        subprocess.SubprocessError,
+    ) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

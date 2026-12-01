@@ -3,16 +3,17 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+import runpy
 import shutil
 import subprocess
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
 
-from tools import unity_upm_smoke as smoke
 from tests.test_update_source_pins import git, put
+from tools import unity_upm_smoke as smoke
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +87,23 @@ def test_mirror_url_resolves_only_the_committed_package(git_package, tmp_path):
     assert not (project.parent / "package").exists()
 
 
+def test_public_git_stages_only_the_committed_package_request(git_package):
+    repo, revision, original = git_package
+    project = smoke.prepare(
+        "6000.0.69f1", repo / ".unity-ci/upm", repo=repo, git_revision=revision, public_git=True
+    )
+
+    assert json.loads((project / "Packages/manifest.json").read_bytes()) == {
+        "dependencies": {
+            "com.example.smoke": f"https://github.com/ykh09242/unity-mcp.git?path=/MCPForUnity#{revision}"
+        }
+    }
+    assert (project.parent / "source-package.json").read_bytes() == original
+    assert not (project.parent / "source.git").exists()
+    assert not (project / "Packages/packages-lock.json").exists()
+    assert not (project / "Library").exists()
+
+
 def test_staging_rejects_different_head_and_missing_committed_subfolder(git_package):
     repo, revision, _ = git_package
     output = repo / ".unity-ci/upm"
@@ -109,12 +127,27 @@ def test_git_install_can_clone_a_shallow_detached_ci_checkout(git_package, tmp_p
 
 @pytest.mark.parametrize(
     "fault",
-    ["", "local", "wrong-folder", "unbound-request", "wrong-revision", "wrong-lock", "transitive"],
+    [
+        "",
+        "local",
+        "wrong-folder",
+        "unbound-request",
+        "wrong-revision",
+        "wrong-lock",
+        "transitive",
+        "boolean-depth",
+    ],
 )
-def test_git_lock_binds_requested_subfolder_and_actual_commit(tmp_path, fault):
+@pytest.mark.parametrize("public_git", [False, True])
+def test_git_lock_binds_requested_subfolder_and_actual_commit(tmp_path, fault, public_git):
     revision = "a" * 40
     other = "b" * 40
-    url = f"file:///github/workspace/.unity-ci/upm/source.git?path=/MCPForUnity#{revision}"
+    base = (
+        "https://github.com/ykh09242/unity-mcp.git"
+        if public_git
+        else "file:///github/workspace/.unity-ci/upm/source.git"
+    )
+    url = f"{base}?path=/MCPForUnity#{revision}"
     if fault == "wrong-folder":
         url = url.replace("/MCPForUnity", "/Other")
     if fault == "wrong-revision":
@@ -123,7 +156,7 @@ def test_git_lock_binds_requested_subfolder_and_actual_commit(tmp_path, fault):
         "version": url if fault != "unbound-request" else url + "-other",
         "source": "local" if fault == "local" else "git",
         "hash": other if fault == "wrong-lock" else revision,
-        "depth": 1 if fault == "transitive" else 0,
+        "depth": False if fault == "boolean-depth" else int(fault == "transitive"),
     }
     name = "com.example.smoke"
     put(tmp_path, ".upm-smoke.json", json.dumps({"packageName": name, "gitRevision": revision}))
@@ -131,9 +164,24 @@ def test_git_lock_binds_requested_subfolder_and_actual_commit(tmp_path, fault):
     put(tmp_path, "Packages/packages-lock.json", json.dumps({"dependencies": {name: entry}}))
     if fault:
         with pytest.raises(smoke.packages.PreparationError, match="UPM lock"):
-            smoke.check_git_lock(tmp_path, revision)
+            smoke.check_git_lock(tmp_path, revision, public_git=public_git)
     else:
-        smoke.check_git_lock(tmp_path, revision)
+        smoke.check_git_lock(tmp_path, revision, public_git=public_git)
+
+
+def test_public_git_rejects_other_repository_even_when_requested_and_locked_versions_match(
+    tmp_path,
+):
+    revision = "a" * 40
+    name = "com.example.smoke"
+    url = f"https://github.com/other/unity-mcp.git?path=/MCPForUnity#{revision}"
+    lock = {"version": url, "source": "git", "depth": 0, "hash": revision}
+    put(tmp_path, ".upm-smoke.json", json.dumps({"packageName": name, "gitRevision": revision}))
+    put(tmp_path, "Packages/manifest.json", json.dumps({"dependencies": {name: url}}))
+    put(tmp_path, "Packages/packages-lock.json", json.dumps({"dependencies": {name: lock}}))
+
+    with pytest.raises(smoke.packages.PreparationError, match="UPM lock"):
+        smoke.check_git_lock(tmp_path, revision, public_git=True)
 
 
 @pytest.mark.parametrize("roles", [["floor"], ["floor", "floor", "current"]])
@@ -272,6 +320,37 @@ def test_required_installation_rejects_different_or_missing_candidate(
         exec(compile(gate["steps"][0]["run"], "upm-gate", "exec"), {})
     # Then no candidate is exported.
     assert not output.exists()
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "skipped", "other-sha"])
+def test_qualification_requires_public_windows_success_at_same_commit(
+    monkeypatch, tmp_path, outcome
+):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/unity-upm-install.yml").read_text())
+    gate = workflow["jobs"]["required"]
+    results = {name: {"result": "success", "outputs": {}} for name in gate["needs"]}
+    sha = "a" * 40
+    results["matrix"]["outputs"]["checked_sha"] = sha
+    results["license"]["outputs"]["unity_ok"] = "true"
+    results["windowsPublicUpm"]["outputs"]["checked_sha"] = (
+        "b" * 40 if outcome == "other-sha" else sha
+    )
+    results["windowsPublicUpm"]["result"] = "success" if outcome == "other-sha" else outcome
+    output = tmp_path / "output"
+    monkeypatch.setenv("JOB_RESULTS", json.dumps(results))
+    monkeypatch.setenv("EXPECTED_SHA", sha)
+    monkeypatch.setenv("REQUIRE_WINDOWS", "true")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    program = tmp_path / "gate.py"
+    program.write_text(gate["steps"][0]["run"], encoding="utf-8")
+    if outcome == "success":
+        runpy.run_path(str(program))
+        assert output.read_text() == f"checked_sha={sha}\n"
+    else:
+        with pytest.raises(SystemExit, match="public Windows UPM"):
+            runpy.run_path(str(program))
+        assert not output.exists()
 
 
 @pytest.mark.parametrize(

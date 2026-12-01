@@ -20,7 +20,7 @@ on:
         required: false
     outputs:
       checked_sha:
-        description: Exact commit with both supported-role native installation bodies passing.
+        description: Exact commit with all required native installation bodies passing.
         value: ${{ jobs.required.outputs.checked_sha }}
 
 permissions:
@@ -248,9 +248,102 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  required:
-    name: Require both untouched native installations
+  windowsPublicUpm:
+    name: Cold Windows UPM install from public HTTPS
     needs: [matrix, license, untouchedUpmInstall]
+    if: >-
+      inputs.require_upm_install && github.repository == 'ykh09242/unity-mcp' &&
+      github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.matrix.outputs.checked_sha == github.sha && needs.license.outputs.unity_ok == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    concurrency:
+      group: unity-windows-player-license-${{ github.repository }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      checked_sha: ${{ steps.verify.outputs.checked_sha }}
+    steps:
+      - name: Require trusted beta and scoped Windows serial prerequisites
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        run: |
+          if (!$env:UNITY_EMAIL -or !$env:UNITY_PASSWORD -or !$env:UNITY_SERIAL) {
+            throw 'Required Windows UPM installation needs scoped Windows serial credentials.'
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.matrix.outputs.checked_sha }}
+          persist-credentials: false
+      - name: Verify immutable beta revision
+        id: verify
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $actual -cne $env:GITHUB_SHA) {
+            throw 'Checked-out revision must equal the receiving beta commit.'
+          }
+          "checked_sha=$actual" >> $env:GITHUB_OUTPUT
+          "Public Windows UPM source commit: $actual" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Provision signed Windows Editor
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'unity-upm-editor'
+          python tools/unity_windows_ci.py provision $root
+          if ($LASTEXITCODE -ne 0) { throw 'Verified Windows Editor installation failed.' }
+          $pin = Get-Content -LiteralPath (Join-Path $root 'provision.json') -Raw | ConvertFrom-Json
+          $editor = Join-Path $root 'installed\Editor\Unity.exe'
+          if ((Get-Item -LiteralPath $editor).VersionInfo.ProductVersion -cne "$($pin.unity_version)_$($pin.release_revision)") {
+            throw 'The installed Windows Editor version does not match the pinned release.'
+          }
+          "UNITY_EDITOR=$editor" >> $env:GITHUB_ENV
+          "UNITY_VERSION=$($pin.unity_version)" >> $env:GITHUB_ENV
+      - name: Stage clean project with the public UPM URL
+        id: package
+        run: |
+          python tools/unity_upm_smoke.py prepare --unity-version "$env:UNITY_VERSION" --output .unity-ci/windows-upm --git-revision "$env:GITHUB_SHA" --public-git
+      - name: Activate scoped Windows serial license
+        id: activate
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        run: python tools/unity_windows_ci.py activate "$env:UNITY_EDITOR"
+      - name: Import public HTTPS package and require native tests
+        env:
+          PROJECT_PATH: ${{ steps.package.outputs.project_path }}
+        run: python tools/unity_upm_smoke.py run-windows --editor "$env:UNITY_EDITOR" --project "$env:PROJECT_PATH"
+      - name: Verify locked direct Git dependency at the public URL and exact SHA
+        env:
+          PROJECT_PATH: ${{ steps.package.outputs.project_path }}
+        run: python tools/unity_upm_smoke.py check-git-lock --project "$env:PROJECT_PATH" --revision "$env:GITHUB_SHA" --public-git
+      - name: Return owned Windows license
+        if: always() && steps.activate.outcome != 'skipped'
+        run: python tools/unity_windows_ci.py return "$env:UNITY_EDITOR"
+      - name: Retain public Windows installation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-public-upm-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            .unity-ci/windows-upm/native/
+            .unity-ci/windows-upm/project/.upm-smoke.json
+            .unity-ci/windows-upm/project/.upm-imported-package.json
+            .unity-ci/windows-upm/project/Packages/
+            .unity-ci/windows-upm/source-package.json
+            ${{ runner.temp }}/unity-upm-editor/provision.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 30
+
+  required:
+    name: Require all untouched native installations
+    needs: [matrix, license, untouchedUpmInstall, windowsPublicUpm]
     if: always() && (inputs.require_upm_install || needs.license.outputs.unity_ok == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -262,6 +355,7 @@ jobs:
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
           EXPECTED_SHA: ${{ inputs.ref || github.sha }}
+          REQUIRE_WINDOWS: ${{ inputs.require_upm_install && github.repository == 'ykh09242/unity-mcp' }}
         shell: python
         run: |
           import json
@@ -279,6 +373,10 @@ jobs:
               missing.append('checked SHA')
           if re.fullmatch(r'[0-9a-fA-F]{40}', expected) and actual != expected:
               missing.append('exact candidate SHA')
+          if os.environ.get('REQUIRE_WINDOWS') == 'true':
+              windows = results.get('windowsPublicUpm', {})
+              if windows.get('result') != 'success' or windows.get('outputs', {}).get('checked_sha') != actual:
+                  missing.append('exact-SHA public Windows UPM installation')
           if missing:
               raise SystemExit('UPM installation is NOT qualified: ' + ', '.join(missing))
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:

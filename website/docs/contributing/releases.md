@@ -159,6 +159,23 @@ Lead with a task someone can now complete, the problem they used to encounter, a
 
 Only tags and releases actually created for this fork belong on [Fork Releases](https://github.com/ykh09242/unity-mcp/releases). Do not relabel inherited upstream tags or release bodies as fork releases. The [Upstream Release History](/releases) page and `release-metadata.json` intentionally retain CoplayDev history.
 
+### Verify the public UPM source
+
+Exact beta qualification keeps the two Linux Git-mirror imports and also runs one cold
+public HTTPS install on the hosted Windows runner. The Windows job uses the signed Editor
+pinned in `tools/unity-player-e2e.json` and the existing licensed-execution policy,
+`UNITY_EMAIL`, `UNITY_PASSWORD` and `UNITY_SERIAL`. It imports the advertised
+`https://github.com/ykh09242/unity-mcp.git?path=/MCPForUnity#<package-sha>` URL into a fresh
+project with an isolated UPM cache. Both native import tests must pass. The job compares
+the lock's URL, Git source, direct dependency depth and resolved full SHA and retains
+the source and imported manifests, package lock, NUnit XML and Editor evidence.
+
+Publishing a stable fork release starts **Verify published UPM tag**. It compares the
+public Git tag's commit with the full Unity package commit in the release evidence table
+and requires a successful final **Exact beta release qualification** gate for that SHA.
+The workflow retains the public tag URL, commit and qualification attempt for 30 days.
+Check that receipt before reporting that the published tag points to the qualified package.
+
 ## Legacy upstream automation
 
 The inherited release and release-note synchronization workflows are restricted to the upstream repository. They are not a fork publication procedure. Their historical PyPI, Docker, and MCPB steps must not be used as evidence that those fork channels exist.

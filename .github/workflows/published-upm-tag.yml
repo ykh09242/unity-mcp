@@ -1,0 +1,33 @@
+name: Verify published UPM tag
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.repository == 'ykh09242/unity-mcp' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'ykh09242-v')
+    name: Match public Git tag to the qualified package commit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out trusted verification tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/beta
+          persist-credentials: false
+      - name: Verify public tag and exact beta qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/check_published_upm_tag.py
+      - name: Retain publication proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-upm-tag-${{ github.event.release.id }}-attempt-${{ github.run_attempt }}
+          path: published-upm-tag.json
+          if-no-files-found: error
+          retention-days: 30
