@@ -391,7 +391,9 @@ class UnityConnection:
         # asyncio.Lock. Active callers/completion callbacks retain their gate.
         self._async_admissions = weakref.WeakKeyDictionary()
         self._needs_tool_resync = False  # Set True after reconnection
-        self._handshake_failure: StdioAuthenticationError | _UnityProtocolError | None = None
+        self._handshake_failure: (
+            StdioAuthenticationError | _UnityProtocolError | TimeoutError | None
+        ) = None
         self._progress_owner: _StdioProgressAttempt | None = None
         if self.allow_legacy_auth is None:
             self.allow_legacy_auth = os.environ.get("UNITY_MCP_STDIO_ALLOW_LEGACY") == "1"
@@ -514,6 +516,7 @@ class UnityConnection:
             self.session_generation = None
             self.authenticated_session = None
             self._detach_stdio_progress()
+            caller_limited_io = False
             try:
                 # Only an explicitly supplied address with no project selector is a raw dial.
                 if self.instance_id is not None and self.selected_target is None:
@@ -535,7 +538,10 @@ class UnityConnection:
                 if connect_timeout is None:
                     connect_timeout = float(getattr(config, "connection_timeout", 1.0))
                 self._check_deadline(deadline)
-                connect_timeout = self._cap_to_deadline(connect_timeout, deadline)
+                if deadline is not None:
+                    remaining = max(0.0, deadline - time.monotonic())
+                    caller_limited_io = remaining <= connect_timeout
+                    connect_timeout = min(connect_timeout, remaining)
                 # We trust config.unity_host (default 127.0.0.1) but future improvements
                 # could dynamically prefer 'localhost' depending on OS resolver behavior.
                 self.sock = socket.create_connection((self.host, self.port), connect_timeout)
@@ -553,6 +559,7 @@ class UnityConnection:
                     buf = bytearray()
                     handshake_deadline = time.monotonic() + handshake_timeout
                     if deadline is not None:
+                        caller_limited_io = deadline <= handshake_deadline
                         handshake_deadline = min(handshake_deadline, deadline)
                     while time.monotonic() < handshake_deadline and len(buf) < 512:
                         self._set_socket_deadline(self.sock, handshake_deadline)
@@ -638,7 +645,11 @@ class UnityConnection:
                 self._check_deadline(deadline)
                 return True
             except Exception as e:
-                if isinstance(e, (StdioAuthenticationError, _UnityProtocolError)):
+                # A socket timer can expire just before the monotonic clock reaches the
+                # same bound. Preserve the cause when the caller supplied that bound.
+                if isinstance(e, (StdioAuthenticationError, _UnityProtocolError)) or (
+                    caller_limited_io and isinstance(e, TimeoutError)
+                ):
                     self._handshake_failure = e
                 logger.error(f"Failed to connect to Unity: {str(e)}")
                 try:
@@ -1978,6 +1989,8 @@ class UnityConnectionPool:
                                 f"on port {target.port}. Ensure the Unity Editor is running."
                             )
                             failure = conn._handshake_failure
+                            if isinstance(failure, TimeoutError):
+                                raise failure
                             if failure is not None:
                                 raise _StdioTargetUnavailable(
                                     message,

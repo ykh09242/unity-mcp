@@ -194,3 +194,50 @@ async def test_startup_silent_listener_consumes_original_remaining_budget(
             assert not pool._connections
         finally:
             pool.disconnect_all()
+
+
+@pytest.mark.parametrize("phase", ["dial", "handshake"])
+@pytest.mark.parametrize("caller_limited", [True, False])
+def test_socket_timeout_retains_the_budget_that_limited_io(monkeypatch, phase, caller_limited):
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = 10.0
+    monkeypatch.setattr(uc, "time", clock)
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(config, "connection_timeout", 5.0)
+    monkeypatch.setattr(config, "handshake_timeout", 5.0)
+    budget = 1.0 if caller_limited else 8.0
+    target = UnityInstanceInfo(
+        id="Fixture@deadbeef",
+        name="Fixture",
+        hash="deadbeef",
+        path="/Fixture/Assets",
+        port=6411,
+        status="running",
+    )
+    pool = uc.UnityConnectionPool()
+    monkeypatch.setattr(pool, "resolve_instance", lambda _: target)
+    peer = Mock(spec=socket.socket)
+    timeout_error = TimeoutError("socket wait expired")
+
+    def expire(timeout):
+        assert timeout == min(5.0, budget)
+        # OS socket waits and monotonic deadline checks need not tick together.
+        clock.monotonic.return_value += timeout - 0.0001
+        raise timeout_error
+
+    def dial(endpoint, timeout):
+        if phase == "dial":
+            expire(timeout)
+        return peer
+
+    peer.gettimeout.side_effect = lambda: peer.settimeout.call_args.args[0]
+    peer.recv.side_effect = lambda _: expire(peer.gettimeout())
+    monkeypatch.setattr(uc.socket, "create_connection", dial)
+    expected = TimeoutError if caller_limited else uc._StdioTargetUnavailable
+    with pytest.raises(expected) as caught:
+        uc.run_with_connection_deadline(pool.get_connection, clock.monotonic() + budget)
+    if caller_limited:
+        assert caught.value is timeout_error
+    assert not pool._connections
+    if phase == "handshake":
+        peer.close.assert_called_once()
