@@ -77,7 +77,10 @@ def _parse_image(image, version: str, suffix: str) -> str:
 
 def load_manifest(path: Path) -> Manifest:
     """Parse all providers before any row may trigger Docker or publish output."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return parse_manifest(json.loads(path.read_text(encoding="utf-8")))
+
+
+def parse_manifest(data: dict) -> Manifest:
     if not isinstance(data, dict):
         raise ValueError("Unity manifest must be an object")
     base = data.get("previewBaseImage")

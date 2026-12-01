@@ -1,5 +1,6 @@
 """Verify the published fork UPM tag against the package's completed qualification."""
 
+import base64
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from check_release_evidence import (
 from ci_job_history import same_successful_execution
 from ci_test_performance import github_api
 from fork_release_tag import REMOTE, resolve_stable_tag
+from unity_ci import parse_manifest
 
 REPOSITORY = "ykh09242/unity-mcp"
 QUALIFICATION = ".github/workflows/release-qualification.yml"
@@ -69,20 +71,20 @@ def all_run_jobs(url: str, fetch) -> list[dict]:
             and total in (None, count)
             and isinstance(batch, list)
             and len(batch) == min(10, count - len(jobs)),
-            "Incomplete public Windows UPM job inventory",
+            "Incomplete qualification job inventory",
         )
         total = count
         for job in batch:
             job_id = job["id"]
             require(
                 type(job_id) is int and job_id > 0 and job_id not in ids,
-                "Invalid or duplicate public Windows UPM job inventory identity",
+                "Invalid or duplicate qualification job inventory identity",
             )
             ids.add(job_id)
             jobs.append(job)
         if len(jobs) == total:
             return jobs
-    raise EvidenceError("Public Windows UPM job inventory exceeds limit")
+    raise EvidenceError("Qualification job inventory exceeds limit")
 
 
 def successful_job(job: dict, run_id: int, sha: str, required_steps: frozenset[str]) -> bool:
@@ -97,19 +99,20 @@ def successful_job(job: dict, run_id: int, sha: str, required_steps: frozenset[s
     return required_steps <= passed
 
 
-def latest_windows_install(jobs: list[dict], run_id: int, attempt: int, sha: str) -> dict | None:
+def latest_execution(
+    jobs: list[dict], run_id: int, attempt: int, sha: str, required_steps: frozenset[str]
+) -> dict | None:
     by_attempt: dict[int, list[dict]] = {}
     for job in jobs:
-        if job["name"].rsplit(" / ", 1)[-1] == WINDOWS_JOB:
-            number = job["run_attempt"]
-            if type(number) is not int or not 0 < number <= attempt:
-                return None
-            by_attempt.setdefault(number, []).append(job)
+        number = job["run_attempt"]
+        if type(number) is not int or not 0 < number <= attempt:
+            return None
+        by_attempt.setdefault(number, []).append(job)
 
     earlier_successes: list[dict] = []
     latest = None
     for _, rows in sorted(by_attempt.items()):
-        successes = [job for job in rows if successful_job(job, run_id, sha, WINDOWS_STEPS)]
+        successes = [job for job in rows if successful_job(job, run_id, sha, required_steps)]
         actual = successes[0] if len(rows) == 1 and successes else None
         if actual is None or not any(
             same_successful_execution(actual, earlier) for earlier in earlier_successes
@@ -121,8 +124,30 @@ def latest_windows_install(jobs: list[dict], run_id: int, attempt: int, sha: str
     return latest
 
 
-def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int]:
+def compile_jobs(sha: str, fetch) -> dict[str, frozenset[str]]:
+    # The trusted verifier may be newer than the published package's version matrix.
+    path = "tools/unity-versions.json"
+    file = json.loads(fetch(f"repos/{REPOSITORY}/contents/{path}?ref={sha}"))
+    require(
+        file["type"] == "file" and file["path"] == path and file["encoding"] == "base64",
+        "Expected the receiving commit's Unity compile manifest",
+    )
+    manifest = parse_manifest(json.loads(base64.b64decode(file["content"])))
+    return {
+        f"compile / Compile {row.channel} Unity {row.id} (win/osx/linux)": frozenset(
+            {
+                "Record checked candidate",
+                f"Compile [compile:{row.id}:main]",
+                f"Compile result at {sha}",
+            }
+        )
+        for row in manifest.versions
+    }
+
+
+def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int, dict]:
     base = f"repos/{REPOSITORY}/actions"
+    expected = compile_jobs(sha, fetch)
     runs = json.loads(
         fetch(
             f"{base}/workflows/release-qualification.yml/runs"
@@ -154,11 +179,26 @@ def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int
             gates[0], run_id, sha, frozenset({"Require every exact-SHA evidence job"})
         ):
             continue
-        windows = latest_windows_install(jobs, run_id, attempt, sha)
-        if windows:
-            return run_id, attempt, windows["run_attempt"], windows["id"]
+        windows = latest_execution(
+            [job for job in jobs if job["name"].rsplit(" / ", 1)[-1] == WINDOWS_JOB],
+            run_id,
+            attempt,
+            sha,
+            WINDOWS_STEPS,
+        )
+        if not windows:
+            continue
+        compiled = {}
+        for name, steps in expected.items():
+            row = latest_execution(
+                [job for job in jobs if job["name"] == name], run_id, attempt, sha, steps
+            )
+            if row:
+                compiled[name] = {"job_id": row["id"], "attempt": row["run_attempt"]}
+        if len(compiled) == len(expected):
+            return run_id, attempt, windows["run_attempt"], windows["id"], compiled
     raise EvidenceError(
-        f"No successful exact beta qualification with public Windows UPM evidence found for {sha}"
+        f"No successful exact beta qualification with public Windows UPM and complete compile evidence found for {sha}"
     )
 
 
@@ -174,13 +214,16 @@ def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> 
         actual == expected,
         f"Public Git tag {tag} resolves to {actual}, but release evidence specifies {expected}",
     )
-    run_id, attempt, windows_attempt, windows_job_id = qualification_run(expected, fetch=fetch)
+    run_id, attempt, windows_attempt, windows_job_id, compiled = qualification_run(
+        expected, fetch=fetch
+    )
     return {
         "tag": tag,
         "package_commit": actual,
         "qualified_commit": expected,
         "qualification_run_id": run_id,
         "qualification_run_attempt": attempt,
+        "compile_jobs": compiled,
         "windows_upm_job_id": windows_job_id,
         "windows_upm_attempt": windows_attempt,
         "upm_url": f"{REMOTE}?path=/MCPForUnity#{tag}",

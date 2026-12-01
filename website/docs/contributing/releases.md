@@ -172,7 +172,11 @@ the source and imported manifests, package lock, NUnit XML and Editor evidence.
 
 Publishing a stable fork release starts **Verify published UPM tag**. It compares the
 public Git tag's commit with the full Unity package commit in the release evidence table.
-The final attempt of **Exact beta release qualification** must pass the gate. The latest
+The final attempt of **Exact beta release qualification** must pass the gate. The verifier
+reads the Unity version matrix at the tagged commit and checks the actual compile job
+for each version in that qualification run. Each job must pass its checkout check, compiler
+step and summary for the exact receiving SHA. A partial rerun can carry successful rows
+forward. The receipt records their execution attempts and job IDs. The latest
 Windows execution in that run must pass signed Editor provisioning, the cold HTTPS
 native import and the public UPM lock check at the same SHA. When GitHub reruns only
 failed jobs, the Windows result can carry forward from an earlier attempt. Any newer

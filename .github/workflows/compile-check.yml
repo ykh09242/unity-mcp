@@ -366,7 +366,7 @@ jobs:
           include-hidden-files: true
           retention-days: ${{ job.status == 'success' && 7 || 30 }}
 
-      - name: Summary
+      - name: Compile result at ${{ inputs.ref || github.sha }}
         if: always()
         run: |
           if [ "${{ job.status }}" = "success" ]; then
