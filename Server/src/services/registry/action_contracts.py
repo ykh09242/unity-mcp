@@ -256,6 +256,132 @@ _DOMAIN_INPUTS = {
     "unity_reflect": REFLECTION_REQUIRED,
 }
 
+_SCENE_TEXT = {"type": "string", "minLength": 1}
+_SCENE_TEMPLATES = ("empty", "default", "3d_basic", "2d_basic")
+
+
+def _scene_field(name: str, schema: dict | None = None, **other_fields: dict) -> dict:
+    return {"required": [name], "properties": {name: schema or _SCENE_TEXT, **other_fields}}
+
+
+def _case_insensitive_literal(value: str) -> str:
+    return "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in value)
+
+
+_LOADED_SCENE_SELECTOR = {
+    "anyOf": [
+        _scene_field("scene_path"),
+        _scene_field("scene_name"),
+        # An explicit empty scene_name suppresses the legacy name fallback.
+        _scene_field("name", scene_name={"type": "null"}),
+    ]
+}
+_LOAD_SCENE_TEXT = [_scene_field("name"), _scene_field("path")]
+_SCENE_BUILD_INDEX = {"type": "string", "pattern": r"^\s*[+-]?[0-9]+\s*(?![\s\S])"}
+_SCENE_NONNEGATIVE_INDEX = {"type": "string", "pattern": r"^\s*(?:\+?[0-9]+|-0+)\s*(?![\s\S])"}
+_SCENE_TEMPLATE_PATTERN = "|".join(map(_case_insensitive_literal, _SCENE_TEMPLATES))
+
+
+def _loaded_scene_check(action: str) -> tuple[dict, str]:
+    return _LOADED_SCENE_SELECTOR, f"{action} requires scene_name or scene_path."
+
+
+_SCENE_CHECKS = {
+    "create": (
+        (_scene_field("name"), "name is required for create."),
+        (
+            {
+                "properties": {
+                    "template": {
+                        "anyOf": [
+                            {"type": "null"},
+                            {"const": ""},
+                            {
+                                "type": "string",
+                                "pattern": rf"^(?:{_SCENE_TEMPLATE_PATTERN})(?![\s\S])",
+                            },
+                        ]
+                    }
+                }
+            },
+            f"Unknown template; use {', '.join(_SCENE_TEMPLATES[:-1])}, or {_SCENE_TEMPLATES[-1]}.",
+        ),
+    ),
+    "load": (
+        (
+            {
+                "properties": {
+                    "build_index": {"anyOf": [{"type": ["integer", "null"]}, _SCENE_BUILD_INDEX]}
+                }
+            },
+            "build_index: Expected an integer or base-10 integer string.",
+        ),
+        (
+            {"anyOf": [*_LOAD_SCENE_TEXT, _scene_field("build_index", {"not": {"type": "null"}})]},
+            "load requires name, path, or build_index.",
+        ),
+        (
+            {
+                "anyOf": [
+                    *_LOAD_SCENE_TEXT,
+                    _scene_field(
+                        "build_index",
+                        {"anyOf": [{"type": "integer", "minimum": 0}, _SCENE_NONNEGATIVE_INDEX]},
+                    ),
+                ]
+            },
+            "build_index must be nonnegative.",
+        ),
+    ),
+    "save": (
+        (
+            {
+                "properties": {
+                    "path": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": r"\S"}]}
+                }
+            },
+            "A supplied save path must be nonempty.",
+        ),
+    ),
+    "close_scene": (_loaded_scene_check("close_scene"),),
+    "set_active_scene": (_loaded_scene_check("set_active_scene"),),
+    "move_to_scene": (
+        _loaded_scene_check("move_to_scene"),
+        (
+            _scene_field("target", {"anyOf": [{"type": "integer"}, _SCENE_TEXT]}),
+            "target is required for move_to_scene.",
+        ),
+    ),
+}
+_SCENE_VALIDATORS = {
+    action: tuple((Draft202012Validator(schema), error) for schema, error in checks)
+    for action, checks in _SCENE_CHECKS.items()
+}
+
+
+def scene_lifecycle_input_error(action: str, arguments: dict[str, str | int | None]) -> str | None:
+    """Validate lifecycle selectors before resolving an Editor or running preflight."""
+    for validator, error in _SCENE_VALIDATORS.get(action, ()):
+        if not validator.is_valid(arguments):
+            return error
+    return None
+
+
+def _scene_lifecycle_schema(schema: dict) -> dict:
+    conditions = [
+        {
+            "if": {"properties": {"action": {"const": action}}, "required": ["action"]},
+            "then": {
+                "allOf": [
+                    {**deepcopy(constraint), "description": error} for constraint, error in checks
+                ]
+            },
+        }
+        for action, checks in _SCENE_CHECKS.items()
+    ]
+    return {**schema, "allOf": [*schema.get("allOf", ()), *conditions]}
+
+
 ACTION_RULES: dict[str, tuple[ActionRule, ...]] = {
     "manage_tools": (ActionRule("list_instances", forbidden=("unity_instance",)),),
     **{
@@ -422,6 +548,8 @@ def _prefab_input_schema(schema: dict) -> dict:
 
 def action_input_schema(name: str, schema: dict) -> dict:
     """Add conditional rules without replacing SDK types, aliases or defaults."""
+    if name in {"scene_lifecycle", "manage_scene"}:
+        return _scene_lifecycle_schema(schema)
     rules = ACTION_RULES.get(name, ())
     if not rules:
         return schema
@@ -433,7 +561,7 @@ def action_input_schema(name: str, schema: dict) -> dict:
             selector = {"const": rule.action}
             if name in {"manage_terrain", "unity_reflect"}:
                 # Both wire handlers accept mixed-case ASCII action names.
-                letters = "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in rule.action)
+                letters = _case_insensitive_literal(rule.action)
                 selector = {"pattern": rf"^{letters}(?![\s\S])"}
             conditions.append(
                 {

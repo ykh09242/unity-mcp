@@ -4,7 +4,11 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 
 from services.registry.capability_adapter import capability_command
-from services.registry.action_contracts import input_actions, used_by_actions
+from services.registry.action_contracts import (
+    input_actions,
+    scene_lifecycle_input_error,
+    used_by_actions,
+)
 from services.registry import mcp_for_unity_tool
 from services.registry.action_catalog import ACTION_OBSERVATIONS_META, action_observations
 from services.tools import get_unity_instance_from_context
@@ -334,32 +338,19 @@ async def manage_scene(
         coerced_max_children_per_node = integer_options["max_children_per_node"]
         coerced_include_transform = boolean_options["include_transform"]
 
-        if action == "create":
-            if not name:
-                return {"success": False, "message": "name is required for create."}
-            if template and template.lower() not in ("empty", "default", "3d_basic", "2d_basic"):
-                return {
-                    "success": False,
-                    "message": "Unknown template; use empty, default, 3d_basic, or 2d_basic.",
-                }
-        if action == "save" and path is not None and not path.strip():
-            return {"success": False, "message": "A supplied save path must be nonempty."}
-        if action == "load" and not name and not path and coerced_build_index is None:
-            return {"success": False, "message": "load requires name, path, or build_index."}
-        if (
-            action == "load"
-            and not name
-            and not path
-            and coerced_build_index is not None
-            and coerced_build_index < 0
+        if error := scene_lifecycle_input_error(
+            action,
+            {
+                "name": name,
+                "path": path,
+                "build_index": coerced_build_index,
+                "scene_name": scene_name,
+                "scene_path": scene_path,
+                "target": target,
+                "template": template,
+            },
         ):
-            return {"success": False, "message": "build_index must be nonnegative."}
-        if action in ("close_scene", "set_active_scene", "move_to_scene"):
-            selected_name = scene_name if scene_name is not None else name
-            if not selected_name and not scene_path:
-                return {"success": False, "message": f"{action} requires scene_name or scene_path."}
-        if action == "move_to_scene" and (target is None or target == ""):
-            return {"success": False, "message": "target is required for move_to_scene."}
+            return {"success": False, "message": error}
 
         params: dict[str, Any] = {"action": action, **validation_options}
         if verify is not None:

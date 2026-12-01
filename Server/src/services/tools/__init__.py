@@ -96,8 +96,7 @@ def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
             wrapped, name=tool_name, description=description, run_in_thread=True, **kwargs
         )
         registered.output_schema = direct_object_output_schema(registered.output_schema)
-        if tool_name in ACTION_RULES:
-            registered.parameters = action_input_schema(tool_name, registered.parameters)
+        registered.parameters = action_input_schema(tool_name, registered.parameters)
         conditions = [
             *tool_info.get("input_conditions", ()),
             *parameter_conditions(registered.parameters),
