@@ -1489,19 +1489,47 @@ class PluginHub(WebSocketEndpoint):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+    @staticmethod
+    def _session_details(session: PluginSession) -> SessionDetails:
+        return SessionDetails(
+            project=session.project_name,
+            hash=session.project_hash,
+            unity_version=session.unity_version,
+            connected_at=session.connected_at.isoformat(),
+        )
+
     @classmethod
     async def capture_local_project_context(
-        cls, context: LocalProjectContext, target_hash: str, root_digest: str
+        cls,
+        context: LocalProjectContext,
+        target_hash: str | None,
+        root_digest: str | None,
+        *,
+        inventory: SessionList | None = None,
     ) -> tuple[str, SessionDetails] | None:
-        """Capture one local registration while owning the same lock as replacement/admission."""
+        """Capture the guarded target and optional inventory from the same local registration state."""
         lock = cls._lock
         if lock is None:
             context.refuse("project_context_unavailable")
             return None
         async with lock:
             registry = cls._registry
-            session_id = await registry.get_session_id_by_hash(target_hash) if registry else None
-            session = await registry.get_session(session_id) if registry and session_id else None
+            if registry is None or config.http_remote_hosted or cls._lock is not lock:
+                context.refuse("project_context_unavailable")
+                return None
+            async with registry._lock:
+                if cls._registry is not registry or config.http_remote_hosted:
+                    context.refuse("project_context_unavailable")
+                    return None
+                if inventory is not None:
+                    inventory.sessions = {
+                        sid: cls._session_details(row) for sid, row in registry._sessions.items()
+                    }
+                if target_hash is None or not root_digest:
+                    context.refuse("project_context_invalid")
+                    return None
+                session_id = registry._hash_to_session.get(target_hash)
+                session = registry._sessions.get(session_id)
             websocket = cls._connections.get(session_id)
             if session is None or websocket is None:
                 context.refuse("project_context_target_unavailable")
@@ -1530,13 +1558,7 @@ class PluginHub(WebSocketEndpoint):
                 context.refuse("project_context_changed")
                 return None
             context.selection = selection
-            details = SessionDetails(
-                project=session.project_name,
-                hash=session.project_hash,
-                unity_version=session.unity_version,
-                connected_at=session.connected_at.isoformat(),
-            )
-            return session_id, details
+            return session_id, cls._session_details(session)
 
     @classmethod
     def _diagnostic_owner_locked(cls, registry, websocket):
@@ -2975,12 +2997,7 @@ class PluginHub(WebSocketEndpoint):
         sessions = await cls._registry.list_sessions(user_id=user_id)
         return SessionList(
             sessions={
-                session_id: SessionDetails(
-                    project=session.project_name,
-                    hash=session.project_hash,
-                    unity_version=session.unity_version,
-                    connected_at=session.connected_at.isoformat(),
-                )
+                session_id: cls._session_details(session)
                 for session_id, session in sessions.items()
             }
         )

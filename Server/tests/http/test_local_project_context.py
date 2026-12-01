@@ -179,6 +179,52 @@ async def test_guarded_readiness_rejects_closed_socket_before_disconnect_cleanup
 
 
 @pytest.mark.asyncio
+async def test_guarded_inventory_observes_join_and_target_in_one_snapshot(environment, monkeypatch):
+    from transport.local_project_context import project_root_digest
+
+    hub, registry, a, b, client = environment
+    await a.endpoint.on_disconnect(a.websocket, 1000)
+    await b.endpoint.on_disconnect(b.websocket, 1000)
+    joining, finish, observing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    register = registry.register
+
+    async def pause_registration(*args, **kwargs):
+        joining.set()
+        await finish.wait()
+        return await register(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "register", pause_registration)
+    joining_task = asyncio.create_task(Peer(hub, a.root, A_HASH).register())
+    try:
+        await asyncio.wait_for(joining.wait(), 5)
+        lock = hub._lock
+        acquire = lock.acquire
+
+        async def observe_lock():
+            if lock.locked():
+                observing.set()
+            return await acquire()
+
+        monkeypatch.setattr(lock, "acquire", observe_lock)
+        probe = {
+            "unity_instance": A_HASH,
+            "expected_project_root_sha256": project_root_digest(a.root),
+        }
+        request = asyncio.create_task(client.post("/api/instances", json=probe))
+        await asyncio.wait_for(observing.wait(), 5)
+    finally:
+        finish.set()
+        restored = await joining_task
+
+    result = (await request).json()
+    assert result["target_ready"] is True
+    assert [row["session_id"] for row in result["instances"]] == [
+        restored.websocket.state.plugin_session_id
+    ]
+    assert restored.executes == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "target,root_index,expected",
     [(None, 0, False), ("Same", 0, False), (A_HASH, 1, False), (B_HASH, 1, True)],

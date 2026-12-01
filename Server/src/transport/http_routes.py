@@ -278,13 +278,10 @@ def install_http_routes(
             except ReceiptConflict:
                 return JSONResponse(LocalProjectContext().refuse("project_context_invalid"))
 
-        async def capture_guarded_target(context, instance, root_digest):
+        async def capture_guarded_target(context, instance, root_digest, *, inventory=None):
             target_hash = full_hash(instance) if instance else None
-            if target_hash is None or not root_digest:
-                context.refuse("project_context_invalid")
-                return None
             selected = await PluginHub.capture_local_project_context(
-                context, target_hash, root_digest
+                context, target_hash, root_digest, inventory=inventory
             )
             if (
                 selected
@@ -494,7 +491,21 @@ def install_http_routes(
                         target = InventoryTarget.model_validate_json(body)
                     except ValueError:
                         return JSONResponse({"success": False}, status_code=400)
-                sessions = await PluginHub.get_sessions()
+                selected = None
+                if target is not None and target.expected_project_root_sha256 is not None:
+                    sessions = SessionList(sessions={})
+                    selected = await capture_guarded_target(
+                        LocalProjectContext(),
+                        target.unity_instance,
+                        target.expected_project_root_sha256,
+                        inventory=sessions,
+                    )
+                else:
+                    sessions = await PluginHub.get_sessions()
+                    if target is not None:
+                        selected, _ = _select_local_session(
+                            sessions, target.unity_instance, default=configured_default()
+                        )
                 instances = []
                 for session_id, details in sessions.sessions.items():
                     instances.append(
@@ -508,16 +519,6 @@ def install_http_routes(
                     )
                 payload = {"success": True, "instances": instances}
                 if target is not None:
-                    if target.expected_project_root_sha256 is None:
-                        selected, _ = _select_local_session(
-                            sessions, target.unity_instance, default=configured_default()
-                        )
-                    else:
-                        selected = await capture_guarded_target(
-                            LocalProjectContext(),
-                            target.unity_instance,
-                            target.expected_project_root_sha256,
-                        )
                     payload["target_ready"] = selected is not None
                 return JSONResponse(payload)
             except Exception as error:
