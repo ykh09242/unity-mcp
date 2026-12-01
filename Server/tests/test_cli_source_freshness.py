@@ -1,10 +1,15 @@
 """Existing native CLI test starts must carry current-source admission evidence."""
 
+import json
 from unittest.mock import AsyncMock
 import time
 
+import httpx
 import pytest
+from click.testing import CliRunner
 
+from cli.main import cli
+from cli.utils import connection
 from cli.utils.config import CLIConfig
 from cli.utils.connection import UnityCommandError
 from tests.test_source_freshness_contracts import current
@@ -113,16 +118,76 @@ async def test_cli_ambiguous_target_and_uncertain_refresh_never_start_tests():
     assert send.await_count == 2
 
 
+@pytest.mark.parametrize(
+    "params,command",
+    [
+        ({"testNames": []}, ["raw", "RUN_TESTS"]),
+        (
+            {"group_names": "[]", "source_token": "b" * 64, "clear_stuck": "false"},
+            ["raw", "run_tests"],
+        ),
+        (
+            {"categoryNames": [], "source_token": "b" * 64},
+            [
+                "receipt",
+                "execute",
+                "--store-id",
+                "c" * 32,
+                "--idempotency-key",
+                "fixture-test-selector",
+                "run_tests",
+            ],
+        ),
+    ],
+)
+def test_invalid_cli_test_selectors_stop_before_any_server_request(monkeypatch, params, command):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"success": True, "source_freshness": current()})
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _cfg: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _cfg: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--format",
+            "json",
+            "--no-project-context",
+            "--instance",
+            "a" * 16,
+            *command,
+            json.dumps(params),
+        ],
+    )
+
+    assert requests == []
+    assert result.exit_code == 1, result.output
+    result_body = json.loads(result.output)
+    assert result_body["success"] is False
+    assert result_body["code"] == "invalid_test_selector"
+
+
 @pytest.mark.asyncio
-async def test_native_cli_wire_attaches_token_without_downgrading_guard(monkeypatch):
-    import httpx
-    import cli.utils.connection as connection
+@pytest.mark.parametrize(
+    "selectors,starts_job",
+    [
+        ({}, True),
+        ({"testNames": ["Suite.Test"], "group_names": None}, True),
+        ({"clear_stuck": "TrUe", "testNames": []}, False),
+    ],
+)
+async def test_native_cli_observes_source_only_for_test_start(monkeypatch, selectors, starts_job):
 
     commands = []
 
     def handler(request):
-        import json
-
         payload = json.loads(request.content)
         commands.append(payload)
         assert request.url.path == "/api/context-command"
@@ -130,7 +195,14 @@ async def test_native_cli_wire_attaches_token_without_downgrading_guard(monkeypa
         if payload["type"] == "get_compile_job":
             return httpx.Response(200, json={"success": True, "source_freshness": current()})
         assert payload["type"] == "run_tests"
-        assert payload["params"]["source_token"] == current()["source_token"]
+        if starts_job:
+            assert payload["params"]["source_token"] == current()["source_token"]
+        else:
+            assert "source_token" not in payload["params"]
+        assert all(
+            key in payload["params"] and payload["params"][key] == value
+            for key, value in selectors.items()
+        )
         return httpx.Response(200, json={"success": True, "data": {"job_id": "test"}})
 
     monkeypatch.setattr(connection, "_auth_headers", lambda _cfg: {})
@@ -141,8 +213,9 @@ async def test_native_cli_wire_attaches_token_without_downgrading_guard(monkeypa
     )
     result = await connection.send_command(
         "run_tests",
-        {"mode": "EditMode"},
+        {"mode": "EditMode", **selectors},
         CLIConfig(unity_instance="Fixture@" + "a" * 16, expected_project_root="/Owned"),
     )
     assert result["success"]
-    assert [c["type"] for c in commands] == ["get_compile_job", "run_tests"]
+    expected = ["get_compile_job", "run_tests"] if starts_job else ["run_tests"]
+    assert [command["type"] for command in commands] == expected

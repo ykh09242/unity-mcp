@@ -5,10 +5,16 @@ from functools import partial
 import anyio
 
 from cli.utils.config import CLIConfig
-from cli.utils.connection import UnityCommandError, UnityConnectionError, send_command
+from cli.utils.connection import (
+    UnityCommandError,
+    UnityConnectionError,
+    require_valid_test_selectors,
+    send_command,
+)
 from cli.utils.input_errors import CLIInputError
 from cli.utils.project_context import exact_hash
 from services.execution_receipt_identity import HEX_ID, JsonValue, ReceiptInvalid, ReceiptOptions
+from services.tools.test_selectors import is_test_cleanup
 
 
 def execution_options(
@@ -140,13 +146,11 @@ def run_receipted_command(
         raise CLIInputError(
             "invalid_execution_options", "Use a native command, not a receipt control."
         )
-    if (
-        command.lower() == "run_tests"
-        and not params.get("clear_stuck")
-        and "source_token" not in params
-    ):
-        raise CLIInputError(
-            "invalid_execution_options",
-            "Protected run_tests requires an explicit source_token; prepare the source before using its request key.",
-        )
+    if command.lower() == "run_tests" and not is_test_cleanup(params):
+        require_valid_test_selectors(params)
+        if "source_token" not in params:
+            raise CLIInputError(
+                "invalid_execution_options",
+                "Protected run_tests requires an explicit source_token; prepare the source before using its request key.",
+            )
     return anyio.run(partial(_execute, command, params, config, options))

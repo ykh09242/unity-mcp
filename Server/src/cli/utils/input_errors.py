@@ -16,6 +16,7 @@ class CLIInputError(Exception):
             "invalid_json_input",
             "invalid_batch_size",
             "invalid_source_input",
+            "invalid_test_selector",
         ],
         message: str,
         *,

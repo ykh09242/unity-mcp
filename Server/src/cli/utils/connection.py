@@ -15,6 +15,7 @@ import click
 import httpx
 
 from cli.utils.config import get_config, CLIConfig
+from cli.utils.input_errors import CLIInputError
 from cli.utils.instance_inventory import InstanceInventory
 from cli.utils.project_context import exact_hash, is_loopback
 from core.local_auth import LOCAL_AUTH_HEADER, read_local_auth_token
@@ -22,6 +23,7 @@ from models.unity_response import normalize_unity_response
 from models.connection_diagnosis import no_unity_instances_response
 from services.animator_actions import guarded_animator_batch_member, guarded_animator_parameters
 from services.execution_receipt_identity import ReceiptOptions
+from services.tools.test_selectors import is_test_cleanup, validate_test_selectors
 
 
 class UnityConnectionError(Exception):
@@ -124,7 +126,6 @@ def handle_unity_errors(func: F) -> F:
             click.echo(format_output(result, config.format))
     """
     import click
-    from cli.utils.input_errors import CLIInputError
     from cli.utils.output import format_output, print_error, print_info
 
     @functools.wraps(func)
@@ -233,8 +234,6 @@ def _raise_known_no_editor(response: httpx.Response) -> None:
 
 def _validate_finite_numbers(value: object, path: str = "params") -> None:
     """Reject non-JSON numeric values locally without restricting signed finite values."""
-    from cli.utils.input_errors import CLIInputError
-
     if isinstance(value, float) and not math.isfinite(value):
         raise CLIInputError("invalid_numeric_input", f"{path} must be a finite number.")
     if isinstance(value, dict):
@@ -243,6 +242,12 @@ def _validate_finite_numbers(value: object, path: str = "params") -> None:
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             _validate_finite_numbers(item, f"{path}[{index}]")
+
+
+def require_valid_test_selectors(params: dict[str, Any]) -> None:
+    """Give every first-party CLI test start the same local input error."""
+    if error := validate_test_selectors(params):
+        raise CLIInputError("invalid_test_selector", error)
 
 
 async def send_command(
@@ -268,13 +273,17 @@ async def send_command(
         UnityConnectionError: If connection fails
     """
     _validate_finite_numbers(params)
+    native_command = command_type.lower()
+    starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
+    if starting_tests:
+        require_valid_test_selectors(params)
+
     cfg = config or get_config()
     guarded = cfg.expected_project_root is not None
     url = _server_url(cfg, "/api/context-command" if guarded else "/api/command")
 
     # All local CLI surfaces, including raw and project-guarded dispatch, send
     # native commands directly. Explicit runtime setters need a fail-closed wire action.
-    native_command = command_type.lower()
     try:
         if native_command == "manage_animation":
             params = guarded_animator_parameters(params)
@@ -301,15 +310,11 @@ async def send_command(
         payload["unity_instance"] = cfg.unity_instance
 
     if execution is not None:
-        from cli.utils.input_errors import CLIInputError
-
         execution.validate()
         if exact_hash(cfg.unity_instance) != execution.project_hash:
             raise CLIInputError("invalid_execution_options", "Execution receipt target mismatch.")
         if native_command == "get_execution_receipt" or (
-            native_command == "run_tests"
-            and not params.get("clear_stuck")
-            and "source_token" not in params
+            starting_tests and "source_token" not in params
         ):
             raise CLIInputError(
                 "invalid_execution_options",
@@ -333,11 +338,7 @@ async def send_command(
         payload["expected_project"] = {"root": cfg.expected_project_root}
 
     source_admitted = False
-    if (
-        native_command == "run_tests"
-        and not params.get("clear_stuck")
-        and "source_token" not in params
-    ):
+    if starting_tests and "source_token" not in params:
         from time import monotonic
         from cli.utils.source_freshness import prepare_test_start
 

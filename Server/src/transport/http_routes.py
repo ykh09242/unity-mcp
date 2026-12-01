@@ -21,6 +21,7 @@ from core.server_runtime import ServerRuntime
 from services.addressable_prefab import prefab_parameters
 from services.execution_receipt_context import owned_to_thread
 from services.execution_receipt_identity import ReceiptConflict, ReceiptInvalid
+from services.tools.test_selectors import validate_test_selectors
 from transport.execution_receipts import rest_receipt_control
 from transport.local_http_target import (
     configured_default,
@@ -167,6 +168,25 @@ def install_http_routes(
             ) as body:
                 if isinstance(body, InputFailure):
                     return body.response()
+                command_body = body.body if isinstance(body, ReceiptedCommand) else body
+                command = (
+                    command_body["type"] if isinstance(command_body, dict) else command_body.type
+                )
+                params = (
+                    command_body.get("params", {})
+                    if isinstance(command_body, dict)
+                    else command_body.params
+                )
+                if command.casefold() == "run_tests" and (error := validate_test_selectors(params)):
+                    return JSONResponse(
+                        {
+                            "success": False,
+                            "code": "invalid_test_selector",
+                            "error": error,
+                            "data": {"dispatch": "not_dispatched", "test_job_created": False},
+                        },
+                        status_code=400,
+                    )
                 if isinstance(body, ReceiptedCommand):
                     return await execute_receipted_rest(
                         runtime.execution_receipts,
@@ -181,11 +201,9 @@ def install_http_routes(
                         return await rest_receipt_control(runtime.execution_receipts, request, body)
                     except ReceiptInvalid:
                         return InputFailure.INVALID.response()
-                command = body["type"] if isinstance(body, dict) else body.type
                 if command.casefold() == "manage_addressables":
                     from services.tools.manage_addressables import PREFAB_ACTIONS
 
-                    params = body.get("params", {}) if isinstance(body, dict) else body.params
                     action = params.get("action")
                     if isinstance(action, str) and action.casefold() in PREFAB_ACTIONS:
                         try:

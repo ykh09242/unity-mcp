@@ -21,6 +21,64 @@ JSON_HEADERS = {"content-type": "application/json"}
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize(
+    "selectors,receipt",
+    [
+        ({"testNames": []}, False),
+        ({"category_names": [" ", "\t"], "source_token": "b" * 64, "clear_stuck": "false"}, False),
+        ({"assembly_names": [], "source_token": "b" * 64}, True),
+    ],
+)
+async def test_rest_rejects_empty_test_selectors_before_legacy_native_dispatch(
+    environment, route, selectors, receipt
+):
+    hub, _, a, b, client = environment
+    body = payload(a.root, command="run_tests", params=selectors)
+    if route == "/api/command":
+        body.pop("expected_project")
+    if receipt:
+        body["execution"] = {
+            "version": 1,
+            "store_id": "c" * 32,
+            "project_hash": a.project_hash,
+            "idempotency_key": "fixture-test-selector",
+        }
+
+    response = await client.post(route, json=body)
+
+    assert a.executes == b.executes == [] and hub._pending == {}
+    assert response.status_code == 400, response.text
+    result = response.json()
+    assert result["success"] is False
+    assert result["code"] == "invalid_test_selector"
+    assert result["data"] == {"dispatch": "not_dispatched", "test_job_created": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize(
+    "selectors",
+    [
+        {},
+        {"testNames": None, "test_names": [], "assembly_names": [["Assembly.Name"]]},
+        {"clear_stuck": "TrUe", "testNames": []},
+    ],
+)
+async def test_rest_preserves_valid_native_test_commands(environment, route, selectors):
+    _, _, a, b, client = environment
+    body = payload(a.root, command="run_tests", params=selectors)
+    if route == "/api/command":
+        body.pop("expected_project")
+
+    response = await client.post(route, json=body)
+
+    assert response.status_code == 200 and response.json()["success"] is True, response.text
+    assert len(a.executes) == 1 and b.executes == []
+    assert a.executes[0]["params"] == selectors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 async def test_prefab_receipt_routes_bind_same_named_targets_before_dispatch(
     environment, tmp_path, monkeypatch, route
 ):
