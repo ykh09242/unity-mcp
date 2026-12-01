@@ -21,7 +21,7 @@ namespace MCPForUnity.Editor.Windows
         internal Func<bool?> GraphToolEnabled;
         internal Func<string, CancellationToken, Task<bool>> CollectGraph;
         private CancellationTokenSource graphRequest;
-        internal TimeSpan GraphTimeout = TimeSpan.FromSeconds(10);
+        internal TimeSpan GraphTimeout = TimeSpan.FromSeconds(30);
         private string previewText;
         private readonly Dictionary<int, Toggle> categories = new();
         internal Action<string> CopyText = null;
