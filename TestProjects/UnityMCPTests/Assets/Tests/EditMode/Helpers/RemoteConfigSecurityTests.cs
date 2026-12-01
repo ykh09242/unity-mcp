@@ -4,6 +4,7 @@ using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Windows.Components.ReferenceGraph;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
@@ -49,18 +50,22 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
-        public void ComparingGraphObservationsDoesNotMigrateOrDeleteStoredPreferences()
+        public void ReadingGraphObservationsUsesOriginCredentialsWithoutMigratingOrDeletingPreferences()
         {
             const string endpoint = "https://remote.example.test";
             UnityEditor.EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, endpoint);
             string origin = HttpEndpointUtility.GetRemoteOrigin(endpoint);
             string preference = EditorPrefKeys.RemoteApiKeyPrefix + origin;
             credentialScope.Preferences[preference] = "fixture-first";
-            string first = MCPForUnity.Editor.Windows.Components.ReferenceGraph.McpReferenceGraphClient.Identity();
+            string first = McpReferenceGraphClient.Identity();
+            var headers = McpReferenceGraphClient.CaptureSettings(McpReferenceGraphClient.ObserveStatus).GetAuthHeaders();
+            Assert.AreEqual("fixture-first", headers[AuthConstants.ApiKeyHeader]);
             Assert.AreEqual("fixture-first", credentialScope.Preferences[preference]);
             Assert.IsFalse(credentialScope.Secure.TryGet(RemoteApiKeyStorage.Identifier(origin), out _));
             credentialScope.Secure.Set(RemoteApiKeyStorage.Identifier(origin), "fixture-second");
-            string second = MCPForUnity.Editor.Windows.Components.ReferenceGraph.McpReferenceGraphClient.Identity();
+            string second = McpReferenceGraphClient.Identity();
+            headers = McpReferenceGraphClient.CaptureSettings(McpReferenceGraphClient.ObserveStatus).GetAuthHeaders();
+            Assert.AreEqual("fixture-second", headers[AuthConstants.ApiKeyHeader]);
             Assert.AreNotEqual(first, second);
             Assert.AreEqual("fixture-first", credentialScope.Preferences[preference]);
         }

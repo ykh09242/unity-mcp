@@ -19,7 +19,7 @@ namespace MCPForUnity.Editor.Windows
         internal Func<string, bool> OpenObservation;
         internal Func<string> GraphIdentity;
         internal Func<bool?> GraphToolEnabled;
-        internal Func<string, CancellationToken, Task<bool>> CollectGraph;
+        internal Func<string, bool, CancellationToken, Task<bool>> CollectGraph;
         private CancellationTokenSource graphRequest;
         internal TimeSpan GraphTimeout = TimeSpan.FromSeconds(30);
         private string previewText;
@@ -30,7 +30,8 @@ namespace MCPForUnity.Editor.Windows
         private TextField preview;
         private VisualElement nextSteps;
         private Label status;
-        private Button copy,
+        private Button generate,
+            copy,
             save;
 
         internal static void Open(
@@ -38,7 +39,7 @@ namespace MCPForUnity.Editor.Windows
             Func<string, bool> openObservation,
             Func<string> graphIdentity,
             Func<bool?> graphToolEnabled,
-            Func<string, CancellationToken, Task<bool>> collectGraph
+            Func<string, bool, CancellationToken, Task<bool>> collectGraph
         )
         {
             var window = CreateInstance<McpDiagnosticWindow>();
@@ -103,7 +104,7 @@ namespace MCPForUnity.Editor.Windows
             actions.style.flexDirection = FlexDirection.Row;
             actions.style.flexWrap = Wrap.Wrap;
             content.Add(actions);
-            var generate = Action(actions, "Generate preview", "diagnostics-generate", Generate);
+            generate = Action(actions, "Generate preview", "diagnostics-generate", Generate);
             generate.SetEnabled(capture != null);
             copy = Action(actions, "Copy preview", "diagnostics-copy", Copy);
             save = Action(actions, "Save preview", "diagnostics-save", Save);
@@ -165,9 +166,19 @@ namespace MCPForUnity.Editor.Windows
 
         private void Generate()
         {
+            if (graphRequest != null)
+                return;
             InvalidatePreview();
             if (capture == null)
                 return;
+            if (categories[McpDiagnosticBundle.Graph].value && CollectGraph != null)
+                RefreshGraph(generatingPreview: true);
+            else
+                RenderPreview();
+        }
+
+        private void RenderPreview(string graphFailure = null)
+        {
             int selected = 0;
             foreach (var pair in categories)
                 if (pair.Value.value)
@@ -180,16 +191,19 @@ namespace MCPForUnity.Editor.Windows
                     status.text = "The owner is unavailable. Reopen diagnostics from the main window.";
                     return;
                 }
-                var report = McpDiagnosticBundle.Build(input, selected, DateTimeOffset.UtcNow);
+                var report = McpDiagnosticBundle.Build(input, selected, DateTimeOffset.UtcNow, graphReadFailed: graphFailure != null);
                 previewText = report.ToString(Formatting.Indented);
                 preview.SetValueWithoutNotify(previewText);
+                nextSteps.Clear();
                 copy.SetEnabled(true);
                 save.SetEnabled(true);
-                status.text = "Preview generated from available observations. Copy and Save export exactly this preview.";
-                if ((string)report["operation"]?["reason"] == "no_operation_selected")
+                status.text = graphFailure ?? "Preview generated from available observations. Copy and Save export exactly this preview.";
+                if (graphFailure == null && (string)report["operation"]?["reason"] == "no_operation_selected")
                     status.text += " No job selected.";
                 if (report["graph"] != null && (string)input["graph_transport"] == "http" && CollectGraph != null)
-                    Action(nextSteps, "Refresh graph status", "diagnostics-" + McpDiagnosticBundle.RefreshGraphStatus, RefreshGraph);
+                    Action(nextSteps, "Refresh graph status", "diagnostics-" + McpDiagnosticBundle.RefreshGraphStatus, () =>
+                        RefreshGraph(generatingPreview: false)
+                    );
                 OfferObservation(report["operation"]);
                 OfferObservation(report["capabilities"]?["tools"]);
                 OfferObservation(report["capabilities"]?["resources"]);
@@ -220,9 +234,10 @@ namespace MCPForUnity.Editor.Windows
             var request = graphRequest;
             graphRequest = null;
             request?.Cancel();
+            generate?.SetEnabled(capture != null);
         }
 
-        private async void RefreshGraph()
+        private async void RefreshGraph(bool generatingPreview)
         {
             if (graphRequest != null)
                 return;
@@ -233,23 +248,32 @@ namespace MCPForUnity.Editor.Windows
             IVisualElementScheduledItem ownerWatch = null;
             var refresh = nextSteps.Q<Button>("diagnostics-" + McpDiagnosticBundle.RefreshGraphStatus);
             Button cancel = null;
+            string failure = null;
             graphRequest = request;
             try
             {
+                // A diagnostic identity exists only for the currently registered HTTP bridge.
                 string owner = GraphIdentity?.Invoke();
-                if (owner == null)
+                bool? enabled = owner == null ? null : GraphToolEnabled?.Invoke();
+                if (generatingPreview && (owner == null || enabled != true))
                 {
-                    status.text = "Connect the HTTP bridge before collecting graph status.";
+                    RenderPreview();
                     return;
                 }
-                if (GraphToolEnabled?.Invoke() == false)
+                if (owner == null || enabled == false)
                 {
-                    status.text = "Enable Reference Graph (manage_reference_graph) in Tools, then choose Refresh graph status.";
+                    status.text =
+                        owner == null
+                            ? "Connect the HTTP bridge before collecting graph status."
+                            : "Enable Reference Graph (manage_reference_graph) in Tools, then generate a new preview.";
                     return;
                 }
+                generate.SetEnabled(false);
                 refresh?.SetEnabled(false);
                 cancel = Action(nextSteps, "Cancel refresh", "diagnostics-cancel-graph", request.Cancel);
-                status.text = "Collecting graph status. The server may resume its configured watcher.";
+                status.text = generatingPreview
+                    ? "Reading the current graph status for the preview."
+                    : "Collecting graph status. The server may resume its configured watcher.";
                 ownerWatch = rootVisualElement
                     .schedule.Execute(() =>
                     {
@@ -264,7 +288,7 @@ namespace MCPForUnity.Editor.Windows
                         }
                     })
                     .Every(500);
-                Task<bool> collect = CollectGraph(owner, token);
+                Task<bool> collect = CollectGraph(owner, generatingPreview, token);
                 // A cancelled HTTP/provider continuation must never replace a newer reviewed preview.
                 var ended = Task.Delay(Timeout.Infinite, token);
                 if (await Task.WhenAny(collect, ended) != collect)
@@ -283,22 +307,17 @@ namespace MCPForUnity.Editor.Windows
                 if (!ReferenceEquals(graphRequest, request))
                     return;
                 if (observed && owner == GraphIdentity?.Invoke())
-                {
-                    graphRequest = null;
-                    Generate();
-                }
+                    RenderPreview();
                 else
-                    status.text = "Graph status was unavailable for this connection.";
+                    failure = "Graph status was unavailable for this connection.";
             }
             catch (OperationCanceledException)
             {
-                if (ReferenceEquals(graphRequest, request))
-                    status.text = timeout.IsCancellationRequested ? "Graph refresh timed out." : "Graph refresh cancelled.";
+                failure = timeout.IsCancellationRequested ? "Graph refresh timed out." : "Graph refresh cancelled.";
             }
             catch (Exception)
             {
-                if (status != null && ReferenceEquals(graphRequest, request))
-                    status.text = "Could not collect graph status for this connection.";
+                failure = "Could not collect graph status for this connection.";
             }
             finally
             {
@@ -306,7 +325,17 @@ namespace MCPForUnity.Editor.Windows
                 cancel?.RemoveFromHierarchy();
                 refresh?.SetEnabled(true);
                 if (ReferenceEquals(graphRequest, request))
+                {
                     graphRequest = null;
+                    generate.SetEnabled(capture != null);
+                    if (failure != null)
+                    {
+                        if (generatingPreview)
+                            RenderPreview(failure);
+                        else
+                            status.text = failure;
+                    }
+                }
             }
         }
 
@@ -385,7 +414,7 @@ namespace MCPForUnity.Editor.Windows
             preview = null;
             nextSteps = null;
             status = null;
-            copy = save = null;
+            generate = copy = save = null;
         }
     }
 }

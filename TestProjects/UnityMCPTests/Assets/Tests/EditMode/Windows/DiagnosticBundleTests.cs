@@ -34,13 +34,7 @@ namespace MCPForUnityTests.EditMode.Windows
         }"
             );
 
-        private static JObject Build(JObject input, int categories)
-        {
-            var type = typeof(MCPForUnityEditorWindow).Assembly.GetType("MCPForUnity.Editor.Windows.McpDiagnosticBundle");
-            Assert.IsNotNull(type, "Explicit allowlisted diagnostic export must be available.");
-            return (JObject)
-                type.GetMethod("Build", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { input, categories, DateTimeOffset.UtcNow });
-        }
+        private static JObject Build(JObject input, int categories) => McpDiagnosticBundle.Build(input, categories, DateTimeOffset.UtcNow);
 
         [Test]
         public void SelectedCategoriesExportAllowlistedSummariesWithoutRawSecrets()
@@ -311,20 +305,21 @@ namespace MCPForUnityTests.EditMode.Windows
                 Set(
                     window,
                     "CollectGraph",
-                    (Func<string, CancellationToken, Task<bool>>)(
-                        (_, __) =>
+                    (Func<string, bool, CancellationToken, Task<bool>>)(
+                        (_, observeOnly, __) =>
                         {
+                            Assert.IsFalse(observeOnly);
                             requests++;
                             return Task.FromException<bool>(new InvalidOperationException());
                         }
                     )
                 );
                 Click(window, "diagnostics-generate");
-                Assert.Zero(checks);
+                Assert.AreEqual(1, checks);
                 var root = window.rootVisualElement;
                 string reviewed = root.Q<TextField>("diagnostics-preview").value;
                 Click(window, "diagnostics-refresh_reference_graph_status");
-                Assert.AreEqual(1, checks);
+                Assert.AreEqual(2, checks);
                 Assert.Zero(requests);
                 Assert.IsEmpty(preferences);
                 var status = root.Q<Label>("diagnostics-status");
@@ -333,7 +328,7 @@ namespace MCPForUnityTests.EditMode.Windows
                 Assert.IsTrue(root.Q<Button>("diagnostics-copy").enabledSelf);
                 preferences[MCPForUnity.Editor.Constants.EditorPrefKeys.ToolEnabledPrefix + "manage_reference_graph"] = true;
                 Click(window, "diagnostics-refresh_reference_graph_status");
-                Assert.AreEqual(2, checks);
+                Assert.AreEqual(3, checks);
                 Assert.AreEqual(1, requests);
                 Assert.AreEqual("Could not collect graph status for this connection.", status.text);
                 Assert.AreEqual(reviewed, root.Q<TextField>("diagnostics-preview").value);
@@ -382,23 +377,31 @@ namespace MCPForUnityTests.EditMode.Windows
             Assert.AreEqual(0, state.Status.KnownTools);
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public async Task CancelledOrTimedOutRefreshCannotReplaceTheReviewedPreview(bool timeout)
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public async Task CancelledOrTimedOutGraphReadPreservesOtherObservations(bool timeout, bool automatic)
         {
-            var window = Create(_ => new JObject { ["graph_transport"] = "http" });
+            var window = Create(_ => new JObject
+            {
+                ["graph_transport"] = "http",
+                ["graph"] = new JObject { ["revision"] = 3 },
+            });
             var late = new TaskCompletionSource<bool>();
             CancellationToken request = default;
             try
             {
                 Set(window, "GraphIdentity", (Func<string>)(() => "fixture-generation"));
+                Set(window, "GraphToolEnabled", (Func<bool?>)(() => automatic ? true : (bool?)null));
                 Set(window, "GraphTimeout", TimeSpan.FromMilliseconds(timeout ? 50 : 10000));
                 Set(
                     window,
                     "CollectGraph",
-                    (Func<string, CancellationToken, Task<bool>>)(
-                        (_, token) =>
+                    (Func<string, bool, CancellationToken, Task<bool>>)(
+                        (_, observeOnly, token) =>
                         {
+                            Assert.AreEqual(automatic, observeOnly);
                             request = token;
                             return late.Task;
                         }
@@ -408,7 +411,15 @@ namespace MCPForUnityTests.EditMode.Windows
                 var root = window.rootVisualElement;
                 var preview = root.Q<TextField>("diagnostics-preview");
                 string reviewed = preview.value;
-                Click(window, "diagnostics-refresh_reference_graph_status");
+                if (automatic)
+                {
+                    Assert.IsEmpty(reviewed);
+                    Assert.IsFalse(root.Q<Button>("diagnostics-copy").enabledSelf);
+                    Assert.IsFalse(root.Q<Button>("diagnostics-save").enabledSelf);
+                }
+                else
+                    Click(window, "diagnostics-refresh_reference_graph_status");
+                Assert.IsFalse(root.Q<Button>("diagnostics-generate").enabledSelf);
                 if (!timeout)
                     Click(window, "diagnostics-cancel-graph");
                 var status = root.Q<Label>("diagnostics-status");
@@ -418,10 +429,20 @@ namespace MCPForUnityTests.EditMode.Windows
                     await Task.Yield();
                 Assert.AreEqual(expected, status.text);
                 Assert.IsTrue(request.IsCancellationRequested);
+                if (automatic)
+                {
+                    reviewed = preview.value;
+                    var report = JObject.Parse(reviewed);
+                    Assert.IsNotNull(report["connection"]);
+                    Assert.IsFalse(report["graph"].Value<bool>("available"));
+                    Assert.AreEqual("graph_status_unavailable", report["graph"].Value<string>("reason"));
+                    Assert.IsNull(report["graph"]["revision"]);
+                }
                 late.SetResult(true);
                 await Task.Yield();
                 Assert.AreEqual(reviewed, preview.value);
                 Assert.IsTrue(root.Q<Button>("diagnostics-copy").enabledSelf);
+                Assert.IsTrue(root.Q<Button>("diagnostics-generate").enabledSelf);
                 Assert.IsTrue(root.Q<Button>("diagnostics-refresh_reference_graph_status").enabledSelf);
             }
             finally
@@ -432,7 +453,7 @@ namespace MCPForUnityTests.EditMode.Windows
         }
 
         [Test]
-        public void MissingObservationsOfferScopedActionsWithoutReadingUntilRequested()
+        public void UnknownGraphEnablementKeepsManualRecoveryAvailable()
         {
             int requests = 0;
             string transport = "http";
@@ -446,9 +467,10 @@ namespace MCPForUnityTests.EditMode.Windows
                 Set(
                     window,
                     "CollectGraph",
-                    (Func<string, CancellationToken, Task<bool>>)(
-                        (owner, _) =>
+                    (Func<string, bool, CancellationToken, Task<bool>>)(
+                        (owner, observeOnly, _) =>
                         {
+                            Assert.IsFalse(observeOnly);
                             requests++;
                             graph.Record(owner, new JObject { ["revision"] = 8, ["ready"] = 0 });
                             return Task.FromResult(true);
@@ -486,6 +508,131 @@ namespace MCPForUnityTests.EditMode.Windows
             {
                 if (window != null)
                     UnityEngine.Object.DestroyImmediate(window);
+            }
+        }
+
+        [Test]
+        public void GenerateReadsCurrentGraphOnEveryEnabledHttpPreview()
+        {
+            string transport = "http";
+            bool connected = false;
+            int requests = 0;
+            var graph = new McpDiagnosticGraph(() => connected && transport == "http" ? "fixture-generation" : null);
+            var window = Create(_ => new JObject { ["graph_transport"] = transport, ["graph"] = graph.Capture() });
+            try
+            {
+                Set(window, "GraphIdentity", graph.Identity);
+                Set(window, "GraphToolEnabled", (Func<bool?>)(() => true));
+                Set(
+                    window,
+                    "CollectGraph",
+                    (Func<string, bool, CancellationToken, Task<bool>>)(
+                        (owner, observeOnly, _) =>
+                        {
+                            Assert.IsTrue(observeOnly);
+                            graph.Record(
+                                owner,
+                                new JObject
+                                {
+                                    ["revision"] = ++requests,
+                                    ["ready"] = 0,
+                                    ["initialized"] = false,
+                                    ["watching"] = false,
+                                }
+                            );
+                            return Task.FromResult(true);
+                        }
+                    )
+                );
+                var root = window.rootVisualElement;
+                var preview = root.Q<TextField>("diagnostics-preview");
+                Click(window, "diagnostics-generate");
+                Assert.Zero(requests, "Disconnected");
+                connected = true;
+                transport = "stdio";
+                Click(window, "diagnostics-generate");
+                Assert.Zero(requests, "Stdio");
+                transport = "http";
+                root.Q<Toggle>("diagnostics-category-8").value = false;
+                Click(window, "diagnostics-generate");
+                Assert.IsNull(JObject.Parse(preview.value)["graph"]);
+                Assert.Zero(requests, "Graph excluded");
+                root.Q<Toggle>("diagnostics-category-8").value = true;
+                for (int revision = 1; revision <= 2; revision++)
+                {
+                    Click(window, "diagnostics-generate");
+                    Assert.AreEqual(revision, requests);
+                    var observed = JObject.Parse(preview.value)["graph"];
+                    Assert.IsTrue(observed.Value<bool>("available"));
+                    Assert.AreEqual(revision, observed.Value<int>("revision"));
+                    Assert.AreEqual(0, observed.Value<int>("ready"));
+                    Assert.AreEqual(false, (bool?)observed["initialized"]);
+                    Assert.AreEqual(false, (bool?)observed["watching"]);
+                    Assert.Greater(observed.Value<long>("observed_at_unix_seconds"), 0);
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(window);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task ReconnectionCannotPublishAnOldAutomaticGraph(bool generateReplacement)
+        {
+            string identity = "first";
+            int requests = 0;
+            var late = new TaskCompletionSource<bool>();
+            var graph = new McpDiagnosticGraph(() => identity);
+            var window = Create(_ => new JObject { ["graph_transport"] = "http", ["graph"] = graph.Capture() });
+            try
+            {
+                Set(window, "GraphIdentity", graph.Identity);
+                Set(window, "GraphToolEnabled", (Func<bool?>)(() => true));
+                Set(
+                    window,
+                    "CollectGraph",
+                    (Func<string, bool, CancellationToken, Task<bool>>)(
+                        (owner, _, __) =>
+                        {
+                            if (++requests == 1)
+                                return late.Task;
+                            graph.Record(owner, new JObject { ["revision"] = 42 });
+                            return Task.FromResult(true);
+                        }
+                    )
+                );
+                var root = window.rootVisualElement;
+                var preview = root.Q<TextField>("diagnostics-preview");
+                Click(window, "diagnostics-generate");
+                Assert.IsFalse(root.Q<Button>("diagnostics-generate").enabledSelf);
+                identity = "second";
+                string replacement = null;
+                if (generateReplacement)
+                {
+                    var category = root.Q<Toggle>("diagnostics-category-8");
+                    category.value = false;
+                    category.value = true;
+                    Click(window, "diagnostics-generate");
+                    replacement = preview.value;
+                    Assert.AreEqual(42, JObject.Parse(replacement)["graph"].Value<int>("revision"));
+                }
+                late.SetResult(true);
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!root.Q<Button>("diagnostics-generate").enabledSelf && DateTime.UtcNow < deadline)
+                    await Task.Yield();
+                await Task.Yield();
+                if (generateReplacement)
+                    Assert.AreEqual(replacement, preview.value);
+                else
+                    Assert.IsFalse(JObject.Parse(preview.value)["graph"].Value<bool>("available"));
+                Assert.AreEqual(generateReplacement ? 2 : 1, requests);
+            }
+            finally
+            {
+                late.TrySetResult(true);
+                UnityEngine.Object.DestroyImmediate(window);
             }
         }
 

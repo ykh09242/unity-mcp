@@ -22,16 +22,16 @@ namespace MCPForUnity.Editor.Windows
                 action => owner.TryGetTarget(out var window) && window != null && window.guiCreated && window.OpenDiagnosticObservation(action),
                 () => owner.TryGetTarget(out var window) && window != null && window.guiCreated ? window.diagnosticGraph.Identity() : null,
                 () => (MCPServiceLocator.ToolDiscovery as ToolDiscoveryService)?.DiagnosticEnablement("manage_reference_graph"),
-                (identity, token) =>
+                (identity, observeOnly, token) =>
                     owner.TryGetTarget(out var window) && window != null && window.guiCreated
-                        ? window.CollectDiagnosticGraph(identity, token)
+                        ? window.CollectDiagnosticGraph(identity, observeOnly, token)
                         : Task.FromResult(false)
             );
         }
 
-        private async Task<bool> CollectDiagnosticGraph(string identity, CancellationToken token)
+        private async Task<bool> CollectDiagnosticGraph(string identity, bool observeOnly, CancellationToken token)
         {
-            var response = await McpReferenceGraphClient.Send("status", new JObject(), token);
+            var response = await McpReferenceGraphClient.Send(observeOnly ? McpReferenceGraphClient.ObserveStatus : "status", new JObject(), token);
             token.ThrowIfCancellationRequested();
             if (this == null || !guiCreated || identity != diagnosticGraph.Identity() || response?["graph_status"] is not JObject graph)
                 return false;

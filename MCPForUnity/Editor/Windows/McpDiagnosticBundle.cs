@@ -66,7 +66,7 @@ namespace MCPForUnity.Editor.Windows
             return value != null && value.Length <= 64 && Regex.IsMatch(value, pattern) ? value : "unknown";
         }
 
-        internal static JObject Build(JObject snapshot, int categories, DateTimeOffset now)
+        internal static JObject Build(JObject snapshot, int categories, DateTimeOffset now, bool graphReadFailed = false)
         {
             snapshot ??= new JObject();
             categories &= All;
@@ -99,12 +99,16 @@ namespace MCPForUnity.Editor.Windows
             }
             if ((categories & Graph) != 0)
             {
-                result["graph"] = GraphSummary(snapshot["graph"] as JObject)
-                    ?? (
-                        Allowed(snapshot["graph_transport"], "stdio") == "stdio"
-                            ? Missing("graph_panel_requires_http", "inspect_graph_from_mcp_client")
-                            : Missing("no_status_for_current_connection", RefreshGraphStatus)
-                    );
+                bool stdio = Allowed(snapshot["graph_transport"], "stdio") == "stdio";
+                result["graph"] =
+                    graphReadFailed && !stdio
+                        ? Missing("graph_status_unavailable", RefreshGraphStatus)
+                        : GraphSummary(snapshot["graph"] as JObject)
+                            ?? (
+                                stdio
+                                    ? Missing("graph_panel_requires_http", "inspect_graph_from_mcp_client")
+                                    : Missing("no_status_for_current_connection", RefreshGraphStatus)
+                            );
                 if (result["graph"].Value<long?>("observed_at_unix_seconds") is long observed)
                     result["graph"]["age_seconds"] = Math.Max(0L, now.ToUnixTimeSeconds() - observed);
             }
@@ -186,6 +190,8 @@ namespace MCPForUnity.Editor.Windows
                 ["ready"] = Count(graph["ready"]),
                 ["pending"] = Count(graph["pending"]),
                 ["errors"] = Count(graph["errors"]),
+                ["initialized"] = Boolean(graph["initialized"]),
+                ["watching"] = Boolean(graph["watching"]),
                 ["native_current"] = Boolean(graph["native_current"]),
                 ["coverage"] = Allowed(graph["coverage"], "partial_static", "partial_runtime", "partial_static_and_runtime"),
                 ["provider_count"] = Count(graph["provider_count"]),

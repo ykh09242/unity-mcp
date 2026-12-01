@@ -51,21 +51,26 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
 
     internal static class McpReferenceGraphClient
     {
+        internal const string ObserveStatus = "observe_status";
+
         internal sealed class GraphChangedException : InvalidOperationException
         {
             internal GraphChangedException()
                 : base("The graph, Editor scope or destination version changed. Refresh status and reload before retrying.") { }
         }
 
-        internal static string Identity()
+        internal static HttpEndpointUtility.ConnectionSettings CaptureSettings(string action) =>
+            HttpEndpointUtility.CaptureConnectionSettings(HttpEndpointUtility.IsRemoteScope(), migrateCredentials: action != ObserveStatus);
+
+        internal static string Identity() => ConnectionIdentity(CaptureSettings(ObserveStatus));
+
+        private static string ConnectionIdentity(HttpEndpointUtility.ConnectionSettings settings)
         {
             using var sha = SHA256.Create();
-            // Comparing a cached observation must never migrate or delete a credential preference.
-            var settings = HttpEndpointUtility.CaptureConnectionSettings(HttpEndpointUtility.IsRemoteScope(), migrateCredentials: false);
             string material =
-                HttpEndpointUtility.GetBaseUrl()
+                settings.BaseUrl
                 + "\n"
-                + HttpEndpointUtility.IsRemoteScope()
+                + settings.Remote
                 + "\n"
                 + EditorConfigurationCache.Instance.UseHttpTransport
                 + "\n"
@@ -122,7 +127,8 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             var uri = new Uri(endpoint.TrimEnd('/') + "/api/reference-graph");
             if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
                 throw new InvalidOperationException("The graph endpoint must not contain credentials, query parameters or fragments.");
-            string identity = Identity();
+            var settings = CaptureSettings(action);
+            string identity = ConnectionIdentity(settings);
             var body = new JObject
             {
                 ["action"] = action,
@@ -137,7 +143,7 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             {
                 Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json"),
             };
-            foreach (var header in HttpEndpointUtility.GetAuthHeaders())
+            foreach (var header in settings.GetAuthHeaders())
                 request.Headers.Add(header.Key, header.Value);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellation);
             cancellation.ThrowIfCancellationRequested();
