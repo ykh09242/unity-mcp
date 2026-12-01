@@ -161,6 +161,8 @@ def setup(tmp_path, monkeypatch):
             result.update(snapshot="inventory", assets=[], next_offset=None)
         elif params["action"] == "changes":
             result.update(requires_census=False, changes=[], next_after=0, has_more=False)
+        elif params.get("observe_only"):
+            result.update(observe_only=True, native_inputs_observed=True)
         return result
 
     service = ReferenceGraphService(tmp_path / "graphs", send=send)
@@ -438,6 +440,154 @@ async def test_large_completed_scratch_is_resumable_and_configuration_survives_r
 
 
 @pytest.mark.asyncio
+async def test_http_observation_preserves_cold_running_and_stopped_graphs(setup, monkeypatch):
+    service, _ = setup
+    monkeypatch.delattr(service, "start")  # Exercise the production watcher.
+    parked = asyncio.Event()
+
+    async def park(entry, _failures):
+        parked.set()
+        await entry.wake.wait()
+
+    monkeypatch.setattr(service, "_poll_delay", park)
+    native = service.send
+    calls = []
+
+    async def send(instance, params):
+        calls.append(dict(params))
+        return await native(instance.rsplit("@", 1)[-1], params)
+
+    monkeypatch.setattr(service, "send", send)
+
+    async def route(request):
+        return await handle(request, service)
+
+    url = "/api/reference-graph"
+    app = LocalControlAuthMiddleware(
+        Starlette(routes=[Route(url, route, methods=["POST"])]), token="test-control"
+    )
+    body = dict(
+        action="observe_status", options={}, instance="one", editor_id="one", project_id="project"
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://local"
+        ) as client:
+            assert (await client.post(url, json=body)).status_code == 401
+            client.headers["X-Unity-MCP-Token"] = "test-control"
+            assert (
+                await client.post(url, json={**body, "options": {"force": True}})
+            ).status_code == 400
+            assert not calls
+            assert (await client.post(url, json={**body, "editor_id": "wrong"})).status_code == 409
+            calls.clear()
+            expected = {
+                "action": "status",
+                "observe_only": True,
+                "expected_instance_id": "one",
+                "expected_project_id": "project",
+            }
+            cold = (await client.post(url, json=body)).json()["data"]["graph_status"]
+            assert cold["progress"]["phase"] == "not_initialized"
+            assert not cold["watching"] and not cold["native_current"]
+            assert calls == [expected] and not service.entries and not service.tasks
+            assert not service.root.exists()
+
+            qualified = {**body, "instance": "Fixture@one"}
+            manual = await client.post(url, json={**qualified, "action": "status"})
+            assert manual.status_code == 200 and manual.json()["data"]["graph_status"]["watching"]
+            entry = next(iter(service.entries.values()))
+            await await_signal(parked, "manual status watcher idle", producers=[entry.task])
+            other = (
+                await client.post(url, json={**body, "instance": "two", "editor_id": "two"})
+            ).json()["data"]
+            assert (
+                not other["graph_status"]["watching"]
+                and other["scope"] != entry.workspace.store.scope.key
+            )
+            assert not entry.wake.is_set()
+            last_used = entry.last_used
+            calls.clear()
+            running = (await client.post(url, json=body)).json()["data"]["graph_status"]
+            assert running["watching"] and running["native_current"]
+            assert running["progress"]["phase"] == "idle" and calls == [expected]
+            assert not entry.wake.is_set() and entry.last_used == last_used
+
+            store = entry.workspace.store
+            store.observe("asset:fixture", "unity", "changed")
+            changed_revision = store.revision()
+            calls.clear()
+            queued = (await client.post(url, json=body)).json()["data"]["graph_status"]
+            assert queued["watching"] and not queued["native_current"] and queued["pending"] == 1
+            assert queued["revision"] == changed_revision > running["revision"]
+            assert calls == [expected] and not entry.wake.is_set() and entry.last_used == last_used
+
+            assert (
+                await client.post(
+                    url, json={**qualified, "action": "watch", "options": {"enabled": False}}
+                )
+            ).status_code == 200
+            assert not service.entries
+            calls.clear()
+            stopped = (await client.post(url, json=body)).json()["data"]["graph_status"]
+            assert not stopped["watching"]
+            assert {**stopped, "watching": True} == queued
+            assert calls == [expected] and not service.entries
+
+            # A stale native ignore revision makes the evidence stale without blocking
+            # admission (the normal status path is allowed to fence it and wake collection).
+            async def stale_editor(instance, params):
+                return {**await send(instance, params), "ignore_revision": 1}
+
+            monkeypatch.setattr(service, "send", stale_editor)
+            fence = entry.workspace.delivery_fence()
+            assert fence[2]
+            assert (await client.post(url, json=body)).json()["data"]["graph_status"] == stopped
+            assert entry.workspace.delivery_fence() == fence and not service.entries
+
+            async def older_editor(instance, params):
+                return await native(instance, {"action": "status"})
+
+            monkeypatch.setattr(service, "send", older_editor)
+            assert (await client.post(url, json=body)).status_code == 503
+            assert not service.entries
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_replacement_editor_fences_delayed_passive_observation_across_selector_aliases(setup):
+    service, ctx = setup
+    started, release = asyncio.Event(), asyncio.Event()
+    native = service.send
+
+    async def send(_instance, params):
+        if params.get("observe_only"):
+            started.set()
+            await release.wait()
+            return await native("prior-editor", params)
+        return await native("replacement-editor", params)
+
+    service.send = send
+    observer = SimpleNamespace(
+        instance="one", reference_graph_expected_scope=("prior-editor", "project")
+    )
+    pending = asyncio.create_task(service.observe_status(observer))
+    try:
+        await await_signal(started, "delayed prior Editor status", producers=[pending])
+        ctx.instance = "Fixture@one"
+        current, _ = await service.resolve(ctx, "status")
+        release.set()
+        with pytest.raises(RevisionConflict, match="replacement Editor"):
+            await pending
+        assert list(service.entries.values()) == [current] and not service._routes
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_http_local_auth_and_editor_fence(setup, monkeypatch):
     service, _ = setup
 
@@ -535,6 +685,7 @@ async def test_remote_http_principal_permissions_and_expiry(setup, command_hub, 
         assert first.status_code == 200
         first_scope = json.loads(first.body)["data"]["scope"]
         for action, options in (
+            ("observe_status", {}),
             ("query", {"node": "missing"}),
             ("explain", {"id": "missing"}),
             ("impact", {"node": "missing"}),

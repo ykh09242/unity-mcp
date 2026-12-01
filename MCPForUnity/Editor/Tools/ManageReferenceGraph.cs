@@ -35,7 +35,7 @@ namespace MCPForUnity.Editor.Tools
                 switch (action)
                 {
                     case "status":
-                        fields = new[] { "validate_ignore_current" };
+                        fields = new[] { "validate_ignore_current", "observe_only" };
                         break;
                     case "inventory":
                         fields = new[] { "offset", "snapshot", "page_size" };
@@ -112,6 +112,7 @@ namespace MCPForUnity.Editor.Tools
                         property.Name == "validate"
                         || property.Name == "static_proof"
                         || property.Name == "validate_ignore_current"
+                        || property.Name == "observe_only"
                         || property.Name == "closing"
                     )
                     {
@@ -125,7 +126,10 @@ namespace MCPForUnity.Editor.Tools
                 }
                 if (action == "asset" && (parameters.ContainsKey("path") == parameters.ContainsKey("guid")))
                     throw new ArgumentException("Asset resolution requires exactly one path or GUID.");
-                JObject status = ReferenceGraphCollector.Handle(new JObject { ["action"] = "status" });
+                bool observeOnly = parameters.Value<bool?>("observe_only") == true;
+                if (observeOnly && parameters.ContainsKey("validate_ignore_current"))
+                    throw new ArgumentException("Passive status cannot validate ignore inputs.");
+                JObject status = observeOnly ? ReferenceGraphCollector.ObserveStatus() : ReferenceGraphCollector.Handle(new JObject { ["action"] = "status" });
                 string instance = status.Value<string>("instance_id"),
                     project = status.Value<string>("project_id");
                 if (action != "status" || parameters.ContainsKey("expected_instance_id") || parameters.ContainsKey("expected_project_id"))

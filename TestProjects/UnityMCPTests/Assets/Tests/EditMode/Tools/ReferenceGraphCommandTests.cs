@@ -16,6 +16,51 @@ namespace MCPForUnityTests.EditMode.Tools
         private static JObject Call(JObject request) => JObject.FromObject(ManageReferenceGraph.HandleCommand(request));
 
         [Test]
+        public void PassiveStatusPreservesDormantCollectorAndRejectsActiveValidation()
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var assembly = typeof(ManageReferenceGraph).Assembly;
+            var collector = assembly.GetType("MCPForUnity.Editor.Tools.ReferenceGraphCollector");
+            var compilation = assembly.GetType("MCPForUnity.Editor.Tools.ReferenceGraphCompilation");
+            var journal = assembly.GetType("MCPForUnity.Editor.Tools.ReferenceGraphJournal");
+            var rules = collector.GetField("ignoreRules", flags);
+            var sources = compilation.GetField("sources", flags);
+            var active = journal.GetField("active", flags);
+            object priorRules = rules.GetValue(null),
+                priorSources = sources.GetValue(null),
+                priorActive = active.GetValue(null);
+            try
+            {
+                active.SetValue(null, false);
+                rules.SetValue(null, null);
+                sources.SetValue(null, null);
+                var request = new JObject { ["action"] = "status", ["observe_only"] = true };
+                JObject observed = Call(request);
+                Assert.IsTrue(observed.Value<bool>("success"), observed.ToString());
+                var status = observed["data"];
+                Assert.IsTrue(status.Value<bool>("observe_only"));
+                Assert.IsFalse(status.Value<bool>("native_inputs_observed"));
+                Assert.AreEqual("not_observed", status.Value<string>("ignore_state"));
+                Assert.AreEqual("not_observed", status["compilation_context"].Value<string>("state"));
+                request["expected_instance_id"] = status["instance_id"];
+                request["expected_project_id"] = "another-project";
+                Assert.AreEqual("reference_scope_changed", Call(request).Value<string>("error"));
+                request["expected_project_id"] = status["project_id"];
+                request["validate_ignore_current"] = true;
+                Assert.IsFalse(Call(request).Value<bool>("success"));
+                Assert.AreEqual(false, active.GetValue(null));
+                Assert.IsNull(rules.GetValue(null));
+                Assert.IsNull(sources.GetValue(null));
+            }
+            finally
+            {
+                active.SetValue(null, priorActive);
+                sources.SetValue(null, priorSources);
+                rules.SetValue(null, priorRules);
+            }
+        }
+
+        [Test]
         public void IdentityIsReturnedAndRequiredBeforeReadingPages()
         {
             JObject status = Call(new JObject { ["action"] = "status" });

@@ -215,7 +215,7 @@ class GraphStore:
     def open(cls, root: Path, scope: GraphScope) -> GraphStore:
         return cls(Path(root) / (scope.key + ".sqlite"), scope)
 
-    def __init__(self, path: Path, scope: GraphScope):
+    def __init__(self, path: Path, scope: GraphScope, *, read_only: bool = False):
         from services.reference_graph.storage_budget import (
             StorageBudget,
             claim_directory,
@@ -230,6 +230,9 @@ class GraphStore:
         self._summary_lock = threading.Lock()
         self._read_local = threading.local()
         self.path = check_owned_path(Path(path))
+        self.read_only = read_only
+        if read_only:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         check_owned_path(self.path)
         self._directory_owner = claim_directory(self.path.parent, self)
@@ -293,6 +296,8 @@ class GraphStore:
         public_edit: bool = False,
         _identity: list[tuple[int, int]] | None = None,
     ) -> Iterator[sqlite3.Connection]:
+        if write and self.read_only:
+            raise RuntimeError("Cannot write through a graph observation")
         snapshot = getattr(self._read_local, "snapshot", None)
         if snapshot is not None:
             if write:
@@ -316,7 +321,8 @@ class GraphStore:
                 # after establishing their SQL snapshot.
                 _identity.append((info.st_dev, info.st_ino))
         # ATTACH uses a mode=ro URI for a verified prior Editor's static facts.
-        connection = sqlite3.connect(self.path, timeout=30, uri=True)
+        database = self.path.as_uri() + "?mode=ro" if self.read_only else self.path
+        connection = sqlite3.connect(database, timeout=30, uri=True)
         connection.row_factory = sqlite3.Row
         try:
             connection.execute("PRAGMA synchronous=FULL")

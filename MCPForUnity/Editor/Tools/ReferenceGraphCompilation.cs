@@ -103,18 +103,24 @@ namespace MCPForUnity.Editor.Tools
                 return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value.ToString(Formatting.None)))).Replace("-", "").ToLowerInvariant();
         }
 
+        internal static JObject PeekStatus() =>
+            sources != null && target == EditorUserBuildSettings.activeBuildTarget.ToString() ? AvailableStatus() : new JObject { ["state"] = "not_observed" };
+
+        private static JObject AvailableStatus() =>
+            new()
+            {
+                ["state"] = "available",
+                ["revision"] = revision,
+                ["target"] = target,
+                ["assemblies_type"] = "Editor",
+            };
+
         internal static JObject Status()
         {
             try
             {
                 Ensure();
-                return new JObject
-                {
-                    ["state"] = "available",
-                    ["revision"] = revision,
-                    ["target"] = target,
-                    ["assemblies_type"] = "Editor",
-                };
+                return AvailableStatus();
             }
             catch (Exception error)
             {

@@ -19,6 +19,7 @@ namespace MCPForUnity.Editor.Tools
         internal const int RetainedEvents = 65536;
         private static JArray changes = new JArray();
         private static bool active;
+        internal static bool Active => active;
         internal static string Epoch { get; private set; }
         internal static long Revision { get; private set; }
         internal static string InstanceId { get; private set; }

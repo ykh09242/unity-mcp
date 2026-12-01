@@ -46,6 +46,23 @@ namespace MCPForUnity.Editor.Tools
 
         internal long Revision => revision;
 
+        internal bool HasCurrentObservation
+        {
+            get
+            {
+                if (disposed || error != null || Volatile.Read(ref observerFailed) != 0 || Volatile.Read(ref pending) != 0)
+                    return false;
+                try
+                {
+                    return rootStamp == Stamp(SafePathUtility.ResolveWithinRoot(projectRoot, ".gitignore"));
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            }
+        }
+
         internal ReferenceGraphIgnoreRules(string projectRoot, long initialRevision = 1, Func<string, FileSystemWatcher> watcherFactory = null)
         {
             if (initialRevision < 1)

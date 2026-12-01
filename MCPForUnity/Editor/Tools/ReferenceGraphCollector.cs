@@ -446,6 +446,39 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        internal static JObject ObserveStatus()
+        {
+            if (!ToolConsentThread.IsMainThread)
+                throw new InvalidOperationException("Reference collection requires the Editor thread.");
+            JObject compilation = ReferenceGraphCompilation.PeekStatus();
+            bool ignoreCurrent =
+                ignoreRules?.HasCurrentObservation == true && ignoreCandidateEpoch == ReferenceGraphJournal.Epoch && pendingIgnorePaths.Count == 0;
+            return new JObject
+            {
+                ["observe_only"] = true,
+                ["instance_id"] = ReferenceGraphJournal.InstanceId,
+                ["project_id"] = ProjectIdentityUtility.GetProjectHash(),
+                ["epoch"] = ReferenceGraphJournal.Epoch,
+                ["revision"] = ReferenceGraphJournal.Revision,
+                ["compiling"] = EditorApplication.isCompiling,
+                ["importing"] = EditorApplication.isUpdating,
+                ["compilation_failed"] = EditorUtility.scriptCompilationFailed,
+                ["compilation_context"] = compilation,
+                ["native_inputs_observed"] =
+                    ReferenceGraphJournal.Active
+                    && compilation.Value<string>("state") == "available"
+                    && Volatile.Read(ref addressableCatalogChanged) == 0
+                    && pendingAddressableEntries.Count == 0
+                    && addressableObservationError == null
+                    && (
+                        addressableObserver != null
+                        || Type.GetType("UnityEditor.AddressableAssets.Settings.AddressableAssetSettings, Unity.Addressables.Editor") == null
+                    ),
+                ["ignore_state"] = ignoreCurrent ? "available" : "not_observed",
+                ["ignore_revision"] = ignoreRules?.Revision,
+            };
+        }
+
         private static JObject Status()
         {
             JObject result = new JObject

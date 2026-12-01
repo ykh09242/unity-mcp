@@ -45,6 +45,8 @@ class GraphWorkspace:
         self._admission_cache = None
         self._key_cache = None
         self._key_cache_lock = threading.Lock()
+        if store.read_only:
+            return
         with store._connect(write=True) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_workspace(version INTEGER NOT NULL)"

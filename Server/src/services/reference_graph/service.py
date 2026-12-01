@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -39,6 +40,7 @@ from services.reference_graph.response_budget import require_response
 from services.reference_graph.store import (
     Edge,
     GraphScope,
+    GraphStore,
     InvalidGraphRequest,
     RevisionConflict,
     _hash,
@@ -116,6 +118,72 @@ def _native_matches_progress(progress: dict, editor: dict) -> bool:
             for key in ("compiling", "importing", "compilation_failed", "addressables_event_error")
         )
     )
+
+
+def _native_current(matches_editor, ignore_verified, status, counts, analysis_pending, providers):
+    return (
+        matches_editor
+        and ignore_verified
+        and status["queue_idle"]
+        and not counts["dirty_assets"]
+        and not analysis_pending
+        and not providers["addressables"]["errors"]
+    )
+
+
+def _observe_saved_status(root: Path, scope: GraphScope, editor: dict) -> dict:
+    # Resolve no workspace ownership, migration, admission, or reconciliation on this path.
+    store = GraphStore(root / (scope.key + ".sqlite"), scope, read_only=True)
+    if not store.path.exists():
+        if any(Path(str(store.path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise RuntimeError("Stored graph is unavailable")
+        return {
+            "initialized": False,
+            "revision": 0,
+            "ready": 0,
+            "pending": 0,
+            "errors": 0,
+            "current": False,
+            "native_current": False,
+            "coverage": "partial_static",
+            "providers": {},
+            "progress": {"phase": "not_initialized"},
+        }
+    workspace = GraphWorkspace(store)
+    try:
+        with store.read_snapshot(), store._connect() as db:
+            if not store._validate_identity(db):
+                raise RuntimeError("Stored graph requires initialization")
+            status = store.status()
+            counts = workspace.counts()
+            providers = workspace.provider_status(bounded=True)
+            progress = workspace.progress(bounded=True)
+            admission_current = workspace.ignore_current(editor, bounded=True)
+            analysis_pending = workspace.state(
+                "analysis_version", bounded=True
+            ) != ANALYSIS_VERSION or workspace.state("analysis_dirty", False, bounded=True)
+            policy_pending = workspace.state("restart_policy_pending", False, bounded=True)
+    except sqlite3.DatabaseError as error:
+        raise RuntimeError("Stored graph status is unavailable") from error
+    native_current = _native_current(
+        editor.get("native_inputs_observed") is True and _native_matches_progress(progress, editor),
+        admission_current and not policy_pending,
+        status,
+        counts,
+        analysis_pending,
+        providers,
+    )
+    return {
+        **status,
+        **counts,
+        "progress": progress,
+        "providers": providers,
+        "coverage": "partial_static",
+        "current": native_current and not any(key.startswith("external:") for key in providers),
+        "native_current": native_current,
+        "analysis_pending": bool(analysis_pending),
+        "policy_choice_required": policy_pending,
+    }
 
 
 def _partial_proof_current(entry: Entry, editor: dict, fence: tuple) -> bool:
@@ -248,6 +316,10 @@ class Entry:
     def __post_init__(self):
         self.requests_drained.set()
 
+    @property
+    def watcher_running(self) -> bool:
+        return self.watching and self.task is not None and not self.task.done()
+
 
 @dataclass
 class _WatchProgress:
@@ -314,7 +386,9 @@ class ReferenceGraphService:
 
     @contextmanager
     def _route(self, user: str, instance: str):
-        key = _hash((user, instance))
+        # The transport accepts both Name@hash and hash. Keep the original selector
+        # for native dispatch, but order replacement observations across both spellings.
+        key = _hash((user, instance.rsplit("@", 1)[-1]))
         route = self._routes.setdefault(key, _Route())
         route.users += 1
         route.sequence += 1
@@ -325,7 +399,8 @@ class ReferenceGraphService:
             if not route.users:
                 self._routes.pop(key)
 
-    async def resolve(self, ctx, action: str, *, combined: bool = False) -> tuple[Entry, dict]:
+    @contextmanager
+    def _resolving_request(self):
         if self.closed:
             raise RuntimeError("Reference graph service is stopping")
         self._resolving += 1
@@ -333,6 +408,15 @@ class ReferenceGraphService:
         self._resolve_tasks.add(request)
         self._resolved.clear()
         try:
+            yield
+        finally:
+            self._resolving -= 1
+            self._resolve_tasks.discard(request)
+            if not self._resolving:
+                self._resolved.set()
+
+    async def resolve(self, ctx, action: str, *, combined: bool = False) -> tuple[Entry, dict]:
+        with self._resolving_request():
             entry, status = await self._resolve(ctx, action, combined=combined)
             if entry.workspace.restart_policy_pending and action not in {
                 "status",
@@ -342,11 +426,44 @@ class ReferenceGraphService:
             }:
                 await drained_thread(entry.workspace.require_restart_policy)
             return entry, status
-        finally:
-            self._resolving -= 1
-            self._resolve_tasks.discard(request)
-            if not self._resolving:
-                self._resolved.set()
+
+    async def observe_status(self, ctx) -> dict:
+        """Read the authenticated Editor's graph without acquiring or extending a worker lease."""
+        with self._resolving_request():
+            instance = ctx.instance
+            expected_editor, expected_project = ctx.reference_graph_expected_scope
+            lease = await require_credential_lease() if config.http_remote_hosted else None
+            user = "remote:" + lease.user_id if lease else local_user()
+            with self._route(user, instance) as (route, ticket):
+                editor = await self.send(
+                    instance,
+                    {
+                        "action": "status",
+                        "observe_only": True,
+                        "expected_instance_id": expected_editor,
+                        "expected_project_id": expected_project,
+                    },
+                )
+                if (editor.get("instance_id"), editor.get("project_id")) != (
+                    expected_editor,
+                    expected_project,
+                ):
+                    raise ScopeChanged("The diagnostic bundle belongs to another Editor or project")
+                if editor.get("observe_only") is not True:
+                    raise RuntimeError("The Editor does not support passive graph observation")
+                scope = GraphScope(user, expected_editor, expected_project)
+                route.observe(ticket, scope.key)
+                async with self._coordinate(scope.key):
+                    route.check(scope.key)
+                    graph = await drained_thread(
+                        _observe_saved_status, self.root or state_root(), scope, editor
+                    )
+                    if lease:
+                        await lease.check()
+                    route.check(scope.key)
+                    entry = self.entries.get(scope.key)
+                    graph["watching"] = entry is not None and entry.watcher_running
+                    return {"success": True, "data": {"scope": scope.key, "graph_status": graph}}
 
     async def _resolve(self, ctx, action: str, *, combined: bool = False) -> tuple[Entry, dict]:
         instance = await get_unity_instance_from_context(ctx)
@@ -1588,13 +1705,13 @@ class ReferenceGraphService:
         ) = page_state if page_state is not None else await drained_thread(result_snapshot)
         ignore_changed = not admission_current
         matches_editor = admission_current and _native_matches_progress(progress, editor)
-        native_current = (
-            matches_editor
-            and (not fallback or ignore_verified)
-            and status["queue_idle"]
-            and not counts["dirty_assets"]
-            and not analysis_pending
-            and not providers["addressables"]["errors"]
+        native_current = _native_current(
+            matches_editor,
+            not fallback or ignore_verified,
+            status,
+            counts,
+            analysis_pending,
+            providers,
         )
         if local_query_page:
             if data["revision"] != status["revision"]:
@@ -1799,6 +1916,7 @@ class ReferenceGraphService:
         graph_status = {
             **status,
             **counts,
+            "watching": entry.watcher_running,
             "current": bool(current),
             "native_current": bool(native_current),
             "providers": providers,

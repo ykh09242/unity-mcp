@@ -94,6 +94,7 @@ async def handle(request, service):
         if body.get("action") not in {
             "overview",
             "status",
+            "observe_status",
             "retry",
             "export_config",
             "import_config",
@@ -108,9 +109,18 @@ async def handle(request, service):
             raise ValueError("Unsupported operations action")
         ctx = EditorContext(body["instance"], (body["editor_id"], body["project_id"]))
         action, options = body["action"], body.get("options", {})
+        observe = action == "observe_status"
+        if observe and options != {}:
+            raise ValueError("Graph observation takes no options")
         with bind_credential_lease(lease):
-            async with _authorized_operation(ctx.instance, lease, action, options):
-                result = await service.execute(ctx, action, options)
+            async with _authorized_operation(
+                ctx.instance, lease, "status" if observe else action, options
+            ):
+                result = (
+                    await service.observe_status(ctx)
+                    if observe
+                    else await service.execute(ctx, action, options)
+                )
         if response_size(result, max_bytes=MAX_RESPONSE_BYTES) is None:
             raise GraphResponseTooLarge()
         response = JSONResponse(result)
