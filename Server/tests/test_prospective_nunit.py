@@ -1,14 +1,9 @@
 """Synthetic same-head controls for the prospective native archive contract."""
 
-import sys
-from pathlib import Path
-
 import pytest
+import prospective_nunit as native
 from services.verification.input_chunks import source_revision
 from tests.test_verification_pr_replay import LATE, PLAN, put, receipt, replay_fixture
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-import prospective_nunit as native
 
 
 def test_frozen_native_plans_compare_independent_results_and_preserve_missing_full(tmp_path):

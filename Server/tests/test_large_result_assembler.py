@@ -27,7 +27,6 @@ from transport.large_result_assembler import (
     LargeResultProtocolError,
 )
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from owned_process import drain_owned_process
 
 COMMAND_ID = "01234567-89ab-cdef-0123-456789abcdef"

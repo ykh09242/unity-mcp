@@ -15,10 +15,10 @@ if os.environ.get("UNITY_MCP_RUN_HTTP_TESTS") != "1":
 
 logger = logging.getLogger(__name__)
 
-# Add src directory to Python path so tests can import cli, transport, etc.
-src_path = Path(__file__).parent.parent / "src"
-if str(src_path) not in sys.path:
-    sys.path.insert(0, str(src_path))
+# A spawned interpreter resolves imports afresh. Both Server and tools contain
+# a tests package, so keep the server package first for the whole collection.
+server_root = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(server_root), str(server_root / "src"), str(server_root.parent / "tools")]
 
 
 def pytest_configure(config):

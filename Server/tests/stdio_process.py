@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Final
 
 REPO: Final = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "tools"))
+# Standalone SDK probes also import this helper without loading pytest's conftest.
+if str(REPO / "tools") not in sys.path:
+    sys.path.append(str(REPO / "tools"))
 from bench_transport_process import native_python
 
 

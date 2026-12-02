@@ -5,18 +5,14 @@ import itertools
 import json
 from pathlib import Path
 import subprocess
-import sys
 
 import anyio
 from anyio.streams.buffered import BufferedByteReceiveStream
 import pytest
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools"
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
-
 from bench_transport_process import cleanup_process, native_python
 
+TOOLS = Path(__file__).resolve().parents[2] / "tools"
 META = "io.github.ykh09242.unity-mcp/execution"
 PROJECT = "0123456789abcdef"
 
