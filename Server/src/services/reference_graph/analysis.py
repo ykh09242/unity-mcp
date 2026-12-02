@@ -13,6 +13,7 @@ from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field, replace
+from functools import partial
 from heapq import merge
 from hashlib import sha256
 import re
@@ -43,7 +44,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 18
+ANALYSIS_VERSION = 19
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -373,6 +374,7 @@ def _expression(
     import_scope: str = "",
     check: Callable[[], None] = lambda: None,
     depth: int = 0,
+    binding: Callable[[str], Expr | None] | None = None,
 ) -> Expr:
     check()
     if depth >= 128:
@@ -385,7 +387,7 @@ def _expression(
     parts = _split(tokens, "+", check)
     if len(parts) > 1:
         return _compose(
-            _expression(part, scope, parameters, locals_, import_scope, check, depth + 1)
+            _expression(part, scope, parameters, locals_, import_scope, check, depth + 1, binding)
             for part in parts
         )
     if len(tokens) == 1 and tokens[0].kind == "string":
@@ -400,8 +402,11 @@ def _expression(
         name = "".join(t.text for t in tokens)
         if tokens[0].lambda_parameter or name.partition(".")[0] in locals_:
             return UNKNOWN
-        if name in parameters:
-            return (("parameter", name),)
+        if len(tokens) == 1 or tokens[1].text != "::":
+            if tokens[0].text in parameters:
+                return (("parameter", name),) if len(tokens) == 1 else UNKNOWN
+            if binding is not None and (value := binding(tokens[0].text)) is not None:
+                return value if len(tokens) == 1 else UNKNOWN
         return (("symbol", scope + "|" + name + "|" + import_scope),)
     return UNKNOWN
 
@@ -447,6 +452,7 @@ class Facts:
     build: dict = field(default_factory=dict)
     diagnostics: tuple[dict, ...] = ()
     partial_fields: tuple[str, ...] = ()
+    local_constants: dict[str, Expr] = field(default_factory=dict)
 
     def field_symbol(self, name: str) -> str:
         # Referenced assemblies can expose identically named types, but cannot share members.
@@ -497,6 +503,7 @@ class Facts:
             data.get("build", {}),
             tuple(data.get("diagnostics", ())),
             tuple(data.get("partial_fields", ())),
+            {key: tuple(map(tuple, expr)) for key, expr in data.get("local_constants", {}).items()},
         )
 
 
@@ -530,6 +537,33 @@ def _type_identity(parent, name, tokens, declaration, end, pairs, owner, check):
             return owner + "|" + identity
         modifier -= 1
     return identity
+
+
+def _string_declarators(tokens, start, pairs, check):
+    """Yield each constant's name and exclusive initializer end in declaration order."""
+    name = start + 2
+    if name + 1 >= len(tokens) or tokens[start + 1].text != "string":
+        return
+    while name + 1 < len(tokens) and tokens[name].kind == "id" and tokens[name + 1].text == "=":
+        end = name + 2
+        while end < len(tokens):
+            check()
+            text = tokens[end].text
+            if text == ";":
+                yield name, end
+                return
+            if text == "}":
+                return
+            if (
+                text == ","
+                and end + 2 < len(tokens)
+                and tokens[end + 1].kind == "id"
+                and tokens[end + 2].text == "="
+            ):
+                yield name, end
+                break
+            end = max(end, pairs.get(end, end)) + 1
+        name = end + 1
 
 
 def parse_csharp(
@@ -657,6 +691,10 @@ def parse_csharp(
     declarations = {}
     block = -1
     block_parents = {}
+    blocks = []
+    constant_ends = {}
+    member_constants = set()
+    bindings = defaultdict(dict)
     local_functions = defaultdict(dict)
     type_arguments = _type_argument_openings(tokens, pairs, check)
     lambda_headers = (
@@ -669,6 +707,16 @@ def parse_csharp(
             block = i
         elif token.text == "}" and block != -1:
             block = block_parents[block]
+        blocks.append(block)
+        if token.text == "const":
+            member = scopes[i].kind != "namespace" and pairs.get(block) == scopes[i].stop
+            for position, end in _string_declarators(tokens, i, pairs, check):
+                constant_ends[position] = end
+                if member:
+                    member_constants.add(position)
+                else:
+                    names = bindings[tokens[position].text]
+                    names[block] = position if block not in names else -1
         if token.text != "(" or i not in pairs or i in lambda_headers:
             continue
         name_end = i - 1
@@ -748,14 +796,24 @@ def parse_csharp(
                 position = max(position, pairs.get(position, position)) + 1
     method_ranges = sorted(declarations.values(), key=lambda item: item[3])
     local_names = {}
-    inside_method = [False] * len(tokens)
+    inside_method = [None] * len(tokens)
     for method in method_ranges:
         check()
         names = set()
+        if tokens[method[3]].text == "{":
+            for parameter in method[2]:
+                # A nested function can capture this value. It cannot turn it
+                # into a constant with the same spelling from the class.
+                bindings[parameter][method[3]] = -1
         for i in range(method[3] + 1, min(method[4], len(tokens))):
             check()
-            inside_method[i] = True
-            if i in bare_arguments or i in lambda_headers or tokens[i].lambda_parameter:
+            inside_method[i] = method
+            if (
+                i in constant_ends
+                or i in bare_arguments
+                or i in lambda_headers
+                or tokens[i].lambda_parameter
+            ):
                 continue
             if (
                 i + 1 < len(tokens)
@@ -784,7 +842,16 @@ def parse_csharp(
                     "or",
                 )
             ):
-                names.add(tokens[i].text)
+                if (
+                    i >= 2
+                    and tokens[i - 1].kind == "id"
+                    and tokens[i - 2].text in ("{", ";", "}")
+                    and tokens[i + 1].text in ("=", ";")
+                ):
+                    # A plain variable masks a field or constant only in its block.
+                    bindings[tokens[i].text][blocks[i]] = -1
+                else:
+                    names.add(tokens[i].text)
             if tokens[i].text == "var" and i + 1 in pairs and tokens[i + 1].text == "(":
                 # Tuple designations and nested patterns are not type names.
                 # Keep their names uncertain for this method, just like other
@@ -862,25 +929,63 @@ def parse_csharp(
         ):
             # String constants remain resolvable as key expressions, while every
             # member constant can be the receiver of a user-defined extension method.
-            if not (i >= 2 and tokens[i - 2].text == "const" and tokens[i - 1].text == "string"):
+            if i not in constant_ends:
                 fields[scopes[i].type_id].add(tokens[i].text)
             if body is not None and body not in initializer_bodies:
                 partial_fields.add(partial_bodies[body] + "." + tokens[i].text)
+
+    def lexical_binding(position, name):
+        if name in bindings:
+            visible = bindings[name]
+            block = blocks[position]
+            # Top-level statements cannot introduce locals into an enclosed type.
+            while pairs.get(block) != scopes[position].stop:
+                check()
+                if block in visible:
+                    declaration = visible[block]
+                    if 0 <= declaration < position:
+                        return (("local", str(declaration)),)
+                    return UNKNOWN
+                if block == -1:
+                    break
+                block = block_parents[block]
+        if name in fields[scopes[position].type_id]:
+            return UNKNOWN
+        return None
+
+    local_constants = {}
+    for position, end in constant_ends.items():
+        check()
+        scope = scopes[position].name
+        method = inside_method[position]
+        # A constant initializer cannot read a method parameter.
+        blocked = local_names[method[0]] | set(method[2]) if method else frozenset()
+        expression = _expression(
+            tokens[position + 2 : end],
+            scope,
+            (),
+            blocked,
+            import_scopes[position],
+            check,
+            binding=partial(lexical_binding, position),
+        )
+        if position in member_constants:
+            constants[(scope + "." if scope else "") + tokens[position].text] = expression
+        else:
+            # Outside a recognized method, an untracked binding (for example,
+            # an indexer parameter) could hide a member or a type.
+            if method is None and any(kind == "symbol" for kind, _ in expression):
+                expression = UNKNOWN
+            local_constants[str(position)] = expression
     calls, method_calls = [], defaultdict(list)
-    active_methods = []
-    cursor = 0
     for i, name, start, end, block in candidates:
         check()
-        while cursor < len(method_ranges) and method_ranges[cursor][3] < i:
-            active_methods.append(method_ranges[cursor])
-            cursor += 1
-        while active_methods and active_methods[-1][4] < i:
-            active_methods.pop()
-        method = active_methods[-1] if active_methods else None
+        method = inside_method[i]
         parameters = method[2] if method else ()
         identity = method[0] if method else ""
         scope = scopes[i]
-        locals_ = local_names.get(identity, frozenset()) | fields[scope.type_id]
+        locals_ = local_names.get(identity, frozenset())
+        binding = partial(lexical_binding, i)
         receiver = name.partition(".")[0]
         argument_parts, argument_names = [], []
         for part in _split(tokens[i + 1 : end], ",", check):
@@ -898,7 +1003,15 @@ def parse_csharp(
         call = Call(
             name,
             tuple(
-                _expression(part, scope.name, parameters, locals_, import_scopes[i], check)
+                _expression(
+                    part,
+                    scope.name,
+                    parameters,
+                    locals_,
+                    import_scopes[i],
+                    check,
+                    binding=binding,
+                )
                 for part in argument_parts
             ),
             tokens[start].line,
@@ -911,7 +1024,7 @@ def parse_csharp(
             or start > 0
             and tokens[start - 1].text in (".", "?.")
             or "." in name
-            and receiver in (locals_ | set(parameters))
+            and (receiver in locals_ or receiver in parameters or binding(receiver) is not None)
             and tokens[start].text != "global",
             import_scopes[i],
             tuple(argument_names),
@@ -926,25 +1039,6 @@ def parse_csharp(
         )
         method_calls[identity].append(len(calls))
         calls.append(call)
-    for i, token in enumerate(tokens):
-        check()
-        if token.text != "const" or i + 3 >= len(tokens) or tokens[i + 1].text != "string":
-            continue
-        name, end = tokens[i + 2].text, i + 3
-        if tokens[end].text != "=":
-            continue
-        end += 1
-        stop = end
-        while stop < len(tokens) and tokens[stop].text != ";":
-            check()
-            stop += 1
-        # Local declarations do not become class-wide constants.
-        if inside_method[i]:
-            continue
-        scope = scopes[i].name
-        constants[(scope + "." if scope else "") + name] = _expression(
-            tokens[end:stop], scope, (), import_scope=import_scopes[i], check=check
-        )
     methods = tuple(
         Method(m[0], m[1], m[2], tuple(method_calls[m[0]]), m[5], m[6]) for m in method_ranges
     )
@@ -962,6 +1056,7 @@ def parse_csharp(
         build=build,
         diagnostics=tuple(diagnostics),
         partial_fields=tuple(sorted(partial_fields)),
+        local_constants=local_constants,
     )
 
 
@@ -1906,6 +2001,15 @@ class AnalysisIndex:
                         )
                     except RecursionError:
                         yield UNKNOWN
+                elif kind == "local":
+                    key = (kind, value)
+                    cache = self.constant_cache[item.owner]
+                    if key not in cache:
+                        try:
+                            cache[key] = self._expand(item, item.local_constants[value], {}, active)
+                        except RecursionError:
+                            cache[key] = UNKNOWN
+                    yield cache[key]
                 elif kind == "parameter":
                     yield arguments.get(value, ((kind, value),))
                 else:

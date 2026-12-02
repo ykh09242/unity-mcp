@@ -3041,7 +3041,8 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         (6, 17, True),
         (16, 18, False),
         (17, 18, False),
-        (18, 19, True),
+        (18, 19, False),
+        (19, 20, True),
     ],
 )
 async def test_analysis_version_upgrade_scopes_only_known_migration(
@@ -3075,7 +3076,7 @@ async def test_analysis_version_upgrade_scopes_only_known_migration(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [17, 18])
+@pytest.mark.parametrize("version", [17, 18, 19])
 async def test_v16_upgrade_rereads_binary_yaml_and_scopes_proven_yaml(setup, monkeypatch, version):
     from dataclasses import replace
     from services.reference_graph import reconcile

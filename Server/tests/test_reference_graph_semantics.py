@@ -39,6 +39,82 @@ def keys(index, owner="caller"):
     return {edge.key for edge in index.analyze(owner).edges}
 
 
+def test_local_and_member_constant_declarators_follow_block_scope_and_external_changes():
+    source = """using UnityEngine;
+class Use {
+    const string Prefix = "on", Key = Prefix + "e";
+    void Run() {
+        Resources.Load(Key);
+        { const string Part = Keys.Prefix, Key = Part + "o";
+          Resources.Load(Key); }
+        { string Key = ReadRuntimeValue(); Resources.Load(Key); }
+        Resources.Load(Key);
+        { const string Key = "thr" + "ee"; Resources.Load(Key); }
+    }
+    void Other() { Resources.Load(Key); }
+}"""
+    caller = Facts.from_dict(asdict(facts("caller", source)))
+    external = facts("keys", 'class Keys { public const string Other = "unused", Prefix = "tw"; }')
+    index = AnalysisIndex([caller, external], catalog())
+
+    def edges():
+        result = index.analyze("caller")
+        assert any(
+            issue["reason"] == "dynamic_key" and issue["line"] == 8 for issue in result.unresolved
+        )
+        return {(edge.line, edge.key) for edge in result.edges}
+
+    fixed = {(5, "one"), (9, "one"), (10, "three"), (12, "one")}
+    assert edges() == fixed | {(7, "two")}
+    assert "keys" in index.analyze("caller").dependencies
+    changed = facts("keys", 'class Keys { public const string Other = "unused", Prefix = "n"; }')
+    assert "caller" in index.update([changed])
+    assert edges() == fixed
+    assert index.analyze("caller") == AnalysisIndex([caller, changed], catalog()).analyze("caller")
+
+
+def test_local_constants_do_not_invent_edges_for_early_dynamic_or_shadowed_bindings():
+    caller = facts(
+        "caller",
+        """using UnityEngine;
+class Use {
+    const string Key = "one";
+    void Run(string runtime) {
+        { Resources.Load(Key); const string Key = "two"; }
+        { const string Unknown = Read(runtime, "one"), Key = Unknown; Resources.Load(Key); }
+        { const string Resources = "two"; Resources.Load("three"); }
+        { const string Key = "three"; Register(Key => UnityEngine.Resources.Load(Key)); }
+        Resources.Load(Key);
+    }
+}""",
+    )
+    result = AnalysisIndex([caller], catalog()).analyze("caller")
+    assert [(edge.line, edge.key) for edge in result.edges] == [(9, "one")]
+    assert {(issue["line"], issue["reason"]) for issue in result.unresolved} >= {
+        (5, "dynamic_key"),
+        (6, "dynamic_key"),
+        (7, "unresolved_receiver"),
+        (8, "dynamic_key"),
+    }
+
+
+def test_top_level_and_accessor_constants_keep_their_own_literal_bindings():
+    caller = facts(
+        "caller",
+        """using UnityEngine;
+const string Top = "one"; Resources.Load(Top);
+class Use {
+    object Value { get { const string Part = "tw", Key = Part + "o"; return Resources.Load(Key); } }
+    object Other => Resources.Load(Top);
+}""",
+    )
+    result = AnalysisIndex([caller], catalog()).analyze("caller")
+    assert {(edge.line, edge.key) for edge in result.edges} == {(2, "one"), (4, "two")}
+    assert any(
+        issue["line"] == 5 and issue["reason"] == "dynamic_key" for issue in result.unresolved
+    )
+
+
 def test_local_functions_bind_only_in_their_declaring_block_on_full_and_incremental_index():
     caller = facts(
         "caller",

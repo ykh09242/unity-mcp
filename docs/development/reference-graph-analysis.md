@@ -9,8 +9,10 @@ its background reconciliation integrate them separately.
 
 `parse_csharp` tokenizes source without executing it. Comments and literal
 contents cannot introduce calls. It records type and method declarations,
-namespace imports and aliases, class string constants, calls, and formal argument
-expressions. File facts can be serialized independently of the original text.
+namespace imports and aliases, class and local string constants, calls,
+and formal argument expressions. A single `const string` declaration can define
+multiple keys. Local constants follow their declaring block, including when
+they shadow a field. File facts can be serialized independently of the original text.
 Imports and aliases belong to their lexical namespace occurrence, including nested,
 reopened and file-scoped namespaces. Constant expressions retain that context too.
 Analysis version changes schedule a one-time reparse of derived source facts while
