@@ -8,7 +8,7 @@ import time
 
 from services.reference_graph.collection_protocol import boolean, change_page
 from services.reference_graph.mutations import MutationReceipts
-from services.reference_graph.reconcile import drained_thread
+from services.reference_graph.reconcile import cancellable_thread, drained_thread
 from services.reference_graph.store import InvalidGraphRequest, RevisionConflict
 from services.registry.operation_context import active_operation
 
@@ -31,11 +31,14 @@ async def probe(entry, paths):
     rows = result.get("targets")
     if not isinstance(rows, list) or [row.get("path") for row in rows] != paths:
         raise RevisionConflict("Native probe did not return the requested target page")
-    return rows, checkpoint(result)
+    return rows, checkpoint(result), token
 
 
 async def step(entry, receipts, identity):
-    receipt = await drained_thread(receipts.read, identity)
+    receipt, repairing = await drained_thread(receipts.for_validation, identity)
+    if repairing:
+        entry.wake.set()
+        return receipt, "awaiting_collection"
     if receipt["state"] != "pending":
         return receipt, "finish_required" if receipt["state"] == "open" else None
     editor = await entry.collect("status")
@@ -78,20 +81,22 @@ async def step(entry, receipts, identity):
             await entry.check()
             if position["after"] < editor["revision"]:
                 return await drained_thread(receipts.read, identity), "reading_imports"
-    after = await drained_thread(
-        receipts.validation, identity, checkpoint(editor), status["revision"]
+    after, token = await drained_thread(
+        receipts.validation, identity, checkpoint(editor), status["revision"], with_token=True
     )
     targets = await drained_thread(receipts.targets, identity, after)
     if targets:
-        rows, observed = await probe(entry, [row["path"] for row in targets])
+        rows, observed, observed_token = await probe(entry, [row["path"] for row in targets])
+        if observed_token != token:
+            raise RevisionConflict("Collection policy changed during target verification")
         if observed != checkpoint(editor):
             return receipt, "journal_changed"
         reason = await drained_thread(
-            receipts.check_targets, identity, rows, replacement_epoch=replacement
+            receipts.check_targets, identity, rows, replacement_epoch=replacement, token=token
         )
         if reason:
             if reason == "awaiting_collection":
-                await drained_thread(receipts.request_collection, identity, rows)
+                await drained_thread(receipts.request_collection, identity, rows, token=token)
                 entry.wake.set()
             return receipt, reason
         await drained_thread(
@@ -100,6 +105,7 @@ async def step(entry, receipts, identity):
             checkpoint(editor),
             status["revision"],
             targets[-1]["path"],
+            token=token,
         )
         if len(targets) == 128:
             return await drained_thread(receipts.read, identity), "verifying_targets"
@@ -114,7 +120,9 @@ async def step(entry, receipts, identity):
     ):
         return receipt, "journal_changed"
     await entry.check()
-    await drained_thread(receipts.complete, identity, checkpoint(editor), status["revision"])
+    await cancellable_thread(
+        receipts.complete, identity, checkpoint(editor), status["revision"], token=token
+    )
     return await drained_thread(receipts.read, identity), None
 
 
@@ -131,7 +139,7 @@ async def execute(service, entry, editor, action, options):
         # Retry only the initial preparation, before any receipt or write exists.
         # Additional pages must retain their original native/graph checkpoint.
         for attempt in range(3):
-            rows, observed = await probe(entry, paths)
+            rows, observed, token = await probe(entry, paths)
             if observed == checkpoint(editor):
                 break
             if action != "begin_mutation" or attempt == 2:
@@ -141,9 +149,9 @@ async def execute(service, entry, editor, action, options):
         if "guids" in options and [row.get("guid") for row in rows] != options["guids"]:
             raise RevisionConflict("GUID paths changed; synchronize and retry target preparation")
         if action == "begin_mutation":
-            data = await drained_thread(receipts.begin, rows, observed)
+            data = await cancellable_thread(receipts.begin, rows, observed, token=token)
         else:
-            data = await drained_thread(receipts.add, identity, rows, observed)
+            data = await cancellable_thread(receipts.add, identity, rows, observed, token=token)
         return {"receipt": data}
     lock_key = "mutation:" + entry.workspace.store.scope.key + ":" + identity
     if action != "await_mutation":

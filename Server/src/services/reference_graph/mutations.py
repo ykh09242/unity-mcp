@@ -6,12 +6,13 @@ confirmed write. Large batches append target pages and retain their state on dis
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import re
-import time
 import uuid
 
-from services.reference_graph.queries import GraphQueries, _SELECT
+from services.reference_graph import mutation_capture, reclamation, snapshot_storage
+from services.reference_graph.queries import GraphQueries
 from services.reference_graph.store import InvalidGraphRequest, RevisionConflict, _json
 
 
@@ -25,7 +26,7 @@ class MutationReceipts:
                 "CREATE TABLE IF NOT EXISTS graph_mutations_schema(version INTEGER NOT NULL)"
             )
             row = connection.execute("SELECT version FROM graph_mutations_schema").fetchone()
-            if row and row[0] != 1:
+            if row and row[0] not in (1, 2):
                 raise ValueError("Unsupported mutation receipt schema")
             if row is None:
                 for statement in (
@@ -37,6 +38,10 @@ class MutationReceipts:
                 ):
                     connection.execute(statement)
                 connection.execute("INSERT INTO graph_mutations_schema VALUES (1)")
+            mutation_capture.initialize(connection)
+            if row is None or row[0] == 1:
+                connection.execute("UPDATE graph_mutations_schema SET version=2")
+        mutation_capture.recover_on_open(self.workspace)
 
     @staticmethod
     def paths(paths):
@@ -88,143 +93,71 @@ class MutationReceipts:
                 paths.append(row[0])
             return paths
 
-    def _owners(self, connection, identity, probes):
-        # The write transaction owns this connection and its page-local owner set.
-        connection.execute(
-            "CREATE TEMP TABLE new_mutation_owners(owner TEXT PRIMARY KEY) WITHOUT ROWID"
-        )
-        for probe in probes:
-            path = probe["path"]
-            connection.execute(
-                "INSERT OR IGNORE INTO new_mutation_owners SELECT 'asset:'||guid FROM graph_assets WHERE path=? OR (path>=? AND path<?)",
-                (path, path + "/", path + "0"),
-            )
-            if probe.get("guid"):
-                connection.execute(
-                    "INSERT OR IGNORE INTO new_mutation_owners VALUES (?)",
-                    ("asset:" + probe["guid"],),
-                )
-        connection.execute(
-            "DELETE FROM new_mutation_owners WHERE EXISTS (SELECT 1 FROM graph_mutation_owners old "
-            "WHERE old.receipt=? AND old.owner=new_mutation_owners.owner)",
-            (identity,),
-        )
-        connection.execute(
-            "INSERT INTO graph_mutation_owners SELECT ?,owner FROM new_mutation_owners", (identity,)
-        )
+    _capture = staticmethod(mutation_capture.candidates)
 
-    def _capture(self, connection, identity, snapshot=None):
-        if snapshot is None:
-            snapshot = uuid.uuid4().hex
-            revision = GraphQueries._revision(connection)
-            sources = _json(GraphQueries._sources(connection))
-            connection.execute(
-                "INSERT INTO graph_snapshots(id,name,revision,state,captured,sources,created,visibility) VALUES (?,?,?,'ready',0,?,?,'mutation')",
-                (snapshot, "Mutation incident evidence", revision, sources, time.time()),
-            )
-            owners = "SELECT owner FROM graph_mutation_owners WHERE receipt=?"
-            params = (identity,)
-        else:
-            owners = "SELECT owner FROM new_mutation_owners"
-            params = ()
-        # Find incoming and outgoing IDs through their indexes before reading evidence.
-        # Shared edges can be incident to another owner on this or an earlier page.
-        rows = connection.execute(
-            f"WITH owners AS ({owners}), incident AS ("
-            "SELECT id FROM edges WHERE owner IN (SELECT owner FROM owners) UNION "
-            "SELECT id FROM edges WHERE target IN (SELECT owner FROM owners)) "
-            + _SELECT
-            + "e.id IN (SELECT id FROM incident) AND NOT EXISTS "
-            "(SELECT 1 FROM graph_snapshot_edges old WHERE old.snapshot=? AND old.id=e.id)",
-            (*params, snapshot),
-        )
-        captured = 0
-        for row in rows:
-            connection.execute(
-                "INSERT INTO graph_snapshot_edges VALUES (?,?,?)",
-                (snapshot, row["id"], _json(GraphQueries._evidence(row))),
-            )
-            captured += 1
-        connection.execute(
-            "UPDATE graph_snapshots SET captured=captured+? WHERE id=?", (captured, snapshot)
-        )
-        return snapshot
+    def _require_token(self, connection, token):
+        actual = self.workspace.admission_token(connection)
+        if not actual[-1]:
+            raise RevisionConflict("Graph collection admission is pending")
+        if token is not None and token != actual:
+            raise RevisionConflict("Collection policy changed during mutation target verification")
+        return actual
 
-    def begin(self, probes: list[dict], baseline: dict) -> dict:
+    def begin(self, probes: list[dict], baseline: dict, *, token=None) -> dict:
         self.paths([probe["path"] for probe in probes])
         identity = uuid.uuid4().hex
-        checkpoint = {"epoch": baseline["epoch"], "after": baseline["revision"]}
-        with self.store._connect(write=True) as connection:
-            self._owners(connection, identity, probes)
-            snapshot = self._capture(connection, identity)
-            connection.execute(
-                "INSERT INTO graph_mutations VALUES (?,'open','unknown','not_reported',?,?,?,NULL,NULL,?)",
-                (identity, _json(baseline), _json(checkpoint), snapshot, time.time()),
-            )
-            self._add(connection, identity, probes)
-            connection.execute(
-                "UPDATE graph_snapshots SET revision=? WHERE id=?",
-                (GraphQueries._revision(connection), snapshot),
-            )
-        return self.read(identity)
+        return mutation_capture.capture(self, "begin", identity, probes, baseline, None, token)
 
-    def _add(self, connection, identity, probes):
-        connection.executemany(
-            "INSERT OR IGNORE INTO graph_mutation_targets VALUES (?,?,?)",
-            ((identity, probe["path"], _json(probe)) for probe in probes),
-        )
-        # Upgrade only the requested legacy owners; do not re-read a whole large
-        # project merely because receipt support became available.
-        changed = connection.execute(
-            "UPDATE graph_assets SET dirty=1 WHERE dirty=0 AND guid IN "
-            "(SELECT substr(owner,7) FROM new_mutation_owners) AND guid NOT IN "
-            "(SELECT guid FROM graph_collected_versions)"
-        ).rowcount
-        if changed:
-            self.store._bump(connection)
-
-    def add(self, identity, probes, baseline):
+    def add(self, identity, probes, baseline, *, token=None):
         self.paths([probe["path"] for probe in probes])
-        with self.store._connect(write=True) as connection:
-            row = self._row(connection, identity)
-            if row["state"] != "open" or json.loads(row["baseline"]) != baseline:
-                raise RevisionConflict(
-                    "Target pages must precede mutation and use the original native checkpoint"
-                )
-            if (
-                GraphQueries._revision(connection)
-                != connection.execute(
-                    "SELECT revision FROM graph_snapshots WHERE id=?", (row["before_snapshot"],)
-                ).fetchone()[0]
-            ):
-                raise RevisionConflict("Graph changed while preparing targets; start a new receipt")
-            self._owners(connection, identity, probes)
-            self._capture(connection, identity, row["before_snapshot"])
-            self._add(connection, identity, probes)
-            connection.execute(
-                "UPDATE graph_snapshots SET revision=? WHERE id=?",
-                (GraphQueries._revision(connection), row["before_snapshot"]),
-            )
-        return self.read(identity)
+        return mutation_capture.capture(self, "add", identity, probes, baseline, None, token)
 
     def read(self, identity):
         with self.store._connect() as connection:
-            row = self._row(connection, identity)
-            return {
-                "id": row["id"],
-                "state": row["state"],
-                "outcome": row["outcome"],
-                "outcome_source": row["outcome_source"],
-                "mutation_confirmed": row["outcome"] == "accepted"
-                and row["outcome_source"] == "tool_response",
-                "baseline": json.loads(row["baseline"]),
-                "checkpoint": json.loads(row["checkpoint"]),
-                "checked": json.loads(row["checked"]) if row["checked"] else None,
-                "targets": connection.execute(
-                    "SELECT count(*) FROM graph_mutation_targets WHERE receipt=?", (identity,)
-                ).fetchone()[0],
-                "coverage": "direct_incident_edges; imported_state; not_exclusive_causation",
-            }
+            return self._read(connection, identity)
+
+    def for_validation(self, identity):
+        """Advance any deferred legacy queue work before checking pending targets."""
+        with self.store._connect() as db:
+            receipt = self._read(db, identity)
+            if receipt["state"] != "pending":
+                return receipt, False
+            snapshot = self._row(db, identity)["before_snapshot"]
+            token = _json(self.workspace.admission_token(db))
+            pending = db.execute(
+                "SELECT 1 FROM graph_mutation_repairs WHERE snapshot=? AND (scheduled=0 OR admission<>?) LIMIT 1",
+                (snapshot, token),
+            ).fetchone()
+            if not pending:
+                return receipt, mutation_capture.missing_legacy(self.workspace, db, snapshot)
+        with ExitStack() as gate, self.store._connect(write=True) as db:
+            db.execute(
+                "UPDATE graph_mutation_repairs SET scheduled=0 WHERE snapshot=? AND admission<>? AND scheduled=1",
+                (snapshot, token),
+            )
+            mutation_capture.cleanup_page(self.workspace, db, gate, mutation_capture.ROWS)
+        return receipt, True
+
+    def _read(self, connection, identity, target_count=None):
+        row = self._row(connection, identity)
+        return {
+            "id": row["id"],
+            "state": row["state"],
+            "outcome": row["outcome"],
+            "outcome_source": row["outcome_source"],
+            "mutation_confirmed": row["outcome"] == "accepted"
+            and row["outcome_source"] == "tool_response",
+            "baseline": json.loads(row["baseline"]),
+            "checkpoint": json.loads(row["checkpoint"]),
+            "checked": json.loads(row["checked"]) if row["checked"] else None,
+            "targets": target_count
+            if target_count is not None
+            else connection.execute(
+                f"SELECT count(*) FROM graph_mutation_targets WHERE receipt IN {mutation_capture.MEMBERS}",
+                (identity,),
+            ).fetchone()[0],
+            "coverage": "direct_incident_edges; imported_state; not_exclusive_causation",
+        }
 
     def finish(self, identity, outcome: str, source: str = "caller_reported"):
         if outcome not in {"accepted", "failed", "unknown"} or source not in {
@@ -251,7 +184,7 @@ class MutationReceipts:
             return [
                 json.loads(row[0])
                 for row in connection.execute(
-                    "SELECT probe FROM graph_mutation_targets WHERE receipt=? AND path>? ORDER BY path LIMIT ?",
+                    f"SELECT probe FROM graph_mutation_targets WHERE receipt IN {mutation_capture.MEMBERS} AND path>?2 ORDER BY path LIMIT ?3",
                     (identity, after, limit),
                 )
             ]
@@ -272,13 +205,14 @@ class MutationReceipts:
                 (_json({"epoch": epoch, "after": after}), identity),
             )
 
-    def check_targets(self, identity, probes, *, replacement_epoch: bool):
+    def check_targets(self, identity, probes, *, replacement_epoch: bool, token=None):
         with self.store._connect() as connection:
+            self._require_token(connection, token)
             self._row(connection, identity)
             for probe in probes:
                 path = probe["path"]
                 row = connection.execute(
-                    "SELECT probe FROM graph_mutation_targets WHERE receipt=? AND path=?",
+                    f"SELECT probe FROM graph_mutation_targets WHERE receipt IN {mutation_capture.MEMBERS} AND path=?2",
                     (identity, path),
                 ).fetchone()
                 if row is None:
@@ -334,9 +268,10 @@ class MutationReceipts:
                         return "awaiting_collection"
         return None
 
-    def request_collection(self, identity, probes):
+    def request_collection(self, identity, probes, *, token=None):
         """Repair only mismatching imported targets, including legacy stamps."""
         with self.store._connect(write=True) as connection:
+            self._require_token(connection, token)
             self._row(connection, identity)
             changed = False
             for probe in probes:
@@ -362,9 +297,10 @@ class MutationReceipts:
                 self.store._bump(connection)
         return changed
 
-    def validation(self, identity, native, revision, after=None):
-        key = _json({**native, "graph_revision": revision})
+    def validation(self, identity, native, revision, after=None, *, token=None, with_token=False):
         with self.store._connect(write=True) as connection:
+            actual = self._require_token(connection, token)
+            key = _json({**native, "graph_revision": revision, "admission": actual})
             self._row(connection, identity)
             row = connection.execute(
                 "SELECT checkpoint,after_path FROM graph_mutation_validation WHERE receipt=?",
@@ -386,34 +322,10 @@ class MutationReceipts:
                     (after, identity),
                 )
                 position = after
-            return position
+            return (position, actual) if with_token else position
 
-    def complete(self, identity, native, revision):
-        with self.store._connect(write=True) as connection:
-            row = self._row(connection, identity)
-            if row["state"] == "synchronized":
-                return
-            if row["state"] != "pending" or GraphQueries._revision(connection) != revision:
-                raise RevisionConflict("Graph changed before receipt publication")
-            # Include newly imported GUIDs and descendants without materializing
-            # the target or incident-edge set in Python.
-            targets = connection.execute(
-                "SELECT path FROM graph_mutation_targets WHERE receipt=?", (identity,)
-            )
-            self._owners(connection, identity, ({"path": row["path"]} for row in targets))
-            snapshot = self._capture(connection, identity)
-            checked = {
-                "revision": revision,
-                "epoch": native["epoch"],
-                "native_revision": native["revision"],
-                "at": time.time(),
-            }
-            connection.execute(
-                "UPDATE graph_mutations SET state='synchronized',after_snapshot=?,checked=? WHERE id=?",
-                (snapshot, _json(checked), identity),
-            )
-            connection.execute("DELETE FROM graph_mutation_events WHERE receipt=?", (identity,))
-            connection.execute("DELETE FROM graph_mutation_validation WHERE receipt=?", (identity,))
+    def complete(self, identity, native, revision, *, token=None):
+        mutation_capture.capture(self, "complete", identity, (), native, revision, token)
 
     def diff(self, identity, *, limit=100, cursor=None):
         with self.store._connect() as connection:
@@ -429,18 +341,18 @@ class MutationReceipts:
         with self.store._connect(write=True) as connection:
             row = self._row(connection, identity)
             snapshots = [row["before_snapshot"], row["after_snapshot"]]
-            for table in (
-                "graph_mutation_targets",
-                "graph_mutation_owners",
-                "graph_mutation_events",
-                "graph_mutation_validation",
+            for (batch,) in connection.execute(
+                f"SELECT * FROM {mutation_capture.MEMBERS}", (identity,)
             ):
-                connection.execute(f"DELETE FROM {table} WHERE receipt=?", (identity,))
+                reclamation.enqueue(connection, "mutation_batch", batch)
+            reclamation.enqueue(connection, "mutation_events", identity)
+            connection.execute("DELETE FROM graph_mutation_validation WHERE receipt=?", (identity,))
+            connection.execute("DELETE FROM graph_mutation_batches WHERE receipt=?", (identity,))
+            connection.execute(
+                "DELETE FROM graph_mutation_repairs WHERE snapshot=?", (row["before_snapshot"],)
+            )
             connection.execute("DELETE FROM graph_mutations WHERE id=?", (identity,))
             for snapshot in snapshots:
                 if snapshot:
-                    connection.execute(
-                        "DELETE FROM graph_snapshot_edges WHERE snapshot=?", (snapshot,)
-                    )
-                    connection.execute("DELETE FROM graph_snapshots WHERE id=?", (snapshot,))
+                    snapshot_storage.discard(connection, snapshot)
         return True

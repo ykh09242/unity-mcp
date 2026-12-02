@@ -1060,10 +1060,395 @@ async def test_probe_admits_one_page_before_native_without_a_live_transaction(gr
             "targets": [{"path": path} for path in options["paths"]],
         }
 
-    rows, _ = await collect_probe(SimpleNamespace(workspace=workspace, collect=collect), paths)
+    rows, _, _ = await collect_probe(SimpleNamespace(workspace=workspace, collect=collect), paths)
     assert [row["path"] for row in rows] == paths
     assert len(connections) == 1
     assert len(selects) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key,value", [("policy", {"version": 5, "exclude": []}), ("ignore_key", "replacement")]
+)
+async def test_native_probe_cannot_publish_under_changed_admission(
+    service_graph, monkeypatch, key, value
+):
+    service, _, ctx, entry = service_graph
+    collect = entry.collect
+
+    async def changed(action, **options):
+        response = await collect(action, **options)
+        if action == "probe":
+            with entry.workspace.store._connect(write=True) as db:
+                entry.workspace._set(db, key, value)
+        return response
+
+    monkeypatch.setattr(entry, "collect", changed)
+    with pytest.raises(RevisionConflict, match="policy changed"):
+        await call(service, ctx, "begin_mutation", paths=[PATH])
+    with entry.workspace.store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_mutations").fetchone()[0] == 0
+
+
+def seed_incident(store, guid, count, *, padding=""):
+    with store._connect(write=True) as db:
+        owner = "asset:" + guid
+        payload = json.dumps({"target": owner, "label": padding})
+        db.executemany(
+            "INSERT INTO edges VALUES (?,?,'manual',?,'manual',?)",
+            (
+                (
+                    f"hub-{i:05}",
+                    owner if i % 2 == 0 else f"node-{i}",
+                    owner if i % 2 else f"node-{i}",
+                    payload,
+                )
+                for i in range(count)
+            ),
+        )
+        store._bump(db)
+
+
+def test_large_before_and_after_are_atomic_and_release_the_actual_writer(graph, monkeypatch):
+    from contextlib import contextmanager
+    from services.reference_graph import mutation_capture, snapshot_storage
+    from services.reference_graph.queries import GraphQueries, _SELECT
+    from services.reference_graph.storage_budget import file_lock
+
+    workspace, receipts = graph
+    store = workspace.store
+    count = 8192
+    second = {**probe(), "path": "Assets/Second.asset", "guid": "b" * 32}
+    seed_incident(store, second["guid"], count)
+    store.put_declaration(
+        "original", "asset:" + GUID, Edge("outside", "declared"), expected_version=0
+    )
+    baseline = {"epoch": "epoch", "revision": 3}
+    identity = begin(receipts)
+    with store._connect() as db:
+        before = receipts._row(db, identity)["before_snapshot"]
+        expected = {r["id"]: GraphQueries._evidence(r) for r in db.execute(_SELECT + "1")}
+    connect = store._connect
+    trace_page = mutation_capture.write_page
+    page_count, observed = [], set()
+    written = False
+    mode = "add"
+
+    def measured(db, member, backing, page):
+        nonlocal written
+        page_count.append(len(page))
+        trace_page(db, member, backing, page)
+        written = True
+
+    @contextmanager
+    def observing(**options):
+        nonlocal written
+        with connect(**options) as db:
+            yield db
+        if options.get("write") and written:
+            written = False
+            if mode not in observed:
+                with connect() as other:
+                    stage = other.execute("SELECT id FROM graph_mutation_stage").fetchone()
+                    if stage:
+                        # Both the cooperative budget lock and SQLite write lock
+                        # are available to an independent writer between chunks.
+                        with file_lock(type(store.path)(str(store.path) + ".lock"), wait=False):
+                            with sqlite3.connect(store.path, timeout=0) as peer:
+                                peer.execute("BEGIN IMMEDIATE")
+                                peer.execute("UPDATE graph_meta SET revision=revision")
+                        observed.add(mode)
+                        assert (
+                            other.execute(
+                                "SELECT 1 FROM graph_snapshots WHERE id=?", (stage[0],)
+                            ).fetchone()
+                            is None
+                        )
+                        row = receipts._row(other, identity)
+                        if mode == "add":
+                            assert (
+                                row["state"] == "open" and receipts.read(identity)["targets"] == 1
+                            )
+                            assert receipts.queries._snapshot(other, before)["captured"] == 1
+                            assert snapshot_storage.backing(other, before) == before
+                        else:
+                            assert row["state"] == "pending" and row["after_snapshot"] is None
+
+    monkeypatch.setattr(mutation_capture, "write_page", measured)
+    monkeypatch.setattr(store, "_connect", observing)
+    assert receipts.add(identity, [second], baseline)["targets"] == 2
+    with connect() as db:
+        assert receipts._row(db, identity)["before_snapshot"] == before
+        assert {
+            key: json.loads(value)
+            for key, value in db.execute(
+                "SELECT id,payload FROM graph_snapshot_edges WHERE snapshot=?",
+                (snapshot_storage.backing(db, before),),
+            )
+        } == expected
+    assert receipts.add(identity, [second], baseline)["targets"] == 2
+    receipts.finish(identity, "unknown")
+    mode = "complete"
+    receipts.complete(identity, baseline, store.status()["revision"])
+    assert {"add", "complete"} == observed
+    assert len(page_count) > count // mutation_capture.ROWS
+    assert max(page_count) <= mutation_capture.ROWS
+    with connect() as db:
+        after = receipts._row(db, identity)["after_snapshot"]
+        assert {
+            key: json.loads(value)
+            for key, value in db.execute(
+                "SELECT id,payload FROM graph_snapshot_edges WHERE snapshot=?", (after,)
+            )
+        } == expected
+    assert receipts.diff(identity)["changes"] == []
+    assert receipts.release(identity)
+
+
+@pytest.mark.parametrize("failure", ["revision", "admission", "interrupted"])
+def test_staged_failure_retries_without_partial_evidence(graph, monkeypatch, failure):
+    from services.reference_graph import mutation_capture
+
+    workspace, receipts = graph
+    store = workspace.store
+    seed_incident(store, GUID, 40, padding="a" * 2048)
+    # The byte ceiling, not the row cap, forces several small committed pages.
+    monkeypatch.setattr(mutation_capture, "MAX_PAGE_BYTES", 12 * 1024)
+    pages = mutation_capture.write_page
+    calls = []
+    with monkeypatch.context() as patch:
+
+        def disrupt(db, member, backing, page):
+            calls.append(len(page))
+            pages(db, member, backing, page)
+            if len(calls) == 2:
+                if failure == "revision":
+                    store._bump(db)
+                elif failure == "admission":
+                    workspace._set(db, "ignore_key", "changed")
+                else:
+                    raise InterruptedError("cancelled")
+
+        patch.setattr(mutation_capture, "write_page", disrupt)
+        with pytest.raises((RevisionConflict, InterruptedError)):
+            begin(receipts)
+    assert max(calls) < mutation_capture.ROWS
+    with store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_mutations").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM graph_snapshots").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM graph_mutation_stage").fetchone()[0] == 0
+    for attempt in range(2):
+        # Abrupt exit after a committed private page, before metadata publication.
+        stage = "abandoned-" + str(attempt)
+        with store._connect(write=True) as db:
+            db.execute("INSERT INTO graph_mutation_stage VALUES (?)", (stage,))
+            db.execute("INSERT INTO graph_snapshot_edges VALUES (?,'orphan','{}')", (stage,))
+            db.execute("INSERT INTO graph_mutation_owners VALUES (?,'temporary')", (stage,))
+        receipts = MutationReceipts(GraphWorkspace(store))
+        with store._connect() as db:
+            assert db.execute("SELECT count(*) FROM graph_snapshot_edges").fetchone()[0] == 0
+            assert db.execute("SELECT count(*) FROM graph_mutation_owners").fetchone()[0] == 0
+    assert receipts.read(begin(receipts))["targets"] == 1
+
+
+def test_large_concurrent_append_and_reopened_completion_share_one_publication(graph):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from services.reference_graph import snapshot_storage
+
+    workspace, receipts = graph
+    store = workspace.store
+    second = {**probe(), "path": "Assets/Concurrent.asset", "guid": "b" * 32}
+    seed_incident(store, second["guid"], 540)
+    identity = begin(receipts)
+    baseline = {"epoch": "epoch", "revision": 3}
+    reopened = MutationReceipts(GraphWorkspace(store))
+    barrier = Barrier(2)
+
+    def append(handle):
+        barrier.wait(timeout=watchdog_timeout())
+        return handle.add(identity, [second], baseline)["targets"]
+
+    def complete(handle):
+        barrier.wait(timeout=watchdog_timeout())
+        handle.complete(identity, baseline, store.status()["revision"])
+        return handle.diff(identity)["after"]["id"]
+
+    with ThreadPoolExecutor(2) as workers:
+        assert list(workers.map(append, (receipts, reopened))) == [2, 2]
+        receipts.finish(identity, "unknown")
+        assert len(set(workers.map(complete, (receipts, reopened)))) == 1
+    with store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_snapshots").fetchone()[0] == 2
+        before = receipts._row(db, identity)["before_snapshot"]
+        assert (
+            db.execute(
+                "SELECT count(*) FROM graph_snapshot_edges WHERE snapshot=?",
+                (snapshot_storage.backing(db, before),),
+            ).fetchone()[0]
+            == 540
+        )
+
+
+def test_large_legacy_folder_repairs_resume_without_adopting_foreign_revision(graph, monkeypatch):
+    from services.reference_graph import mutation_capture
+
+    workspace, receipts = graph
+    store = workspace.store
+    count = 500
+    with store._connect(write=True) as db:
+        db.executemany(
+            "INSERT INTO graph_assets VALUES (?,?,?,'seen',0)",
+            ((f"{i:032x}", f"Assets/Old/{i}.asset", "{}") for i in range(count)),
+        )
+    # A failing late repair must never turn a committed begin into a lost ID.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            mutation_capture, "mark_legacy", lambda *args: pytest.fail("repair after publication")
+        )
+        receipt = receipts.begin(
+            [{"path": "Assets/Old", "folder": True}], {"epoch": "epoch", "revision": 0}
+        )
+    with store._connect(write=True) as db:
+        before = receipts._row(db, receipt["id"])["before_snapshot"]
+        published = receipts.queries._snapshot(db, before)["revision"]
+    workspace.block_admission()
+    workspace.finish_admission("worker")
+    calls = []
+    mark = mutation_capture.mark_legacy
+
+    def measured(db, guids):
+        guids = list(guids)
+        calls.append(len(guids))
+        return mark(db, guids)
+
+    monkeypatch.setattr(mutation_capture, "mark_legacy", measured)
+    from services.reference_graph.operations import cleanup
+
+    reopened = GraphWorkspace(store)
+    while cleanup(reopened, before=0, limit=41)["more"]:
+        pass
+    assert sum(calls) == count and max(calls) <= mutation_capture.ROWS
+    with store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_assets WHERE dirty=0").fetchone()[0] == 0
+        assert (
+            db.execute("SELECT count(*) FROM graph_mutation_repairs WHERE scheduled=0").fetchone()[
+                0
+            ]
+            == 0
+        )
+        assert receipts.queries._snapshot(db, before)["revision"] == published
+
+    receipts.finish(receipt["id"], "accepted")
+    with pytest.raises(RevisionConflict, match="collection is pending"):
+        receipts.complete(
+            receipt["id"], {"epoch": "epoch", "revision": 0}, store.status()["revision"]
+        )
+    assert receipts.for_validation(receipt["id"])[1]
+    with store._connect(write=True) as db:
+        db.execute("UPDATE graph_assets SET dirty=0")
+    assert receipts.for_validation(receipt["id"])[1]  # A missing recorded version is still pending.
+    with store._connect(write=True) as db:
+        db.execute("INSERT INTO graph_collected_versions SELECT guid,'{}' FROM graph_assets")
+    assert not receipts.for_validation(receipt["id"])[1]
+    receipts.complete(receipt["id"], {"epoch": "epoch", "revision": 0}, store.status()["revision"])
+    assert receipts.read(receipt["id"])["state"] == "synchronized"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_capture_does_not_publish_or_keep_the_writer(graph, monkeypatch):
+    import threading
+    from services.reference_graph import mutation_capture
+    from services.reference_graph.reconcile import cancellable_thread
+
+    workspace, receipts = graph
+    seed_incident(workspace.store, GUID, 768)
+    ready, resume = threading.Event(), threading.Event()
+    write = mutation_capture.write_page
+    calls = []
+
+    def pause(db, member, backing, page):
+        calls.append(len(page))
+        if len(calls) == 2:
+            ready.set()
+            assert resume.wait(watchdog_timeout())
+        write(db, member, backing, page)
+
+    monkeypatch.setattr(mutation_capture, "write_page", pause)
+    task = asyncio.create_task(cancellable_thread(begin, receipts))
+    try:
+        assert await asyncio.to_thread(ready.wait, watchdog_timeout())
+        task.cancel()
+        await asyncio.sleep(0)
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with workspace.store._connect(write=True) as db:
+        assert db.execute("SELECT count(*) FROM graph_mutations").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM graph_mutation_stage").fetchone()[0] == 0
+
+
+def crash_during_capture(root, scope):
+    """Terminate a separate process after one private page has committed."""
+    import os
+    from services.reference_graph import mutation_capture
+
+    workspace = GraphWorkspace(GraphStore.open(root, scope))
+    receipts = MutationReceipts(workspace)
+    original = mutation_capture.write_page
+    calls = 0
+
+    def crash(db, member, backing, page):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            os._exit(83)
+        original(db, member, backing, page)
+
+    mutation_capture.write_page = crash
+    begin(receipts)
+
+
+def test_cleanup_after_process_exit_does_not_require_another_mutation(graph):
+    import multiprocessing
+    from services.reference_graph.operations import cleanup
+
+    workspace, _ = graph
+    store = workspace.store
+    seed_incident(store, GUID, 512)
+    child = multiprocessing.get_context("spawn").Process(
+        target=crash_during_capture, args=(store.path.parent, store.scope)
+    )
+    child.start()
+    child.join(watchdog_timeout(30))
+    try:
+        assert child.exitcode == 83
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join(watchdog_timeout())
+        child.close()
+    reopened = GraphWorkspace(GraphStore.open(store.path.parent, store.scope))
+    with reopened.store._connect() as db:
+        assert db.execute("SELECT 1 FROM graph_mutation_stage").fetchone()
+    removed = 0
+    while True:
+        result = cleanup(reopened, before=0, limit=7)
+        assert result["abandoned_staging_removed"] <= 7
+        removed += result["abandoned_staging_removed"]
+        if not result["more"]:
+            break
+    assert removed == 128
+    with reopened.store._connect() as db:
+        for table in (
+            "graph_mutation_stage",
+            "graph_snapshot_edges",
+            "graph_mutation_targets",
+            "graph_mutation_owners",
+            "graph_mutations",
+        ):
+            assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
 
 
 @pytest.mark.asyncio
@@ -1117,3 +1502,28 @@ async def test_revoke_while_waiting_for_editor_prevents_native_probe(
     with pytest.raises(RevisionConflict):
         await asyncio.wait_for(pending, watchdog_timeout())
     assert received == []
+
+
+def test_small_packet_cancellation_at_publication_rolls_back(graph, monkeypatch):
+    from services.reference_graph.store import guard_graph_work
+
+    workspace, receipts = graph
+    latch = False
+    read = receipts._read
+
+    def cancel(*args):
+        nonlocal latch
+        result = read(*args)
+        latch = True
+        return result
+
+    def check():
+        if latch:
+            raise InterruptedError("publication cancelled")
+
+    monkeypatch.setattr(receipts, "_read", cancel)
+    with guard_graph_work(check), pytest.raises(InterruptedError):
+        begin(receipts)
+    with workspace.store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_mutations").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM graph_snapshots").fetchone()[0] == 0

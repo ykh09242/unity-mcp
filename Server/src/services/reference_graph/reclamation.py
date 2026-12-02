@@ -17,6 +17,7 @@ RUNTIME_TABLES = (
     ("graph_runtime_bindings", "session"),
 )
 RUNTIME_EVIDENCE = (("edges", "provider"), ("evidence_context", "provider"))
+MUTATION_BATCH = (("graph_mutation_owners", "receipt"), ("graph_mutation_targets", "receipt"))
 
 
 def owner_in_use(owner):
@@ -117,9 +118,15 @@ def reclaim(connection, budget):
         if kind == "runtime":
             changed, remaining = runtime(connection, identity, budget - removed)
         else:
+            tables = {
+                "query": QUERY_TABLES,
+                "snapshot": SNAPSHOT_TABLES,
+                "mutation_batch": MUTATION_BATCH,
+                "mutation_events": (("graph_mutation_events", "receipt"),),
+            }
             changed, remaining = delete_rows(
                 connection,
-                QUERY_TABLES if kind == "query" else SNAPSHOT_TABLES,
+                tables[kind],
                 identity,
                 budget - removed,
             )

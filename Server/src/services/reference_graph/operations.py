@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import math
 import time
 
 from core.sqlite_runtime import sqlite_runtime
 from services.reference_graph.store import InvalidGraphRequest, _hash
-from services.reference_graph import reclamation, snapshot_storage
+from services.reference_graph import mutation_capture, reclamation, snapshot_storage
 from services.reference_graph.storage_budget import file_sizes
 from services.reference_graph.response_budget import PageBudget, bounded_rows
 
@@ -197,7 +198,10 @@ def cleanup(workspace, *, before, limit=100):
     # Initialize/migrate before taking the cleanup writer transaction. All selection
     # and deletion below share its revision and exclude concurrent continuations.
     workspace.queries()
-    with workspace.store._connect(write=True, public_edit=True, preallocate=False) as db:
+    with (
+        ExitStack() as gate,
+        workspace.store._connect(write=True, public_edit=True, preallocate=False) as db,
+    ):
         revision = db.execute("SELECT revision FROM graph_meta").fetchone()[0]
         scan = db.execute("SELECT * FROM graph_query_cleanup WHERE id=1").fetchone()
         after = (
@@ -264,12 +268,15 @@ def cleanup(workspace, *, before, limit=100):
         reclaimed, released_remain = reclamation.reclaim(db, budget)
         scratch += reclaimed
         abandoned, staging_remain = reclamation.staging(db, limit, time.time())
+        mutation_removed, mutation_remain = mutation_capture.cleanup_page(
+            workspace, db, gate, max(0, budget - reclaimed - abandoned)
+        )
     return {
         "completed_queries_removed": removed,
         "obsolete_queries_removed": obsolete,
         "query_scratch_rows_removed": scratch,
-        "abandoned_staging_removed": abandoned,
-        "more": queries_remain or released_remain or staging_remain,
+        "abandoned_staging_removed": abandoned + mutation_removed,
+        "more": queries_remain or released_remain or staging_remain or mutation_remain,
         "disk_reclamation": "reusable_sqlite_pages_no_vacuum",
     }
 
