@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Text;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
@@ -181,6 +182,37 @@ namespace MCPForUnityTests.Editor.Services
             File.WriteAllText(path, modified);
             Assert.AreEqual("owned_entry_changed", Value<string>(harness.Restore(receipt), "Code"));
             Assert.AreEqual(modified, File.ReadAllText(path));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void JsonApplyAndRestorePreserveVerbatimNeighborsAndOriginalEntry(bool hadEntry)
+        {
+            string path = Path.Combine(root, "client.jsonc");
+            const string neighbor = "// other server 🐈\r\n\t'other' : { 'args' : [ '2024-01-01T00:00:00.000Z', 2.500e+2 ] }";
+            const string originalEntry = "{ /* original */ 'url' : 'original', 'custom' : '2024-01-01T00:00:00.000Z', }";
+            const string prefix = "/* user settings */\r\n{ 'mcpServers' : {";
+            const string suffix = " /* trailing */ , }, }\r\n";
+            string original = prefix + neighbor + (hadEntry ? ",\r\n 'u\\u006eityMCP' : " + originalEntry : "") + suffix;
+            var encoding = new UTF8Encoding(true);
+            File.WriteAllText(path, original, encoding);
+            byte[] before = File.ReadAllBytes(path);
+            var harness = new Harness(path, "json");
+            var preview = harness.Prepare();
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+            var applied = harness.Apply(preview);
+            Assert.AreEqual("applied", Value<string>(applied, "Code"));
+            string updated = File.ReadAllText(path);
+            StringAssert.StartsWith(prefix, updated);
+            StringAssert.Contains(neighbor, updated);
+            StringAssert.EndsWith(suffix, updated);
+            if (hadEntry)
+                StringAssert.Contains("'custom' : '2024-01-01T00:00:00.000Z'", updated);
+            Assert.AreEqual("unchanged", Value<string>(harness.Apply(harness.Prepare()), "Code"));
+            File.WriteAllText(path, updated.Replace("// other server", "// later edit"), encoding);
+            Assert.AreEqual("restored", Value<string>(harness.Restore(Value<object>(applied, "Receipt")), "Code"));
+            var expected = original.Replace("// other server", "// later edit");
+            CollectionAssert.AreEqual(encoding.GetPreamble().Concat(encoding.GetBytes(expected)).ToArray(), File.ReadAllBytes(path));
         }
 
         [TestCase("json")]

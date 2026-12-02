@@ -103,17 +103,21 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 path,
                 document =>
                 {
-                    JObject root = document == null ? new JObject() : ParseConfig(document);
-                    JObject plugins = EnsureConfigObject(root, "plugins");
-                    JObject entries = EnsureConfigObject(plugins, "entries");
-                    JObject pluginEntry = EnsureConfigObject(entries, PluginName);
-                    pluginEntry["enabled"] = true;
+                    var source = ParseConfig(document);
+                    if (source.Root.SelectToken("plugins.entries." + PluginName + ".config.servers") is JArray legacy)
+                        source = new JsonConfigSource(source.KeyObjectsByName(legacy));
+                    return source.Edit(root =>
+                    {
+                        JObject plugins = EnsureConfigObject(root, "plugins");
+                        JObject entries = EnsureConfigObject(plugins, "entries");
+                        JObject pluginEntry = EnsureConfigObject(entries, PluginName);
+                        pluginEntry["enabled"] = true;
 
-                    JObject pluginConfig = EnsureConfigObject(pluginEntry, "config");
-                    pluginConfig.Remove("timeout"); // removed in openclaw-mcp-bridge v2+
-                    pluginConfig.Remove("retries"); // removed in openclaw-mcp-bridge v2+
-                    pluginConfig["servers"] = UpsertUnityServer(pluginConfig["servers"]);
-                    return root.ToString(Formatting.Indented);
+                        JObject pluginConfig = EnsureConfigObject(pluginEntry, "config");
+                        pluginConfig.Remove("timeout"); // removed in openclaw-mcp-bridge v2+
+                        pluginConfig.Remove("retries"); // removed in openclaw-mcp-bridge v2+
+                        pluginConfig["servers"] = UpsertUnityServer(pluginConfig["servers"]);
+                    });
                 },
                 createIfMissing: true
             );
@@ -166,13 +170,13 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 "Restart OpenClaw if the plugin does not hot-reload the new config",
             };
 
-        private JObject LoadConfig(string path) => ParseConfig(File.ReadAllText(path));
+        private JObject LoadConfig(string path) => ParseConfig(File.ReadAllText(path)).Root;
 
-        private static JObject ParseConfig(string text)
+        private static JsonConfigSource ParseConfig(string text)
         {
             try
             {
-                return JObject.Parse(text, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                return new JsonConfigSource(text);
             }
             catch (JsonException ex)
             {
@@ -210,7 +214,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
         private JObject UpsertUnityServer(JToken serversToken)
         {
-            JObject servers = NormalizeServers(serversToken);
+            JObject servers = serversToken as JObject ?? new JObject();
             JObject entry = servers[ServerName] as JObject ?? new JObject();
             JObject desiredEntry = BuildUnityServerEntry();
 
@@ -231,38 +235,6 @@ namespace MCPForUnity.Editor.Clients.Configurators
             servers[ServerName] = entry;
 
             return servers;
-        }
-
-        private static JObject NormalizeServers(JToken serversToken)
-        {
-            if (serversToken is JObject serverMap)
-            {
-                return serverMap;
-            }
-
-            var normalized = new JObject();
-            if (!(serversToken is JArray legacyServers))
-            {
-                return normalized;
-            }
-
-            foreach (JToken token in legacyServers)
-            {
-                if (!(token is JObject legacyServer))
-                {
-                    continue;
-                }
-
-                string name = legacyServer["name"]?.ToString();
-                if (string.IsNullOrWhiteSpace(name))
-                {
-                    continue;
-                }
-
-                normalized[name] = legacyServer;
-            }
-
-            return normalized;
         }
 
         private static JObject BuildUnityServerEntry()

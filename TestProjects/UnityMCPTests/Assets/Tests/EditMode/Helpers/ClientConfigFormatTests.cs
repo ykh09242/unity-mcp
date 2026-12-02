@@ -854,6 +854,55 @@ namespace MCPForUnityTests.Editor.Helpers
             });
         }
 
+        [Test]
+        public void VsCodeUnregisterOnlyRemovesEntriesAndRequiredCommasAcrossBothLayouts()
+        {
+            WithOwnedConfiguration(false, (_, path) =>
+            {
+                const string neighbor = "'other' : { 'args': ['2024-01-01T00:00:00.000Z', 5.500e2] }";
+                const string entry = "'u\\u006eityMCP':{'url':'old'}";
+                string original =
+                    "{'servers':{" + entry + " /* first */, // keep\r\n" + neighbor + "},'mcp':{'servers':{" + neighbor + " /* last */," + entry + ",}}}\r\n";
+                string expected = "{'servers':{ /* first */ // keep\r\n" + neighbor + "},'mcp':{'servers':{" + neighbor + " /* last */,}}}\r\n";
+                File.WriteAllText(path, original, new System.Text.UTF8Encoding(true));
+                new OwnedJson(path, vsCode: true).Unregister();
+                Assert.AreEqual(expected, File.ReadAllText(path));
+                Assert.IsNull(JObject.Parse(expected).SelectToken("mcp.servers.unityMCP"));
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OpenClawConfigurePreservesOtherServerSourceAcrossMapAndLegacyArray(bool legacy)
+        {
+            WithOwnedConfiguration(false, (_, path) =>
+            {
+                const string neighbor = "{ /* retain */ 'name' : 'other', 'args' : ['2024-01-01T00:00:00.000Z', 2.500e2] }";
+                string servers = legacy ? "[ // note\r\n" + neighbor + ",]" : "{ // note\r\n'other':" + neighbor + ",}";
+                File.WriteAllText(path, "{'plugins':{'entries':{'openclaw-mcp-bridge':{'config':{'servers':" + servers + "}}}}}\r\n");
+                new OwnedOpenClaw(path).Configure();
+                string updated = File.ReadAllText(path);
+                StringAssert.Contains("// note\r\n", updated);
+                StringAssert.Contains(neighbor, updated);
+                var mapped = JObject.Parse(updated).SelectToken("plugins.entries.openclaw-mcp-bridge.config.servers");
+                Assert.IsNotNull(mapped["unityMCP"]);
+                Assert.AreEqual("other", (string)mapped["other"]["name"]);
+            });
+        }
+
+        [TestCase("[{'name':'other'}, {'name':'other'}]")]
+        [TestCase("[{'url':'keep'}]")]
+        public void OpenClawRetainsLegacyServersThatCannotBeMappedWithoutLoss(string servers)
+        {
+            WithOwnedConfiguration(false, (_, path) =>
+            {
+                string original = "{'plugins':{'entries':{'openclaw-mcp-bridge':{'config':{'servers':" + servers + "}}}}}";
+                File.WriteAllText(path, original);
+                Assert.Throws<FormatException>(() => new OwnedOpenClaw(path).Configure());
+                Assert.AreEqual(original, File.ReadAllText(path));
+            });
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void UnregisterFinalComparisonPreservesConcurrentChanges(bool failWrite)
@@ -963,8 +1012,8 @@ namespace MCPForUnityTests.Editor.Helpers
         {
             private readonly string path;
 
-            public OwnedJson(string path)
-                : base(new McpClient { name = "Owned JSON" })
+            public OwnedJson(string path, bool vsCode = false)
+                : base(new McpClient { name = "Owned JSON", IsVsCodeLayout = vsCode })
             {
                 this.path = path;
             }

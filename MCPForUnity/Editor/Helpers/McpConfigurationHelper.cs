@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using MCPForUnity.Editor.Clients;
@@ -47,17 +46,16 @@ namespace MCPForUnity.Editor.Helpers
             }
             catch { }
 
-            JsonSerializerSettings jsonSettings = new() { Formatting = Formatting.Indented };
-
             // Read existing config if it exists
-            string existingJson = "{}";
+            string existingJson = null;
             byte[] snapshot = null;
+            Encoding encoding = new UTF8Encoding(false, true);
             if (File.Exists(configPath))
             {
                 try
                 {
                     snapshot = File.ReadAllBytes(configPath);
-                    existingJson = DecodeConfiguration(snapshot);
+                    existingJson = DecodeJsonConfiguration(snapshot, out encoding);
                 }
                 catch (Exception e)
                 {
@@ -67,17 +65,10 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             // Parse the existing JSON while preserving all properties
-            JObject existingRoot;
+            JsonConfigSource document;
             try
             {
-                if (string.IsNullOrWhiteSpace(existingJson))
-                {
-                    existingRoot = new JObject();
-                }
-                else
-                {
-                    existingRoot = JObject.Parse(existingJson, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-                }
+                document = new JsonConfigSource(existingJson, allowBlank: true);
             }
             catch (JsonException e)
             {
@@ -86,7 +77,7 @@ namespace MCPForUnity.Editor.Helpers
 
             if (automatic != null)
             {
-                automatic.ValidateEntry(configPath, ConfigJsonBuilder.ExistingUnityNode(existingRoot, mcpClient)?.ToString(Formatting.None));
+                automatic.ValidateEntry(configPath, ConfigJsonBuilder.ExistingUnityNode(document.Root, mcpClient)?.ToString(Formatting.None));
             }
             bool useHttp = EditorConfigurationCache.Instance.UseHttpTransport && mcpClient?.SupportsHttpTransport != false;
             string uvxPath = useHttp ? null : MCPServiceLocator.Paths.GetUvxPath();
@@ -94,21 +85,23 @@ namespace MCPForUnity.Editor.Helpers
                 return "uv package manager not found. Please install uv first.";
 
             var inputs = useHttp ? CaptureStaticHttpInputs() : null;
-            existingRoot = ConfigJsonBuilder.ApplyUnityServerToExistingConfig(existingRoot, uvxPath, mcpClient, inputs, addSchema: true);
+            string mergedJson = document.Edit(root => ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, uvxPath, mcpClient, inputs, addSchema: true));
+            // Ownership fingerprints include property order. Use the entry actually emitted.
+            var written = automatic != null || recordOwnership ? ConfigJsonBuilder.ExistingUnityNode(new JsonConfigSource(mergedJson).Root, mcpClient) : null;
             if (automatic != null)
             {
                 string property = string.IsNullOrEmpty(mcpClient?.HttpUrlProperty) ? "url" : mcpClient.HttpUrlProperty;
-                string endpoint = (string)ConfigJsonBuilder.ExistingUnityNode(existingRoot, mcpClient)?[property];
+                string endpoint = (string)written?[property];
                 beforeComparison += () => automatic.ValidateProposal(endpoint);
             }
 
-            string mergedJson = JsonConvert.SerializeObject(existingRoot, jsonSettings);
-
             EnsureConfigDirectoryExists(configPath);
-            WriteGuardedConfiguration(configPath, mergedJson, snapshot, beforeComparison);
+            if (mergedJson == existingJson)
+                CheckUnchangedConfiguration(configPath, snapshot, beforeComparison);
+            else
+                WriteGuardedConfiguration(configPath, mergedJson, snapshot, beforeComparison, encoding);
             if (recordOwnership)
             {
-                var written = ConfigJsonBuilder.ExistingUnityNode(existingRoot, mcpClient);
                 GeneratedClientConfigOwnership.Record(
                     "Json",
                     configPath,
@@ -278,6 +271,17 @@ namespace MCPForUnity.Editor.Helpers
             return reader.ReadToEnd();
         }
 
+        private static string DecodeJsonConfiguration(byte[] snapshot, out Encoding encoding)
+        {
+            using var stream = new MemoryStream(snapshot, false);
+            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), true);
+            reader.Peek(); // Detect the same UTF BOMs as the ordinary configuration reader.
+            encoding = (Encoding)reader.CurrentEncoding.Clone();
+            encoding.DecoderFallback = DecoderFallback.ExceptionFallback;
+            int preamble = encoding.GetPreamble().Length;
+            return encoding.GetString(snapshot, preamble, snapshot.Length - preamble);
+        }
+
         private static bool MatchesExpectedFile(string path, byte[] expected)
         {
             if (!File.Exists(path))
@@ -304,15 +308,25 @@ namespace MCPForUnity.Editor.Helpers
 
         private static readonly object guardedWriteGate = new object();
 
-        internal static void WriteGuardedConfiguration(string path, string contents, byte[] expected, Action beforeComparison)
+        internal static void CheckUnchangedConfiguration(string path, byte[] expected, Action beforeComparison)
         {
             lock (guardedWriteGate)
-                WriteAtomicFileCore(path, contents, expected, true, beforeComparison);
+            {
+                beforeComparison?.Invoke();
+                if (!MatchesExpectedFile(path, expected))
+                    throw new ConfigurationConflictException();
+            }
+        }
+
+        internal static void WriteGuardedConfiguration(string path, string contents, byte[] expected, Action beforeComparison, Encoding encoding = null)
+        {
+            lock (guardedWriteGate)
+                WriteAtomicFileCore(path, contents, expected, true, beforeComparison, encoding);
         }
 
         public static void WriteAtomicFile(string path, string contents) => WriteAtomicFileCore(path, contents, null, false, null);
 
-        private static void WriteAtomicFileCore(string path, string contents, byte[] expected, bool compare, Action beforeComparison)
+        private static void WriteAtomicFileCore(string path, string contents, byte[] expected, bool compare, Action beforeComparison, Encoding encoding = null)
         {
             string attempt = Guid.NewGuid().ToString("N");
             string tmp = path + "." + attempt + ".tmp";
@@ -321,7 +335,7 @@ namespace MCPForUnity.Editor.Helpers
             bool backupCreated = false;
             try
             {
-                File.WriteAllText(tmp, contents, new UTF8Encoding(false));
+                File.WriteAllText(tmp, contents, encoding ?? new UTF8Encoding(false));
                 if (compare)
                 {
                     beforeComparison?.Invoke();

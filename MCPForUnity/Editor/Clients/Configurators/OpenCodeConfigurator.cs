@@ -70,7 +70,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
             try
             {
-                return JsonConvert.DeserializeObject<JObject>(content) ?? throw new JsonException("The configuration must be an object.");
+                return new JsonConfigSource(content).Root;
             }
             catch (JsonException ex)
             {
@@ -186,13 +186,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     path,
                     document =>
                     {
-                        JObject config;
+                        JsonConfigSource source;
                         try
                         {
-                            config =
-                                document == null
-                                    ? new JObject()
-                                    : JObject.Parse(document, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                            source = new JsonConfigSource(document);
                         }
                         catch (JsonException ex)
                         {
@@ -201,10 +198,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
                                 ex
                             );
                         }
-                        automatic?.ValidateEntry(path, GeneratedStdioEntry(config["mcp"]?[ServerName] as JObject));
-                        ApplyConfiguration(config, null, document == null);
-                        writtenEntry = (JObject)config["mcp"][ServerName];
-                        return config.ToString(Formatting.Indented);
+                        automatic?.ValidateEntry(path, GeneratedStdioEntry(source.Root["mcp"]?[ServerName] as JObject));
+                        string updated = source.Edit(config => ApplyConfiguration(config, null, document == null));
+                        writtenEntry = (JObject)new JsonConfigSource(updated).Root["mcp"][ServerName];
+                        return updated;
                     },
                     createIfMissing: true,
                     beforeCommit: automatic == null ? null : () => automatic.ValidateProposal((string)writtenEntry["url"])

@@ -60,7 +60,8 @@ namespace MCPForUnity.Editor.Clients
                 JObject serverConfig = null;
 
                 {
-                    var rootConfig = JsonConvert.DeserializeObject<JToken>(configJson) as JObject;
+                    var rootConfig =
+                        JsonConvert.DeserializeObject<JToken>(configJson, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None }) as JObject;
                     JToken unityToken = null;
                     if (rootConfig != null)
                     {
@@ -413,23 +414,22 @@ namespace MCPForUnity.Editor.Clients
             try
             {
                 ClientConfigurationChangeService.Shared.MutateFile(path, document =>
-                {
-                    var root = JObject.Parse(document, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-                    bool removed = false;
-                    if (client.IsVsCodeLayout)
+                    new JsonConfigSource(document).Edit(root =>
                     {
-                        removed = RemoveEntry(root["servers"]);
-                        if (root["mcp"] != null && root["mcp"] is not JObject)
-                            throw new FormatException("Invalid MCP configuration container.");
-                        removed |= RemoveEntry(root["mcp"]?["servers"]);
-                    }
-                    else
-                    {
-                        string key = string.IsNullOrEmpty(client.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
-                        removed = RemoveEntry(root[key]);
-                    }
-                    return removed ? root.ToString(Formatting.Indented) : document;
-                });
+                        if (client.IsVsCodeLayout)
+                        {
+                            RemoveEntry(root["servers"]);
+                            if (root["mcp"] != null && root["mcp"] is not JObject)
+                                throw new FormatException("Invalid MCP configuration container.");
+                            RemoveEntry(root["mcp"]?["servers"]);
+                        }
+                        else
+                        {
+                            string key = string.IsNullOrEmpty(client.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
+                            RemoveEntry(root[key]);
+                        }
+                    })
+                );
 
                 client.SetStatus(McpStatus.NotConfigured);
                 client.configuredTransport = Models.ConfiguredTransport.Unknown;
@@ -441,13 +441,13 @@ namespace MCPForUnity.Editor.Clients
             }
         }
 
-        private static bool RemoveEntry(JToken container)
+        private static void RemoveEntry(JToken container)
         {
             if (container == null)
-                return false;
+                return;
             if (container is not JObject obj)
                 throw new FormatException("Invalid MCP configuration container.");
-            return obj.Remove("unityMCP");
+            obj.Remove("unityMCP");
         }
 
         public override string GetManualSnippet()

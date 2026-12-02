@@ -206,12 +206,14 @@ namespace MCPForUnity.Editor.Services
                 string proposal;
                 if (target.Format == "json")
                 {
-                    var root = ParseJson(document);
-                    if (client is OpenCodeConfigurator)
-                        OpenCodeConfigurator.ApplyConfiguration(root, inputs, bytes == null);
-                    else
-                        ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, target.Descriptor, inputs, false);
-                    proposal = root.ToString(Formatting.Indented);
+                    var source = new JsonConfigSource(document, allowBlank: true);
+                    proposal = source.Edit(root =>
+                    {
+                        if (client is OpenCodeConfigurator)
+                            OpenCodeConfigurator.ApplyConfiguration(root, inputs, bytes == null);
+                        else
+                            ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, target.Descriptor, inputs, false);
+                    });
                 }
                 else if (target.Format == "toml")
                 {
@@ -351,13 +353,12 @@ namespace MCPForUnity.Editor.Services
                 string restored;
                 if (target.Format == "json")
                 {
-                    var root = ParseJson(document);
-                    var container = JsonContainer(root, target.Descriptor, false);
-                    if (receipt.OriginalEntry == null)
-                        container?.Remove("unityMCP");
-                    else
-                        container["unityMCP"] = JObject.Parse(receipt.OriginalEntry);
-                    restored = root.ToString(Formatting.Indented);
+                    var source = new JsonConfigSource(document);
+                    var owned = (JObject)JsonContainer(source.Root, target.Descriptor)["unityMCP"];
+                    restored =
+                        receipt.OriginalEntry == null
+                            ? source.Edit(root => JsonContainer(root, target.Descriptor).Remove("unityMCP"))
+                            : source.ReplaceObject(owned, receipt.OriginalEntry);
                 }
                 else
                     restored = CodexConfigHelper.ReplaceOwnedEntry(
@@ -389,7 +390,7 @@ namespace MCPForUnity.Editor.Services
             if (updated != document)
                 Commit(path, updated, bom, original, beforeCommit);
             else
-                beforeCommit?.Invoke();
+                McpConfigurationHelper.CheckUnchangedConfiguration(path, original, beforeCommit);
         }
 
         private static string OwnershipFormat(ClientConfigurationFileTarget target) =>
@@ -402,7 +403,7 @@ namespace MCPForUnity.Editor.Services
         {
             if (target.ClientIdentity is CodexMcpConfigurator)
                 return CodexMcpConfigurator.GeneratedStdioEntry(document);
-            var entry = target.Format == "json" ? JsonContainer(ParseJson(document), target.Descriptor, false)?["unityMCP"] as JObject : null;
+            var entry = target.Format == "json" ? JsonContainer(ParseJson(document), target.Descriptor)?["unityMCP"] as JObject : null;
             if (target.ClientIdentity is OpenCodeConfigurator)
                 return OpenCodeConfigurator.GeneratedStdioEntry(entry);
             return target.ClientIdentity is JsonFileMcpConfigurator && JsonFileMcpConfigurator.IsGeneratedStdioEntry(entry)
@@ -522,21 +523,18 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private static JObject ParseJson(string document) =>
-            string.IsNullOrWhiteSpace(document)
-                ? new JObject()
-                : JObject.Parse(document, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+        private static JObject ParseJson(string document) => new JsonConfigSource(document, allowBlank: true).Root;
 
         private static bool SameEntry(string left, string right, string format)
         {
             if (left == null || right == null)
                 return left == right;
             return format == "json"
-                ? JToken.DeepEquals(JObject.Parse(left), JObject.Parse(right))
+                ? JToken.DeepEquals(ParseJson(left), ParseJson(right))
                 : CodexConfigHelper.SameToml(CodexConfigHelper.ParseConfiguration(left), CodexConfigHelper.ParseConfiguration(right));
         }
 
-        private static JObject JsonContainer(JObject root, McpClient descriptor, bool create)
+        private static JObject JsonContainer(JObject root, McpClient descriptor)
         {
             string key =
                 descriptor?.IsVsCodeLayout == true ? "servers"
@@ -547,8 +545,6 @@ namespace MCPForUnity.Editor.Services
                     throw new FormatException();
             if (root[key] != null && root[key] is not JObject)
                 throw new FormatException();
-            if (root[key] == null && create)
-                root[key] = new JObject();
             return root[key] as JObject;
         }
 
@@ -557,13 +553,14 @@ namespace MCPForUnity.Editor.Services
             string entry;
             if (target.Format == "json")
             {
-                var container = JsonContainer(ParseJson(document), target.Descriptor, false);
+                var source = new JsonConfigSource(document, allowBlank: true);
+                var container = JsonContainer(source.Root, target.Descriptor);
                 var owned = container?["unityMCP"];
                 if (owned != null && owned is not JObject)
                     throw new FormatException();
                 if (owned is JObject ownedObject && (ownedObject["headersHelper"] != null || ownedObject["http_headers_helper"] != null))
                     throw new FormatException();
-                entry = owned?.ToString(Formatting.None);
+                entry = owned == null ? null : source.ObjectText((JObject)owned);
             }
             else if (target.Format == "toml")
             {

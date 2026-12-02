@@ -204,6 +204,25 @@ namespace MCPForUnityTests.Editor.Clients
             StringAssert.Contains(next, File.ReadAllText(client.GetConfigPath()));
         }
 
+        [TestCase("json")]
+        [TestCase("opencode")]
+        public void OwnedAutomaticRefreshPreservesNeighborSource(string kind)
+        {
+            var client = Create(kind);
+            string path = client.GetConfigPath();
+            string container = kind == "opencode" ? "mcp" : "mcpServers";
+            const string neighbor = "/* startup neighbor */ 'other': { 'args': ['2024-01-01T00:00:00.000Z', 1.00e4], },\r\n";
+            File.WriteAllText(path, "{'" + container + "':{" + neighbor + "}}\r\n", new System.Text.UTF8Encoding(true));
+            client.Configure();
+            StringAssert.Contains(neighbor, File.ReadAllText(path));
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
+            Assert.AreEqual(McpStatus.Configured, client.CheckStatus(true));
+            string refreshed = File.ReadAllText(path);
+            StringAssert.Contains(NextSource, refreshed);
+            StringAssert.Contains(neighbor, refreshed);
+            CollectionAssert.AreEqual(new byte[] { 239, 187, 191 }, File.ReadAllBytes(path).Take(3));
+        }
+
         [TestCase("json", false)]
         [TestCase("codex", false)]
         [TestCase("json", true)]

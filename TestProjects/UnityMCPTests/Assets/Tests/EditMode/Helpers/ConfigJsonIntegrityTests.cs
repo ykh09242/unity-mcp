@@ -287,6 +287,36 @@ namespace MCPForUnityTests.Editor.Helpers
                 ? McpConfigurationHelper.ConfigureCodexClient(path, new McpClient(), beforeComparison)
                 : McpConfigurationHelper.WriteMcpConfiguration(path, new McpClient(), beforeComparison);
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OrdinaryJsonPreservesOriginalEncodingAndDoesNotRewriteAnEquivalentEntry(bool utf16)
+        {
+            WithHttpConfiguration(() =>
+                WithOwnedRoot(root =>
+                {
+                    string path = Owned(root, "client.json");
+                    Encoding encoding = utf16 ? Encoding.Unicode : new UTF8Encoding(true);
+                    const string neighbor = "// existing\r\n'other' : {'args':['2024-01-01T00:00:00.000Z', 1.00e3]}";
+                    File.WriteAllText(path, "{ 'servers': { " + neighbor + " } }\r\n", encoding);
+                    var descriptor = new McpClient { IsVsCodeLayout = true };
+                    McpConfigurationHelper.WriteMcpConfiguration(path, descriptor);
+                    string updated = File.ReadAllText(path);
+                    StringAssert.Contains(neighbor, updated);
+                    StringAssert.EndsWith(" } }\r\n", updated);
+                    Assert.AreEqual("http://127.0.0.1:8080/mcp", (string)JObject.Parse(updated)["servers"]["unityMCP"]["url"]);
+                    CollectionAssert.AreEqual(encoding.GetPreamble(), new ArraySegment<byte>(File.ReadAllBytes(path), 0, encoding.GetPreamble().Length));
+                    File.SetLastWriteTimeUtc(path, new DateTime(2010, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+                    var timestamp = File.GetLastWriteTimeUtc(path);
+                    McpConfigurationHelper.WriteMcpConfiguration(path, descriptor);
+                    Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(path));
+                    Assert.Throws<McpConfigurationHelper.ConfigurationConflictException>(() =>
+                        McpConfigurationHelper.WriteMcpConfiguration(path, descriptor, () => File.AppendAllText(path, " ", encoding))
+                    );
+                    Assert.AreEqual(updated + " ", File.ReadAllText(path));
+                })
+            );
+        }
+
         private static void WithHttpConfiguration(Action test)
         {
             bool hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
