@@ -152,15 +152,24 @@ async def test_known_exact_selector_rechecks_its_own_project_with_a_remaining_ne
         observations.append(None if outcome == "missing" else replacement)
     observed = iter(observations)
     monkeypatch.setattr(PortDiscovery, "discover_unity_instance", lambda _: next(observed))
-    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: [other])
+    monkeypatch.setattr(
+        PortDiscovery,
+        "discover_target_candidates",
+        lambda _, previous_port: [other] if previous_port == other.port else [],
+    )
+    monkeypatch.setattr(
+        PortDiscovery, "discover_all_unity_instances", lambda: pytest.fail("full scan")
+    )
     assert await middleware._resolve_instance_value(target.id, ctx) == target.id
+    if outcome != "displaced":
+        pool._known_instances[other.id] = other
     if outcome == "recover":
         assert await middleware._resolve_instance_value(target.id, ctx) == target.id
         assert set(pool._known_instances) == {target.id, other.id}
     else:
-        with pytest.raises(ValueError, match="Available: Other@cafebabe"):
+        with pytest.raises(ValueError, match="Instance 'Main@deadbeef' not found"):
             await middleware._resolve_instance_value(target.id, ctx)
-        assert set(pool._known_instances) == {other.id}
+        assert set(pool._known_instances) == ({other.id} if outcome != "displaced" else set())
     assert list(observed) == []
     assert pool._connections == {} and ctx.state == {}
 
@@ -188,7 +197,7 @@ async def test_empty_recheck_keeps_selection_owner_cancellation_and_deadline(
         return target
 
     monkeypatch.setattr(PortDiscovery, "discover_unity_instance", lookup)
-    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: [])
+    monkeypatch.setattr(PortDiscovery, "discover_target_candidates", lambda *_: [])
     assert await middleware._resolve_instance_value(target.id, ctx) == target.id
     token = stdio_request_deadline.set(loop.time() + watchdog_timeout(1))
     try:
@@ -357,12 +366,12 @@ async def test_contended_exact_selectors_keep_separate_bounded_fallback_observat
             return target
         return None
 
-    def inventory():
-        inventories.append(1)
-        return [target]
+    def candidates(selector, previous_port):
+        inventories.append((selector, previous_port))
+        return []
 
     monkeypatch.setattr(PortDiscovery, "discover_unity_instance", discover)
-    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", inventory)
+    monkeypatch.setattr(PortDiscovery, "discover_target_candidates", candidates)
     requests = [asyncio.create_task(middleware._resolve_instance_value(target.id, ctx))]
     try:
         await await_signal(entered, "exact target probe", producers=requests)
@@ -377,9 +386,11 @@ async def test_contended_exact_selectors_keep_separate_bounded_fallback_observat
         release.set()
         first, *missing = await asyncio.gather(*requests, return_exceptions=True)
     assert first == target.id
-    assert all(isinstance(error, ValueError) and target.id in str(error) for error in missing)
+    assert all(
+        isinstance(error, ValueError) and "Missing@cafebabe" in str(error) for error in missing
+    )
     assert lookups == [target.id, "Missing@cafebabe"]
-    assert inventories == [1]
+    assert inventories == [("Missing@cafebabe", None)]
 
 
 @pytest.mark.asyncio
@@ -409,7 +420,6 @@ async def test_completed_observation_cannot_satisfy_request_while_delivery_is_pe
         return submit(loop, executor, delayed, *args)
 
     monkeypatch.setattr(uc, "submit_owned_executor", delay_first_result)
-    monkeypatch.setattr(PortDiscovery, "discover_unity_instance", lambda _: inventory[0])
     monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
     monkeypatch.setattr(
         PortDiscovery,
@@ -637,6 +647,48 @@ async def test_public_selection_keeps_event_loop_responsive(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_missing_public_exact_selector_never_probes_running_neighbor(
+    local_discovery, public_selection, monkeypatch, tmp_path, stale
+):
+    from fastmcp import Client, FastMCP
+
+    pool, target, middleware, _ = local_discovery
+    monkeypatch.setenv("UNITY_MCP_STATUS_DIR", str(tmp_path))
+    neighbor = 6401
+    live = {target.port, neighbor}
+    probes = []
+    monkeypatch.setattr(
+        PortDiscovery, "_try_probe_unity_mcp", lambda port: probes.append(port) or port in live
+    )
+    server = FastMCP("missing stdio target")
+    server.add_middleware(middleware)
+    server.tool(public_selection)
+    async with Client(server, mode="legacy", cache=False) as client:
+        # Warm the SDK's result-schema cache. Its separate tools/list request
+        # deliberately observes every Editor and is independent of the selector.
+        await client.list_tools()
+        (tmp_path / "unity-mcp-status-cafebabe.json").write_text(
+            json.dumps({"project_path": "/Owned/Other/Assets", "unity_port": neighbor}),
+            encoding="utf-8",
+        )
+        if stale:
+            (tmp_path / "unity-mcp-status-deadbeef.json").write_text(
+                json.dumps({"project_path": target.path, "unity_port": target.port}),
+                encoding="utf-8",
+            )
+            selected = await client.call_tool_mcp("set_active_instance", {"instance": target.id})
+            assert selected.structured_content["success"] and target.id in pool._known_instances
+            live.remove(target.port)
+        result = await client.call_tool_mcp("set_active_instance", {"instance": target.id})
+    assert not result.structured_content["success"]
+    assert target.id in result.structured_content["error"]
+    assert "No Unity instances" not in result.structured_content["error"]
+    assert neighbor not in probes
+    assert target.id not in pool._known_instances and not pool._connections
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("selector", ["Main@deadbeef", "dead", "6400"])
 async def test_cancelled_public_selection_does_not_persist_late_discovery(
     local_discovery, public_selection, monkeypatch, selector
@@ -660,7 +712,7 @@ async def test_cancelled_public_selection_does_not_persist_late_discovery(
 
 
 @pytest.mark.asyncio
-async def test_missing_exact_selection_fallback_stays_off_event_loop(
+async def test_missing_exact_selection_recheck_stays_off_event_loop(
     local_discovery,
     monkeypatch,
 ):
@@ -671,12 +723,12 @@ async def test_missing_exact_selection_fallback_stays_off_event_loop(
         threads.append(threading.get_ident())
         return None
 
-    def full_scan():
+    def targeted_scan(*_):
         threads.append(threading.get_ident())
         return [target]
 
     monkeypatch.setattr(PortDiscovery, "discover_unity_instance", absent)
-    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", full_scan)
+    monkeypatch.setattr(PortDiscovery, "discover_target_candidates", targeted_scan)
     with pytest.raises(ValueError, match="Instance 'Missing@cafebabe' not found"):
         await middleware._resolve_instance_value("Missing@cafebabe", ctx)
     assert len(threads) == 2
@@ -704,6 +756,11 @@ async def test_late_autoselect_preserves_explicit_public_tool_selection(
 
     monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
     monkeypatch.setattr(middleware, "_select_if_unset", select_after_explicit_write)
+    monkeypatch.setattr(
+        PortDiscovery,
+        "discover_unity_instance",
+        lambda value: next((row for row in inventory if row.id == value), None),
+    )
     monkeypatch.setattr(selection_tool, "get_unity_connection_pool", lambda: pool)
     monkeypatch.setattr(selection_tool, "get_unity_instance_middleware", lambda: middleware)
     monkeypatch.setattr(selection_tool, "is_sessionless", lambda _: False)

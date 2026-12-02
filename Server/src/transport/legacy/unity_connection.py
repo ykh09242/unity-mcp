@@ -1702,7 +1702,9 @@ class UnityConnectionPool:
 
     def _observe_exact_instance(self, identifier: str) -> list[UnityInstanceInfo]:
         previous = self._known_instances.get(identifier)
-        instances = self._discover_instance_candidates(identifier, force_refresh=True)
+        instances = self._discover_instance_candidates(
+            identifier, force_refresh=True, exact_metadata=True
+        )
         if (
             exact_project_instance(identifier, instances) is not None
             or previous is None
@@ -1712,14 +1714,14 @@ class UnityConnectionPool:
         ):
             return instances
 
-        # The target and full scan can both fall inside the same discovery gap.
+        # Both observations of the target can fall inside the same discovery gap.
         # Only a previously observed v2 launch gets one more metadata observation.
         # Release all pool/scan locks during the normal selection polling interval.
         selection = _connection_selection.get() or _ConnectionSelection(None)
         selection.cancelled.wait(selection.wait_timeout())
         selection.check()
         recovered = self._discover_instance_candidates(
-            identifier, force_refresh=True, live_project_path=previous.path
+            identifier, force_refresh=True, live_project_path=previous.path, exact_metadata=True
         )
         return recovered or instances
 
@@ -1729,6 +1731,7 @@ class UnityConnectionPool:
         force_refresh: bool,
         *,
         live_project_path: str | None = None,
+        exact_metadata: bool = False,
     ) -> list[UnityInstanceInfo]:
         if config.http_remote_hosted:
             raise RuntimeError("Legacy Unity connections are disabled in remote-hosted mode")
@@ -1750,27 +1753,22 @@ class UnityConnectionPool:
                     and now - refreshed < self._scan_interval
                 ):
                     return [self._known_instances[identifier]]
+                candidates = []
                 try:
                     target = PortDiscovery.discover_unity_instance(identifier)
+                    if target is None and exact_metadata and live_project_path is None:
+                        previous = self._known_instances.get(identifier)
+                        candidates = PortDiscovery.discover_target_candidates(
+                            identifier, previous.port if previous is not None else None
+                        )
+                        target = exact_project_instance(identifier, candidates)
                 except ConflictingProjectIdentity:
-                    # The fresh observation invalidates both earlier forms of
-                    # positive metadata. In-flight commands retain their owners.
-                    with selection.lock(self._pool_lock):
-                        invalid = {
-                            key
-                            for key, item in self._known_instances.items()
-                            if matches_project_id(identifier, item)
-                        }
-                        self._known_instances = {
-                            key: item
-                            for key, item in self._known_instances.items()
-                            if key not in invalid
-                        }
-                        for key in invalid:
-                            self._target_refreshes.pop(key, None)
-                        self._last_full_scan = None
+                    self._forget_exact_metadata(identifier, selection)
                     raise
                 selection.check()
+                if target is None and exact_metadata:
+                    self._forget_exact_metadata(identifier, selection)
+                    return candidates
                 if live_project_path is not None and (
                     target is None
                     or target.path != live_project_path
@@ -1810,6 +1808,24 @@ class UnityConnectionPool:
             return self.discover_all_instances(force_refresh=force_refresh, confirm_sole=False)
         # Noncanonical selectors and unbound callers need the complete inventory.
         return self.discover_all_instances(force_refresh=force_refresh)
+
+    def _forget_exact_metadata(self, identifier: str, selection: _ConnectionSelection) -> None:
+        # An exact miss invalidates positive observations only for this identity.
+        with selection.lock(self._pool_lock):
+            invalid = {
+                key
+                for key, item in self._known_instances.items()
+                if matches_project_id(identifier, item)
+            }
+            if invalid:
+                self._known_instances = {
+                    key: item for key, item in self._known_instances.items() if key not in invalid
+                }
+                for key in invalid:
+                    self._target_refreshes.pop(key, None)
+                    if key in self._connections:
+                        self._missing_since.setdefault(key, time.monotonic())
+            self._last_full_scan = None
 
     def _resolve_instance_id(
         self, instance_identifier: str | None, instances: list[UnityInstanceInfo]

@@ -520,7 +520,7 @@ async def test_middleware_missing_exact_target_keeps_exact_only_semantics(
     monkeypatch.setattr(uc, "get_unity_connection_pool", lambda: pool)
     with pytest.raises(ValueError, match="Instance 'Main@deadbeef' not found"):
         await UnityInstanceMiddleware()._resolve_instance_value("Main@deadbeef", None)
-    assert sorted(probes) == [6400, 6401]
+    assert probes == []
 
 
 @pytest.mark.asyncio

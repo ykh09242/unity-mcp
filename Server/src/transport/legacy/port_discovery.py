@@ -544,8 +544,17 @@ class PortDiscovery:
         Check competing heartbeats against the same listener greeting as a full scan.
         Missing or displaced targets let the caller fall back to a full scan.
         """
+        return exact_project_instance(
+            instance_id, PortDiscovery.discover_target_candidates(instance_id)
+        )
+
+    @staticmethod
+    def discover_target_candidates(
+        instance_id: str, previous_port: int | None = None
+    ) -> list[UnityInstanceInfo]:
+        """Probe only ports advertised for the ID or previously owned by that target."""
         entries = PortDiscovery._read_status_entries()
-        target_ports = set()
+        target_ports = {previous_port} if previous_port is not None else set()
         for path, data, _ in entries:
             hash_value, legacy_hash = heartbeat_hash(path, data)
             name = PortDiscovery._extract_project_name(data.get("project_path", ""))
@@ -562,8 +571,7 @@ class PortDiscovery:
             if isinstance(entry[1].get("unity_port"), int)
             and entry[1]["unity_port"] in target_ports
         ]
-        instances = PortDiscovery._discover_status_entries(competing_entries)
-        return exact_project_instance(instance_id, instances)
+        return PortDiscovery._discover_status_entries(competing_entries)
 
     @staticmethod
     def _discover_status_entries(

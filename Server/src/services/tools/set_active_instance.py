@@ -88,11 +88,15 @@ async def set_active_instance(
             )
     else:
         pool = get_unity_connection_pool()
-        instances = (
-            await pool.discover_exact_instance(value)
-            if UnityConnectionPool.is_exact_instance_id(value)
-            else await pool.discover_fresh_inventory()
-        )
+        if UnityConnectionPool.is_exact_instance_id(value):
+            instances = await pool.discover_exact_instance(value)
+            if not instances:
+                return {
+                    "success": False,
+                    "error": f"Instance '{value}' not found. Read mcpforunity://instances for current sessions.",
+                }
+        else:
+            instances = await pool.discover_fresh_inventory()
 
     if not instances and not value.isdigit():
         return {
