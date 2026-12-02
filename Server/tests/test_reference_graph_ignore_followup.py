@@ -187,7 +187,7 @@ async def test_identical_ignore_restore_during_service_snapshot_preserves_disk_h
                 ctx, "diff", {"before": current["snapshot"]["id"], "after": page["snapshot"]["id"]}
             )
         )["data"]
-        assert unchanged["changes"] == [] and unchanged["compared"] == 3
+        assert unchanged["changes"] == [] and unchanged["compared"] == 0
     finally:
         await reopened.aclose()
 

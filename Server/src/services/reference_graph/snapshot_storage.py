@@ -37,6 +37,7 @@ def initialize(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS graph_snapshot_refs_backing ON graph_snapshot_refs(backing)",
         "CREATE TABLE IF NOT EXISTS graph_snapshot_contents(digest TEXT PRIMARY KEY,backing TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS graph_snapshot_versions(version TEXT PRIMARY KEY,backing TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS graph_snapshot_local_backings(backing TEXT PRIMARY KEY,checked INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS graph_snapshot_contents_backing ON graph_snapshot_contents(backing)",
         "CREATE INDEX IF NOT EXISTS graph_snapshot_versions_backing ON graph_snapshot_versions(backing)",
     ):
@@ -76,6 +77,10 @@ def begin(connection: sqlite3.Connection, identity: str, version: SnapshotVersio
         "INSERT INTO graph_snapshot_refs VALUES (?,?,?,?)",
         (identity, row[0] if row else identity, version.key, version.seed),
     )
+    if row is None:
+        # Only full captures started under this format can establish the proof.
+        # A legacy, interrupted or mutation snapshot has no marker by default.
+        connection.execute("INSERT INTO graph_snapshot_local_backings VALUES (?,0)", (identity,))
 
 
 def backing(connection: sqlite3.Connection, identity: str) -> str:
@@ -85,12 +90,39 @@ def backing(connection: sqlite3.Connection, identity: str) -> str:
     return row[0] if row else identity
 
 
+def local_backing(connection: sqlite3.Connection, identity: str, captured: int) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM graph_snapshot_local_backings WHERE backing=? AND checked=?",
+            (identity, captured),
+        ).fetchone()
+        is not None
+    )
+
+
 def append(connection: sqlite3.Connection, identity: str, edges: list[dict]) -> None:
     row = connection.execute(
         "SELECT backing,digest FROM graph_snapshot_refs WHERE snapshot=?", (identity,)
     ).fetchone()
     if row is not None and row[0] != identity:
         return
+    # Keep the proof only for known built-in evidence that needs no per-row
+    # authorization. A single protected edge on any page invalidates it.
+    if any(
+        edge["provider"] not in ("unity", "code")
+        and not (
+            edge["provider"] == "manual"
+            and not edge["owner"].startswith("external:")
+            and not edge["target"].startswith("external:")
+        )
+        for edge in edges
+    ):
+        connection.execute("DELETE FROM graph_snapshot_local_backings WHERE backing=?", (identity,))
+    elif edges:
+        connection.execute(
+            "UPDATE graph_snapshot_local_backings SET checked=checked+? WHERE backing=?",
+            (len(edges), identity),
+        )
     # Legacy interrupted captures retain their original identity backing.
     digest = row[1] if row else ""
     for edge in edges:
@@ -155,6 +187,7 @@ def replay(connection: sqlite3.Connection, result: dict) -> dict:
 
 def retire(connection: sqlite3.Connection, shared: str) -> None:
     """Stop advertising backing before any of its evidence is reclaimed."""
+    connection.execute("DELETE FROM graph_snapshot_local_backings WHERE backing=?", (shared,))
     reclamation.enqueue(connection, "snapshot", shared)
 
 

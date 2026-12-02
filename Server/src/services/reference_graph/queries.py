@@ -652,6 +652,27 @@ class GraphQueries:
             old, new = self._snapshot(connection, before), self._snapshot(connection, after)
             old_backing = snapshot_storage.backing(connection, before)
             new_backing = snapshot_storage.backing(connection, after)
+            history = {
+                "revision": self._revision(connection),
+                "before": old,
+                "after": new,
+                "sources": {**old["sources"], **new["sources"]},
+                "historical": True,
+            }
+            if (
+                position is None
+                and old_backing == new_backing
+                and old["captured"] == new["captured"]
+                and snapshot_storage.local_backing(connection, old_backing, old["captured"])
+            ):
+                return {
+                    **history,
+                    "changes": [],
+                    "_history_access": [],
+                    "_history_nodes": [],
+                    "compared": 0,
+                    "next_cursor": None,
+                }
             if position is not None and "last_row" in position:
                 anchor = connection.execute(
                     "SELECT id FROM graph_snapshot_edges WHERE rowid=? AND snapshot=?",
@@ -735,14 +756,10 @@ class GraphQueries:
                     )
             rows.close()
             return {
-                "revision": self._revision(connection),
-                "before": old,
-                "after": new,
+                **history,
                 "changes": changes,
                 "_history_access": sorted(access),
                 "_history_nodes": sorted(manual_nodes),
-                "sources": {**old["sources"], **new["sources"]},
-                "historical": True,
                 "compared": compared,
                 "next_cursor": self._encode(
                     {

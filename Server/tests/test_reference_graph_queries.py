@@ -279,9 +279,31 @@ def test_historical_source_grant_versions_cannot_be_reused_after_reconfiguration
         queries.diff(before, after)
 
 
+def test_identical_local_backing_completes_without_reading_evidence(graph, monkeypatch):
+    store, queries = graph
+    publish(store, "root", [f"child{i}" for i in range(1001)])
+    before = snapshot(queries, limit=1000)
+    after = snapshot(queries, limit=1000)
+    queries = GraphQueries(GraphStore(store.path, store.scope))
+    original = query_module.bounded_rows
+
+    def bounded_rows(connection, sql, *args, **kwargs):
+        assert "graph_snapshot_edges" not in sql
+        return original(connection, sql, *args, **kwargs)
+
+    monkeypatch.setattr(query_module, "bounded_rows", bounded_rows)
+    result = queries.diff(before, after, limit=1)
+    assert result["changes"] == [] and result["next_cursor"] is None
+    assert result["compared"] == 0 and result["historical"]
+    assert result["before"]["captured"] == result["after"]["captured"] == 1001
+
+
 def test_unchanged_diff_pages_bound_comparison_work_and_defer_finished_traversal_cleanup(graph):
     store, queries = graph
     publish(store, "root", [f"child{i}" for i in range(1200)])
+    store.put_declaration(
+        "private", "root", Edge("external:protected", "declared"), expected_version=0
+    )
     before = snapshot(queries, limit=1000)
     after = snapshot(queries, limit=1000)
     first = queries.diff(before, after, limit=10)
@@ -289,6 +311,13 @@ def test_unchanged_diff_pages_bound_comparison_work_and_defer_finished_traversal
     assert first["compared"] == 10 and first["next_cursor"]
     following = queries.diff(before, after, limit=10, cursor=first["next_cursor"])
     assert following["compared"] == 10 and following["next_cursor"] != first["next_cursor"]
+    nodes = set(first["_history_nodes"]) | set(following["_history_nodes"])
+    page = following
+    for _ in range(2):
+        page = queries.diff(before, after, limit=1000, cursor=page["next_cursor"])
+        nodes.update(page["_history_nodes"])
+    assert page["next_cursor"] is None
+    assert nodes == {"external:protected"}
     result = queries.impact("absent")
     with store._connect() as connection:
         assert (
@@ -309,6 +338,21 @@ def test_unchanged_diff_pages_bound_comparison_work_and_defer_finished_traversal
             ).fetchone()[0]
             == 0
         )
+
+
+def test_identical_backing_without_capture_proof_keeps_paging(graph):
+    store, queries = graph
+    publish(store, "root", ["one", "two"])
+    before = snapshot(queries)
+    after = snapshot(queries)
+    with store._connect(write=True) as db:
+        # The previous schema has no per-backing authorization proof.
+        db.execute("DROP TABLE graph_snapshot_local_backings")
+    queries = GraphQueries(GraphStore(store.path, store.scope))
+    first = queries.diff(before, after, limit=1)
+    assert first["compared"] == 1 and first["next_cursor"]
+    second = queries.diff(before, after, limit=1, cursor=first["next_cursor"])
+    assert second["compared"] == 1 and second["next_cursor"] is None
 
 
 def test_shortest_path_is_paged_and_distinguishes_unreachable_from_pending(graph):
