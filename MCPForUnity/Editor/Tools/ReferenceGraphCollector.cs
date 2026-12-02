@@ -1034,17 +1034,13 @@ namespace MCPForUnity.Editor.Tools
             {
                 using (var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (format == "unity_yaml")
-                    {
-                        byte[] header = new byte[5];
-                        if (stream.Read(header, 0, header.Length) != header.Length || System.Text.Encoding.ASCII.GetString(header) != "%YAML")
-                            return new JObject
-                            {
-                                ["guid"] = guid,
-                                ["source_format"] = "binary",
-                                ["coverage"] = "serialized_string_references_unavailable",
-                            };
-                    }
+                    if (format == "unity_yaml" && !HasUnityYamlHeader(stream))
+                        return new JObject
+                        {
+                            ["guid"] = guid,
+                            ["source_format"] = "binary",
+                            ["coverage"] = "serialized_string_references_unavailable",
+                        };
                     stream.Position = offset;
                     while (length < wanted)
                     {
@@ -1071,6 +1067,18 @@ namespace MCPForUnity.Editor.Tools
             {
                 ArrayPool<byte>.Shared.Return(bytes, clearArray: true);
             }
+        }
+
+        private static bool HasUnityYamlHeader(Stream stream)
+        {
+            int first = stream.ReadByte();
+            if (first == 0xEF)
+            {
+                if (stream.ReadByte() != 0xBB || stream.ReadByte() != 0xBF)
+                    return false;
+                first = stream.ReadByte();
+            }
+            return first == '%' && stream.ReadByte() == 'Y' && stream.ReadByte() == 'A' && stream.ReadByte() == 'M' && stream.ReadByte() == 'L';
         }
 
         private static string ResolveSourcePath(string path)

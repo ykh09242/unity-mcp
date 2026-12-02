@@ -1227,6 +1227,35 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.IsTrue(JToken.DeepEquals(expected["targets"], targets));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void YamlSourcePreservesReferenceLinesWithOrWithoutUtf8Bom(bool bom)
+        {
+            string target = CreateText("referenced.txt", "target");
+            var asset = ScriptableObject.CreateInstance<ReferenceDiagnosticFixture>();
+            asset.reference = AssetDatabase.LoadAssetAtPath<TextAsset>(target);
+            string path = root + "/owner.asset";
+            AssetDatabase.CreateAsset(asset, path);
+            AssetDatabase.SaveAssetIfDirty(asset);
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            string yaml = File.ReadAllText(path);
+            StringAssert.StartsWith("%YAML", yaml);
+            string[] lines = yaml.Split('\n');
+            string targetGuid = AssetDatabase.AssetPathToGUID(target);
+            int referenceLine = Array.FindIndex(lines, line => line.Contains(targetGuid));
+            Assert.GreaterOrEqual(referenceLine, 0);
+            StringAssert.Contains("reference:", lines[referenceLine]);
+            File.WriteAllText(path, yaml, new System.Text.UTF8Encoding(bom));
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+            JObject page = Call("source", "guid", guid);
+            Assert.AreEqual("unity_yaml", page.Value<string>("source_format"));
+            byte[] bytes = Convert.FromBase64String(page.Value<string>("bytes_base64"));
+            CollectionAssert.AreEqual(File.ReadAllBytes(path), bytes);
+            Assert.AreEqual(bom, bytes[0] == 0xEF);
+            Assert.AreEqual(lines[referenceLine], System.Text.Encoding.UTF8.GetString(bytes).Split('\n')[referenceLine]);
+        }
+
         [Test]
         public void SourcePagesRoundTripExistingLargeScriptWithoutExtraRefresh()
         {
