@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repository": "https://github.com/ykh09242/unity-mcp",
-  "server_commit": "04aa3a76aca33f2104c240545120370f875d4090",
+  "server_commit": "fbdce8c8b399b757dc333fab2642dd3410390acc",
   "skill_commit": "fab6cbcba358d0e2ed0b121be2ce34d89e9dcd5a",
-  "server_source": "https://github.com/ykh09242/unity-mcp/archive/04aa3a76aca33f2104c240545120370f875d4090.zip#subdirectory=Server"
+  "server_source": "https://github.com/ykh09242/unity-mcp/archive/fbdce8c8b399b757dc333fab2642dd3410390acc.zip#subdirectory=Server"
 }
