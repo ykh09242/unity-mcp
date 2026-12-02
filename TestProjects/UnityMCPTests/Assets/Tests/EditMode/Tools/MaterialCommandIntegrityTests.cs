@@ -459,9 +459,12 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
-        public void AssetModifyMissingDirectTextureStillAppliesValidColor()
+        public void AssetModifyMissingDirectTexturePreservesEarlierColorAndSavedFile()
         {
             var texture = _material.GetTexture("_MainTex");
+            Color originalColor = _material.GetColor("_Color");
+            string physical = AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(_material));
+            byte[] original = File.ReadAllBytes(physical);
             var response = JObject.FromObject(
                 ManageAsset.HandleCommand(
                     new JObject
@@ -472,9 +475,11 @@ namespace MCPForUnityTests.EditMode.Tools
                     }
                 )
             );
-            Assert.That(response.Value<bool>("success"), Is.True, response.ToString());
-            Assert.That(_material.GetColor("_Color"), Is.EqualTo(Color.red));
+            Assert.That(response.Value<bool>("success"), Is.False, response.ToString());
+            StringAssert.Contains("_MainTex", response.ToString());
+            Assert.That(_material.GetColor("_Color"), Is.EqualTo(originalColor));
             Assert.That(_material.GetTexture("_MainTex"), Is.SameAs(texture));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(physical));
         }
 
         [TestCase("property_block")]
