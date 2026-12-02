@@ -195,7 +195,14 @@ jobs and artifacts carry a stable label. The existing archive attempt history fo
 primary canary matrix. Both lanes fail their own job on installation or probe errors.
 The read-only check detects dependency changes between source commits.
 
-The candidate container job first runs `--help` with the image's unchanged entrypoint and
+The candidate container job runs `python tools/check_deployment_config.py --negative-controls`
+when either Compose file, the remote Caddyfile or another container input changes.
+It loads each standalone deployment with `docker compose config` in an isolated directory
+with synthetic hostnames, then runs `caddy validate` on the remote proxy's read-only
+configuration using its declared image and disabled networking. Both parsers must reject
+an unknown configuration field or directive. No deployed service is started.
+
+The job then runs `--help` with the image's unchanged entrypoint and
 environment under `--network none`, bounded to 60 seconds. Its subsequent registration
 probe explicitly selects the installed Python and controlled offline/no-sync environment.
 Both probes clean only their exact unique container names, including after a timeout.

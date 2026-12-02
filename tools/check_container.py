@@ -23,6 +23,8 @@ INPUTS = frozenset(
         "MCPForUnity/package.json",
         "docker-compose.yml",
         "docker-compose.remote.yml",
+        "Server/deploy/Caddyfile.remote",
+        "tools/check_deployment_config.py",
         "tools/check_container.py",
         "tools/check_server_startup.py",
         "tools/tests/test_container_validation.py",

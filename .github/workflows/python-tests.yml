@@ -82,6 +82,9 @@ jobs:
       - name: Select actual container inputs
         id: scope
         run: python3 tools/check_container.py scope
+      - name: Validate standalone Compose files and mounted Caddy configuration
+        if: steps.scope.outputs.required == 'true'
+        run: python3 tools/check_deployment_config.py --negative-controls
       - name: Build and smoke installed candidate and rejection controls
         if: steps.scope.outputs.required == 'true'
         run: python3 tools/check_container.py validate --negative-controls

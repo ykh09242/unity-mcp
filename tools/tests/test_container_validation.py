@@ -33,6 +33,8 @@ def load_helper():
         ".dockerignore",
         "docker-compose.yml",
         "docker-compose.remote.yml",
+        "Server/deploy/Caddyfile.remote",
+        "tools/check_deployment_config.py",
         "tools/check_server_startup.py",
         "tools/check_container.py",
         ".github/workflows/python-tests.yml",
@@ -99,6 +101,11 @@ def test_python_workflow_runs_candidate_with_no_credentials_or_publication():
     text = str(job)
     assert "tools/check_container.py scope" in text
     assert "tools/check_container.py validate" in text
+    config_step = next(
+        step for step in job["steps"] if "check_deployment_config.py" in step.get("run", "")
+    )
+    assert config_step["if"] == "steps.scope.outputs.required == 'true'"
+    assert config_step["run"].endswith("check_deployment_config.py --negative-controls")
     assert "secrets." not in text
     assert "upload-artifact" not in text
     assert "login-action" not in text
