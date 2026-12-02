@@ -156,6 +156,10 @@ class GraphWorkspace:
                 )
                 connection.execute("UPDATE graph_workspace SET version=12")
             connection.execute(
+                "CREATE INDEX IF NOT EXISTS graph_assets_csharp_dirty ON graph_assets(dirty,guid) "
+                "WHERE json_extract(payload,'$.source_format')='csharp'"
+            )
+            connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_external_checkpoints(provider TEXT NOT NULL,owner TEXT NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(provider,owner))"
             )
             external_changes.initialize(connection)

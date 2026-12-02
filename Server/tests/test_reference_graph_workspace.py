@@ -439,6 +439,29 @@ def test_version_four_migrates_compilation_signature_without_losing_facts(worksp
     assert restored.documents([owner])[0]["fingerprint"] == "bytes"
 
 
+def test_existing_workspace_adds_csharp_compilation_index_without_changing_assets(workspace):
+    code = {**row("a" * 32, "Assets/Caller.cs"), "source_format": "csharp"}
+    dirty = {**row("b" * 32, "Assets/Dirty.cs"), "source_format": "csharp"}
+    prefab = row("c" * 32)
+    workspace.record_page("worker", [code, dirty, prefab], {}, "scan")
+    workspace.clean_asset("worker", code["guid"])
+    workspace.clean_asset("worker", prefab["guid"])
+    revision = workspace.store.revision()
+    with workspace.store._connect(write=True) as db:
+        db.execute("DROP INDEX graph_assets_csharp_dirty")
+
+    reopened = GraphWorkspace(workspace.store)
+    with reopened.store._connect() as db:
+        assert db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='graph_assets_csharp_dirty'"
+        ).fetchone()
+    assert GraphWorkspace(reopened.store).store.revision() == revision
+    assert reopened.compilation_candidates() == [
+        {"guid": code["guid"], "path": code["path"], "signature": None}
+    ]
+    assert reopened.compilation_candidates(code["guid"]) == []
+
+
 def test_source_guard_observes_concurrent_revocation_without_a_pinned_snapshot(workspace):
     source = "external:fixture"
     workspace.store.set_source(source, {}, expected_version=0)
