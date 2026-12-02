@@ -477,10 +477,18 @@ namespace MCPForUnityTests.EditMode.Tools
                 .Invoke(null, new object[] { ownerPath, System.Text.Encoding.UTF8.GetBytes(owner.ToString()) });
             for (int i = 0; i < 140; i++)
                 WriteFixtureFile(Path.Combine(ownedRoot, "br-foreign-" + i + ".active.json"), "preserve");
+            // Keep trailing fractional zeros: recovery validates the exact round-trip timestamp.
+            DateTime markerTime = DateTime.UtcNow.Date.AddMilliseconds(120);
+            Field("UtcNow").SetValue(null, new Func<DateTime>(() => markerTime));
             var marker = new BuildJob("beyond-foreign-markers", BuildTarget.StandaloneWindows64, "Builds/Owned/Game.exe");
             BuildJobStore.AddBuildJob(marker);
             string validMarker = Directory.GetFiles(ownedRoot, "*.active.json").Single(path => !Path.GetFileName(path).StartsWith("br-foreign-"));
-            var oldMarker = JObject.Parse(File.ReadAllText(validMarker));
+            using var markerReader = new Newtonsoft.Json.JsonTextReader(new StringReader(File.ReadAllText(validMarker)))
+            {
+                DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
+            };
+            var oldMarker = JObject.Load(markerReader);
+            Assert.AreEqual(markerTime.ToString("O"), oldMarker.Value<string>("observed_at"));
             oldMarker["session"] = oldSession;
             Store
                 .GetMethod("Atomic", BindingFlags.NonPublic | BindingFlags.Static)
@@ -506,7 +514,7 @@ namespace MCPForUnityTests.EditMode.Tools
             for (int pass = 1; pass <= 8; pass++)
             {
                 int advance = pass * 6;
-                Field("UtcNow").SetValue(null, new Func<DateTime>(() => DateTime.UtcNow.AddSeconds(advance)));
+                Field("UtcNow").SetValue(null, new Func<DateTime>(() => markerTime.AddSeconds(advance)));
                 Store.GetMethod("RecoverArtifacts", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
             }
             Assert.IsFalse(Directory.Exists(reclaim), "Retained roots cannot permanently hide a later orphan.");
