@@ -3556,7 +3556,7 @@ namespace MCPForUnity.Editor.Tools
                     + modifiers
                     + @")\s+)*(?!(?:"
                     + modifiers
-                    + @"|class|record|struct|enum|interface|delegate|event)\b)"
+                    + @"|class|record|struct|enum|interface|delegate(?!\s*\*)|event)\b)"
                     + @"(?<return>[\w@(:][\w@.:\s,<>()?*\[\]]*?)\s+@?"
                     + Regex.Escape(methodName)
                     + @"\s*(?:<[^(){};]+>)?\s*\(",

@@ -418,6 +418,22 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(source.Replace(anchor, ""), preview["data"].Value<string>("new_contents"));
         }
 
+        [Test]
+        public void MethodEdit_PreservesFunctionPointerReturnWithoutMatchingDelegateTypes()
+        {
+            const string anchor = "    public unsafe delegate*<int,int> Anchor() => null;";
+            string source = "public class PreviewProbe {\n    public delegate void Callback();\n" + anchor + "\n}\n";
+            Write(source);
+            var request = Structural("delete_method");
+            request["edits"][0]["returnType"] = "delegate*<int,int>";
+            var preview = Send(request);
+            Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
+            Assert.AreEqual(source.Replace(anchor, ""), preview["data"].Value<string>("new_contents"));
+            request["edits"][0]["methodName"] = "Callback";
+            ((JObject)request["edits"][0]).Remove("returnType");
+            Assert.IsFalse(Send(request).Value<bool>("success"));
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void MethodEdit_UsesExactDeclaringNamespaceRegardlessOfOrder(bool longerFirst)
