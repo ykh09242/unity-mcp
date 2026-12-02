@@ -409,12 +409,13 @@ groups and omits an equivalent resource when its registered parent tool is
 known to be unavailable. Searches use catalog metadata and do not test or
 change the selected Editor. All routes retain their normal admission checks.
 
-Since MCP 2025-06-18, a search result also includes a `resource_link` content
-block for each distinct advertised, fixed URI in the returned groups. A client
-can open that URI with `resources/read`. For example, the camera inventory
-reads the live scene. With `route_surfaces="tools"`, use the representative
-tool binding. Unbound templates stay in the JSON until the client supplies
-their arguments. The text and structured JSON retain their existing shape.
+Since MCP 2025-06-18, a search result includes a `resource_link` content block
+for each distinct advertised, fixed URI in the returned groups that can be
+opened without request metadata. For a project-bound route, use its structured
+`read_call` and include `params._meta` in the `resources/read` request. For
+example, this keeps a camera inventory read on the Editor selected for search.
+With `route_surfaces="tools"`, use the representative tool binding. Unbound
+templates stay in the JSON until the client supplies their arguments.
 
 Use the binding on the chosen route. For Shader Graph, the tool takes a
 full `Assets/*.shadergraph` path as `path`. The resource template uses the

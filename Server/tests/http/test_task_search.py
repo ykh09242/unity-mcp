@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 
 from tests.http.test_discovery_profiles import discovery_server, names  # noqa: F401
 from tests.http.test_mcp_skills import skills_http, skills_server  # noqa: F401
+from tests.http.test_request_routing_state import routing_server  # noqa: F401
 
 
 @pytest.mark.asyncio
@@ -395,6 +396,57 @@ async def test_search_links_open_advertised_resources_with_unchanged_json(
                     tool, {**args, "query": query, "route_surfaces": surfaces, "limit": 1}
                 )
                 assert [item.type for item in other.content] == ["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+async def test_explicit_project_resource_search_preserves_routing(
+    routing_server, mode, monkeypatch
+):
+    from fastmcp import Context
+    from services.resource_inventory import register_catalog_observation
+    from services.tool_discovery import SearchResultTool
+    from services.tools.manage_tools import manage_tools, search_unity_tools
+
+    default = "First@aaaa1111"
+    selected = "Second@bbbb2222"
+    uri = "mcpforunity://scene/cameras"
+    inventory_uri = "mcpforunity://instances"
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", default)
+    for tool in (search_unity_tools, manage_tools):
+        routing_server.add_tool(SearchResultTool.from_function(tool))
+
+    @routing_server.resource(uri, name="camera_inventory")
+    async def camera_inventory(ctx: Context) -> str:
+        return await ctx.get_state("unity_instance")
+
+    register_catalog_observation(
+        routing_server, inventory_uri, lambda: "connection inventory", read_scope="connection"
+    )
+
+    async with Client(routing_server, mode=mode, cache=False) as client:
+        for tool, args in (("search_unity_tools", {}), ("manage_tools", {"action": "search"})):
+            search = {**args, "query": uri, "route_surfaces": "resources"}
+            bound = await client.call_tool(tool, {**search, "unity_instance": selected})
+            assert [item.type for item in bound.content] == ["text"]
+            route = bound.structured_content["route_groups"][0]["representative"]
+            assert route["read_call"]["method"] == "resources/read"
+            params = route["read_call"]["params"]
+            assert params == {"uri": uri, "_meta": {"unity_instance": selected}}
+            observed = await client.read_resource(params["uri"], meta=params["_meta"])
+            assert observed[0].text == selected
+
+            unbound = await client.call_tool(tool, search)
+            links = [item for item in unbound.content if item.type == "resource_link"]
+            assert [str(link.uri) for link in links] == [uri]
+            assert (await client.read_resource(links[0].uri))[0].text == default
+
+            connection = await client.call_tool(
+                tool, {**search, "query": inventory_uri, "unity_instance": selected}
+            )
+            links = [item for item in connection.content if item.type == "resource_link"]
+            assert [str(link.uri) for link in links] == [inventory_uri]
+            assert (await client.read_resource(links[0].uri))[0].text == "connection inventory"
 
 
 @pytest.mark.asyncio

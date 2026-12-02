@@ -45,6 +45,8 @@ class SearchResultTool(FunctionTool):
                 if (
                     route["kind"] == "resource"
                     and route["advertised"]
+                    # A URI-only link cannot carry the selected Editor metadata.
+                    and not route["read_call"]["params"].get("_meta")
                     and route["uri"] not in linked
                 ):
                     result.content.append(
