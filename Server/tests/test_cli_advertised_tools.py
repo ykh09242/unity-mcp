@@ -23,11 +23,16 @@ def local_auth(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "supplemental,repeat_cursor,legacy",
-    [("opaque:page/2", False, False), ("", False, True), ("opaque:page/2", True, False)],
+    "supplemental,repeat_cursor,legacy,output_format",
+    [
+        ("opaque:page/2", False, False, "json"),
+        ("", False, True, "json"),
+        ("", False, True, "text"),
+        ("opaque:page/2", True, False, "json"),
+    ],
 )
 async def test_advertised_list_returns_every_page_or_no_partial_inventory(
-    supplemental, repeat_cursor, legacy
+    supplemental, repeat_cursor, legacy, output_format
 ):
     from cli.main import cli
 
@@ -81,7 +86,7 @@ async def test_advertised_list_returns_every_page_or_no_partial_inventory(
                 "--instance",
                 target,
                 "--format",
-                "json",
+                output_format,
                 "tool",
                 "list",
                 "--advertised",
@@ -90,9 +95,13 @@ async def test_advertised_list_returns_every_page_or_no_partial_inventory(
 
     # Then only completed pages produce an inventory, and each page uses the selected scope.
     assert result.exit_code == int(repeat_cursor), result.output
-    payload = json.loads(result.stdout)
     assert pages == [(None, target), (supplemental, target)]
     assert "tools/call" not in trace
+    if output_format == "text":
+        assert "Page consistency could not be verified" in result.stdout
+        assert "managed_fixture" in result.stdout and "custom_fixture" in result.stdout
+        return
+    payload = json.loads(result.stdout)
     if repeat_cursor:
         assert payload["code"] == "advertised_listing_incomplete"
         assert "tools" not in payload
@@ -100,6 +109,8 @@ async def test_advertised_list_returns_every_page_or_no_partial_inventory(
         assert payload["scope"] == "selected_project"
         assert payload["requested_instance"] == target
         assert payload["total"] == 2
+        if legacy:
+            assert payload["consistency"] == "unverified_multi_page"
         assert [row["name"] for row in payload["tools"]] == ["managed_fixture", "custom_fixture"]
         assert payload["tools"][1]["inputSchema"]["required"] == ["selector"]
 
@@ -238,6 +249,63 @@ async def test_advertised_list_restarts_when_the_sdk_observes_a_catalog_change(
     else:
         assert change_count == 1
         assert [tool["name"] for tool in payload["tools"]] == ["alpha", "beta", "gamma"]
+        if modern:
+            assert payload["consistency"] == "change_monitored"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_overlapping", [False, True])
+async def test_legacy_inventory_restarts_on_identical_overlap_or_reports_incomplete(
+    keep_overlapping,
+):
+    from cli.main import cli
+
+    # Given an older server with no notification stream and an identical descriptor on two pages.
+    app = FastMCP("overlapping tool inventory")
+    cursors = []
+    scans = 0
+
+    async def page(request, _headers):
+        nonlocal scans
+        cursor = request.get("params", {}).get("cursor")
+        cursors.append(cursor)
+        beta = {"name": "beta", "inputSchema": {"type": "object"}}
+        if cursor is None:
+            scans += 1
+            if scans > 1 and not keep_overlapping:
+                alpha = {"name": "alpha", "inputSchema": {"type": "object"}}
+                return {"tools": [alpha, beta]}
+            return {"tools": [beta], "nextCursor": "next"}
+        return {"tools": [beta]}
+
+    # When the public CLI follows the complete wire cursor chain.
+    trace = []
+    async with live_mcp(app, trace, legacy_only=True, legacy_events=False, tool_page=page) as port:
+        result = await anyio.to_thread.run_sync(
+            CliRunner().invoke,
+            cli,
+            [
+                "--no-project-context",
+                "--port",
+                str(port),
+                "--format",
+                "json",
+                "tool",
+                "list",
+                "--advertised",
+            ],
+        )
+
+    # Then overlap invalidates the attempt even if both descriptors are identical.
+    assert result.exit_code == int(keep_overlapping), result.output
+    output = json.loads(result.stdout)
+    if keep_overlapping:
+        assert cursors == [None, "next"] * 3
+        assert output["code"] == "advertised_listing_incomplete" and "tools" not in output
+    else:
+        assert cursors == [None, "next", None]
+        assert [tool["name"] for tool in output["tools"]] == ["alpha", "beta"]
+        assert output["consistency"] == "single_page"
 
 
 @pytest.mark.asyncio

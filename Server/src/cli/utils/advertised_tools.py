@@ -56,24 +56,23 @@ async def _collect_tools(client, meta, deadline, stamp):
     tools = {}
     cursors = set()
     cursor = None
-    count = 0
     for _ in range(_MAX_PAGES):
         _remaining(deadline)
         page = await client.list_tools_mcp(cursor=cursor, meta=meta)
         await anyio.lowlevel.checkpoint()
         if _catalog_stamp(client) != stamp:
             return None
-        count += len(page.tools)
-        if count > _MAX_COMPONENTS:
+        if len(tools) + len(page.tools) > _MAX_COMPONENTS:
             break
         for tool in page.tools:
+            if tool.name in tools:
+                # An overlap can hide missing tools even if both descriptors are identical.
+                return None
             raw = tool.model_dump(by_alias=True, exclude_none=True)
-            descriptor = _checked_json({key: raw[key] for key in _TOOL_FIELDS if key in raw})
-            if tools.setdefault(tool.name, descriptor) != descriptor:
-                raise DiagnosticLimit()
+            tools[tool.name] = _checked_json({key: raw[key] for key in _TOOL_FIELDS if key in raw})
         cursor = page.next_cursor
         if cursor is None:
-            return list(tools.values())
+            return list(tools.values()), bool(cursors)
         if not isinstance(cursor, str) or len(cursor) > 1024 or cursor in cursors:
             break
         cursors.add(cursor)
@@ -95,17 +94,20 @@ async def _collect_stable_tools(client, config, deadline, selection):
             if watch_seen and not watch_available:
                 raise DiagnosticLimit()
             watch_seen |= watch_available
-            tools = await _collect_tools(client, meta, deadline, stamp)
+            listing = await _collect_tools(client, meta, deadline, stamp)
             if bound is not None and await read_guarded_project(client, bound, "auto") != selection:
                 raise ProjectGuardError("project_selection_changed", 3, "retry_later")
             await anyio.lowlevel.checkpoint()
-        if tools is not None and _catalog_stamp(client) == stamp:
-            return tools
+        if listing is not None and _catalog_stamp(client) == stamp:
+            tools, paginated = listing
+            if not paginated:
+                return tools, "single_page"
+            return tools, "change_monitored" if watch_available else "unverified_multi_page"
     raise DiagnosticLimit()
 
 
 async def list_advertised_tools(config: CLIConfig) -> dict:
-    """Read a complete advertised inventory and publish it only within its selected scope."""
+    """Read the advertised inventory and report the consistency of the contributing pages."""
     guarded = config.expected_project_root is not None
     if guarded and not valid_project_target(config):
         raise CLIInputError(
@@ -137,7 +139,9 @@ async def list_advertised_tools(config: CLIConfig) -> dict:
                         selection = (
                             await read_guarded_project(client, config, "auto") if guarded else None
                         )
-                        tools = await _collect_stable_tools(client, config, deadline, selection)
+                        tools, consistency = await _collect_stable_tools(
+                            client, config, deadline, selection
+                        )
                         protocol = client.protocol_version
                 except ProjectGuardError as error:
                     guard_failure = error
@@ -174,6 +178,7 @@ async def list_advertised_tools(config: CLIConfig) -> dict:
         "scope": "selected_project" if config.unity_instance else "sdk_session",
         "requested_instance": config.unity_instance,
         "observed_protocol": protocol,
+        "consistency": consistency,
         "total": len(tools),
         "tools": tools,
     }

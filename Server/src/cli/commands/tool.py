@@ -65,6 +65,10 @@ def list_tools(advertised: bool) -> None:
         click.echo(format_output(result, config.format))
         return
     click.echo(f"Advertised tools ({result['total']}):")
+    if result["consistency"] == "unverified_multi_page":
+        click.echo(
+            "Page consistency could not be verified because change notifications were unavailable."
+        )
     for entry in result["tools"]:
         click.echo(f"  {entry['name']}")
 
