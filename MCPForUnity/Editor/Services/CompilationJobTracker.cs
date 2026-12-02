@@ -29,7 +29,6 @@ namespace MCPForUnity.Editor.Services
         private readonly List<Request> _requests = new();
         private readonly List<Run> _runs = new();
         private long _generation;
-        private bool _persistenceFailed;
 
         private sealed class Request
         {
@@ -39,6 +38,10 @@ namespace MCPForUnity.Editor.Services
             public string Reason = "";
             public List<long> Candidates = new();
             public long? ExplicitGeneration;
+            public bool PersistenceFailed;
+
+            [JsonIgnore]
+            public bool Dirty;
         }
 
         private sealed class Run
@@ -57,6 +60,10 @@ namespace MCPForUnity.Editor.Services
             public bool Complete = true;
             public int Omitted;
             public List<JObject> Diagnostics = new();
+            public bool PersistenceFailed;
+
+            [JsonIgnore]
+            public bool Dirty;
 
             // Reserve metadata/counter growth independently of the diagnostic array.
             [JsonIgnore]
@@ -98,6 +105,7 @@ namespace MCPForUnity.Editor.Services
                 {
                     prior.Reason = "multiple_pending_requests";
                     prior.Phase = "closed";
+                    prior.Dirty = true;
                 }
             _requests.Add(
                 new Request
@@ -105,6 +113,7 @@ namespace MCPForUnity.Editor.Services
                     Id = id,
                     Requested = _now(),
                     Phase = preparing ? "preparing" : "refreshing",
+                    Dirty = true,
                     Reason =
                         pending ? "multiple_pending_requests"
                         : _runs.Any(r => r.Finished == null) ? "preexisting_compile"
@@ -121,6 +130,7 @@ namespace MCPForUnity.Editor.Services
             if (request?.Phase != "preparing")
                 throw new InvalidOperationException("Compilation preparation no longer owns this request.");
             request.Phase = "refreshing";
+            request.Dirty = true;
             Save();
         }
 
@@ -130,6 +140,7 @@ namespace MCPForUnity.Editor.Services
             if (request == null || request.Phase == "closed")
                 return;
             request.Phase = "explicit_request";
+            request.Dirty = true;
             if (request.Candidates.Count > 0)
                 request.Reason = "refresh_phase_cycle";
             Save();
@@ -141,6 +152,7 @@ namespace MCPForUnity.Editor.Services
             if (request == null || request.Phase == "closed")
                 return;
             request.Phase = "awaiting_explicit_start";
+            request.Dirty = true;
             CloseFinished(request);
             Save();
         }
@@ -156,6 +168,7 @@ namespace MCPForUnity.Editor.Services
             if (request.Reason == "refresh_phase_cycle")
                 request.Reason = "";
             request.Phase = "awaiting_explicit_start";
+            request.Dirty = true;
             CloseFinished(request);
             Save();
         }
@@ -167,6 +180,7 @@ namespace MCPForUnity.Editor.Services
                 return;
             request.Phase = "closed";
             request.Reason = reason;
+            request.Dirty = true;
             Save();
         }
 
@@ -200,6 +214,7 @@ namespace MCPForUnity.Editor.Services
                 NativeTask = _readTask(context),
                 Generation = ++_generation,
                 Started = _now(),
+                Dirty = true,
             };
             if (_runs.Any(r => r.Finished == null))
             {
@@ -209,6 +224,7 @@ namespace MCPForUnity.Editor.Services
             _runs.Add(run);
             foreach (var request in _requests.Where(r => r.Phase != "closed" && r.Phase != "preparing"))
             {
+                request.Dirty = true;
                 if (request.Candidates.Count < MaxActive)
                     request.Candidates.Add(run.Generation);
                 else
@@ -233,6 +249,7 @@ namespace MCPForUnity.Editor.Services
                 return;
             }
             var run = active[0];
+            run.Dirty = true;
             if (run.Assemblies == 1000000)
                 run.Complete = false;
             else
@@ -304,6 +321,7 @@ namespace MCPForUnity.Editor.Services
                 return;
             }
             run.Finished = _now();
+            run.Dirty = true;
             run.Context = null;
             run.NativeTask = null;
             foreach (var request in _requests)
@@ -323,9 +341,11 @@ namespace MCPForUnity.Editor.Services
                 run.Context = null;
                 run.NativeTask = null;
                 run.Complete = false;
+                run.Dirty = true;
                 foreach (var request in _requests.Where(r => r.Candidates.Contains(run.Generation)))
                 {
                     request.Reason = "compilation_" + termination;
+                    request.Dirty = true;
                     CloseFinished(request);
                 }
                 changed = true;
@@ -339,7 +359,10 @@ namespace MCPForUnity.Editor.Services
             if (request.Phase != "awaiting_explicit_start" || request.ExplicitGeneration == null || request.Candidates.Count == 0)
                 return;
             if (request.Candidates.All(g => _runs.Any(r => r.Generation == g && r.Finished != null)))
+            {
                 request.Phase = "closed";
+                request.Dirty = true;
+            }
         }
 
         internal JObject Query(string id)
@@ -355,6 +378,7 @@ namespace MCPForUnity.Editor.Services
                 : request.Candidates.Count > 0 ? "running"
                 : "requested";
             var run = request.Candidates.Count == 1 ? _runs.FirstOrDefault(r => r.Generation == request.Candidates[0]) : null;
+            bool persistenceFailed = request.PersistenceFailed || _runs.Any(r => r.PersistenceFailed && request.Candidates.Contains(r.Generation));
             if (run != null)
             {
                 result["generation"] = run.Generation;
@@ -363,7 +387,7 @@ namespace MCPForUnity.Editor.Services
                 result["error_count"] = run.Errors;
                 result["warning_count"] = run.Warnings;
                 result["assembly_count"] = run.Assemblies;
-                result["collection_complete"] = run.Complete && !_persistenceFailed;
+                result["collection_complete"] = run.Complete && !persistenceFailed;
                 result["diagnostics_truncated"] = run.Omitted > 0;
                 result["omitted_diagnostics"] = run.Omitted;
                 result["diagnostics"] = new JArray(
@@ -376,7 +400,7 @@ namespace MCPForUnity.Editor.Services
                         .Select(d => d.DeepClone())
                 );
             }
-            string reason = _persistenceFailed ? "persistence_unavailable" : request.Reason;
+            string reason = persistenceFailed ? "persistence_unavailable" : request.Reason;
             if (reason.Length > 0)
             {
                 result["reason"] = reason;
@@ -404,12 +428,13 @@ namespace MCPForUnity.Editor.Services
             return result;
         }
 
-        private Run LastSuccessfulRun => _runs.LastOrDefault(r => r.Finished != null && r.Complete && r.Assemblies > 0 && r.Errors == 0);
+        private Run LastSuccessfulRun =>
+            _runs.LastOrDefault(r => r.Finished != null && r.Complete && r.Assemblies > 0 && r.Errors == 0 && !r.PersistenceFailed && !r.Dirty);
 
         internal JObject LastSuccessfulCompilation()
         {
             var run = LastSuccessfulRun;
-            if (run == null || _persistenceFailed)
+            if (run == null)
                 return null;
             return new JObject
             {
@@ -431,7 +456,7 @@ namespace MCPForUnity.Editor.Services
                 ["session_id"] = _session,
                 ["generation"] = _generation == 0 ? (long?)null : _generation,
                 ["outcome"] =
-                    latest == null || latest.Finished == null || !latest.Complete || latest.Assemblies == 0 || _persistenceFailed ? "unknown"
+                    latest == null || latest.Finished == null || !latest.Complete || latest.Assemblies == 0 || latest.PersistenceFailed ? "unknown"
                     : latest.Errors > 0 ? "failed"
                     : "success",
                 ["error_count"] = latest?.Errors ?? 0,
@@ -467,10 +492,16 @@ namespace MCPForUnity.Editor.Services
 
         private void Incomplete()
         {
-            foreach (var run in _runs.Where(r => r.Finished == null))
+            foreach (var run in _runs.Where(r => r.Finished == null && r.Complete))
+            {
                 run.Complete = false;
-            foreach (var request in _requests.Where(r => r.Phase != "closed" && r.Phase != "preparing"))
+                run.Dirty = true;
+            }
+            foreach (var request in _requests.Where(r => r.Phase != "closed" && r.Phase != "preparing" && r.Reason != "incomplete_events"))
+            {
                 request.Reason = "incomplete_events";
+                request.Dirty = true;
+            }
         }
 
         private static string Bound(string value, int max) =>
@@ -532,24 +563,54 @@ namespace MCPForUnity.Editor.Services
             Trim();
             try
             {
-                _save(
-                    JsonConvert.SerializeObject(
-                        new
-                        {
-                            schema = 1,
-                            session = _session,
-                            generation = _generation,
-                            requests = _requests,
-                            runs = _runs,
-                        }
-                    )
-                );
+                WriteCheckpoint();
             }
             catch (Exception)
             {
-                _persistenceFailed = true;
+                bool changed = false;
+                foreach (var request in _requests.Where(r => r.Dirty && !r.PersistenceFailed))
+                {
+                    request.PersistenceFailed = true;
+                    changed = true;
+                }
+                foreach (var run in _runs.Where(r => r.Dirty && !r.PersistenceFailed))
+                {
+                    run.PersistenceFailed = true;
+                    changed = true;
+                }
+                // The first write may have reached the store before verification failed.
+                // Replace it with the uncertainty markers before a possible reload.
+                if (changed)
+                {
+                    try
+                    {
+                        WriteCheckpoint();
+                    }
+                    catch (Exception) { /* Keep the markers in memory for the next write. */ }
+                }
+            }
+            finally
+            {
+                foreach (var request in _requests)
+                    request.Dirty = false;
+                foreach (var run in _runs)
+                    run.Dirty = false;
             }
         }
+
+        private void WriteCheckpoint() =>
+            _save(
+                JsonConvert.SerializeObject(
+                    new
+                    {
+                        schema = 2,
+                        session = _session,
+                        generation = _generation,
+                        requests = _requests,
+                        runs = _runs,
+                    }
+                )
+            );
 
         private static void Fields(JObject row, params string[] names)
         {
@@ -596,13 +657,17 @@ namespace MCPForUnity.Editor.Services
                     throw new FormatException();
                 var root = JObject.Parse(encoded, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
                 Fields(root, "schema", "session", "generation", "requests", "runs");
-                if (Number(root["schema"]) != 1 || Text(root["session"], 32) != _session)
+                long schema = Number(root["schema"]);
+                if (schema is not (1 or 2) || Text(root["session"], 32) != _session)
                     throw new FormatException();
                 _generation = Number(root["generation"]);
                 foreach (var token in Array(root["requests"], MaxHistory + 1))
                 {
                     var row = token as JObject;
-                    Fields(row, "Id", "Requested", "Phase", "Reason", "Candidates", "ExplicitGeneration");
+                    if (schema == 1)
+                        Fields(row, "Id", "Requested", "Phase", "Reason", "Candidates", "ExplicitGeneration");
+                    else
+                        Fields(row, "Id", "Requested", "Phase", "Reason", "Candidates", "ExplicitGeneration", "PersistenceFailed");
                     string id = Text(row["Id"], 32),
                         phase = Text(row["Phase"], 32),
                         reason = Text(row["Reason"], 80);
@@ -620,6 +685,7 @@ namespace MCPForUnity.Editor.Services
                         Phase = phase,
                         Reason = reason,
                         ExplicitGeneration = row["ExplicitGeneration"]?.Type == JTokenType.Null ? null : Number(row["ExplicitGeneration"]),
+                        PersistenceFailed = schema == 2 && Boolean(row["PersistenceFailed"]),
                     };
                     foreach (var candidate in Array(row["Candidates"], MaxActive))
                     {
@@ -643,7 +709,22 @@ namespace MCPForUnity.Editor.Services
                 foreach (var token in Array(root["runs"], MaxHistory + MaxActive))
                 {
                     var row = token as JObject;
-                    Fields(row, "Generation", "Started", "Finished", "Errors", "Warnings", "Assemblies", "Complete", "Omitted", "Diagnostics");
+                    if (schema == 1)
+                        Fields(row, "Generation", "Started", "Finished", "Errors", "Warnings", "Assemblies", "Complete", "Omitted", "Diagnostics");
+                    else
+                        Fields(
+                            row,
+                            "Generation",
+                            "Started",
+                            "Finished",
+                            "Errors",
+                            "Warnings",
+                            "Assemblies",
+                            "Complete",
+                            "Omitted",
+                            "Diagnostics",
+                            "PersistenceFailed"
+                        );
                     var run = new Run
                     {
                         Generation = Number(row["Generation"]),
@@ -654,6 +735,7 @@ namespace MCPForUnity.Editor.Services
                         Assemblies = (int)Number(row["Assemblies"], 1000000),
                         Complete = Boolean(row["Complete"]),
                         Omitted = (int)Number(row["Omitted"], 2000000),
+                        PersistenceFailed = schema == 2 && Boolean(row["PersistenceFailed"]),
                     };
                     if (run.Generation < 1 || run.Generation > _generation || _runs.Any(r => r.Generation == run.Generation) || run.Finished < run.Started)
                         throw new FormatException();
@@ -715,7 +797,6 @@ namespace MCPForUnity.Editor.Services
                 // Rotate the tracking incarnation rather than reuse an identity.
                 _session = Guid.NewGuid().ToString("N");
                 _generation = 0;
-                _persistenceFailed = true;
             }
         }
     }

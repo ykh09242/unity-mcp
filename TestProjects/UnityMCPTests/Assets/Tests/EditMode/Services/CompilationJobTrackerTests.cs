@@ -616,5 +616,76 @@ namespace MCPForUnityTests.Editor.Services
             Cycle(ledger, new object(), false);
             Assert.AreEqual("unknown", (string)ledger.Query(Id)["outcome"]);
         }
+
+        [Test]
+        public void LegacyCheckpointKeepsItsVerifiedOutcome()
+        {
+            var ledger = Ledger();
+            ledger.Begin(Id);
+            ledger.ExplicitRequest(Id);
+            ledger.Dispatched(Id);
+            Cycle(ledger, new object(), false);
+            var legacy = JObject.Parse(_saved);
+            legacy["schema"] = 1;
+            foreach (var row in legacy["requests"].Concat(legacy["runs"]).Cast<JObject>())
+                row.Remove("PersistenceFailed");
+
+            var restored = Ledger(legacy.ToString());
+            Assert.AreEqual("success", (string)restored.Query(Id)["outcome"]);
+            Assert.AreEqual(1, (int)restored.LastSuccessfulCompilation()["generation"]);
+        }
+
+        [TestCase("start")]
+        [TestCase("assembly")]
+        [TestCase("finish")]
+        public void PersistenceFailureStaysWithTheChangedGenerationAcrossLaterWritesAndReload(string transition)
+        {
+            bool fail = false;
+            var ledger = new CompilationLedger(Session, "C:/fixture", value =>
+            {
+                // Simulate a write whose verification can fail after the store applied it.
+                _saved = value;
+                if (fail)
+                {
+                    fail = false;
+                    throw new InvalidOperationException("controlled write verification failure");
+                }
+            });
+            string older = Guid.NewGuid().ToString("N");
+            ledger.Begin(older);
+            ledger.ExplicitRequest(older);
+            ledger.Dispatched(older);
+            Cycle(ledger, new object(), false);
+            ledger.Begin(Id);
+            ledger.ExplicitRequest(Id);
+            ledger.Dispatched(Id);
+            var context = new object();
+            fail = transition == "start";
+            ledger.Started(context);
+            fail = transition == "assembly";
+            ledger.Assembly("A.dll", new[] { Message(false) });
+            fail = transition == "finish";
+            ledger.Finished(context);
+
+            Assert.AreEqual("persistence_unavailable", (string)ledger.Query(Id)["reason"]);
+            Assert.AreEqual("unknown", (string)ledger.Summary()["outcome"]);
+            Assert.AreEqual("success", (string)ledger.Query(older)["outcome"]);
+            Assert.AreEqual(1, (int)ledger.LastSuccessfulCompilation()["generation"]);
+            Assert.AreEqual("persistence_unavailable", (string)Ledger(_saved).Query(Id)["reason"]);
+
+            ledger.Begin(Other);
+            ledger.ExplicitRequest(Other);
+            ledger.Dispatched(Other);
+            Cycle(ledger, new object(), false);
+            foreach (var observed in new[] { ledger, Ledger(_saved) })
+            {
+                Assert.AreEqual("persistence_unavailable", (string)observed.Query(Id)["reason"]);
+                Assert.AreEqual("unknown", (string)observed.Query(Id)["outcome"]);
+                Assert.IsFalse((bool)observed.Query(Id)["collection_complete"]);
+                Assert.AreEqual("success", (string)observed.Query(Other)["outcome"]);
+                Assert.AreEqual("success", (string)observed.Summary()["outcome"]);
+                Assert.AreEqual(3, (int)observed.LastSuccessfulCompilation()["generation"]);
+            }
+        }
     }
 }
