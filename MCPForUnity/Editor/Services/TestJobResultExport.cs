@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -44,23 +45,44 @@ namespace MCPForUnity.Editor.Services
                 var states = (JObject)manifest["state_counts"];
                 int capturedFailures = (int)states["failed"] + (int)states["error"];
                 bool suiteOnlyFailure = capturedFailures == 0 && summary.Failed == 0 && TestJobManager.ClassifySummary(summary) == TestJobStatus.Failed;
-                bool revised = suiteOnlyFailure || (int?)descriptor["export_revision"] == 2;
+                int revision = suiteOnlyFailure || (int?)descriptor["export_revision"] == 2 ? 2 : 1;
+                JObject evidence = descriptor["exports"]?[format] as JObject;
+                int evidenceRevision = (int?)evidence?["revision"] ?? 1;
+                if (format == "junit" && (int)states["error"] > 0)
+                {
+                    if (evidenceRevision == 3)
+                        revision = 3;
+                    else if (evidence == null || !store.ExportIndexes.TryGetValue(evidence, out _))
+                    {
+                        // Older counts group NUnit labels/sites with genuine errors. Reclassify authenticated rows on a cold bind.
+                        // Only exports whose projection changes need a new byte stream and cursor.
+                        var projected = CountJUnitStates(store.Rows(jobId, descriptor));
+                        if ((int)projected["error"] < (int)states["error"])
+                        {
+                            revision = 3;
+                            states = projected;
+                            capturedFailures = (int)states["failed"] + (int)states["error"];
+                            suiteOnlyFailure = capturedFailures == 0 && summary.Failed == 0 && TestJobManager.ClassifySummary(summary) == TestJobStatus.Failed;
+                        }
+                    }
+                }
                 string identity = jobId + ":" + (string)descriptor["generation"] + ":" + format + ":";
-                if (revised)
-                    identity += "v2:";
+                if (revision > 1)
+                    identity += "v" + revision + ":";
                 long offset = 0;
                 if (
                     cursor != null
                     && (!cursor.StartsWith(identity, StringComparison.Ordinal) || !long.TryParse(cursor.Substring(identity.Length), out offset) || offset < 0)
                 )
                     throw new ArgumentException("Invalid or stale export cursor.");
-                string path = store.ExportPath(jobId, descriptor, revised ? "v2." + format : format);
-                JObject evidence = descriptor["exports"]?[format] as JObject;
+                string path = store.ExportPath(jobId, descriptor, VersionedFormat(format, revision));
                 // Only retire an authenticated legacy file. Its receipt cannot authenticate
                 // the corrected projection, and its old byte offsets cannot continue it.
-                if (revised && evidence != null && evidence["revision"] == null)
+                if (evidence != null && evidenceRevision != revision)
                 {
-                    string legacy = store.ExportPath(jobId, descriptor, format);
+                    if (evidenceRevision > revision)
+                        throw new InvalidDataException("Cached export integrity mismatch.");
+                    string legacy = store.ExportPath(jobId, descriptor, VersionedFormat(format, evidenceRevision));
                     if (File.Exists(legacy))
                     {
                         using (var old = new FileStream(legacy, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -76,15 +98,25 @@ namespace MCPForUnity.Editor.Services
                 {
                     if (File.Exists(store.CheckPath(path)))
                         throw new InvalidDataException("Untrusted cached export.");
-                    index = Generate(store, jobId, descriptor, manifest, format, path, indexIdentity, suiteOnlyFailure || summary.Failed > capturedFailures);
+                    index = Generate(
+                        store,
+                        jobId,
+                        descriptor,
+                        manifest,
+                        format,
+                        path,
+                        indexIdentity,
+                        states,
+                        suiteOnlyFailure || summary.Failed > capturedFailures
+                    );
                     evidence = new JObject
                     {
                         ["sha256"] = index.Sha256,
                         ["total_bytes"] = index.TotalBytes,
                         ["source_sha256"] = descriptor["sha256"],
                     };
-                    if (revised)
-                        evidence["revision"] = 2;
+                    if (revision > 1)
+                        evidence["revision"] = revision;
                     if (descriptor["exports"] == null)
                         descriptor["exports"] = new JObject();
                     descriptor["exports"][format] = evidence;
@@ -150,6 +182,25 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        private static string VersionedFormat(string format, int revision) => revision == 1 ? format : "v" + revision + "." + format;
+
+        private static JObject CountJUnitStates(IEnumerable<JObject> rows)
+        {
+            var states = new JObject
+            {
+                ["passed"] = 0,
+                ["failed"] = 0,
+                ["skipped"] = 0,
+                ["error"] = 0,
+            };
+            foreach (var row in rows)
+            {
+                string category = JUnitState((string)row["state"]);
+                states[category] = (int)states[category] + 1;
+            }
+            return states;
+        }
+
         private static void ReadExactly(Stream stream, byte[] buffer, int count)
         {
             for (int offset = 0; offset < count; )
@@ -191,6 +242,7 @@ namespace MCPForUnity.Editor.Services
             string format,
             string path,
             string indexIdentity,
+            JObject states,
             bool missingFailure
         )
         {
@@ -240,7 +292,6 @@ namespace MCPForUnity.Editor.Services
                             "tests",
                             ((int)manifest["count"] + (missingFailure ? 1 : 0)).ToString(System.Globalization.CultureInfo.InvariantCulture)
                         );
-                        JObject states = (JObject)manifest["state_counts"];
                         writer.WriteAttributeString("failures", ((int)states["failed"]).ToString(System.Globalization.CultureInfo.InvariantCulture));
                         writer.WriteAttributeString(
                             "errors",
@@ -312,18 +363,30 @@ namespace MCPForUnity.Editor.Services
             return text.ToString();
         }
 
+        private static string JUnitState(string state) =>
+            TestRunTestResult.HasStatus(state, "Passed") ? "passed"
+            : string.Equals(state, "Failed", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state, "Failed(SetUp)", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state, "Failed(TearDown)", StringComparison.OrdinalIgnoreCase)
+                ? "failed"
+            : TestRunTestResult.HasStatus(state, "Skipped")
+            || TestRunTestResult.HasStatus(state, "Inconclusive")
+            || string.Equals(state, "Ignored", StringComparison.OrdinalIgnoreCase)
+                ? "skipped"
+            : "error";
+
         private static void WriteCase(XmlWriter writer, JObject row)
         {
             writer.WriteStartElement("testcase");
             writer.WriteAttributeString("name", XmlText((string)row["fullName"]));
             writer.WriteAttributeString("time", ((double)row["durationSeconds"]).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             string state = (string)row["state"];
-            string normalized = state?.ToLowerInvariant();
-            string element =
-                normalized == "passed" ? null
-                : normalized == "failed" ? "failure"
-                : normalized == "skipped" || normalized == "ignored" || normalized == "inconclusive" ? "skipped"
-                : "error";
+            string element = JUnitState(state) switch
+            {
+                "passed" => null,
+                "failed" => "failure",
+                var category => category,
+            };
             writer.WriteStartElement("properties");
             writer.WriteStartElement("property");
             writer.WriteAttributeString("name", "original_state");

@@ -9,7 +9,9 @@ using System.Xml;
 using MCPForUnity.Editor.Services;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using NUnit.Framework.Interfaces;
 using UnityEditor;
+using NUnitInternal = NUnit.Framework.Internal;
 
 namespace MCPForUnityTests.Editor.Services
 {
@@ -494,6 +496,84 @@ namespace MCPForUnityTests.Editor.Services
                     Assert.AreEqual(100, document.SelectNodes("//failure").Count);
                     StringAssert.Contains("< & > \" ' 한국어\n]]>", document.SelectSingleNode("//failure").InnerText);
                 }
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        public void JUnitProjectsNUnitLabelsAndRejectsTheLegacyByteCursor(int legacyRevision)
+        {
+            const string jobId = TestJobResultStoreTests.JobId;
+            string root = Path.Combine(Path.GetTempPath(), "mcp-test-export-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var type = typeof(TestJobResultExportTests);
+                var test = new NUnitInternal.TestMethod(new NUnitInternal.MethodWrapper(type, nameof(JUnitProjectsNUnitLabelsAndRejectsTheLegacyByteCursor)));
+                var inconclusive = test.MakeTestResult();
+                inconclusive.RecordException(new InconclusiveException("Intentional inconclusive setup."), FailureSite.SetUp);
+                var failure = test.MakeTestResult();
+                failure.RecordException(new AssertionException("Intentional failed assertion."), FailureSite.TearDown);
+                var error = test.MakeTestResult();
+                error.RecordException(new InvalidOperationException("Intentional setup error."), FailureSite.SetUp);
+                var states = new Dictionary<string, string>
+                {
+                    ["inconclusive"] = inconclusive.ResultState.ToString(),
+                    ["ignored"] = ResultState.Ignored.ToString(),
+                    ["explicit"] = ResultState.Explicit.ToString(),
+                    ["assertion"] = failure.ResultState.ToString(),
+                    ["error"] = error.ResultState.ToString(),
+                    ["unknown"] = "Unknown",
+                };
+                var result = new TestRunResult(
+                    new TestRunSummary(6, 0, 2, 2, 0.1, "Failed", 1),
+                    states.Select(entry => new TestRunTestResult(entry.Key, entry.Key, entry.Value, 0.1, null, null, null)).ToArray()
+                );
+                var store = (TestJobResultStore)TestJobResultStoreTests.NewStore(root);
+                JObject descriptor = store.Save(jobId, "EditMode", result, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                string legacyFormat = legacyRevision == 1 ? "junit" : "v2.junit";
+                string legacyPath = store.ExportPath(jobId, descriptor, legacyFormat);
+                byte[] legacyBytes = Encoding.UTF8.GetBytes("<testsuite tests=\"6\" failures=\"0\" skipped=\"0\" errors=\"6\" />");
+                File.WriteAllBytes(legacyPath, legacyBytes);
+                var evidence = new JObject
+                {
+                    ["sha256"] = TestJobResultStore.Hash(legacyBytes),
+                    ["source_sha256"] = descriptor["sha256"],
+                    ["total_bytes"] = legacyBytes.Length,
+                };
+                if (legacyRevision == 2)
+                {
+                    descriptor["export_revision"] = 2;
+                    evidence["revision"] = 2;
+                }
+                descriptor["exports"] = new JObject { ["junit"] = evidence };
+                string cursor = $"{jobId}:{(string)descriptor["generation"]}:junit:" + (legacyRevision == 1 ? "" : "v2:") + "1";
+                Assert.Throws<ArgumentException>(() => TestJobResultExport.Read(store, jobId, descriptor, "junit", cursor));
+                Assert.IsTrue(File.Exists(legacyPath));
+
+                JObject export = TestJobResultExport.Read(store, jobId, descriptor, "junit", null);
+                Assert.AreEqual(3, (int)descriptor["exports"]["junit"]["revision"]);
+                Assert.IsFalse(File.Exists(legacyPath));
+                Assert.IsTrue(TestJobResultStore.ValidDescriptor(descriptor, jobId));
+                var document = new XmlDocument { XmlResolver = null };
+                document.LoadXml((string)export["content"]);
+                Assert.AreEqual("6", document.DocumentElement.GetAttribute("tests"));
+                Assert.AreEqual("1", document.DocumentElement.GetAttribute("failures"));
+                Assert.AreEqual("2", document.DocumentElement.GetAttribute("errors"));
+                Assert.AreEqual("3", document.DocumentElement.GetAttribute("skipped"));
+                foreach (string name in new[] { "inconclusive", "ignored", "explicit" })
+                    Assert.NotNull(document.SelectSingleNode($"/testsuite/testcase[@name='{name}']/skipped"));
+                Assert.NotNull(document.SelectSingleNode("/testsuite/testcase[@name='assertion']/failure"));
+                Assert.NotNull(document.SelectSingleNode("/testsuite/testcase[@name='error']/error"));
+                Assert.NotNull(document.SelectSingleNode("/testsuite/testcase[@name='unknown']/error"));
+
+                store = (TestJobResultStore)TestJobResultStoreTests.NewStore(root);
+                JObject reopened = TestJobResultExport.Read(store, jobId, JObject.Parse(descriptor.ToString()), "junit", null);
+                Assert.AreEqual((string)export["sha256"], (string)reopened["sha256"]);
             }
             finally
             {

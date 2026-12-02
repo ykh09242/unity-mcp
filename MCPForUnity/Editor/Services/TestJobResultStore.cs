@@ -127,7 +127,8 @@ namespace MCPForUnity.Editor.Services
                         if (
                             (entry.Name != "json" && entry.Name != "junit")
                             || entry.Value is not JObject evidence
-                            || evidence["revision"] is JToken exportVersion && (exportVersion.Type != JTokenType.Integer || (long)exportVersion != 2)
+                            || evidence["revision"] is JToken exportVersion
+                                && (exportVersion.Type != JTokenType.Integer || (long)exportVersion != 2 && (entry.Name != "junit" || (long)exportVersion != 3))
                             || !Regex.IsMatch((string)evidence["sha256"] ?? "", "\\A[a-f0-9]{64}\\z")
                             || (string)evidence["source_sha256"] != (string)value["sha256"]
                             || evidence["total_bytes"]?.Type != JTokenType.Integer
@@ -639,6 +640,7 @@ namespace MCPForUnity.Editor.Services
                     "export.junit",
                     "export.v2.json",
                     "export.v2.junit",
+                    "export.v3.junit",
                 };
                 string manifestPath = Checked(Path.Combine(directory, "manifest.json"));
                 if (File.Exists(manifestPath))
