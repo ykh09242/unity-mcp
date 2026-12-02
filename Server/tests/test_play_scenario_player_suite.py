@@ -283,6 +283,69 @@ def test_ctrl_c_requests_owned_child_cleanup_and_never_launches_remaining_childr
     ]
 
 
+@pytest.mark.parametrize("waiting_child", ["first", "third"])
+def test_whole_suite_deadline_preserves_the_native_child_report(
+    suite_bundle, owned_children, waiting_child
+):
+    build, output, _manifest = suite_bundle
+    owned_children[0][waiting_child] = "wait_cancel"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--format",
+            "json",
+            "play-scenario",
+            "player-suite-run",
+            str(build),
+            "--output-dir",
+            str(output),
+            "--max-runtime-seconds",
+            "2",
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    (directory,) = output.iterdir()
+    report = json.loads((directory / "suite.json").read_text())
+    assert report["status"] == "timed_out"
+    index = 0 if waiting_child == "first" else 2
+    entries = report["scenarios"]
+    assert [entry["status"] for entry in entries] == (
+        ["succeeded"] * index + ["cancelled"] + ["skipped"] * (2 - index)
+    )
+    for entry in entries[index + 1 :]:
+        assert "whole-run deadline" in entry["skip_reason"] and "job_id" not in entry
+    child = entries[index]
+    assert child["report"]["status"] == "cancelled"
+    assert (
+        json.loads((directory / child["report_directory"] / "run.json").read_text())
+        == child["report"]
+    )
+    assert len(owned_children[1]) == index + 1 and owned_children[1][-1].poll() == 1
+
+
+@pytest.mark.parametrize("mode", ["wait_cancel", "timed_out"])
+def test_child_timeout_does_not_expire_the_whole_suite(suite_bundle, owned_children, mode):
+    build, output, _manifest = suite_bundle
+    owned_children[0]["first"] = mode
+    module = api()
+    result = module.run_player_suite(
+        module.PlayerSuiteOptions(
+            build_directory=build,
+            output_directory=output,
+            timeout_seconds=1,
+            max_runtime_seconds=60,
+            failure_policy="continue",
+        )
+    )
+    assert result.exit_code == 1 and result.report["status"] == "failed"
+    statuses = [entry["status"] for entry in result.report["scenarios"]]
+    assert statuses == (
+        ["cancelled", "skipped", "skipped"]
+        if mode == "wait_cancel"
+        else ["timed_out", "succeeded", "succeeded"]
+    )
+
+
 def test_manifest_drift_between_children_refuses_next_launch(
     suite_bundle, owned_children, monkeypatch
 ):

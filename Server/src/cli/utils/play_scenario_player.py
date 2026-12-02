@@ -69,9 +69,18 @@ VERIFICATION_SAVE_ENV: Final = "UNITY_MCP_VERIFICATION_SAVE_DIRECTORY"
 class PlayerLaunchError(RuntimeError):
     """A bundle, process or final report could not establish a truthful Player outcome."""
 
-    def __init__(self, message: str, directory: Path | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        directory: Path | None = None,
+        *,
+        caller_deadline_reached: bool = False,
+        interrupted: bool = False,
+    ) -> None:
         super().__init__(message)
         self.directory = directory
+        self.caller_deadline_reached = caller_deadline_reached
+        self.interrupted = interrupted
 
 
 class PlayerBundle(BaseModel):
@@ -578,6 +587,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
         deadline = min(deadline, options.deadline_monotonic)
     interrupted = False
     deadline_reached = False
+    caller_deadline_reached = False
     cancellation_sent = False
     forced_termination = False
 
@@ -616,15 +626,16 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
                         )
                         deadline = min(deadline, soak_deadline)
                         native_clock_observed = True
-                expired = time.monotonic() >= deadline or (
-                    log_capture.error is not None and not cancellation_sent
-                )
+                expired = time.monotonic() >= deadline
                 requested = options.cancel_requested is not None and options.cancel_requested()
-                if (expired or requested) and not cancellation_sent:
+                if (
+                    expired or requested or log_capture.error is not None
+                ) and not cancellation_sent:
                     deadline_reached = expired and not interrupted
                     # Progress and cancellation callbacks can outlive the first poll.
                     if process.poll() is not None:
                         break
+                    caller_deadline_reached = expired and deadline == options.deadline_monotonic
                     _publish_cancellation(directory, str(command.job_id))
                     cancellation_sent = True
                     # The soak deadline already includes cleanup; cancellation cannot extend it.
@@ -686,6 +697,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
         "cancellation_sent": cancellation_sent,
         "interrupted": interrupted,
         "deadline_reached": deadline_reached,
+        "caller_deadline_reached": caller_deadline_reached,
         "cleanup_state": "process_exited",
         "payload_verification": "launcher_admission"
         if payload is not None
@@ -773,7 +785,12 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
             else "player_report_invalid"
         )
         _write_diagnostics(directory, diagnostics)
-        raise PlayerLaunchError(str(diagnostics["failure_code"]), directory) from exc
+        raise PlayerLaunchError(
+            str(diagnostics["failure_code"]),
+            directory,
+            caller_deadline_reached=caller_deadline_reached,
+            interrupted=interrupted,
+        ) from exc
     diagnostics["cleanup_state"] = "native_finalized"
     _write_diagnostics(directory, diagnostics)
     status = soak_summary.status if soak_summary is not None else report.status

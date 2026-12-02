@@ -253,8 +253,8 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
     interrupted = False
     policy = options.failure_policy or bundle.failure_policy
     for entry in entries:
-        if time.monotonic() >= deadline:
-            stop_reason = stop_reason or "Player suite whole-run deadline expired"
+        if stop_reason is None and time.monotonic() >= deadline:
+            stop_reason = "Player suite whole-run deadline expired"
             timed_out = True
         if stop_reason is not None:
             entry.update(status="skipped", skip_reason=stop_reason)
@@ -291,9 +291,16 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                 entry["client_error"] = infrastructure_error
                 report["client_error"] = infrastructure_error[:2048]
                 stop_reason = "Player suite stopped after an infrastructure failure"
-            if outcome.exit_code == 130 or outcome.report["status"] == "cancelled":
+            if outcome.exit_code == 130:
+                cancelled = interrupted = True
+                stop_reason = "Player suite interrupted; remaining children were not launched"
+            elif outcome.diagnostics.get("caller_deadline_reached"):
+                timed_out = True
+                stop_reason = "Player suite whole-run deadline expired"
+            elif outcome.report["status"] == "cancelled" and not outcome.diagnostics.get(
+                "deadline_reached"
+            ):
                 cancelled = True
-                interrupted = outcome.exit_code == 130
                 stop_reason = "Player suite cancelled; remaining children were not launched"
             elif outcome.exit_code != 0 and policy == "stop":
                 stop_reason = "Player suite stopped after an unsuccessful child"
@@ -314,6 +321,13 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                 "Player suite child admission, process evidence or artifact export failed"
             )
             stop_reason = "Player suite stopped after an infrastructure failure"
+            if isinstance(error, PlayerLaunchError):
+                if error.interrupted:
+                    cancelled = interrupted = True
+                    stop_reason = "Player suite interrupted; remaining children were not launched"
+                elif error.caller_deadline_reached:
+                    timed_out = True
+                    stop_reason = "Player suite whole-run deadline expired"
     report["status"] = (
         "cancelled"
         if cancelled
