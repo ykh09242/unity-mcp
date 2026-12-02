@@ -115,6 +115,45 @@ class Use {
     )
 
 
+def test_indexer_parameters_and_accessor_values_mask_only_their_own_member():
+    caller = facts(
+        "caller",
+        """using UnityEngine;
+class Use {
+    const string Seed = "two", Key = "one", value = "three";
+    object this[string Key] {
+        get { return Resources.Load(Key); }
+        set { Resources.Load(value); Resources.Load(Use.Key); }
+    }
+    object this[int i, string Key] => Resources.Load(Key);
+    string Prop { get => Resources.Load(value).name; init => Resources.Load(value); }
+    object Each { get { foreach (string Key in Items) Resources.Load(Key); return Resources.Load(Seed); } }
+    object Other => Resources.Load(Key);
+    object this[Loader Resources] => Resources.Load("two");
+    void Lambdas() { Register(set => Resources.Load(value)); }
+}""",
+    )
+    result = AnalysisIndex([Facts.from_dict(asdict(caller))], catalog()).analyze("caller")
+    assert {(edge.line, edge.key) for edge in result.edges} == {
+        (6, "one"),
+        (9, "three"),
+        (10, "two"),
+        (11, "one"),
+        (13, "three"),
+    }
+    assert {issue["line"] for issue in result.unresolved if issue["reason"] == "dynamic_key"} == {
+        5,
+        6,
+        8,
+        9,
+        10,
+    }
+    assert any(
+        issue["line"] == 12 and issue["reason"] == "unresolved_receiver"
+        for issue in result.unresolved
+    )
+
+
 def test_local_functions_bind_only_in_their_declaring_block_on_full_and_incremental_index():
     caller = facts(
         "caller",

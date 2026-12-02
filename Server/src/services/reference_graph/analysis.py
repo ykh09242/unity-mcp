@@ -566,6 +566,16 @@ def _string_declarators(tokens, start, pairs, check):
         name = end + 1
 
 
+def _body_end(tokens, start, pairs, check):
+    if tokens[start].text == "{":
+        return pairs.get(start, start)
+    end = start + 1
+    while end < len(tokens) and tokens[end].text != ";":
+        check()
+        end = max(end, pairs.get(end, end)) + 1
+    return end
+
+
 def parse_csharp(
     owner: str,
     path: str,
@@ -695,6 +705,8 @@ def parse_csharp(
     constant_ends = {}
     member_constants = set()
     bindings = defaultdict(dict)
+    indexer_parameters, accessor_bodies = {}, []
+    parameter_positions = set()
     local_functions = defaultdict(dict)
     type_arguments = _type_argument_openings(tokens, pairs, check)
     lambda_headers = (
@@ -708,6 +720,39 @@ def parse_csharp(
         elif token.text == "}" and block != -1:
             block = block_parents[block]
         blocks.append(block)
+        if (
+            token.text == "this"
+            and i + 1 in pairs
+            and tokens[i + 1].text == "["
+            and scopes[i].kind != "namespace"
+            and pairs.get(block) == scopes[i].stop
+        ):
+            after = pairs[i + 1] + 1
+            if after < len(tokens) and tokens[after].text in ("{", "=>"):
+                parameters = tuple(_parameter_names(tokens[i + 1 : after], check))
+                parameter_positions.update(range(i + 1, after))
+                if tokens[after].text == "{":
+                    indexer_parameters[after] = parameters
+                else:
+                    accessor_bodies.append(
+                        (after, _body_end(tokens, after, pairs, check), parameters, None)
+                    )
+        elif (
+            token.text in ("get", "set", "init", "add", "remove")
+            and i + 1 < len(tokens)
+            and tokens[i + 1].text in ("{", "=>")
+            and scopes[i].kind != "namespace"
+            and pairs.get(block_parents.get(block)) == scopes[i].stop
+            and (block in indexer_parameters or block > 0 and tokens[block - 1].kind == "id")
+            and tokens[i - 1].text
+            in ("{", "}", ";", "]", "public", "protected", "internal", "private", "readonly")
+        ):
+            parameters = indexer_parameters.get(block, ())
+            if token.text != "get":
+                parameters = (*parameters, "value")
+            accessor_bodies.append(
+                (i + 1, _body_end(tokens, i + 1, pairs, check), parameters, None)
+            )
         if token.text == "const":
             member = scopes[i].kind != "namespace" and pairs.get(block) == scopes[i].stop
             for position, end in _string_declarators(tokens, i, pairs, check):
@@ -758,12 +803,7 @@ def parse_csharp(
                     if len(pieces) == 2
                     else None
                 )
-            stop = pairs.get(after, after)
-            if tokens[after].text == "=>":
-                stop = after + 1
-                while stop < len(tokens) and tokens[stop].text != ";":
-                    check()
-                    stop += 1
+            stop = _body_end(tokens, after, pairs, check)
             identity = owner + ":" + str(i)
             method_name = (scopes[i].name + "." if scopes[i].name else "") + name
             if scopes[i].kind == "namespace" or pairs.get(block) != scopes[i].stop:
@@ -796,18 +836,22 @@ def parse_csharp(
                 position = max(position, pairs.get(position, position)) + 1
     method_ranges = sorted(declarations.values(), key=lambda item: item[3])
     local_names = {}
-    inside_method = [None] * len(tokens)
-    for method in method_ranges:
+    inside_body = [None] * len(tokens)
+    bodies = [(method[3], method[4], method[2], method) for method in method_ranges]
+    for body in sorted([*bodies, *accessor_bodies], key=lambda item: item[0]):
         check()
-        names = set()
-        if tokens[method[3]].text == "{":
-            for parameter in method[2]:
+        start, stop, parameters, method = body
+        # Accessors have no callable wrapper signature. Their parameters can
+        # shadow fields and receivers, but cannot supply a known key.
+        names = set() if method else set(parameters)
+        if tokens[start].text == "{":
+            for parameter in parameters:
                 # A nested function can capture this value. It cannot turn it
                 # into a constant with the same spelling from the class.
-                bindings[parameter][method[3]] = -1
-        for i in range(method[3] + 1, min(method[4], len(tokens))):
+                bindings[parameter][start] = -1
+        for i in range(start + 1, min(stop, len(tokens))):
             check()
-            inside_method[i] = method
+            inside_body[i] = body
             if (
                 i in constant_ends
                 or i in bare_arguments
@@ -860,11 +904,10 @@ def parse_csharp(
                     check()
                     if tokens[position].kind == "id":
                         names.add(tokens[position].text)
-        local_names[method[0]] = frozenset(names)
         tainted = set()
-        for i in range(method[3] + 1, min(method[4], len(tokens) - 2)):
+        for i in range(start + 1, min(stop, len(tokens) - 2)):
             check()
-            if tokens[i].text in method[2] and (
+            if tokens[i].text in parameters and (
                 tokens[i - 1].text in ("ref", "out")
                 or tokens[i + 1].text == "="
                 and tokens[i + 2].text != "="
@@ -872,20 +915,18 @@ def parse_csharp(
                 and tokens[i + 2].text == "="
             ):
                 tainted.add(tokens[i].text)
-        local_names[method[0]] |= frozenset(tainted)
-        for i in range(method[3] + 1, min(method[4], len(tokens) - 1)):
+        for i in range(start + 1, min(stop, len(tokens) - 1)):
             check()
             if tokens[i].text == "=" and tokens[i - 1].text == ")" and tokens[i + 1].text != "=":
-                start = pairs.get(i - 1, i)
+                opening = pairs.get(i - 1, i)
                 tainted.update(
-                    token.text for token in tokens[start + 1 : i - 1] if token.text in method[2]
+                    token.text for token in tokens[opening + 1 : i - 1] if token.text in parameters
                 )
-        local_names[method[0]] |= frozenset(tainted)
+        local_names[start] = frozenset(names | tainted)
     fields = defaultdict(set)
     partial_fields = set()
     delimiters = []
     initializer_bodies = set()
-    parameter_positions = set()
     for start in declarations:
         for position in range(start, pairs[start] + 1):
             check()
@@ -906,7 +947,7 @@ def parse_csharp(
             elif tokens[i].text in (";", ","):
                 initializer_bodies.discard(body)
         if (
-            not inside_method[i]
+            not inside_body[i]
             and i not in bare_arguments
             and i not in parameter_positions
             and i not in lambda_headers
@@ -957,9 +998,9 @@ def parse_csharp(
     for position, end in constant_ends.items():
         check()
         scope = scopes[position].name
-        method = inside_method[position]
+        body = inside_body[position]
         # A constant initializer cannot read a method parameter.
-        blocked = local_names[method[0]] | set(method[2]) if method else frozenset()
+        blocked = local_names[body[0]] | set(body[2]) if body else frozenset()
         expression = _expression(
             tokens[position + 2 : end],
             scope,
@@ -972,19 +1013,19 @@ def parse_csharp(
         if position in member_constants:
             constants[(scope + "." if scope else "") + tokens[position].text] = expression
         else:
-            # Outside a recognized method, an untracked binding (for example,
-            # an indexer parameter) could hide a member or a type.
-            if method is None and any(kind == "symbol" for kind, _ in expression):
+            # Outside a recognized body an untracked binding could hide a member or type.
+            if body is None and any(kind == "symbol" for kind, _ in expression):
                 expression = UNKNOWN
             local_constants[str(position)] = expression
     calls, method_calls = [], defaultdict(list)
     for i, name, start, end, block in candidates:
         check()
-        method = inside_method[i]
+        body = inside_body[i]
+        method = body[3] if body else None
         parameters = method[2] if method else ()
         identity = method[0] if method else ""
         scope = scopes[i]
-        locals_ = local_names.get(identity, frozenset())
+        locals_ = local_names[body[0]] if body else frozenset()
         binding = partial(lexical_binding, i)
         receiver = name.partition(".")[0]
         argument_parts, argument_names = [], []
@@ -1102,8 +1143,8 @@ def _generic_type(parts: list[Token], check: Callable[[], None]) -> str:
     return "".join(token.text for token in parts) if len(_split(parts, ",", check)) == 1 else ""
 
 
-def _lambda_parameter_names(header: list[Token], check: Callable[[], None]) -> list[str]:
-    if header[0].text != "(":
+def _parameter_names(header: list[Token], check: Callable[[], None]) -> list[str]:
+    if header[0].text not in ("(", "["):
         return [header[0].text]
     names = []
     for part in _split(header[1:-1], ",", check):
@@ -1160,7 +1201,7 @@ def _mark_lambda_parameters(
                 if i + 1 < len(tokens) and tokens[i + 1].text == "{"
                 else stop
             )
-            for name in _lambda_parameter_names(tokens[start:i], check):
+            for name in _parameter_names(tokens[start:i], check):
                 events[i].append((name, 1))
                 events[end].append((name, -1))
 
