@@ -29,7 +29,9 @@ namespace MCPForUnity.Editor.Helpers
         /// based on the render pipeline and component type.
         /// </summary>
         /// <param name="renderer">The renderer to check</param>
-        public static EnsureMaterialResult EnsureMaterial(Renderer renderer)
+        public static EnsureMaterialResult EnsureMaterial(Renderer renderer) => EnsureMaterial(renderer, null);
+
+        internal static EnsureMaterialResult EnsureMaterial(Renderer renderer, Action<Material> validateReplacement)
         {
             if (renderer == null)
             {
@@ -58,6 +60,7 @@ namespace MCPForUnity.Editor.Helpers
             Material replacement = ResolveReplacementMaterial(renderer);
             if (replacement != null)
             {
+                validateReplacement?.Invoke(replacement);
                 Undo.RecordObject(renderer, "Assign default renderer material");
                 renderer.sharedMaterial = replacement;
                 PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);

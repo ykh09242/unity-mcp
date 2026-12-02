@@ -115,6 +115,29 @@ namespace MCPForUnityTests.EditMode.Tools
 
         private void Fails(JObject request) => Assert.That(Call(request).Value<bool>("success"), Is.False);
 
+        [Test]
+        public void DirtyInvalidShaderRemainsAssignedWhenSharedColorIsRejected()
+        {
+            string path = AssetDatabase.GetAssetPath(_material);
+            AssetDatabase.SaveAssetIfDirty(_material);
+            string physical = AssetPathUtility.GetFullAssetPath(path);
+            byte[] originalBytes = File.ReadAllBytes(physical);
+            var errorShader = Shader.Find("Hidden/InternalErrorShader");
+            Assert.IsNotNull(errorShader);
+            _material.shader = errorShader;
+            EditorUtility.SetDirty(_material);
+            int rendererDirty = EditorUtility.GetDirtyCount(_renderer);
+            var originalSlots = _renderer.sharedMaterials;
+            var result = Call(ColorRequest("shared", 0));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("pending unsaved edits", result.Value<string>("error"));
+            CollectionAssert.AreEqual(originalSlots, _renderer.sharedMaterials);
+            Assert.AreEqual(rendererDirty, EditorUtility.GetDirtyCount(_renderer));
+            Assert.AreSame(errorShader, _material.shader);
+            Assert.IsTrue(EditorUtility.IsDirty(_material));
+            CollectionAssert.AreEqual(originalBytes, File.ReadAllBytes(physical));
+        }
+
         [TestCase("set_material_color")]
         [TestCase("set_material_shader_property")]
         [TestCase("texture_instruction")]

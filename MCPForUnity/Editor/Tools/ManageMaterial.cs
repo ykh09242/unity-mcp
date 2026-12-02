@@ -84,6 +84,8 @@ namespace MCPForUnity.Editor.Tools
 
         private static void RequireCleanMaterialFile(Material material)
         {
+            if (material == null || !AssetDatabase.Contains(material))
+                return;
             string path = AssetDatabase.GetAssetPath(material);
             AssetPathUtility.GetFullAssetPath(path);
             // SaveAssetIfDirty writes the asset file, including any sub-assets sharing it.
@@ -358,9 +360,13 @@ namespace MCPForUnity.Editor.Tools
             if (slot < 0 || slot >= Math.Max(1, sharedMaterials.Length))
                 return new ErrorResponse($"Slot {slot} out of bounds (count: {sharedMaterials.Length})");
 
+            // Slot zero may be replaced with a pipeline default. Validate both the outgoing file
+            // and any persistent replacement before that helper records Undo or changes the renderer.
+            if (mode == "shared" && slot < sharedMaterials.Length)
+                RequireCleanMaterialFile(sharedMaterials[slot]);
             if (slot == 0 && mode != "create_unique")
             {
-                RendererHelpers.EnsureMaterial(renderer);
+                RendererHelpers.EnsureMaterial(renderer, mode == "shared" ? RequireCleanMaterialFile : null);
                 sharedMaterials = renderer.sharedMaterials;
             }
 
@@ -419,8 +425,6 @@ namespace MCPForUnity.Editor.Tools
                         return new ErrorResponse($"No material in slot {slot}");
                     }
                     bool assetPathValidated = AssetDatabase.Contains(mat);
-                    if (assetPathValidated)
-                        RequireCleanMaterialFile(mat);
                     Undo.RecordObject(mat, "Set Material Color");
                     SetColorProperties(mat, color, assetPathValidated);
                     EditorUtility.SetDirty(mat);
