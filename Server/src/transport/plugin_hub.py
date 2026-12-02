@@ -4673,10 +4673,9 @@ class PluginHub(WebSocketEndpoint):
                 return registry.project_change_event(target_hash, owner)
             return registry.change_event
 
-        async def _try_once() -> tuple[_SessionRoute | None, int, bool]:
+        async def _try_once() -> _SessionRoute | None:
             if cls._registry is not registry:
                 raise NoUnitySessionError("Unity plugin server stopped or replaced")
-            explicit_required = config.http_remote_hosted
             # Prefer a specific Unity instance if one was requested
             if target_hash:
                 if hosted and not user_id:
@@ -4688,64 +4687,38 @@ class PluginHub(WebSocketEndpoint):
                 if config.http_remote_hosted != hosted:
                     raise NoUnitySessionError("Unity plugin server routing mode changed")
                 if session_id is not None:
-                    return (
-                        _SessionRoute(registry, session_id, target_hash, owner, project_name),
-                        0,
-                        explicit_required,
-                    )
-                return None, 0, explicit_required
+                    return _SessionRoute(registry, session_id, target_hash, owner, project_name)
+                return None
 
             # No target provided: determine if we can auto-select
             # In remote-hosted mode, filter sessions by user_id
             sessions = await registry.list_sessions(user_id=user_id)
             if cls._registry is not registry:
                 raise NoUnitySessionError("Unity plugin server stopped or replaced")
-            count = len(sessions)
-            if count == 0:
-                return None, count, explicit_required
-            if explicit_required:
-                return None, count, explicit_required
-            if count == 1:
-                session = next(iter(sessions.values()))
-                return (
-                    _SessionRoute(
-                        registry, session.session_id, session.project_hash, session.user_id
+            if config.http_remote_hosted != hosted:
+                raise NoUnitySessionError("Unity plugin server routing mode changed")
+            if not sessions:
+                return None
+            if hosted or len(sessions) > 1:
+                raise InstanceSelectionRequiredError(
+                    None if hosted else InstanceSelectionRequiredError._MULTIPLE_INSTANCES,
+                    available_instances=sorted(
+                        f"{s.project_name}@{s.project_hash}" for s in sessions.values()
                     ),
-                    count,
-                    explicit_required,
                 )
-            # Multiple sessions but no explicit target is ambiguous
-            return None, count, explicit_required
-
-        async def _available_instance_ids() -> list[str]:
-            # Error path only; one extra registry read keeps the refusal actionable.
-            try:
-                sessions = await registry.list_sessions(user_id=user_id)
-                return sorted(f"{s.project_name}@{s.project_hash}" for s in sessions.values())
-            except Exception:
-                return []
+            session = next(iter(sessions.values()))
+            return _SessionRoute(
+                registry, session.session_id, session.project_hash, session.user_id
+            )
 
         deadline = time.monotonic() + max_wait_s
         changed = change_event()
-        route, session_count, explicit_required = await _try_once()
-        if route is None and explicit_required and not target_hash and session_count > 0:
-            raise InstanceSelectionRequiredError(
-                available_instances=await _available_instance_ids()
-            )
+        route = await _try_once()
         wait_started = None
 
         # If there is no active plugin yet (e.g., Unity starting up or reloading),
         # wait politely for a session to appear before surfacing an error.
         while route is None and time.monotonic() < deadline:
-            if not target_hash and session_count > 1:
-                raise InstanceSelectionRequiredError(
-                    InstanceSelectionRequiredError._MULTIPLE_INSTANCES,
-                    available_instances=await _available_instance_ids(),
-                )
-            if explicit_required and not target_hash and session_count > 0:
-                raise InstanceSelectionRequiredError(
-                    available_instances=await _available_instance_ids()
-                )
             if wait_started is None:
                 wait_started = time.monotonic()
                 logger.debug(
@@ -4758,7 +4731,7 @@ class PluginHub(WebSocketEndpoint):
             if time.monotonic() >= deadline:
                 break
             changed = change_event()
-            route, session_count, explicit_required = await _try_once()
+            route = await _try_once()
 
         if route is not None and wait_started is not None:
             logger.debug(
@@ -4766,12 +4739,6 @@ class PluginHub(WebSocketEndpoint):
                 time.monotonic() - wait_started,
                 unity_instance or "default",
             )
-        if route is None and not target_hash and session_count > 1:
-            raise InstanceSelectionRequiredError(InstanceSelectionRequiredError._MULTIPLE_INSTANCES)
-
-        if route is None and explicit_required and not target_hash and session_count > 0:
-            raise InstanceSelectionRequiredError()
-
         if route is None:
             logger.warning(
                 "No Unity plugin reconnected within %.2fs (instance=%s)",

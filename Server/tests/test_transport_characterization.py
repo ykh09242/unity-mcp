@@ -1385,31 +1385,63 @@ class TestSessionResolution:
         PluginHub._loop = None
 
     @pytest.mark.asyncio
-    async def test_resolve_session_id_ambiguity_lists_available_instances(self, plugin_registry):
+    @pytest.mark.parametrize("retry_on_reload", [False, True])
+    @pytest.mark.parametrize("hosted", [False, True])
+    async def test_resolve_session_id_ambiguity_lists_available_instances(
+        self, plugin_registry, monkeypatch, retry_on_reload, hosted
+    ):
         """The refusal carries the instance ids (parity with the stdio guard) so
         agents can select without a second lookup."""
         loop = asyncio.get_event_loop()
         PluginHub.configure(plugin_registry, loop)
+        monkeypatch.setattr(config, "http_remote_hosted", hosted)
+        owner = "alice" if hosted else None
 
         await plugin_registry.register(
             session_id="sess-1",
             project_name="Project1",
             project_hash="hash-1",
             unity_version="2022.3",
+            user_id=owner,
         )
         await plugin_registry.register(
             session_id="sess-2",
             project_name="Project2",
             project_hash="hash-2",
             unity_version="2023.2",
+            user_id=owner,
         )
+        if hosted:
+            await plugin_registry.register(
+                session_id="other",
+                project_name="Other",
+                project_hash="hash-other",
+                unity_version="2023.2",
+                user_id="bob",
+            )
+        dispatch = AsyncMock()
+        monkeypatch.setattr(PluginHub, "send_command", dispatch)
+
+        async def read():
+            return await PluginHub.send_command_for_instance(
+                None,
+                "read_console",
+                {"action": "get"},
+                user_id=owner,
+                retry_on_reload=retry_on_reload,
+            )
 
         with pytest.raises(InstanceSelectionRequiredError) as excinfo:
-            await PluginHub._resolve_session_id(None)
+            if hosted:
+                async with remote_credentials({"fixture": owner}) as credentials:
+                    await credentials.call("fixture", read)
+            else:
+                await read()
 
         assert excinfo.value.available_instances == ["Project1@hash-1", "Project2@hash-2"]
         assert "Project1@hash-1" in str(excinfo.value)
         assert "Project2@hash-2" in str(excinfo.value)
+        dispatch.assert_not_awaited()
 
         # Cleanup
         PluginHub._registry = None
