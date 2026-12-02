@@ -28,7 +28,9 @@ def workspace(tmp_path):
 def test_diagnostics_keyset_pages_are_scope_revision_and_owner_bound(workspace, tmp_path):
     # Given ordered issues spanning provider boundaries.
     with workspace.store._connect(write=True) as db:
-        db.executemany("INSERT INTO sources VALUES (?,1,1,'{}')", [("alpha",), ("beta",)])
+        db.executemany(
+            "INSERT INTO sources VALUES (?,1,?,'{}')", [("alpha", 1), ("az", 0), ("beta", 1)]
+        )
         db.executemany(
             "INSERT INTO graph_issues VALUES ('owner',?,?,?)",
             [
@@ -38,6 +40,7 @@ def test_diagnostics_keyset_pages_are_scope_revision_and_owner_bound(workspace, 
                 )
             ],
         )
+        db.executemany("INSERT INTO graph_issues VALUES ('owner',?,0,'{}')", [("ay",), ("az",)])
     first = workspace.diagnostics("owner", limit=2)
     cursor = first["next_cursor"]
     # When a continuation is reused, it gives the same next page.
@@ -63,12 +66,23 @@ def test_diagnostics_keyset_pages_are_scope_revision_and_owner_bound(workspace, 
 
 
 def test_diagnostics_keyset_traversal_has_bounded_sql_work(workspace, monkeypatch):
-    # Given 20,000 diagnostics in an indexed owner/provider/ordinal range.
+    # Given 20,100 visible issues and two large disabled-provider ranges.
     with workspace.store._connect(write=True) as db:
         db.execute("INSERT INTO sources VALUES ('provider',1,1,'{}')")
         db.executemany(
+            "INSERT INTO sources VALUES (?,1,0,'{}')", [("inactive-before",), ("retired",)]
+        )
+        db.executemany(
+            "INSERT INTO graph_issues VALUES ('owner',?,?,'{}')",
+            ((provider, i) for provider in ("inactive-before", "retired") for i in range(50000)),
+        )
+        db.executemany(
             "INSERT INTO graph_issues VALUES ('owner','provider',?,?)",
             [(i, json.dumps({"number": i})) for i in range(20000)],
+        )
+        db.executemany(
+            "INSERT INTO graph_issues VALUES ('owner','unity',?,?)",
+            [(i, json.dumps({"number": i})) for i in range(20000, 20100)],
         )
     original_connect = workspace.store._connect
     steps = 0
@@ -99,7 +113,8 @@ def test_diagnostics_keyset_traversal_has_bounded_sql_work(workspace, monkeypatc
             cursor = page["next_cursor"]
             if cursor is None:
                 break
-        assert seen == list(range(20000))
+        assert seen == list(range(20100))
+        assert max(costs) < 12000, costs
         # Permit statement preparation and final-page differences, not offset scans.
         assert max(costs[2:]) < min(costs[2:]) * 2, costs
 

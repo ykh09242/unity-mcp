@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from itertools import chain
 import json
@@ -1772,8 +1772,9 @@ class GraphWorkspace:
                     "excluded": True,
                     "reason": "excluded_by_collection_policy",
                 }
-            statement = "SELECT i.rowid AS cursor_row,i.provider,i.ordinal,i.payload FROM graph_issues i JOIN sources s USING(provider) WHERE i.owner=? AND s.enabled=1"
-            parameters = [owner]
+            selections = []
+            providers = "SELECT provider FROM sources WHERE enabled=1"
+            provider_parameters = ()
             if position is not None:
                 anchor_row = connection.execute(
                     "SELECT provider,ordinal FROM graph_issues WHERE rowid=? AND owner=?",
@@ -1783,31 +1784,55 @@ class GraphWorkspace:
                     raise InvalidGraphRequest(
                         "Invalid diagnostics cursor anchor; restart from the first page"
                     )
-                statement += " AND (i.provider,i.ordinal)>(?,?)"
-                parameters.extend(anchor_row)
+                provider, ordinal = anchor_row
+                # Seek within the anchor provider before considering later ones.
+                # A provider-set lookup alone would rescan its earlier ordinals.
+                selections.append(
+                    (
+                        "provider=? AND ordinal>? AND EXISTS "
+                        "(SELECT 1 FROM sources WHERE enabled=1 AND provider=?)",
+                        (provider, ordinal, provider),
+                        0,
+                    )
+                )
+                providers += " AND provider>?"
+                provider_parameters = (provider,)
                 offset = position["offset"]
-            statement += " ORDER BY i.provider,i.ordinal LIMIT ?"
-            parameters.append(limit + 1)
-            if position is None and offset:
-                statement += " OFFSET ?"
-                parameters.append(offset)
-            rows = bounded_rows(connection, statement, tuple(parameters))
+            # Seek only enabled provider ranges. A numeric offset still counts
+            # all visible issues before the requested page.
+            selections.append(
+                (
+                    f"provider IN ({providers})",
+                    provider_parameters,
+                    offset if position is None else 0,
+                )
+            )
             issues, budget, more, anchor = [], PageBudget(), False, None
-            for row in rows:
-                if len(issues) == limit or not budget.admit(row):
-                    more = True
+            for condition, parameters, skip in selections:
+                rows = bounded_rows(
+                    connection,
+                    "SELECT rowid AS cursor_row,provider,ordinal,payload FROM graph_issues "
+                    f"WHERE owner=? AND {condition} ORDER BY provider,ordinal LIMIT ? OFFSET ?",
+                    (owner, *parameters, limit + 1 - len(issues), skip),
+                )
+                with closing(rows):
+                    for row in rows:
+                        if len(issues) == limit or not budget.admit(row):
+                            more = True
+                            break
+                        provider, issue = row["provider"], json.loads(row["payload"])
+                        # Redact unknown external values in older databases.
+                        if provider.startswith("external:") and "key" in issue:
+                            issue.pop("key")
+                            issue["key_redacted"] = True
+                        issues.append({"provider": provider, **issue})
+                        # Keep potentially long IDs out of the bounded cursor.
+                        anchor = {
+                            "row": row["cursor_row"],
+                            "anchor": _hash([provider, row["ordinal"]]),
+                        }
+                if more:
                     break
-                provider, issue = row["provider"], json.loads(row["payload"])
-                # Old databases can still contain raw unknown external values.
-                # Redact at delivery without discarding resolved graph edges.
-                if provider.startswith("external:") and "key" in issue:
-                    issue.pop("key")
-                    issue["key_redacted"] = True
-                issues.append({"provider": provider, **issue})
-                # Keep potentially long IDs out of the bounded cursor. Revision
-                # and digest fences reject deleted, moved or reused row anchors.
-                anchor = {"row": row["cursor_row"], "anchor": _hash([provider, row["ordinal"]])}
-            rows.close()
             coverage, coverage_budget = [], PageBudget()
             for row in bounded_rows(
                 connection,
