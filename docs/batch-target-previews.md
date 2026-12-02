@@ -108,3 +108,17 @@ source and metadata sizes, validation outcome, dispatch and total duration,
 updates during the operation, and the largest interval between real Editor
 updates bracketing it. The fixture checks each accepted guard against the
 full-byte baseline and checks the refusal reason for oversized capped requests.
+
+## Preview and apply a command file from the CLI
+
+Save the complete JSON response from the selected Editor, review it, then use
+the same command file and Editor for application:
+
+```sh
+unity-mcp --instance 'Game@0123456789abcdef' --format json batch preview commands.json > preview.json
+unity-mcp --instance 'Game@0123456789abcdef' batch apply commands.json --preview preview.json
+```
+
+Only a successful, complete target preview can be applied. The Editor checks
+the signed commands and current target revisions on application. If an input
+or target changed, generate and review a new preview.

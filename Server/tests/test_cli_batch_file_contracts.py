@@ -223,3 +223,77 @@ def test_stdout_template_and_owned_file_roundtrip(batch_transport, tmp_path):
     assert executed.exit_code == 0, executed.output
     assert json.loads(executed.stdout) == response
     assert requests == [{"type": "batch_execute", "params": {"commands": commands}}]
+
+
+def test_preview_and_guarded_apply_roundtrip(batch_transport, tmp_path):
+    from tests.test_batch_target_preview import receipt
+
+    cli, requests, response = batch_transport
+    commands = [{"tool": "manage_gameobject", "params": {"action": "modify", "target": 42}}]
+    path = tmp_path / "commands.json"
+    saved = tmp_path / "preview.json"
+    path.write_text(json.dumps(commands), encoding="utf-8")
+    response.update(receipt(commands))
+    args = ["--format", "json", "--instance", "Demo@aaaaaaaaaaaaaaaa", "batch"]
+    result = CliRunner().invoke(cli, [*args, "preview", str(path)])
+    assert result.exit_code == 0, result.output
+    saved.write_text(result.stdout, encoding="utf-8")
+    assert requests[-1]["type"] == "batch_validate"
+    assert requests[-1]["params"] == {"commands": commands, "previewScope": "targets"}
+
+    guard = response["data"]["preview"]
+    response.clear()
+    response.update({"success": True, "data": {"results": []}})
+    applied = CliRunner().invoke(cli, [*args, "apply", str(path), "--preview", str(saved)])
+    assert applied.exit_code == 0, applied.output
+    assert requests[-1]["type"] == "batch_apply_preview"
+    assert requests[-1]["params"] == {"commands": commands, "preview": guard}
+    assert [row["unity_instance"] for row in requests] == ["Demo@aaaaaaaaaaaaaaaa"] * 2
+
+    response.clear()
+    response.update({"success": False, "error": "stale_preview"})
+    commands[0]["params"]["target"] = 51
+    path.write_text(json.dumps(commands), encoding="utf-8")
+    stale = CliRunner().invoke(cli, [*args, "apply", str(path), "--preview", str(saved)])
+    assert stale.exit_code == 1
+    assert json.loads(stale.stdout)["error"] == "stale_preview"
+    assert requests[-1]["params"] == {"commands": commands, "preview": guard}
+    assert [row["type"] for row in requests] == [
+        "batch_validate",
+        "batch_apply_preview",
+        "batch_apply_preview",
+    ]
+
+
+@pytest.mark.parametrize("case", ["incomplete", "wrong_scope", "wrong_member", "missing_guard"])
+def test_apply_refuses_unusable_preview_before_dispatch(batch_transport, tmp_path, case):
+    from tests.test_batch_target_preview import receipt
+
+    cli, requests, _ = batch_transport
+    commands = [{"tool": "manage_asset", "params": {"action": "rename"}}]
+    path, saved = tmp_path / "commands.json", tmp_path / "preview.json"
+    value = receipt(commands, complete=case != "incomplete")
+    if case == "wrong_scope":
+        value["data"]["validation"]["scope"] = "action_names"
+    if case == "wrong_member":
+        value["data"]["validation"]["items"][0]["tool"] = "manage_scene"
+    if case == "missing_guard":
+        value["data"].pop("preview")
+    path.write_text(json.dumps(commands), encoding="utf-8")
+    saved.write_text(json.dumps(value), encoding="utf-8")
+    result = CliRunner().invoke(
+        cli, ["--format", "json", "batch", "apply", str(path), "--preview", str(saved)]
+    )
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["code"] == "invalid_batch_preview"
+    assert requests == []
+
+
+def test_preview_rejects_peer_without_a_target_receipt(batch_transport, tmp_path):
+    cli, requests, _ = batch_transport
+    path = tmp_path / "commands.json"
+    path.write_text('[{"tool":"manage_scene","params":{"action":"get_active"}}]', encoding="utf-8")
+    result = CliRunner().invoke(cli, ["--format", "json", "batch", "preview", str(path)])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["code"] == "invalid_batch_preview"
+    assert [row["type"] for row in requests] == ["batch_validate"]

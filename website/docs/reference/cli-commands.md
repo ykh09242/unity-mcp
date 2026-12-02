@@ -733,6 +733,16 @@ Batch operations - execute multiple commands efficiently.
 | --- | --- | --- | --- | --- | --- | --- |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
+## `unity-mcp batch apply`
+
+Apply FILE after the Editor rechecks its signed target preview.
+
+| Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| file | text | required | nargs=1 | — | — |  |
+| --preview | text | required | nargs=1 | — | — | JSON receipt from batch preview. |
+| --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
+
 ## `unity-mcp batch inline`
 
 Execute commands from inline JSON. Examples: unity-mcp batch inline '[&#123;"tool": "manage_scene", "params": &#123;"action": "get_active"&#125;&#125;]' unity-mcp batch inline '[ &#123;"tool": "manage_gameobject", "params": &#123;"action": "create", "name": "A", "primitiveType": "Cube"&#125;&#125;, &#123;"tool": "manage_gameobject", "params": &#123;"action": "create", "name": "B", "primitiveType": "Sphere"&#125;&#125; ]' JSON input also accepts @file or -/@- stdin.
@@ -742,6 +752,15 @@ Execute commands from inline JSON. Examples: unity-mcp batch inline '[&#123;"too
 | commands_json | text | required | nargs=1 | — | — |  |
 | --parallel | boolean | optional | nargs=1, flag | — | — | Request parallel execution; the Editor currently runs sequentially. |
 | --fail-fast | boolean | optional | nargs=1, flag | — | — | Stop on first failure. |
+| --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
+
+## `unity-mcp batch preview`
+
+Check the concrete targets in FILE. Use --format json to save the receipt.
+
+| Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| file | text | required | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp batch run`

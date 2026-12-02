@@ -9,7 +9,7 @@ from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
 from cli.utils.connection import run_command, handle_unity_errors
-from cli.utils.parsers import admit_json_inputs, parse_json_list_or_exit
+from cli.utils.parsers import admit_json_inputs, parse_json_dict_or_exit, parse_json_list_or_exit
 from cli.utils.input_errors import CLIInputError
 
 
@@ -17,6 +17,76 @@ from cli.utils.input_errors import CLIInputError
 def batch():
     """Batch operations - execute multiple commands efficiently."""
     pass
+
+
+def _batch_commands(value: str) -> list[Any]:
+    commands = parse_json_list_or_exit(value, "commands")
+    if len(commands) > ABSOLUTE_MAX_COMMANDS_PER_BATCH:
+        raise CLIInputError(
+            "invalid_batch_size",
+            f"Maximum {ABSOLUTE_MAX_COMMANDS_PER_BATCH} commands per batch, got {len(commands)}",
+        )
+    return commands
+
+
+def _preview_commands(file: str) -> list[dict]:
+    source = admit_json_inputs(commands="@" + file)["commands"]
+    commands = _batch_commands(source)
+    if not commands or any(
+        not isinstance(row, dict)
+        or not isinstance(row.get("tool"), str)
+        or not row["tool"].strip()
+        or not isinstance(row.get("params", {}), dict)
+        for row in commands
+    ):
+        raise CLIInputError(
+            "invalid_batch_commands", "Expected commands with a tool name and object parameters."
+        )
+    return commands
+
+
+def _require_target_preview(reply: dict, commands: list[dict]) -> dict:
+    from services.batch_preview_receipt import preview_reply_is_exact
+
+    if reply.get("success") is True and preview_reply_is_exact(reply, commands, "targets"):
+        return reply["data"]["preview"]
+    raise CLIInputError(
+        "invalid_batch_preview",
+        "Expected a complete target preview for these commands. Run batch preview with --format json.",
+    )
+
+
+@batch.command("preview")
+@click.argument("file", type=click.Path(resolve_path=True, readable=False))
+@handle_unity_errors
+def batch_preview(file: str):
+    """Check the concrete targets in FILE. Use --format json to save the receipt."""
+    commands = _preview_commands(file)
+    config = get_config()
+    result = run_command(
+        "batch_validate", {"commands": commands, "previewScope": "targets"}, config
+    )
+    _require_target_preview(result, commands)
+    click.echo(format_output(result, config.format))
+
+
+@batch.command("apply")
+@click.argument("file", type=click.Path(resolve_path=True, readable=False))
+@click.option(
+    "--preview",
+    required=True,
+    type=click.Path(resolve_path=True, readable=False),
+    help="JSON receipt from batch preview.",
+)
+@handle_unity_errors
+def batch_apply(file: str, preview: str):
+    """Apply FILE after the Editor rechecks its signed target preview."""
+    commands = _preview_commands(file)
+    source = admit_json_inputs(receipt="@" + preview)["receipt"]
+    guard = _require_target_preview(parse_json_dict_or_exit(source, "preview"), commands)
+    config = get_config()
+    result = run_command("batch_apply_preview", {"commands": commands, "preview": guard}, config)
+    click.echo(format_output(result, config.format))
 
 
 @batch.command("run")
@@ -50,13 +120,7 @@ def batch_run(file: str, parallel: bool, fail_fast: bool):
     config = get_config()
 
     commands_json = admit_json_inputs(commands_json="@" + file)["commands_json"]
-    commands = parse_json_list_or_exit(commands_json, "commands")
-
-    if len(commands) > ABSOLUTE_MAX_COMMANDS_PER_BATCH:
-        raise CLIInputError(
-            "invalid_batch_size",
-            f"Maximum {ABSOLUTE_MAX_COMMANDS_PER_BATCH} commands per batch, got {len(commands)}",
-        )
+    commands = _batch_commands(commands_json)
 
     params: dict[str, Any] = {"commands": commands}
     if parallel:
@@ -109,13 +173,7 @@ def batch_inline(commands_json: str, parallel: bool, fail_fast: bool):
 
     config = get_config()
 
-    commands = parse_json_list_or_exit(commands_json, "commands")
-
-    if len(commands) > ABSOLUTE_MAX_COMMANDS_PER_BATCH:
-        raise CLIInputError(
-            "invalid_batch_size",
-            f"Maximum {ABSOLUTE_MAX_COMMANDS_PER_BATCH} commands per batch, got {len(commands)}",
-        )
+    commands = _batch_commands(commands_json)
 
     params: dict[str, Any] = {"commands": commands}
     if parallel:
