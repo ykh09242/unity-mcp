@@ -84,19 +84,23 @@ def edge_candidates(connection, condition: str, parameters: tuple, limit: int, *
     )
     return bounded_rows(
         connection,
+        # Each left join has a unique key, so the limit still counts candidates
+        # while SQLite can stream the joins in the edge index's order.
         "WITH candidates AS (SELECT rowid AS cursor_row,* FROM edges WHERE "
         + condition
-        + " ORDER BY id LIMIT ?), selected AS (SELECT e.*,o.state,n.present,n.path AS target_path,"
+        + "), selected AS (SELECT e.*,o.state,n.present,n.path AS target_path,"
         "src.path AS source_path,c.published AS provenance,"
-        f"COALESCE((s.enabled=1 AND {admission} AND NOT EXISTS "
-        "(SELECT 1 FROM graph_excluded_nodes x WHERE x.id=e.owner) AND NOT EXISTS "
-        "(SELECT 1 FROM graph_excluded_nodes x WHERE x.id=e.target)),0) AS admitted "
+        f"COALESCE((s.enabled=1 AND {admission} AND xo.id IS NULL AND xt.id IS NULL),0) AS admitted "
         "FROM candidates e LEFT JOIN sources s ON s.provider=e.provider "
+        "LEFT JOIN graph_excluded_nodes xo ON xo.id=e.owner "
+        "LEFT JOIN graph_excluded_nodes xt ON xt.id=e.target "
         "LEFT JOIN observations o ON o.owner=e.owner AND o.provider=e.provider "
         "LEFT JOIN evidence_context c ON c.owner=e.owner AND c.provider=e.provider "
         f"LEFT JOIN nodes n ON n.id=e.target AND {visible_node('n')} "
-        f"LEFT JOIN nodes src ON src.id=e.owner AND {visible_node('src')}) "
-        f"SELECT cursor_row,id,admitted,{evidence} FROM selected ORDER BY id",
+        f"LEFT JOIN nodes src ON src.id=e.owner AND {visible_node('src')} "
+        # Keep admission evaluated once per row without materializing the batch.
+        "ORDER BY e.id LIMIT ? OFFSET 0) "
+        f"SELECT cursor_row,id,admitted,{evidence} FROM selected",
         (*parameters, limit),
     )
 

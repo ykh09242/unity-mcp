@@ -64,12 +64,20 @@ def bounded_rows(
         f"{1 if name in _JSON_COLUMNS else 6}*coalesce(length(cast({column} AS BLOB)),0)"
         for name, column in quoted.items()
     )
+    score_column = "_response_bytes"
+    names = {name.lower() for name in columns}
+    while score_column in names:
+        score_column += "_"
     projection = ",".join(
-        f"CASE WHEN ({cost})<={capacity} THEN {column} END AS {column}"
+        f"CASE WHEN {score_column}<={capacity} THEN {column} END AS {column}"
         for column in quoted.values()
     )
+    # OFFSET prevents SQLite from flattening the score into every CASE. The
+    # subquery can still yield rows one at a time in the statement's order.
     return connection.execute(
-        f"SELECT {projection},({cost}) AS _response_bytes FROM ({statement})", parameters
+        f"SELECT {projection},{score_column} AS _response_bytes FROM "
+        f"(SELECT *,({cost}) AS {score_column} FROM ({statement}) LIMIT -1 OFFSET 0)",
+        parameters,
     )
 
 

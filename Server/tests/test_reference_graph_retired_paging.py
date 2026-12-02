@@ -1,7 +1,7 @@
 """Retired rows consume bounded work without corrupting response or cursor accounting."""
 
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 
 import pytest
@@ -17,6 +17,43 @@ from services.reference_graph.store import (
     edge_candidates,
 )
 from services.reference_graph.workspace import GraphWorkspace
+
+
+def test_edge_candidates_apply_admission_once_and_preserve_rejected_anchors(tmp_path):
+    store = GraphStore.open(tmp_path, GraphScope("user", "editor", "project"))
+    with store._connect(write=True) as db:
+        db.execute("INSERT INTO sources VALUES ('inactive',1,0,'{}')")
+        db.execute("INSERT INTO graph_excluded_nodes VALUES ('excluded','Private')")
+        for order, owner, provider, target in (
+            ("a", "owner", "manual", "target"),
+            ("b", "excluded", "manual", "target"),
+            ("c", "owner", "manual", "excluded"),
+            ("d", "owner", "inactive", "target"),
+            ("e", "owner", "manual", "target"),
+            ("f", "owner", "absent", "target"),
+            ("g", "owner", "manual", "target"),
+        ):
+            store._insert_edge(db, owner, provider, Edge(target, "declared"), order)
+
+    calls = []
+
+    def admit(identity):
+        calls.append(identity)
+        return identity != "e"
+
+    with store._connect() as db:
+        db.create_function("test_admit", 1, admit)
+        with closing(
+            edge_candidates(db, "id>=?", ("a",), 6, admission="test_admit(e.id)")
+        ) as cursor:
+            first = cursor.fetchone()
+            assert 0 < len(calls) <= 2
+            rows = [first, *cursor]
+    assert calls == list("abcdef")
+    assert [row["id"] for row in rows] == list("abcdef")
+    assert [row["admitted"] for row in rows] == [1, 0, 0, 0, 0, 0]
+    assert tuple(rows[0])[3:7] == ("owner", "manual", "target", "declared")
+    assert all(all(value is None for value in tuple(row)[3:-1]) for row in rows[1:])
 
 
 def retired_graph(tmp_path, *, hidden_first=True):

@@ -1,6 +1,8 @@
 """Large stored evidence stays bounded at the actual operations delivery boundary."""
 
+from contextlib import closing
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +14,37 @@ from services.reference_graph.response_budget import GraphResponseTooLarge
 from services.reference_graph.store import Edge
 from tests.test_reference_graph_operations import setup  # noqa: F401
 from transport.local_auth_middleware import AUTHENTICATED_LOCAL_STATE
+
+
+def test_bounded_rows_scores_each_row_once_and_keeps_query_order():
+    lengths = 0
+
+    def length(value):
+        nonlocal lengths
+        lengths += 1
+        return len(value) if value is not None else None
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE evidence(ordinal INTEGER PRIMARY KEY, name TEXT,payload TEXT)")
+        db.executemany(
+            "INSERT INTO evidence VALUES (?,?,?)",
+            [(i, f"n{i}", "한" * (32 if i == 98 else 1)) for i in range(90, 100)],
+        )
+        db.create_function("length", 1, length)
+        with closing(
+            response_budget.bounded_rows(
+                db,
+                "SELECT name,payload,NULL AS absent FROM evidence WHERE ordinal>? ORDER BY ordinal DESC",
+                (89,),
+                max_bytes=550,
+            )
+        ) as rows:
+            assert tuple(rows.fetchone()) == ("n99", "한", None, 533)
+            assert 0 < lengths <= 6  # sqlite3 may prefetch one more row.
+            assert tuple(rows.fetchone()) == (None, None, None, 626)
+            assert [row["name"] for row in rows] == [f"n{i}" for i in range(97, 89, -1)]
+        assert lengths == 10 * 3
 
 
 class OperationsRequest:
