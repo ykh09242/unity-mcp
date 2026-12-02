@@ -58,25 +58,33 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 RepeatCount = repeatCount,
                 IterationResultsVersion = 1,
                 IterationResults = new List<PlayScenarioIterationResult>(repeatCount),
+                Steps = CreatePendingSteps(scenario, repeatCount),
                 StartedUnixMs = now,
                 DeadlineUnixMs = now + timeoutSeconds * 1000L,
                 Reproduction = new PlayScenarioReproduction { DefinitionHash = PlayScenarioReproduction.Hash(scenario) },
             };
             for (int iteration = 1; iteration <= repeatCount; iteration++)
-            {
                 run.IterationResults.Add(new PlayScenarioIterationResult { Iteration = iteration });
-                AddSteps(run, scenario.SetupSteps, "setup", iteration);
-                AddSteps(run, scenario.Steps, "main", iteration);
-                AddSteps(run, scenario.CleanupSteps, "cleanup", iteration);
-            }
             RecordTimeline(run, now, null, "run_started", "Scenario execution created.");
             return run;
         }
 
-        private static void AddSteps(PlayScenarioRun run, List<PlayScenarioStep> steps, string stage, int iteration)
+        internal static List<PlayScenarioStepResult> CreatePendingSteps(PlayScenarioDefinition scenario, int repeatCount)
+        {
+            var rows = new List<PlayScenarioStepResult>((scenario.SetupSteps.Count + scenario.Steps.Count + scenario.CleanupSteps.Count) * repeatCount);
+            for (int iteration = 1; iteration <= repeatCount; iteration++)
+            {
+                AddSteps(rows, scenario.SetupSteps, "setup", iteration);
+                AddSteps(rows, scenario.Steps, "main", iteration);
+                AddSteps(rows, scenario.CleanupSteps, "cleanup", iteration);
+            }
+            return rows;
+        }
+
+        private static void AddSteps(List<PlayScenarioStepResult> rows, List<PlayScenarioStep> steps, string stage, int iteration)
         {
             for (int index = 0; index < steps.Count; index++)
-                run.Steps.Add(
+                rows.Add(
                     new PlayScenarioStepResult
                     {
                         Iteration = iteration,

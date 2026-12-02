@@ -6,6 +6,15 @@ See [saved Play scenarios](play-scenarios.md) for basic authoring, resource regi
 For read-only state probes, build identity, crash progress and longer repeat sessions, read
 [Player assurance](play-scenario-player-assurance.md).
 
+## Editor reload checkpoints
+
+An Editor run commits its exit from startup before dispatching its first step. During execution it
+stores completed step results in blocks of 16 and checkpoints the current partial block with the
+run status. The frozen definition supplies pending rows on restore. Cancellation and interruption
+record skipped rows and cleanup evidence. A reload can resume a pending Play entry. Once execution
+has begun, recovery interrupts the run to avoid repeating project callbacks. If the terminal report
+was already published, recovery uses its recorded outcome.
+
 ## Explicit repeat reset
 
 Implement `MCPForUnity.Runtime.PlayScenarios.IPlayScenarioResetParticipant` at the game's real reset

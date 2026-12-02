@@ -51,6 +51,13 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 PlayScenarioRun state = Checkpoint.Read(saved).ToObject<PlayScenarioRun>(JsonSerializer.Create());
                 if (state == null)
                     return;
+                // Report publication precedes the final session pointer. A reload between them must preserve the published outcome.
+                if (state.Status == "running")
+                {
+                    var published = FindPublishedReport(state.JobId);
+                    if (published != null && published.Status != "running" && published.StartedUnixMs == state.StartedUnixMs)
+                        state = published;
+                }
                 _failureCapture?.Dispose();
                 _failureCapture = null;
                 _processedUnexpectedLogCount = 0;
@@ -75,6 +82,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 _engine?.Release();
                 _engine = null;
                 SessionState.EraseString(SessionKey);
+                Checkpoint.Forget();
                 Debug.LogWarning("MCP play scenario restore failed: " + exception.Message);
             }
         }
@@ -364,6 +372,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             if (_engine?.State.JobId == jobId)
                 return _engine.State;
+            return FindPublishedReport(jobId);
+        }
+
+        private static PlayScenarioRun FindPublishedReport(string jobId)
+        {
             try
             {
                 return Store.GetReport(jobId);
@@ -471,7 +484,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     // A user or another callback may have entered Play after reservation. Sample
                     // ownership on a stable update, after all Play transition observers have run.
                     if (ready && _engine.State.Phase == "starting" && CanContinueStart())
-                        _engine.EnteredPlayMode();
+                        EnterExecution();
                     bool measured = _engine.RequiresPlayerFrameEvaluation;
                     if (ready && measured && _framePump == null)
                         _framePump = PlayScenarioEditorFramePump.Begin(TickPlayerFrame);
@@ -488,6 +501,13 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 StopFramePump();
             DrainAndApplyErrors();
             Synchronize(false);
+        }
+
+        private static void EnterExecution()
+        {
+            _engine.EnteredPlayMode();
+            // Only "starting" resumes after a domain reload. Commit its exit before dispatching the first effect.
+            Synchronize(true);
         }
 
         private static void PlayModeChanged(PlayModeStateChange state)

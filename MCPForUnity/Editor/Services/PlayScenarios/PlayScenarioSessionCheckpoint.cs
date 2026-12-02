@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -9,24 +10,30 @@ using UnityEditor;
 
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
-    /// <summary>Two-slot immutable inputs with an atomic mutable-state pointer; legacy full snapshots remain readable.</summary>
+    /// <summary>Publishes the mutable header after its frozen definition and completed result blocks.</summary>
     internal sealed class PlayScenarioSessionCheckpoint
     {
         private const string Pointer = "_frozen_definition";
+        private static readonly HashSet<string> Writers = new HashSet<string>(StringComparer.Ordinal);
         private readonly string key;
         private readonly string member;
         private readonly int? maximumBytes;
         private readonly JsonSerializer serializer;
+        private readonly Action<string, string> setString;
         private WeakReference frozen;
+        private WeakReference owner;
         private string identity;
+        private string committed;
+        private int committedBlocks;
         private int frozenBytes;
         internal Action BeforePointerWrite;
 
-        internal PlayScenarioSessionCheckpoint(string key, Type type, string member, int? maximumBytes = null)
+        internal PlayScenarioSessionCheckpoint(string key, Type type, string member, int? maximumBytes = null, Action<string, string> setString = null)
         {
             this.key = key;
             this.member = member;
             this.maximumBytes = maximumBytes;
+            this.setString = setString ?? SessionState.SetString;
             serializer = JsonSerializer.Create(
                 new JsonSerializerSettings { ContractResolver = new MutableResolver(type, member), DateParseHandling = DateParseHandling.None }
             );
@@ -46,7 +53,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             protected override JsonProperty CreateProperty(MemberInfo info, MemberSerialization serialization)
             {
                 JsonProperty property = base.CreateProperty(info, serialization);
-                if (info.DeclaringType == type && property.PropertyName == member)
+                if (info.DeclaringType == type && (property.PropertyName == member || (type == typeof(PlayScenarioRun) && property.PropertyName == "steps")))
                     property.Ignored = true;
                 return property;
             }
@@ -54,12 +61,43 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         internal void Write(object state, object definition)
         {
-            bool changed = frozen?.Target != definition || identity == null;
-            string next = changed ? (identity?.StartsWith("0:", StringComparison.Ordinal) == true ? "1:" : "0:") + Guid.NewGuid().ToString("N") : identity;
+            // SessionState is owned by the Editor thread. A serializer or Editor callback can still reenter it.
+            lock (Writers)
+                if (!Writers.Add(key))
+                    throw new InvalidOperationException("Scenario checkpoint publication is already in progress.");
+            try
+            {
+                WriteCore(state, definition);
+            }
+            finally
+            {
+                lock (Writers)
+                    Writers.Remove(key);
+            }
+        }
+
+        private void WriteCore(object state, object definition)
+        {
+            var run = state as PlayScenarioRun;
+            string activeIdentity = identity;
+            if (run != null)
+            {
+                string current = SessionState.GetString(key, "");
+                if (committed != null && current != committed)
+                    throw new InvalidOperationException("The scenario checkpoint has been replaced by another writer.");
+                // A fresh writer must choose the inactive slot even when it has not performed a restore.
+                if (activeIdentity == null && current.Length != 0)
+                    activeIdentity = (string)Parse(current)[Pointer];
+            }
+            bool changed = frozen?.Target != definition || identity == null || (run != null && owner?.Target != run);
+            string next = changed
+                ? (activeIdentity?.StartsWith("0:", StringComparison.Ordinal) == true ? "1:" : "0:") + Guid.NewGuid().ToString("N")
+                : identity;
             string inputs = changed
                 ? new JObject { ["id"] = next, ["value"] = JToken.FromObject(definition, JsonSerializer.Create()) }.ToString(Formatting.None)
                 : null;
             JObject mutable = JObject.FromObject(state, serializer);
+            int blocks = run == null ? 0 : PlayScenarioCheckpointSteps.Write(key, next, mutable, run, changed ? 0 : committedBlocks, serializer, setString);
             mutable[Pointer] = next;
             string json = mutable.ToString(Formatting.None);
             int bytes = inputs == null ? frozenBytes : Encoding.UTF8.GetByteCount(inputs);
@@ -70,10 +108,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             try
             {
                 if (changed)
-                    SessionState.SetString(slot, inputs);
+                    setString(slot, inputs);
                 BeforePointerWrite?.Invoke();
                 // The prior pointer continues to resolve until this commit succeeds.
-                SessionState.SetString(key, json);
+                setString(key, json);
             }
             catch
             {
@@ -93,14 +131,22 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 identity = next;
                 frozenBytes = bytes;
                 frozen = new WeakReference(definition);
+                owner = run == null ? null : new WeakReference(run);
             }
+            committedBlocks = blocks;
+            committed = run == null ? null : json;
         }
 
         internal JObject Read(string saved)
         {
             JObject value = Parse(saved);
             if (value[Pointer] == null)
+            {
+                identity = null;
+                frozen = null;
+                committed = member == "scenario" ? saved : null;
                 return value;
+            }
             string pointer = value[Pointer].Type == JTokenType.String ? (string)value[Pointer] : null;
             if (
                 pointer == null
@@ -116,14 +162,26 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             JObject definition = Parse(inputs);
             if ((string)definition["id"] != pointer || definition["value"] == null || value[member] != null)
                 throw new InvalidDataException("Frozen checkpoint identity does not match its state.");
+            if (member == "scenario")
+                PlayScenarioCheckpointSteps.Restore(key, pointer, value, definition["value"], JsonSerializer.Create());
             value[member] = definition["value"];
             value.Remove(Pointer);
             identity = pointer;
             frozen = null;
+            committed = member == "scenario" ? saved : null;
             return value;
         }
 
-        private static JObject Parse(string json)
+        internal void Forget()
+        {
+            frozen = null;
+            owner = null;
+            identity = null;
+            committed = null;
+            committedBlocks = 0;
+        }
+
+        internal static JObject Parse(string json)
         {
             using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None, MaxDepth = 48 };
             JObject value = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });

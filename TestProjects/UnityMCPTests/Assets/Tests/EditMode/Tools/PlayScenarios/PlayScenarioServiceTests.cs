@@ -556,6 +556,55 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
 
         [TestCase(false)]
         [TestCase(true)]
+        public void RestoreAfterFirstEffectAndFailedPointerCommitPreservesThePublishedOutcome(bool finished)
+        {
+            var run = StartingRun();
+            var host = new CountingHost();
+            var engine = new PlayScenarioEngine(run, host);
+            var engineField = Service.GetField("_engine", BindingFlags.Static | BindingFlags.NonPublic);
+            engineField.SetValue(null, engine);
+            Service.GetField("_logs", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, null);
+            Service.GetField("_finalized", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, false);
+            string root = Path.Combine(Path.GetTempPath(), "MCPCheckpoint-" + run.JobId);
+            Directory.CreateDirectory(root);
+            Service.GetField("_storeRoot", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, root);
+            var checkpoint = (PlayScenarioSessionCheckpoint)Service.GetField("Checkpoint", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            var synchronize = (Action<bool>)Service.GetMethod("Synchronize", BindingFlags.Static | BindingFlags.NonPublic).CreateDelegate(typeof(Action<bool>));
+            try
+            {
+                synchronize(true);
+                Invoke("EnterExecution");
+                string executing = SessionState.GetString(SessionKey, "");
+                Assert.AreEqual("executing", (string)JObject.Parse(executing)["phase"]);
+                engine.Tick(run.StartedUnixMs, true);
+                if (finished)
+                    engine.Tick(run.StartedUnixMs + 500, true);
+                Assert.AreEqual(1, host.Executions);
+                checkpoint.BeforePointerWrite = () => throw new IOException("injected publication failure");
+                Assert.Throws<IOException>(() => synchronize(true));
+                Assert.AreEqual(executing, SessionState.GetString(SessionKey, ""));
+                checkpoint.BeforePointerWrite = null;
+                Invoke("Restore");
+                var restored = (PlayScenarioEngine)engineField.GetValue(null);
+                Assert.IsFalse(restored.Running);
+                Assert.AreEqual(0, QueuedPlayRequests());
+                Assert.AreEqual(finished ? "succeeded" : "failed", restored.State.Status);
+                var report = new PlayScenarioStore(root).GetReport(run.JobId);
+                Assert.AreEqual(restored.State.Status, report.Status);
+                if (finished)
+                    Assert.AreEqual("passed", report.Steps[0].Status);
+                else
+                    Assert.AreEqual("interrupted", report.Failure.Code);
+            }
+            finally
+            {
+                checkpoint.BeforePointerWrite = null;
+                Directory.Delete(root, true);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void CompletedJobCannotRunAgainAfterReportFailureAndTheNextJob(bool receiptAlsoFails)
         {
             if (PlayScenarioSuiteService.IsBusy || EditorApplication.isPlayingOrWillChangePlaymode)
