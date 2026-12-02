@@ -341,9 +341,10 @@ class _LogCapture:
             self.error = exc
 
 
-def _stop_owned(process: subprocess.Popen) -> None:
-    """Terminate only this owned child and require a confirmed process exit."""
+def _stop_owned(process: subprocess.Popen, record_kill: Callable[[], None]) -> None:
+    """Record an owned kill request before waiting for confirmed exit."""
     if process.poll() is None:
+        record_kill()
         process.kill()
     try:
         process.wait(timeout=5)
@@ -579,6 +580,11 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
     deadline_reached = False
     cancellation_sent = False
     forced_termination = False
+
+    def record_kill() -> None:
+        nonlocal forced_termination
+        forced_termination = True
+
     try:
         capture.start()
         while process.poll() is None:
@@ -615,21 +621,22 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
                 )
                 requested = options.cancel_requested is not None and options.cancel_requested()
                 if (expired or requested) and not cancellation_sent:
+                    deadline_reached = expired and not interrupted
+                    # Progress and cancellation callbacks can outlive the first poll.
+                    if process.poll() is not None:
+                        break
                     _publish_cancellation(directory, str(command.job_id))
                     cancellation_sent = True
-                    deadline_reached = expired and not interrupted
                     # The soak deadline already includes cleanup; cancellation cannot extend it.
                     deadline = min(time.monotonic() + options.cleanup_wait_seconds, soak_deadline)
                 if cancellation_sent and time.monotonic() >= deadline:
-                    forced_termination = process.poll() is None
-                    _stop_owned(process)
+                    _stop_owned(process, record_kill)
                     break
                 time.sleep(max(0.05, options.poll_interval_seconds))
             except KeyboardInterrupt:
                 interrupted = True
                 if cancellation_sent:
-                    forced_termination = process.poll() is None
-                    _stop_owned(process)
+                    _stop_owned(process, record_kill)
                     break
                 _publish_cancellation(directory, str(command.job_id))
                 cancellation_sent = True
@@ -637,8 +644,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
         return_code = process.wait(timeout=5)
     finally:
         try:
-            forced_termination |= process.poll() is None
-            _stop_owned(process)
+            _stop_owned(process, record_kill)
             if observer is not None:
                 observer.observe(directory / "progress.json")
             process_evidence = {
@@ -784,5 +790,8 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
         client_error = "Player interrupted; native finalization confirmed"
     elif deadline_reached:
         exit_code = 1
-        client_error = "Player launcher deadline expired"
+        # An admitted native soak timeout already has a validated journal and
+        # natural owned process exit. Keep that evidence even at the launcher limit.
+        if soak_summary is None or status != "timed_out" or return_code != 1 or report.report_error:
+            client_error = client_error or "Player launcher deadline expired"
     return PlayerOutcome(raw, directory, exit_code, client_error, diagnostics, soak_journal)

@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from xml.etree import ElementTree
 
 from click.testing import CliRunner
@@ -19,6 +20,7 @@ from cli.utils.play_scenario_player import PlayerRunOptions
 from cli.utils.play_scenario_player_progress import ProgressIdentity, ProgressObserver
 from cli.utils.play_scenario_soak import SoakContractError, SoakIdentity, SoakRequest, SoakRow
 from cli.utils.play_scenario_soak_reports import run_player_soak
+from tests.timing import watchdog_timeout
 from .test_play_scenario_player import bundle, child
 from .test_play_scenario_player_assurance import verified_bundle
 
@@ -33,6 +35,13 @@ request = json.loads(path.read_text())
 manifest = json.loads(pathlib.Path(sys.argv[2]).read_text())
 mode = sys.argv[3]
 root = path.parent
+
+def wait_for_gate(name):
+    deadline = time.monotonic() + float(sys.argv[4])
+    while not (root / name).exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'Fixture gate was not released: {name}')
+        time.sleep(.005)
 
 def publish_progress(document):
     encoded = json.dumps(document)
@@ -54,24 +63,24 @@ def publish_progress(document):
     os.replace(target, root / 'progress.json')
 
 config = request['soak']
+native_timeout = mode.startswith('delayed-timeout')
 identity = {key: request[key] for key in ('job_id', 'definition_hash', 'build_id', 'build_source_revision', 'payload_hash')}
 identity['process_id'] = os.getpid()
 if mode == 'never-progress': time.sleep(30)
-if mode == 'delayed-timeout': time.sleep(1.2)
 started = int(time.time() * 1000)
-if mode == 'delayed-timeout':
+if mode.startswith('delayed-'):
     initial = dict(identity, schema_version=1, sequence=1, main_loop_sequence=1,
         heartbeat_unix_ms=started, elapsed_ms=0, phase='running', iteration=1,
         stage='steps', step_index=0, status='running')
     publish_progress(initial)
-    time.sleep(config['max_runtime_seconds'] + .1)
+    wait_for_gate('allow-native-finalization')
 if mode == 'cancel':
     while not (root / 'cancel').exists(): time.sleep(.01)
 rows, reports = [], []
 for index in range(1, config['iterations'] + 1):
-    status = 'timed_out' if mode == 'delayed-timeout' else ('cancelled' if mode == 'cancel' or (mode == 'unstarted-after-success' and index == 2) else ('failed' if mode in ('unstarted', 'unstarted-staged') or (index == 2 and mode in ('failure', 'failure-control')) else 'succeeded'))
+    status = 'timed_out' if native_timeout else ('cancelled' if mode == 'cancel' or (mode == 'unstarted-after-success' and index == 2) else ('failed' if mode in ('unstarted', 'unstarted-staged') or (index == 2 and mode in ('failure', 'failure-control')) else 'succeeded'))
     begin = started + index * 10
-    end = begin + 5
+    end = started + config['max_runtime_seconds'] * 1000 if native_timeout else begin + 5
     reproduction = {key: manifest[key] for key in ('definition_hash', 'unity_version', 'package_version', 'build_id', 'build_source_revision', 'payload_hash')}
     reproduction.update(source_revision=request.get('source_revision'), payload_verification='launcher_admission')
     metrics_enabled = manifest['definition']['metrics']['enabled']
@@ -85,6 +94,8 @@ for index in range(1, config['iterations'] + 1):
         player_schema_version=2, iteration_results_version=1,
         iteration_results=[dict(iteration=1, status='passed' if status == 'succeeded' else status, started_unix_ms=begin, finished_unix_ms=end)],
         metrics=[sample] if metrics_enabled else [])
+    if mode == 'delayed-timeout-progress-error': report['progress_error'] = 'fixture progress failure'
+    if mode == 'delayed-timeout-report-error': report['report_error'] = 'fixture report failure'
     if mode in ('unstarted', 'unstarted-staged') or (mode == 'unstarted-after-success' and index == 2):
         report['iteration_results'][0].update(status='skipped', started_unix_ms=None, finished_unix_ms=None)
     filename = 'iteration-%04d.json' % index
@@ -124,7 +135,8 @@ if mode in ('unstarted', 'unstarted-staged'):
         skipped_iterations=config['iterations'], first_failure_iteration=None, selected_iteration=None,
         status='failed', finished_unix_ms=started+15, error='Startup failed before iteration admission')
 if mode == 'cancel': summary['status'] = 'cancelled'
-if mode == 'delayed-timeout': summary['status'] = 'timed_out'
+if native_timeout: summary['status'] = 'timed_out'
+if mode == 'delayed-timeout-runner-error': code = 2
 if mode == 'unstarted-after-success':
     summary.update(status='cancelled', finished_unix_ms=started+25, error='Cancelled before next iteration admission')
 if metrics_enabled:
@@ -152,9 +164,10 @@ if mode == 'retained':
     (root / retained[0]).write_text(json.dumps(retained_report))
 (root / 'run.json').write_text(json.dumps(projection))
 progress = dict(identity, schema_version=1, sequence=len(rows)+1, main_loop_sequence=len(rows)+1,
-    heartbeat_unix_ms=summary['finished_unix_ms'], elapsed_ms=len(rows)*10, phase='finished',
+    heartbeat_unix_ms=summary['finished_unix_ms'], elapsed_ms=summary['finished_unix_ms']-started, phase='finished',
     iteration=len(rows), stage='cleanup', step_index=-1, status=summary['status'])
 publish_progress(progress)
+if mode.startswith('delayed-'): wait_for_gate('allow-native-exit')
 if mode == 'forced': time.sleep(30)
 sys.exit(code)
 """,
@@ -171,6 +184,7 @@ sys.exit(code)
                 arguments[2],
                 str(Path(kwargs["cwd"]) / "scenario-bundle.json"),
                 modes[0],
+                str(watchdog_timeout(10)),
             ],
             **kwargs,
         )
@@ -442,6 +456,23 @@ def test_forced_process_termination_cannot_admit_previously_written_success(
     )
 
 
+def test_owned_stop_records_kill_request_when_exit_wait_times_out():
+    calls = []
+
+    def wait_for_exit(*, timeout):
+        raise subprocess.TimeoutExpired("owned-player", timeout)
+
+    process = SimpleNamespace(
+        poll=lambda: None, kill=lambda: calls.append("kill"), wait=wait_for_exit
+    )
+    with pytest.raises(player.PlayerLaunchError, match="did not exit after termination") as error:
+        player._stop_owned(process, lambda: calls.append("record"))
+
+    assert calls == ["record", "kill"]
+    assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+    assert error.value.__cause__.timeout == 5
+
+
 @pytest.mark.parametrize("cleanup_wait", [1, 2])
 def test_soak_cli_stops_one_real_stalled_child_with_single_cancellation(
     verified_bundle, soak_child, monkeypatch, cleanup_wait
@@ -465,10 +496,12 @@ def test_soak_cli_stops_one_real_stalled_child_with_single_cancellation(
             if self.last is not None and not observed:
                 observed.append((time.monotonic(), self.last.elapsed_ms))
 
-    def stop_owned(process):
-        if process.poll() is None:
+    def stop_owned(process, record_kill):
+        def record_stop():
             stopped.append(time.monotonic())
-        original_stop(process)
+            record_kill()
+
+        original_stop(process, record_stop)
 
     monkeypatch.setattr(player, "ProgressObserver", TimedObserver)
     monkeypatch.setattr(player, "_stop_owned", stop_owned)
@@ -683,11 +716,113 @@ def test_successful_selected_report_survives_unstarted_cancellation_and_retain_o
     ]
 
 
-def test_native_outer_deadline_after_delayed_startup_is_not_preempted(verified_bundle, soak_child):
-    # Given: native startup takes longer than the requested one-second native runtime.
+@pytest.mark.parametrize(
+    "final_elapsed,exit_at,mode,expected_error",
+    [
+        pytest.param(2.98, "observe", "delayed-timeout", None, id="before-launcher-deadline"),
+        pytest.param(3.05, "observe", "delayed-timeout", None, id="exit-observed-before-cancel"),
+        pytest.param(3.05, "cancel", "delayed-timeout", None, id="natural-timeout-during-cancel"),
+        pytest.param(3.05, "stop", "delayed-timeout", None, id="native-exit-before-kill"),
+        pytest.param(
+            3.05,
+            "observe",
+            "delayed-success",
+            "Player launcher deadline expired",
+            id="late-success-already-exited",
+        ),
+        pytest.param(
+            3.05,
+            "cancel",
+            "delayed-success",
+            "Player launcher deadline expired",
+            id="late-success-during-cancel",
+        ),
+        pytest.param(
+            3.05,
+            "cancel",
+            "delayed-timeout-progress-error",
+            "fixture progress failure",
+            id="late-timeout-progress-error",
+        ),
+        pytest.param(
+            3.05,
+            "cancel",
+            "delayed-timeout-report-error",
+            "Player launcher deadline expired",
+            id="late-timeout-report-error",
+        ),
+        pytest.param(
+            3.05,
+            "cancel",
+            "delayed-timeout-runner-error",
+            "Player launcher deadline expired",
+            id="late-timeout-runner-error",
+        ),
+    ],
+)
+def test_native_outer_deadline_after_delayed_startup_is_not_preempted(
+    verified_bundle,
+    soak_child,
+    monkeypatch,
+    final_elapsed,
+    exit_at,
+    mode,
+    expected_error,
+):
+    # Give the real child deterministic startup and terminal observation boundaries.
     build, output, _manifest = verified_bundle
-    soak_child[0][0] = "delayed-timeout"
-    # When: the native engine reaches its own outer deadline and releases normally.
+    modes, processes = soak_child
+    modes[0] = mode
+    elapsed = 0.0
+    monkeypatch.setattr(
+        player, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=time.sleep, time=time.time)
+    )
+    original_observe = ProgressObserver.observe
+    original_cancel = player._publish_cancellation
+    original_stop = player._stop_owned
+    kills = []
+
+    def release_child(directory):
+        (directory / "allow-native-exit").touch()
+        processes[0].wait(timeout=watchdog_timeout(10))
+
+    def observe_boundary(observer, path):
+        nonlocal elapsed
+        original_observe(observer, path)
+        if observer.last is None:
+            return
+        if elapsed == 0 and observer.last.phase == "running":
+            elapsed = 1.89
+            (path.parent / "allow-native-finalization").touch()
+        if elapsed < final_elapsed and observer.last.phase == "finished":
+            elapsed = final_elapsed
+            if exit_at == "observe":
+                release_child(path.parent)
+
+    def cancel_at_boundary(directory, job_id):
+        original_cancel(directory, job_id)
+        if exit_at == "cancel":
+            release_child(directory)
+            return
+
+        real_kill = processes[0].kill
+
+        def record_kill():
+            kills.append(True)
+            return real_kill()
+
+        def stop_after_native_exit(process, record_kill_request):
+            # The child is alive until just before the stop helper inspects it.
+            release_child(directory)
+            monkeypatch.setattr(player, "_stop_owned", original_stop)
+            return original_stop(process, record_kill_request)
+
+        monkeypatch.setattr(processes[0], "kill", record_kill)
+        monkeypatch.setattr(player, "_stop_owned", stop_after_native_exit)
+
+    monkeypatch.setattr(ProgressObserver, "observe", observe_boundary)
+    if exit_at != "observe":
+        monkeypatch.setattr(player, "_publish_cancellation", cancel_at_boundary)
     outcome = run_player_soak(
         PlayerRunOptions(
             build,
@@ -697,12 +832,22 @@ def test_native_outer_deadline_after_delayed_startup_is_not_preempted(verified_b
             soak=SoakRequest(iterations=2, max_runtime_seconds=1),
         )
     )
-    # Then: the supervisor admits the actual native timeout without sending early cancellation.
-    assert outcome.exit_code == 1 and outcome.summary.evidence_state == "complete"
-    assert outcome.summary.status == "timed_out"
-    assert not (outcome.directory / "cancel").exists()
+    assert outcome.exit_code == 1
+    diagnostics = json.loads((outcome.directory / "diagnostics.json").read_bytes())
+    assert diagnostics["deadline_reached"] is (final_elapsed >= 3)
+    assert diagnostics["cancellation_sent"] is (exit_at != "observe")
+    assert (outcome.directory / "cancel").exists() is (exit_at != "observe")
     receipt = json.loads((outcome.directory / "process.json").read_bytes())
-    assert receipt["actual_exit_code"] == 1 and receipt["forced_termination"] is False
+    expected_exit = {"delayed-success": 0, "delayed-timeout-runner-error": 2}.get(mode, 1)
+    assert receipt["actual_exit_code"] == expected_exit
+    assert not kills
+    assert receipt["forced_termination"] is False
+    if expected_error is None:
+        assert outcome.summary.evidence_state == "complete", outcome.summary.client_error
+        assert outcome.summary.status == "timed_out" and outcome.summary.skipped_iterations == 1
+    else:
+        assert outcome.summary.evidence_state == "incomplete"
+        assert outcome.summary.client_error == expected_error
 
 
 def test_never_started_player_remains_bounded_and_incomplete(verified_bundle, soak_child):

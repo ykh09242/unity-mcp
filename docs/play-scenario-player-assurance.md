@@ -227,6 +227,9 @@ scenario must reset game state explicitly where needed. Scene reloads do not cle
 the entire soak, followed by bounded cleanup. Defaults are 100 iterations and a one-hour deadline.
 The native soak owns this deadline; the launcher separately allows bounded process startup and
 cleanup time before terminating an unresponsive owned child.
+At the launcher deadline, the CLI keeps a complete `timed_out` result if the Player exits
+naturally with code 1 and its final report and journal pass validation. A forced termination
+leaves the evidence incomplete.
 
 The default `--failure-policy stop` stops after the first failure. `continue` permits later ordinary
 scenario failures to be observed while preserving the first failure and a failing overall result.
