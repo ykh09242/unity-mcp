@@ -268,8 +268,7 @@ async def test_auto_selects_single_instance_via_stdio(monkeypatch):
     class PoolStub:
         default_instance_id = None
 
-        def discover_all_instances(self, force_refresh=False):
-            assert force_refresh is True
+        async def discover_fresh_inventory(self):
             return [SimpleNamespace(id="UnityMCPTests@cc8756d4")]
 
     monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: PoolStub())
@@ -307,7 +306,7 @@ async def test_auto_select_handles_stdio_errors(monkeypatch):
     class PoolStub:
         default_instance_id = None
 
-        def discover_all_instances(self, force_refresh=False):
+        async def discover_fresh_inventory(self):
             raise ConnectionError("stdio unavailable")
 
     monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: PoolStub())

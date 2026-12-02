@@ -1673,12 +1673,28 @@ class UnityConnectionPool:
         instances = self._discover_instance_candidates(instance_identifier, force_refresh)
         return self._resolve_instance_id(instance_identifier, instances)
 
+    async def resolve_fresh_instance(self, identifier: str) -> UnityInstanceInfo:
+        """Apply the pool's default-selector semantics to a fresh metadata observation."""
+        if self.is_exact_instance_id(identifier):
+            return await run_discovery(self.resolve_instance, identifier, force_refresh=True)
+        return self._resolve_instance_id(identifier, await self.discover_fresh_inventory())
+
     async def discover_exact_instance(self, identifier: str) -> list[UnityInstanceInfo]:
         """Share one fresh metadata observation among overlapping explicit selectors."""
         return await _shared_selection(
             self,
             self._observe_exact_instance,
             identifier,
+            _discovery_deadline(),
+            metadata=True,
+        )
+
+    async def discover_fresh_inventory(self) -> list[UnityInstanceInfo]:
+        """Share one in-flight full scan; each caller resolves its own selector afterwards."""
+        return await _shared_selection(
+            self,
+            partial(self._discover_instance_candidates, force_refresh=True),
+            None,
             _discovery_deadline(),
             metadata=True,
         )

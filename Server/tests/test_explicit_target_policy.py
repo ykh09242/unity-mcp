@@ -176,7 +176,7 @@ def target_server(monkeypatch):
     class Pool:
         default_instance_id = None
 
-        def discover_all_instances(self, force_refresh=False):
+        async def discover_fresh_inventory(self):
             return inventory
 
         async def discover_exact_instance(self, instance):
@@ -604,7 +604,9 @@ async def test_actual_builtin_callbacks_and_receipt_controls_keep_their_identity
     monkeypatch.setattr(
         selection,
         "get_unity_connection_pool",
-        lambda: SimpleNamespace(discover_all_instances=lambda **kwargs: target_server.inventory),
+        lambda: SimpleNamespace(
+            discover_fresh_inventory=AsyncMock(return_value=target_server.inventory)
+        ),
     )
     server = FastMCP("actual-target-callback-identity")
     server.add_middleware(target_server.middleware)

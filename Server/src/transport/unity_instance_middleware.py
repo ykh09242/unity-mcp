@@ -24,7 +24,7 @@ from pydantic import TypeAdapter
 from core.config import config
 from core.logging_decorator import log_execution
 from core.telemetry_decorator import telemetry_tool
-from transport.legacy.unity_connection import current_stdio_catalog_pool, run_discovery
+from transport.legacy.unity_connection import current_stdio_catalog_pool
 from services.command_progress import foreground_progress
 from services.tool_discovery import SearchResultTool
 from transport.execution_receipts import (
@@ -367,7 +367,7 @@ class UnityInstanceMiddleware(Middleware):
 
                 pool = get_unity_connection_pool()
                 # Status files, probes and the discovery lock may all block.
-                results = await run_discovery(pool.discover_all_instances, force_refresh=True)
+                results = await pool.discover_fresh_inventory()
             except Exception as exc:
                 if isinstance(exc, (SystemExit, KeyboardInterrupt)):
                     raise
@@ -463,9 +463,7 @@ class UnityInstanceMiddleware(Middleware):
                     # The pool owns default selector semantics (including project names).
                     # A missing default leaves discovery and session controls available;
                     # unbound commands still pass through the same pool default.
-                    target = await run_discovery(
-                        pool.resolve_instance, pool.default_instance_id, force_refresh=True
-                    )
+                    target = await pool.resolve_fresh_instance(pool.default_instance_id)
                     return await self.get_active_instance(ctx) or target.id
             if PluginHub.is_configured():
                 try:
@@ -520,7 +518,7 @@ class UnityInstanceMiddleware(Middleware):
                     from transport.legacy.unity_connection import get_unity_connection_pool
 
                     pool = get_unity_connection_pool()
-                    instances = await run_discovery(pool.discover_all_instances, force_refresh=True)
+                    instances = await pool.discover_fresh_inventory()
                     ids = [getattr(inst, "id", None) for inst in instances]
                     ids = [inst_id for inst_id in ids if inst_id]
                     if len(ids) == 1:

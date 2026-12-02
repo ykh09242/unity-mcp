@@ -208,6 +208,67 @@ async def test_empty_recheck_keeps_selection_owner_cancellation_and_deadline(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("abandon", ["leader", "follower", "deadline"])
+async def test_concurrent_full_inventory_preserves_each_selector_and_deadline(
+    local_discovery, public_selection, monkeypatch, abandon
+):
+    from transport.command_timeout import stdio_request_deadline
+
+    pool, target, middleware, ctx = local_discovery
+    other = SimpleNamespace(id="Other@cafebabe", hash="cafebabe", name="Other", port=6401)
+    rows = [target, other]
+    pool._default_instance_id = "Other"
+    scans = []
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+
+    def scan():
+        scans.append(1)
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(watchdog_timeout())
+        return list(rows)
+
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", scan)
+    deadline = loop.time() + watchdog_timeout(0.25) if abandon == "deadline" else None
+    token = stdio_request_deadline.set(deadline)
+    try:
+        first = asyncio.create_task(middleware._resolve_instance_value("dead", ctx))
+    finally:
+        stdio_request_deadline.reset(token)
+    requests = [first]
+    expected = [target.id]
+    try:
+        await await_signal(started, "full inventory probe", producers=[first])
+        for selector, answer in [("dead", target.id), ("Other", other.id), (6401, other.id)] * 4:
+            requests.append(asyncio.create_task(middleware._resolve_instance_value(selector, ctx)))
+            expected.append(answer)
+        requests.append(asyncio.create_task(middleware._maybe_autoselect_instance(ctx)))
+        expected.append(other.id)
+        selected_ctx = SessionContext()
+        public = asyncio.create_task(public_selection(selected_ctx, target.name))
+        await asyncio.sleep(0)
+        cancelled = requests[1] if abandon == "follower" else first
+        if abandon != "deadline":
+            cancelled.cancel()
+        # Middleware retains its existing no-observation error on an elapsed discovery budget.
+        with pytest.raises(ValueError if abandon == "deadline" else asyncio.CancelledError):
+            await cancelled
+    finally:
+        release.set()
+        results = await asyncio.gather(*requests, return_exceptions=True)
+    assert (await public)["data"]["instance"] == target.id
+    assert await middleware.get_active_instance(selected_ctx) == target.id
+    assert [value for request, value in zip(requests, results) if request is not cancelled] == [
+        value for request, value in zip(requests, expected) if request is not cancelled
+    ]
+    assert len(scans) == 1
+    replacement = SimpleNamespace(id="Third@12345678", hash="12345678", name="Third", port=6401)
+    rows[1] = replacement
+    assert await middleware._resolve_instance_value(6401, ctx) == replacement.id
+    assert len(scans) == 2 and not ctx.state and not pool._connections
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("abandon", ["cancel_first", "cancel_follower", "deadline"])
 async def test_overlapping_exact_selection_shares_only_the_current_listener_observation(
     local_discovery, monkeypatch, abandon
@@ -323,10 +384,13 @@ async def test_contended_exact_selectors_keep_separate_bounded_fallback_observat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reset", [False, True])
-async def test_completed_exact_observation_cannot_satisfy_request_while_delivery_is_pending(
-    local_discovery, monkeypatch, reset
+@pytest.mark.parametrize("exact", [False, True])
+async def test_completed_observation_cannot_satisfy_request_while_delivery_is_pending(
+    local_discovery, monkeypatch, reset, exact
 ):
     pool, target, middleware, ctx = local_discovery
+    selector = target.id if exact else target.hash[:4]
+    inventory = [target]
     observed, deliver = asyncio.Event(), threading.Event()
     submitted = []
     submit = uc.submit_owned_executor
@@ -345,14 +409,15 @@ async def test_completed_exact_observation_cannot_satisfy_request_while_delivery
         return submit(loop, executor, delayed, *args)
 
     monkeypatch.setattr(uc, "submit_owned_executor", delay_first_result)
-    monkeypatch.setattr(PortDiscovery, "discover_unity_instance", lambda _: target)
-    first = asyncio.create_task(middleware._resolve_instance_value(target.id, ctx))
+    monkeypatch.setattr(PortDiscovery, "discover_unity_instance", lambda _: inventory[0])
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
+    first = asyncio.create_task(middleware._resolve_instance_value(selector, ctx))
     try:
         await await_signal(observed, "completed metadata worker", producers=[first])
         replacement = SimpleNamespace(**vars(target))
         replacement.port += 1
-        monkeypatch.setattr(PortDiscovery, "discover_unity_instance", lambda _: replacement)
-        second = asyncio.create_task(middleware._resolve_instance_value(target.id, ctx))
+        inventory[0] = replacement
+        second = asyncio.create_task(middleware._resolve_instance_value(selector, ctx))
         await asyncio.sleep(0)
         if reset:
             pool.disconnect_all()
@@ -360,14 +425,15 @@ async def test_completed_exact_observation_cannot_satisfy_request_while_delivery
         deliver.set()
     results = await asyncio.gather(first, second, return_exceptions=True)
     if reset:
-        assert all(
-            isinstance(error, ConnectionError) and "retired" in str(error) for error in results
+        error_type, detail = (
+            (ConnectionError, "retired") if exact else (ValueError, "Available: none")
         )
+        assert all(isinstance(error, error_type) and detail in str(error) for error in results)
         assert pool._known_instances == {}
-        assert await middleware._resolve_instance_value(target.id, ctx) == target.id
+        assert await middleware._resolve_instance_value(selector, ctx) == target.id
     else:
         assert results == [target.id, target.id]
-    assert submitted == [target.id, target.id]
+    assert submitted == [target.id if exact else None] * 2
     assert pool._known_instances[target.id] is replacement
 
 
@@ -590,46 +656,30 @@ async def test_late_autoselect_preserves_explicit_public_tool_selection(
 
     pool, target, middleware, ctx = local_discovery
     other = SimpleNamespace(id="Other@cafebabe", hash="cafebabe", name="Other", port=6401)
-    started, _, release, _ = gated_discovery(monkeypatch, target)
-    original_discovery = PortDiscovery.discover_all_unity_instances
     original_select = middleware._select_if_unset
-    explicit_selected = asyncio.Event()
-    scans = 0
+    observed, explicit_selected = asyncio.Event(), asyncio.Event()
+    inventory = [target]
 
     async def select_after_explicit_write(context, candidate):
-        # Keep automatic selection late even when both discoveries run off-loop.
+        # Delay the state write after the singleton observation is complete.
+        observed.set()
         await explicit_selected.wait()
         return await original_select(context, candidate)
 
-    def changing_inventory():
-        nonlocal scans
-        scans += 1
-        return original_discovery() if scans == 1 else [target, other]
-
-    def explicit_discovery(force_refresh=False):
-        # Finish the already-running scan while the public selection tool waits
-        # on the real pool lock. Its forced scan observes the second Editor.
-        release.set()
-        return pool.discover_all_instances(force_refresh=force_refresh)
-
-    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", changing_inventory)
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
     monkeypatch.setattr(middleware, "_select_if_unset", select_after_explicit_write)
-    monkeypatch.setattr(
-        selection_tool,
-        "get_unity_connection_pool",
-        lambda: SimpleNamespace(discover_all_instances=explicit_discovery),
-    )
+    monkeypatch.setattr(selection_tool, "get_unity_connection_pool", lambda: pool)
     monkeypatch.setattr(selection_tool, "get_unity_instance_middleware", lambda: middleware)
     monkeypatch.setattr(selection_tool, "is_sessionless", lambda _: False)
     automatic = asyncio.create_task(middleware._maybe_autoselect_instance(ctx))
     try:
-        await await_signal(started, "started")
+        await await_signal(observed, "automatic singleton selection", producers=[automatic])
+        inventory.append(other)
         result = await selection_tool.set_active_instance(ctx, other.id)
         explicit_selected.set()
         assert result["success"] and result["data"]["instance"] == other.id
         assert await middleware.get_active_instance(ctx) == other.id
     finally:
-        release.set()
         explicit_selected.set()
         automatic_result = await automatic
     assert automatic_result == other.id

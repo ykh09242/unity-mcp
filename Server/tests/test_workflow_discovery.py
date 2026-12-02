@@ -444,7 +444,7 @@ async def test_stdio_switch_captures_and_reads_only_selected_connection(monkeypa
     monkeypatch.setattr(
         selection,
         "get_unity_connection_pool",
-        lambda: SimpleNamespace(discover_all_instances=lambda **_: [target]),
+        lambda: SimpleNamespace(discover_fresh_inventory=AsyncMock(return_value=[target])),
     )
     generation = AsyncMock(return_value="new-generation")
     send = AsyncMock(return_value={"success": True, "data": {"assets": {"is_updating": False}}})
