@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import asyncio
 import gc
 import json
+import sqlite3
 import threading
 import time
 import weakref
@@ -333,6 +334,11 @@ async def test_cleanup_preserves_active_jobs_and_authored_history(setup):
         overview = (await service.execute(ctx, "overview", {}))["data"]
         assert overview["identity"]["instance_id"] == "one"
         assert overview["storage"]["allocated_bytes"] > 0
+        with store._connect() as connection:
+            source = connection.execute("SELECT sqlite_source_id()").fetchone()[0]
+        runtime = overview["storage"]["sqlite_runtime"]
+        assert runtime["version"] == sqlite3.sqlite_version
+        assert runtime["source_id"] == source
         assert overview["memory"]["measurement"] == "cache_presence_only"
     finally:
         await service.aclose()

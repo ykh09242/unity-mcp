@@ -1,9 +1,11 @@
 """Exercise the canary's source selection and installed probe environment."""
 
+from contextlib import closing
 import json
 import os
 import runpy
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -300,11 +302,17 @@ def test_canary_probes_use_and_record_the_installed_storage_runtime_setting(
         "PY_KEY_VALUE_DISABLE_BEARTYPE": "true",
     }.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(
-        subprocess,
-        "check_output",
-        lambda *args, **kwargs: json.dumps([python_version, storage_version]),
-    )
+    runtime_probe = Path("Server/src/core/sqlite_runtime.py")
+    runtime_probe.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / runtime_probe, runtime_probe)
+    check_output = subprocess.check_output
+
+    def observe(command, **kwargs):
+        if "-c" in command:
+            return json.dumps([python_version, storage_version])
+        return check_output(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "check_output", observe)
 
     program = tmp_path / "exercise_installed.py"
     program.write_text(step["run"], encoding="utf-8")
@@ -312,7 +320,14 @@ def test_canary_probes_use_and_record_the_installed_storage_runtime_setting(
 
     assert json.loads((evidence / "behavior.json").read_text()) == override
     assert json.loads((evidence / "registration.jsonl").read_text()) == override
-    assert json.loads((evidence / "runtime-type-checks.json").read_text()) == {
+    runtime = json.loads((evidence / "runtime-type-checks.json").read_text())
+    linked_sqlite = runtime.pop("sqlite")
+    with closing(sqlite3.connect(":memory:")) as db:
+        assert linked_sqlite["source_id"] == db.execute("SELECT sqlite_source_id()").fetchone()[0]
+    assert linked_sqlite["version"] == sqlite3.sqlite_version
+    assert linked_sqlite["wal_reset_fix"] in {"upstream_fixed", "verify_vendor_backport"}
+    assert linked_sqlite["version"] in summary.read_text()
+    assert runtime == {
         "python_version": python_version,
         "py_key_value_aio_version": storage_version,
         "PY_KEY_VALUE_DISABLE_BEARTYPE": override,

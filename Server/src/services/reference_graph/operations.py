@@ -6,6 +6,7 @@ import json
 import math
 import time
 
+from core.sqlite_runtime import sqlite_runtime
 from services.reference_graph.store import InvalidGraphRequest, _hash
 from services.reference_graph import reclamation, snapshot_storage
 from services.reference_graph.storage_budget import file_sizes
@@ -135,6 +136,7 @@ def export_config(workspace, *, kind, after="", limit=100):
 def overview(entry):
     workspace, store = entry.workspace, entry.workspace.store
     with store._connect() as db:
+        runtime = sqlite_runtime(db)
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
         pages = db.execute("PRAGMA page_count").fetchone()[0]
         free = db.execute("PRAGMA freelist_count").fetchone()[0]
@@ -162,6 +164,7 @@ def overview(entry):
             "project_id": store.scope.project_id,
         },
         "storage": {
+            "sqlite_runtime": runtime,
             "allocated_bytes": page_size * pages,
             "reusable_bytes": page_size * free,
             "includes_wal": False,

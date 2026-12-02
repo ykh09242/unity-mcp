@@ -346,6 +346,14 @@ stale until a successful retry verifies that source again.
 
 ### Durable state
 
+`overview` reports the server's linked SQLite version, source ID and WAL-reset
+fix status in `storage.sqlite_runtime`. The distribution canary records the
+same fields for each installed interpreter. Upstream includes the fix in
+3.44.6 and later 3.44 releases, 3.50.7 and later 3.50 releases, and 3.51.3
+and newer. For `verify_vendor_backport`, check the distributor's patch record
+for the reported build or select a runtime with the upstream fix.
+[SQLite WAL-reset release details](https://www.sqlite.org/wal.html)
+
 Every upgraded server sharing a state directory must use the same configuration.
 Storage settings accept positive integers; the initial main reservation, capped
 by the per-scope maximum, must allow at least 64 KiB.

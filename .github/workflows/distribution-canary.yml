@@ -238,9 +238,13 @@ jobs:
               probe_env[flag] = 'true'
 
           output = Path('.tmp/distribution-canary')
+          sqlite_runtime = json.loads(subprocess.check_output([
+              *python, 'Server/src/core/sqlite_runtime.py',
+          ], text=True))
           runtime = {
               'python_version': python_version,
               'py_key_value_aio_version': storage_version,
+              'sqlite': sqlite_runtime,
               flag: probe_env.get(flag),
           }
           runtime_json = json.dumps(runtime, indent=2)
@@ -251,6 +255,8 @@ jobs:
           with summary.open('a', encoding='utf-8') as stream:
               stream.write(f'\nRuntime type checks: {mode} with py-key-value-aio {storage_version} '
                            f'on Python {python_version}.\n')
+              stream.write(f"SQLite {sqlite_runtime['version']} WAL-reset fix status: "
+                           f"{sqlite_runtime['wal_reset_fix']}.\n")
 
           with (output / 'behavior.json').open('w', encoding='utf-8') as stream:
               subprocess.run([
