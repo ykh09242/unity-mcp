@@ -288,7 +288,7 @@ def hierarchy(
 @click.option(
     "--unlink-if-instance",
     is_flag=True,
-    help="Unlink from existing prefab before creating new one.",
+    help="Create an independent prefab from the outermost instance root.",
 )
 @handle_unity_errors
 def create(

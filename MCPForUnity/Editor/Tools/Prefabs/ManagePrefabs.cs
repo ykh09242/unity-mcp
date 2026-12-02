@@ -237,55 +237,35 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 
             using var materials = new RuntimeMaterialTransaction();
             bool saveAttempted = false;
-            bool unpacked = false;
+            bool saved = false;
+            int? undoGroup = null;
             try
             {
-                // Prepare and verify materials before the caller-authorized, nonreversible unpack.
+                if (objectValidation.shouldUnlink)
+                {
+                    // Isolate material overrides, the native unpack, and the new connection from earlier user edits.
+                    Undo.IncrementCurrentGroup();
+                    undoGroup = Undo.GetCurrentGroup();
+                    Undo.SetCurrentGroupName("Create prefab from existing instance");
+                }
                 var persistResult = PersistRuntimeMaterials(sourceObject, finalPath, folders, materials);
                 conflict = CheckPrefabSaveDestination(finalPath, replacementGuid);
                 if (conflict != null)
                     return conflict;
-                if (unlinkIfInstance && objectValidation.shouldUnlink)
+                if (undoGroup.HasValue)
                 {
-                    try
-                    {
-                        GameObject rootToUnlink = PrefabUtility.GetOutermostPrefabInstanceRoot(sourceObject);
-                        if (rootToUnlink != null)
-                        {
-                            PrefabUtility.UnpackPrefabInstance(rootToUnlink, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-                            unpacked = true;
-                            McpLog.Info($"[ManagePrefabs] Unpacked prefab instance '{rootToUnlink.name}' before creating new prefab.");
-                        }
-                    }
-                    catch (Exception e)
-                    {
-                        return new ErrorResponse(
-                            $"Failed to unlink prefab instance: {e.Message}. The scene may be partially modified; inspect the target and use Unity Undo if available or restore the scene manually."
-                        );
-                    }
+                    PrefabUtility.UnpackPrefabInstance(sourceObject, PrefabUnpackMode.Completely, InteractionMode.UserAction);
                     conflict = CheckPrefabSaveDestination(finalPath, replacementGuid);
                     if (conflict != null)
-                        return new ErrorResponse(
-                            $"Prefab destination '{finalPath}' changed during unpacking. Inspect the unpacked scene instance before retrying."
-                        );
+                        return conflict;
                 }
 
                 saveAttempted = true;
-                if (!CreatePrefabAsset(sourceObject, finalPath, replacingPrefab, () =>
-                    {
-                        materials.Commit();
-                        folders.Complete();
-                    }))
-                {
-                    return new ErrorResponse(
-                        $"Failed to create prefab asset at '{finalPath}'."
-                            + (
-                                unpacked
-                                    ? " The target was unpacked before the save attempt; inspect the scene and destination, and use Unity Undo if available or restore the scene manually."
-                                    : ""
-                            )
-                    );
-                }
+                saved = SavePrefabForCreate(sourceObject, finalPath, undoGroup.HasValue ? InteractionMode.UserAction : InteractionMode.AutomatedAction);
+                if (!saved)
+                    return new ErrorResponse($"Failed to create prefab asset at '{finalPath}'. Inspect the destination before retrying.");
+                materials.Commit();
+                folders.Complete();
 
                 // 9. Select the newly created instance
                 Selection.activeGameObject = sourceObject;
@@ -315,20 +295,28 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             catch (Exception e)
             {
                 McpLog.Error($"[ManagePrefabs] Error creating prefab at '{finalPath}': {e}");
-                return new ErrorResponse(
-                    $"Error saving prefab asset: {e.Message}"
-                        + (
-                            unpacked
-                                ? " The target was unpacked before the save attempt; inspect the scene and destination, and use Unity Undo if available or restore the scene manually."
-                                : ""
-                        )
-                );
+                return new ErrorResponse($"Error creating prefab at '{finalPath}': {e.Message}");
             }
             finally
             {
-                // A failed native save can still have written dependencies. Unlink itself is not rolled back.
-                if (saveAttempted)
-                    materials.RetainSavedDependencies(finalPath);
+                try
+                {
+                    if (undoGroup.HasValue)
+                    {
+                        Undo.FlushUndoRecordObjects();
+                        if (saved)
+                            Undo.CollapseUndoOperations(undoGroup.Value);
+                        else
+                            Undo.RevertAllDownToGroup(undoGroup.Value);
+                        Undo.IncrementCurrentGroup();
+                    }
+                }
+                finally
+                {
+                    // A failed native save can still have written dependencies.
+                    if (saveAttempted && !saved)
+                        materials.RetainSavedDependencies(finalPath);
+                }
             }
         }
 
@@ -433,9 +421,9 @@ namespace MCPForUnity.Editor.Tools.Prefabs
         /// <summary>
         /// Creates a prefab asset from a GameObject.
         /// </summary>
-        private static Func<GameObject, string, bool> SavePrefabForCreate = (source, path) =>
+        private static Func<GameObject, string, InteractionMode, bool> SavePrefabForCreate = (source, path, mode) =>
         {
-            PrefabUtility.SaveAsPrefabAssetAndConnect(source, path, InteractionMode.AutomatedAction, out bool success);
+            PrefabUtility.SaveAsPrefabAssetAndConnect(source, AssetPathUtility.GetContainedAssetPath(path), mode, out bool success);
             return success;
         };
 
@@ -451,19 +439,6 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             )
                 return new ErrorResponse($"Prefab destination '{path}' changed before replacement.");
             return null;
-        }
-
-        private static bool CreatePrefabAsset(GameObject sourceObject, string path, bool replaceExisting, Action onSaved)
-        {
-            path = AssetPathUtility.GetContainedAssetPath(path);
-            bool success = SavePrefabForCreate(sourceObject, path);
-            if (success)
-                onSaved();
-
-            string action = replaceExisting ? "Replaced existing" : "Created new";
-            McpLog.Info($"[ManagePrefabs] {action} prefab at '{path}'.");
-
-            return success;
         }
 
         /// <summary>

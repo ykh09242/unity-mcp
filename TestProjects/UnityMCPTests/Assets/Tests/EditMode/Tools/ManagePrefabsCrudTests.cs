@@ -86,38 +86,73 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
-        [Test]
-        public void CreateFromPrefabRoot_SaveFailureReportsUnpackedState()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CreateFromPrefabRoot_SaveFailurePreservesLinksOverridesAndReferences(bool saveBeforeFailure)
         {
             string sourcePath = TempDirectory + "/Source.prefab";
+            string nestedPath = TempDirectory + "/Nested.prefab";
+            string destination = TempDirectory + "/Failed.prefab";
+            var nestedRoot = new GameObject("Nested");
+            var nestedAsset = PrefabUtility.SaveAsPrefabAsset(nestedRoot, nestedPath);
+            UnityEngine.Object.DestroyImmediate(nestedRoot);
             var root = new GameObject("Source");
+            ((GameObject)PrefabUtility.InstantiatePrefab(nestedAsset)).transform.SetParent(root.transform);
             var asset = PrefabUtility.SaveAsPrefabAsset(root, sourcePath);
             UnityEngine.Object.DestroyImmediate(root);
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+            var nested = instance.transform.GetChild(0);
+            instance.layer = 7;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
+            nested.localScale = new Vector3(2, 3, 4);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(nested);
+            var holder = new GameObject("ExternalReference");
+            var reference = holder.AddComponent<SkinnedMeshRenderer>();
+            reference.rootBone = nested;
+            int instanceId = instance.GetInstanceIDCompat();
+            int nestedId = nested.gameObject.GetInstanceIDCompat();
             var field = typeof(ManagePrefabs).GetField("SavePrefabForCreate", BindingFlags.Static | BindingFlags.NonPublic);
-            var original = field.GetValue(null);
+            var original = (Func<GameObject, string, InteractionMode, bool>)field.GetValue(null);
             try
             {
-                field.SetValue(null, new Func<GameObject, string, bool>((_, __) => false));
+                field.SetValue(
+                    null,
+                    new Func<GameObject, string, InteractionMode, bool>(
+                        (source, path, mode) =>
+                        {
+                            if (saveBeforeFailure)
+                                Assert.IsTrue(original(source, path, mode));
+                            return false;
+                        }
+                    )
+                );
                 var result = ToJObject(
                     ManagePrefabs.HandleCommand(
                         new JObject
                         {
                             ["action"] = "create_from_gameobject",
-                            ["target"] = instance.GetInstanceIDCompat(),
-                            ["prefabPath"] = TempDirectory + "/Failed.prefab",
+                            ["target"] = instanceId,
+                            ["prefabPath"] = destination,
                             ["unlinkIfInstance"] = true,
                         }
                     )
                 );
                 Assert.IsFalse(result.Value<bool>("success"), result.ToString());
-                Assert.IsFalse(PrefabUtility.IsPartOfPrefabInstance(instance));
-                StringAssert.Contains("unpacked", result.Value<string>("error"));
-                Assert.IsNull(AssetDatabase.LoadAssetAtPath<GameObject>(TempDirectory + "/Failed.prefab"));
+                Assert.AreEqual(sourcePath, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance));
+                Assert.AreEqual(nestedPath, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(nested.gameObject));
+                Assert.AreEqual(instanceId, instance.GetInstanceIDCompat());
+                Assert.AreEqual(nestedId, instance.transform.GetChild(0).gameObject.GetInstanceIDCompat());
+                Assert.AreEqual(nested, reference.rootBone);
+                Assert.AreEqual(7, instance.layer);
+                Assert.AreEqual(new Vector3(2, 3, 4), nested.localScale);
+                Assert.IsTrue(new SerializedObject(instance).FindProperty("m_Layer").prefabOverride);
+                Assert.IsTrue(new SerializedObject(nested).FindProperty("m_LocalScale.x").prefabOverride);
+                Assert.AreEqual(saveBeforeFailure, AssetDatabase.LoadAssetAtPath<GameObject>(destination) != null);
             }
             finally
             {
                 field.SetValue(null, original);
+                UnityEngine.Object.DestroyImmediate(holder);
                 UnityEngine.Object.DestroyImmediate(instance);
             }
         }

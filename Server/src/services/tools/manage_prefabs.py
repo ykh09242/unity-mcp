@@ -169,7 +169,7 @@ async def manage_prefabs(
     search_inactive: Annotated[bool, "Include inactive GameObjects in search."] | None = None,
     unlink_if_instance: Annotated[
         bool,
-        "Unpack the outermost prefab instance root before creating a new prefab; child targets are rejected. A failed save may leave the scene unpacked.",
+        "Create an independent prefab from the outermost instance root. A failed save restores the scene instance's original links and overrides.",
     ]
     | None = None,
     # modify_contents parameters

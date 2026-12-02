@@ -54,8 +54,8 @@ and choose a new asset path:
 
 Existing destinations require explicit `allow_overwrite: true`. For a prefab instance,
 review the unpack scope before setting `unlink_if_instance: true`: the target must be
-its outermost instance root, not a nested child. On failure, inspect the error and
-scene/destination state before retrying; unpacking can require Undo or manual restoration.
+its outermost instance root. A failed save restores the scene instance's original
+connections and overrides. Inspect the destination before retrying.
 Keep `rootObjectName`/`rootObjectPath` from the create result
 for subsequent asset edits; they can differ from the source instance name.
 <!-- examples:end -->

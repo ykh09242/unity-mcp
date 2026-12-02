@@ -144,6 +144,22 @@ public enum PrefabUnpackMode
 public enum InteractionMode
 {
     AutomatedAction,
+    UserAction,
+}
+
+public static class Undo
+{
+    public static void IncrementCurrentGroup() { }
+
+    public static int GetCurrentGroup() => 0;
+
+    public static void SetCurrentGroupName(string name) { }
+
+    public static void FlushUndoRecordObjects() { }
+
+    public static void CollapseUndoOperations(int group) { }
+
+    public static void RevertAllDownToGroup(int group) { }
 }
 
 public static class PrefabUtility
@@ -210,10 +226,9 @@ public static partial class ProductionResolver
         RuntimeMaterialTransaction materials
     ) => (0, null);
 
-    private static bool CreatePrefabAsset(GameObject source, string path, bool replace, Action onSaved)
+    private static bool SavePrefabForCreate(GameObject source, string path, InteractionMode mode)
     {
         AssetDatabase.Saved = new GameObject("ActualSavedRoot", 123);
-        onSaved();
         return true;
     }
 
