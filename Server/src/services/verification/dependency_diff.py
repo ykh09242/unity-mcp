@@ -191,7 +191,26 @@ def _retargeted(db, commits):
         }
 
 
-def _consumers(db, side):
+def _consumers(db, side, summary):
+    owner_count = db.execute("SELECT count(*) FROM affected WHERE side=?", (side,)).fetchone()[0]
+    nodes, edges = summary["reachable_assets"], summary["scanned_edges"]
+    limit = 0
+    if owner_count >= 16 and type(nodes) is int and nodes > 0 and type(edges) is int and edges >= 0:
+        # A forward walk can visit every reachable node and edge. Reduce the
+        # candidate budget in dense graphs using counts already read for the report.
+        limit = min(32, owner_count // 4, owner_count * nodes // (nodes + edges))
+    if limit:
+        # Probe at most one more candidate than we are willing to walk. For
+        # small changes keep the indexed reverse searches without scanning assets.
+        candidates = db.execute(
+            f"SELECT a.node,a.path FROM {side}.reachable r CROSS JOIN {side}.assets a USING(node) "
+            "WHERE lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab' LIMIT ?",
+            (limit + 1,),
+        ).fetchall()
+        if len(candidates) <= limit:
+            yield from _forward_consumers(db, side, candidates)
+            return
+
     for (owner,) in db.execute("SELECT owner FROM affected WHERE side=? ORDER BY owner", (side,)):
         query = f"""
             WITH RECURSIVE upstream(node) AS (
@@ -204,6 +223,40 @@ def _consumers(db, side):
         """
         for row in db.execute(query, (owner, owner, owner)):
             yield {"kind": "consumer", "side": side, "owner": owner, **dict(row)}
+
+
+def _forward_consumers(db, side, candidates):
+    # Store one mask per affected owner. Even overlapping scenes need only one
+    # live recursive walk and no temporary table of (scene, visited node) pairs.
+    for index, (node, _) in enumerate(candidates):
+        db.execute(
+            f"""
+            WITH RECURSIVE downstream(node) AS (
+                SELECT ? UNION SELECT e.target FROM downstream d
+                JOIN {side}.reachable r ON r.node=d.node JOIN {side}.edges e ON e.owner=r.node)
+            UPDATE affected SET consumer_mask=consumer_mask | ?
+            WHERE side=? AND owner IN (SELECT node FROM downstream)
+            """,
+            (node, 1 << index, side),
+        )
+    for owner, owner_path, mask in db.execute(
+        f"SELECT o.owner,a.path,o.consumer_mask FROM affected o JOIN {side}.assets a "
+        "ON a.node=o.owner WHERE o.side=? ORDER BY o.owner",
+        (side,),
+    ):
+        consumers = [(owner_path, owner)]
+        for index, (node, path) in enumerate(candidates):
+            if mask & (1 << index) and node != owner:
+                consumers.append((path, node))
+        for path, node in sorted(consumers):
+            yield {
+                "kind": "consumer",
+                "side": side,
+                "owner": owner,
+                "node": node,
+                "path": path,
+                "owner_path": owner_path,
+            }
 
 
 def compare_scans(baseline, candidate):
@@ -224,7 +277,10 @@ def compare_scans(baseline, candidate):
                     f"candidate_dependency_comparison_partial: recollect unresolved {schema} "
                     "native references for this root"
                 )
-        db.execute("CREATE TEMP TABLE affected(side TEXT,owner TEXT,PRIMARY KEY(side,owner))")
+        db.execute(
+            "CREATE TEMP TABLE affected(side TEXT,owner TEXT,consumer_mask INTEGER DEFAULT 0,"
+            "PRIMARY KEY(side,owner))"
+        )
         yield {
             "schema_version": 1,
             "kind": "verification_dependency_diff",
@@ -242,8 +298,8 @@ def compare_scans(baseline, candidate):
                     ],
                 }
         yield from _retargeted(db, commits)
-        for side in ("baseline", "candidate"):
-            for row in _consumers(db, side):
+        for side, summary in (("baseline", before), ("candidate", after)):
+            for row in _consumers(db, side, summary):
                 yield {
                     **row,
                     "editor_locators": [_locator(side, commits[side], row["node"], row["path"])],
