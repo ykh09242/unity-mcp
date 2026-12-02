@@ -129,6 +129,58 @@ def _environment(outcome):
     return values
 
 
+def _scalar_key(value):
+    """Mirror PlayScenarioStateValue.Matches, including Python's exact int/float comparison."""
+    if isinstance(value, bool):
+        return ("boolean", value)
+    if isinstance(value, int) and -(2**63) <= value < 2**63:
+        return ("number", value)
+    if isinstance(value, float) and math.isfinite(value):
+        return ("number", value)
+    if isinstance(value, str) and len(value.encode("utf-16-le", "surrogatepass")) <= 2048:
+        return ("string", value)
+    return None
+
+
+def _reported_scalar(text):
+    if not isinstance(text, str):
+        return None
+    try:
+        return _scalar_key(json.loads(text))
+    except (ValueError, RecursionError):
+        return None
+
+
+def matches_state_observation(detail, target, expected):
+    """Read both JSON scalars from the native detail, including delimiters inside strings."""
+    prefix = f"State {target}: "
+    if expected is None or not isinstance(detail, str) or not detail.startswith(prefix):
+        return False
+    try:
+        actual, end = json.JSONDecoder().raw_decode(detail, len(prefix))
+    except (ValueError, RecursionError):
+        return False
+    separator = "; expected: "
+    return (
+        detail.startswith(separator, end)
+        and detail.endswith(".")
+        and _scalar_key(actual) == expected
+        and _reported_scalar(detail[end + len(separator) : -1]) == expected
+    )
+
+
+def same_state_checkpoint(candidate, reference):
+    """Both checkpoints already carry admitted failure and repair evidence."""
+    return (
+        candidate is not None
+        and all(candidate[key] == reference[key] for key in ("name", "action", "target", "code"))
+        and all(
+            _reported_scalar(candidate[key]) == _reported_scalar(reference[key])
+            for key in ("expected", "actual")
+        )
+    )
+
+
 def state_oracle(definition, broken, repaired):
     """Admit the first observed unmet value and its independently observed successful control."""
     if broken.get("status") not in ("failed", "timed_out") or repaired.get("status") != "succeeded":
@@ -150,22 +202,8 @@ def state_oracle(definition, broken, repaired):
     ):
         return None
     expected, actual = failure.get("expected"), failure.get("actual")
-    if not isinstance(expected, str) or not isinstance(actual, str) or actual == expected:
-        return None
-    try:
-        observed = json.loads(actual)
-        wanted = json.loads(expected)
-    except ValueError:
-        return None
-    if (
-        type(wanted) is not type(step.state_equals)
-        or wanted != step.state_equals
-        or not isinstance(observed, (str, bool, int, float))
-        or isinstance(observed, float)
-        and not math.isfinite(observed)
-        or type(observed) is type(wanted)
-        and observed == wanted
-    ):
+    observed, wanted = _reported_scalar(actual), _reported_scalar(expected)
+    if wanted != _scalar_key(step.state_equals) or observed is None or observed == wanted:
         return None
     failures = [
         row
@@ -190,7 +228,7 @@ def state_oracle(definition, broken, repaired):
         return None
     # Native wait_state emits both JSON scalar values in a successful observation.
     detail = controls[0].get("detail")
-    if detail != f"State {step.state_id}: {expected}; expected: {expected}.":
+    if not matches_state_observation(detail, step.state_id, wanted):
         return None
     return index, {
         "name": step.name,
@@ -366,7 +404,11 @@ def reduce_replay(
                     stop = "trial_limit"
                     break
                 result = trial(pair, indices)
-                if result and indices[result[0]] == failing_index and result[1] == identity:
+                if (
+                    result
+                    and indices[result[0]] == failing_index
+                    and same_state_checkpoint(result[1], identity)
+                ):
                     kept, chosen = list(indices), trials[-1]
                     changed = True
                     break

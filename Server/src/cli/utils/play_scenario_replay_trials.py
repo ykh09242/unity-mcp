@@ -13,6 +13,9 @@ from cli.utils.play_scenario_replay import (
     _launch,
     _read_pair,
     _receipt,
+    _reported_scalar,
+    matches_state_observation,
+    same_state_checkpoint,
     state_oracle,
 )
 from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS
@@ -185,14 +188,17 @@ def _measure_pair(pair, cell, output, index, graphical, timeout):
 
 def _summarize_cell(cell, signature):
     counts = Counter()
+    wanted = _reported_scalar(signature["expected"]) if signature else None
     for trial in cell["runs"]:
         if signature is None:
             outcome = "no_reference_failure"
-        elif trial["checkpoint"] == signature:
+        elif same_state_checkpoint(trial["checkpoint"], signature):
             outcome = "matching_failure"
-        elif trial["repair_observation"] != signature["repair_observation"]:
+        elif not matches_state_observation(
+            trial["repair_observation"], signature["target"], wanted
+        ):
             outcome = "repair_control_failed"
-        elif trial["broken_observation"] == signature["repair_observation"]:
+        elif matches_state_observation(trial["broken_observation"], signature["target"], wanted):
             outcome = "passed"
         else:
             outcome = "other_outcome"

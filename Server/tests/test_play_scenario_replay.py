@@ -102,6 +102,39 @@ def test_nonmatching_control_cannot_qualify_a_deletion(damage):
 
 
 @pytest.mark.parametrize(
+    "authored,expected,actual,repair_actual,repair_expected,admitted",
+    [
+        (1, "1.0", "2", "1.0", "1", True),
+        (1.0, "1", "1.0", "1", "1.0", False),
+        (1, "1", "true", "1.0", "1.0", True),
+        (True, "true", "0", "1", "true", False),
+        (1, "true", "2", "true", "true", False),
+        (2**53 + 1, str(2**53 + 1), "9007199254740992.0", str(2**53 + 1), str(2**53 + 1), True),
+        (2**53 + 1, str(2**53 + 1), "0", "9007199254740992.0", str(2**53 + 1), False),
+        (1, "1", None, "1", "1", False),
+        (1, "1", "null", "1", "1", False),
+        (1, "1", "Infinity", "1", "1", False),
+        (1, "1", "2", "1", "true", False),
+        ("a; expected: b", '"a; expected: b"', '"x"', '"a; expected: b"', '"a; expected: b"', True),
+    ],
+)
+def test_state_oracle_compares_native_scalar_values(
+    authored, expected, actual, repair_actual, repair_expected, admitted
+):
+    value = definition()
+    value["steps"][-1]["state_equals"] = authored
+    broken, repaired = observe(value, True), observe(value, False)
+    broken["failure"].update(expected=expected, actual=actual)
+    detail = f"State weather.phase: {repair_actual}; expected: {repair_expected}."
+    repaired["steps"][-1]["detail"] = detail
+    result = replay.state_oracle(PlayScenario.model_validate(value), broken, repaired)
+    assert (result is not None) == admitted
+    if admitted:
+        assert result[1]["repair_observation"] == detail
+        assert result[1]["actual"] == actual
+
+
+@pytest.mark.parametrize(
     "candidate",
     ["matching", "builder", "missing", "changed_source", "different_observation", "limit"],
 )

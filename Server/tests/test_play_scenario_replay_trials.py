@@ -100,6 +100,81 @@ def test_one_factor_trials_use_the_same_checkpoint_before_and_after_reduction(
     assert len(launches) == (28 if missing else 32)
 
 
+def test_reduction_and_trials_preserve_native_numeric_identity(tmp_path, replay_controls):
+    pair, simulate, _ = replay_controls
+    full = definition()
+    full["steps"][-1]["state_equals"] = 1
+    short = {**full, "steps": [full["steps"][0], full["steps"][-1]]}
+    controls = pair("full", full)
+    reduced = pair("short", short)
+    counts = Counter()
+
+    def observation(manifest, options):
+        scenario = manifest["definition"]
+        is_short = len(scenario["steps"]) == 2
+        key = manifest["build_id"], options.replay_seed
+        counts[key] += 1
+        broken = manifest["build_source_revision"] == "broken"
+        fails = broken and (options.replay_seed is None or counts[key] == 1)
+        report = observe(scenario, fails)
+        detail = (
+            "State weather.phase: 1.0; expected: 1."
+            if is_short or not broken
+            else "State weather.phase: 1; expected: 1.0."
+        )
+        report["steps"][-1]["detail"] = detail
+        if fails:
+            report["failure"].update(
+                expected="1.0" if is_short else "1", actual="2.0" if is_short else "2"
+            )
+        return report
+
+    simulate(observation)
+    runner = CliRunner()
+    common = ["--broken", controls[0], "--repaired", controls[1]]
+    output = tmp_path / "reduce"
+    reduction = runner.invoke(
+        play_scenario,
+        ["reduce-replay", *common, "--candidate-pair", *reduced, "--output", str(output)],
+    )
+    assert reduction.exit_code == 0, (reduction.output, reduction.exception)
+    report = json.loads((output / "reduction.json").read_bytes())
+    assert report["after"]["kept_indices"] == [0, 2]
+    assert report["after"]["checkpoint"]["actual"] == "2.0"
+
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            {
+                "checkpoint_index": 2,
+                "seed": 7,
+                "attempts": 2,
+                "kept_indices": [0, 2],
+                "variants": [{"axis": "seed", "value": 8}],
+            }
+        )
+    )
+    trials = tmp_path / "trials"
+    result = runner.invoke(
+        play_scenario,
+        [
+            "trial-replay",
+            *common,
+            "--plan",
+            str(plan),
+            "--reduced-pair",
+            *reduced,
+            "--output",
+            str(trials),
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    report = json.loads((trials / "replay-trials.json").read_bytes())
+    for cells in report["measurements"].values():
+        for cell in cells:
+            assert cell["counts"] == {"matching_failure": 1, "passed": 1}
+
+
 def test_seeded_player_requires_observed_native_settings(verified_bundle, child):
     build, output, _ = verified_bundle
     options = PlayerRunOptions(build, output, replay_seed=-9, start_delay_frames=2)
