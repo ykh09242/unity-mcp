@@ -55,7 +55,9 @@ precedence over the active scene, so an ID is preferable when both contain simil
 Choose a new path such as `Assets/Prefabs/Crate.prefab`. `allow_overwrite` defaults to false. If the selected object
 belongs to a prefab instance, review its exact unpack scope before opting into `unlink_if_instance`;
 the selected object must be its outermost instance root. A nested object cannot authorize unpacking
-its outer instance and siblings. If the save fails, the tool restores the scene instance's original
+its outer instance and siblings. When unlinking, choose a destination outside the original prefab's
+dependencies, including variant bases and the sources of nested instances. Leave `allow_overwrite`
+off to create a separate asset at a unique path. If the save fails, the tool restores the scene instance's original
 prefab connections and overrides. Inspect the destination before retrying because a native save
 can write an asset before reporting failure.
 

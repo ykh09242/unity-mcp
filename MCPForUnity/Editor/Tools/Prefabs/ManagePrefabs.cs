@@ -219,7 +219,8 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             }
             if (IsDirtyStageForAsset(finalPath))
                 return new ErrorResponse("The destination prefab is open in a dirty Prefab Stage. Save or discard its pending edits before replacing it.");
-            var conflict = CheckPrefabSaveDestination(finalPath, replacementGuid);
+            GameObject linkedSource = objectValidation.shouldUnlink ? sourceObject : null;
+            var conflict = CheckPrefabSaveDestination(finalPath, replacementGuid, linkedSource);
             if (conflict != null)
                 return conflict;
             try
@@ -249,7 +250,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     Undo.SetCurrentGroupName("Create prefab from existing instance");
                 }
                 var persistResult = PersistRuntimeMaterials(sourceObject, finalPath, folders, materials);
-                conflict = CheckPrefabSaveDestination(finalPath, replacementGuid);
+                conflict = CheckPrefabSaveDestination(finalPath, replacementGuid, persistResult.count > 0 ? linkedSource : null);
                 if (conflict != null)
                     return conflict;
                 if (undoGroup.HasValue)
@@ -427,7 +428,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             return success;
         };
 
-        private static ErrorResponse CheckPrefabSaveDestination(string path, string replacementGuid)
+        private static ErrorResponse CheckPrefabSaveDestination(string path, string replacementGuid, GameObject linkedSource = null)
         {
             if (string.IsNullOrEmpty(replacementGuid))
                 return AssetPathUtility.IsAssetDestinationOccupied(path) ? new ErrorResponse($"Prefab destination '{path}' is already occupied.") : null;
@@ -438,6 +439,26 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 || AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets) != replacementGuid
             )
                 return new ErrorResponse($"Prefab destination '{path}' changed before replacement.");
+            if (linkedSource != null)
+            {
+                // Undo can restore a connection only while the original source assets still exist intact.
+                // An added nested instance may depend on a prefab that the outer asset never referenced.
+                var sources = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var child in linkedSource.GetComponentsInChildren<Transform>(true))
+                {
+                    if (PrefabUtility.IsAnyPrefabInstanceRoot(child.gameObject))
+                    {
+                        string source = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(child.gameObject);
+                        if (!string.IsNullOrEmpty(source))
+                            sources.Add(source);
+                    }
+                }
+                string destination = AssetDatabase.GUIDToAssetPath(replacementGuid);
+                if (AssetDatabase.GetDependencies(sources.ToArray(), true).Contains(destination, StringComparer.Ordinal))
+                    return new ErrorResponse(
+                        $"Cannot overwrite '{path}' because the linked instance depends on it. Choose a new prefab path or disable overwrite."
+                    );
+            }
             return null;
         }
 

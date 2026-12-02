@@ -159,6 +159,74 @@ namespace MCPForUnityTests.Editor.Tools
 
         #region CREATE Tests
 
+        [Test]
+        public void CreateFromPrefabRoot_OverwriteProtectsLinkedSourcesAndAllowsUnrelatedDestination()
+        {
+            string nestedPath = CreateTestPrefab("Nested");
+            string addedPath = CreateTestPrefab("Added");
+            string unrelatedPath = CreateTestPrefab("Unrelated");
+            string basePath = TempDirectory + "/Base.prefab";
+            string variantPath = TempDirectory + "/Variant.prefab";
+            var root = new GameObject("Base");
+            var nestedAsset = AssetDatabase.LoadAssetAtPath<GameObject>(nestedPath);
+            ((GameObject)PrefabUtility.InstantiatePrefab(nestedAsset)).transform.SetParent(root.transform);
+            var baseAsset = PrefabUtility.SaveAsPrefabAsset(root, basePath);
+            UnityEngine.Object.DestroyImmediate(root);
+            var baseInstance = (GameObject)PrefabUtility.InstantiatePrefab(baseAsset);
+            var variantAsset = PrefabUtility.SaveAsPrefabAsset(baseInstance, variantPath);
+            UnityEngine.Object.DestroyImmediate(baseInstance);
+            Assert.AreEqual(PrefabAssetType.Variant, PrefabUtility.GetPrefabAssetType(variantAsset));
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(variantAsset);
+            try
+            {
+                var nested = instance.transform.GetChild(0).gameObject;
+                var added = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(addedPath));
+                added.transform.SetParent(instance.transform);
+                added.SetActive(false);
+                nested.layer = 7;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(nested);
+                var ids = new[] { instance.GetInstanceIDCompat(), nested.GetInstanceIDCompat(), added.GetInstanceIDCompat() };
+                var request = new JObject
+                {
+                    ["action"] = "create_from_gameobject",
+                    ["target"] = ids[0],
+                    ["allowOverwrite"] = true,
+                    ["unlinkIfInstance"] = true,
+                };
+                foreach (string destination in new[] { variantPath, basePath, nestedPath, addedPath })
+                {
+                    var before = File.ReadAllBytes(destination);
+                    int undoGroup = Undo.GetCurrentGroup();
+                    request["prefabPath"] = destination;
+                    var rejected = ToJObject(ManagePrefabs.HandleCommand(request));
+                    Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+                    StringAssert.Contains("linked instance depends on it", rejected.Value<string>("error"));
+                    Assert.AreEqual(undoGroup, Undo.GetCurrentGroup(), "Rejection must precede the native unpack group.");
+                    CollectionAssert.AreEqual(before, File.ReadAllBytes(destination));
+                    Assert.AreEqual(variantPath, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance));
+                    Assert.AreEqual(nestedPath, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(nested));
+                    Assert.AreEqual(addedPath, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(added));
+                    Assert.AreEqual(ids[0], instance.GetInstanceIDCompat());
+                    Assert.AreEqual(ids[1], instance.transform.GetChild(0).gameObject.GetInstanceIDCompat());
+                    Assert.AreEqual(ids[2], instance.transform.GetChild(1).gameObject.GetInstanceIDCompat());
+                    Assert.AreEqual(7, nested.layer);
+                    Assert.IsTrue(new SerializedObject(nested).FindProperty("m_Layer").prefabOverride);
+                }
+
+                string unrelatedGuid = AssetDatabase.AssetPathToGUID(unrelatedPath);
+                request["prefabPath"] = unrelatedPath;
+                var replaced = ToJObject(ManagePrefabs.HandleCommand(request));
+                Assert.IsTrue(replaced.Value<bool>("success"), replaced.ToString());
+                Assert.IsTrue(replaced["data"].Value<bool>("wasReplaced"));
+                Assert.AreEqual(unrelatedGuid, AssetDatabase.AssetPathToGUID(unrelatedPath));
+                Assert.AreEqual(unrelatedPath, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(instance);
+            }
+        }
+
         [TestCase("integer_id")]
         [TestCase("string_id")]
         [TestCase("name")]

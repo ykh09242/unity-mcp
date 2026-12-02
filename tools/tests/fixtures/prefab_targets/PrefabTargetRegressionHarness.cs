@@ -214,7 +214,7 @@ public static partial class ProductionResolver
 
     private static bool IsDirtyStageForAsset(string path) => false;
 
-    private static ErrorResponse CheckPrefabSaveDestination(string path, string replacementGuid) =>
+    private static ErrorResponse CheckPrefabSaveDestination(string path, string replacementGuid, GameObject linkedSource = null) =>
         replacementGuid == null && AssetDatabase.Saved == null ? null : new ErrorResponse("Expected an unused destination");
 
     private static void ValidateRuntimeMaterialPaths(GameObject source, string path) { }
