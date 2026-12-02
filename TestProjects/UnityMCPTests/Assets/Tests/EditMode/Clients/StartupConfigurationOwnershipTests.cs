@@ -209,6 +209,81 @@ namespace MCPForUnityTests.Editor.Clients
         [TestCase("json")]
         [TestCase("codex")]
         [TestCase("opencode")]
+        public void AutomaticOwnershipFollowsTheLastProjectThatExplicitlyConfiguredTheSharedFile(string kind)
+        {
+            var client = Create(kind);
+            string path = client.GetConfigPath();
+            string format =
+                kind == "codex" ? "Codex"
+                : kind == "opencode" ? "OpenCode"
+                : "Json";
+            var cachedRoot = typeof(ProjectIdentityUtility).GetField("_consentProjectRoot", BindingFlags.NonPublic | BindingFlags.Static);
+            object originalRoot = cachedRoot.GetValue(null);
+            try
+            {
+                string projectA = Path.Combine(directory, "project-a"),
+                    projectB = Path.Combine(directory, "project-b");
+                cachedRoot.SetValue(null, projectA);
+                client.Configure();
+                byte[] first = File.ReadAllBytes(path);
+                string aReceipt = GeneratedClientConfigOwnership.Receipt(format, path);
+                cachedRoot.SetValue(null, projectB);
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
+                client.CheckStatus(true);
+                CollectionAssert.AreEqual(first, File.ReadAllBytes(path));
+                Assert.AreEqual(aReceipt, GeneratedClientConfigOwnership.Receipt(format, path));
+
+                client.Configure();
+                byte[] second = File.ReadAllBytes(path);
+                StringAssert.Contains(NextSource, File.ReadAllText(path));
+                cachedRoot.SetValue(null, projectA);
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, FirstSource);
+                client.CheckStatus(true);
+                CollectionAssert.AreEqual(second, File.ReadAllBytes(path));
+                cachedRoot.SetValue(null, projectB);
+                client.CheckStatus(true);
+                StringAssert.Contains(FirstSource, File.ReadAllText(path));
+                Assert.AreNotEqual(aReceipt, GeneratedClientConfigOwnership.Receipt(format, path), "Even identical entries have one project owner.");
+            }
+            finally
+            {
+                cachedRoot.SetValue(null, originalRoot);
+            }
+        }
+
+        [TestCase("json")]
+        [TestCase("codex")]
+        [TestCase("opencode")]
+        public void LegacyEntryFingerprintRequiresExplicitConfigurationBeforeAutomaticRefresh(string kind)
+        {
+            var client = Create(kind);
+            string path = client.GetConfigPath();
+            client.Configure();
+            string document = File.ReadAllText(path);
+            string format =
+                kind == "codex" ? "Codex"
+                : kind == "opencode" ? "OpenCode"
+                : "Json";
+            string entry =
+                kind == "codex"
+                    ? CodexMcpConfigurator.GeneratedStdioEntry(document)
+                    : JObject.Parse(document)[kind == "opencode" ? "mcp" : "mcpServers"]["unityMCP"].ToString(Newtonsoft.Json.Formatting.None);
+            string legacy = LegacyValueReceipt(entry);
+            GeneratedClientConfigOwnership.RestoreReceipt(format, path, legacy);
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
+            client.CheckStatus(true);
+            Assert.AreEqual(document, File.ReadAllText(path));
+            Assert.AreEqual(legacy, GeneratedClientConfigOwnership.Receipt(format, path));
+            client.Configure();
+            StringAssert.Contains(NextSource, File.ReadAllText(path));
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, FirstSource);
+            client.CheckStatus(true);
+            StringAssert.Contains(FirstSource, File.ReadAllText(path));
+        }
+
+        [TestCase("json")]
+        [TestCase("codex")]
+        [TestCase("opencode")]
         public void ServerTreeOverrideRefreshesOwnedEntriesWhenChangedAndCleared(string kind)
         {
             var client = Create(kind);
@@ -921,7 +996,7 @@ namespace MCPForUnityTests.Editor.Clients
             // Older versions recorded the value fingerprint alone. Keep this fixture
             // independent of the representation used by a new explicit registration.
             var first = JObject.Parse(File.ReadAllText(path))["projects"][directory]["mcpServers"]["UnityMCP"];
-            string legacy = GeneratedClientConfigOwnership.EntryReceipt(first.ToString(Newtonsoft.Json.Formatting.None));
+            string legacy = LegacyValueReceipt(first.ToString(Newtonsoft.Json.Formatting.None));
             if (!renameDuringAutomaticAdd)
                 GeneratedClientConfigOwnership.RestoreReceipt("Claude", identity, legacy);
 
@@ -953,6 +1028,12 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(calls, cli.Calls, "A differently named registration must not be removed.");
             Assert.AreEqual(renamed, File.ReadAllText(path));
             Assert.AreEqual(renameDuringAutomaticAdd ? originalReceipt : legacy, GeneratedClientConfigOwnership.Receipt("Claude", identity));
+        }
+
+        private static string LegacyValueReceipt(string entry)
+        {
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(entry))).Replace("-", "");
         }
 
         private static void DuringLog(string marker, Action edit, Action run)

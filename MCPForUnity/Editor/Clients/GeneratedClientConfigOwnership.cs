@@ -97,7 +97,7 @@ namespace MCPForUnity.Editor.Clients
             if (entry == null)
                 return false;
             string stored = EditorPrefs.GetString(Key(format, path), string.Empty);
-            return !string.IsNullOrEmpty(stored) && stored == Fingerprint(entry);
+            return !string.IsNullOrEmpty(stored) && stored == EntryReceipt(entry);
         }
 
         internal static void Record(string format, string path, string entry)
@@ -105,7 +105,10 @@ namespace MCPForUnity.Editor.Clients
             RestoreReceipt(format, path, EntryReceipt(entry));
         }
 
-        internal static string EntryReceipt(string entry) => entry == null ? null : Fingerprint(entry);
+        // Keep one owner per global destination. An explicit Configure in another project
+        // replaces that owner even when both projects generate the same entry.
+        internal static string EntryReceipt(string entry) =>
+            entry != null && ProjectIdentityUtility.TryGetConsentProjectRoot(out string root) ? "v2:" + Fingerprint(root) + ":" + Fingerprint(entry) : null;
 
         private static string Fingerprint(string value)
         {
