@@ -134,6 +134,23 @@ def test_legacy_database_observation_and_writable_clock_migration(graph):
     assert reopened.store.status()["pending"] == 1
 
 
+def test_reclaim_hidden_rows_preserves_clocks_and_unexcluding_a_visible_issue_refreshes_it(graph):
+    store, workspace, _ = graph
+    other = GraphStore(store.path, store.scope)
+    with other._connect(write=True) as db:
+        db.execute("INSERT INTO observations VALUES ('retired','runtime:old','x',1,'ready',NULL)")
+        db.execute("INSERT INTO graph_excluded_nodes VALUES ('retired',''),('issue-only','')")
+        db.execute("INSERT INTO graph_issues VALUES ('issue-only','code',0,'{}')")
+    assert workspace.counts()["unresolved"] == 0
+    with other._connect(write=True) as db:
+        before = dict(db.execute("SELECT name,generation FROM graph_summary_generations"))
+        db.execute("DELETE FROM graph_excluded_nodes WHERE id='retired'")
+        db.execute("DELETE FROM observations WHERE owner='retired'")
+        assert dict(db.execute("SELECT name,generation FROM graph_summary_generations")) == before
+        db.execute("DELETE FROM graph_excluded_nodes WHERE id='issue-only'")
+    assert workspace.counts()["unresolved"] == 1
+
+
 def test_summary_copies_and_other_writer_invalidation(graph):
     store, workspace, asset = graph
     status = store.status()
