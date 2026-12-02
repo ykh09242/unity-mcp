@@ -161,6 +161,9 @@ def test_only_an_independent_licensed_push_can_delegate_compilation():
     assert scope["if"] == (
         "github.event_name == 'push' && vars.UNITY_RUN_LICENSED_TESTS == 'true' && !inputs.ref"
     )
+    checkout = next(step for step in jobs["matrix"]["steps"] if "uses" in step)
+    # A multi-commit push's before SHA can lie beyond HEAD's first parent.
+    assert checkout["with"]["fetch-depth"] == "${{ " + scope["if"] + " && '0' || '2' }}"
     assert scope["run"] == "python3 tools/ci_scope.py select"
     assert (
         jobs["matrix"]["outputs"]["delegated"]

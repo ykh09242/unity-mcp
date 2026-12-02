@@ -107,7 +107,8 @@ jobs:
             tools/ci_scope.py
             tools/optional-module-paths.txt
           sparse-checkout-cone-mode: false
-          fetch-depth: 2
+          # Only the direct licensed push needs the complete before..after ancestry.
+          fetch-depth: ${{ github.event_name == 'push' && vars.UNITY_RUN_LICENSED_TESTS == 'true' && !inputs.ref && '0' || '2' }}
           persist-credentials: false
       - name: Record checked candidate
         shell: bash
