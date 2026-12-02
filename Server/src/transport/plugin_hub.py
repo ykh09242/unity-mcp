@@ -4363,11 +4363,11 @@ class PluginHub(WebSocketEndpoint):
         This helps detect connections that die silently (e.g., Windows OSError 64).
         """
         logger.debug(f"[Ping] Starting ping loop for session {session_id}")
+        challenge_sent_at = None
         try:
             while True:
                 await asyncio.sleep(cls.PING_INTERVAL)
 
-                # Check if we're still supposed to be running and get last pong time (under lock)
                 lock = cls._lock
                 if lock is None:
                     break
@@ -4378,8 +4378,7 @@ class PluginHub(WebSocketEndpoint):
                             f"[Ping] Session {session_id} no longer in connections, stopping ping loop"
                         )
                         break
-                    # Read last pong time under lock for consistency
-                    last_pong = cls._last_pong.get(session_id, 0)
+                    timeout_origin = cls._last_pong.get(session_id, 0)
                     registry = cls._registry
                     challenge = None
                     if cls._supports(websocket, HEARTBEAT_CAPABILITY):
@@ -4387,12 +4386,15 @@ class PluginHub(WebSocketEndpoint):
                         if challenge is None:
                             challenge = uuid.uuid4().hex
                             websocket.state.plugin_heartbeat_challenge = challenge
+                            challenge_sent_at = None
+                        timeout_origin = challenge_sent_at
 
-                # Check staleness: has it been too long since we got a pong?
-                elapsed = time.monotonic() - last_pong
-                if elapsed > cls.PING_TIMEOUT:
+                if (
+                    timeout_origin is not None
+                    and time.monotonic() - timeout_origin > cls.PING_TIMEOUT
+                ):
                     logger.warning(
-                        f"[Ping] Session {session_id} stale: no pong for {elapsed:.1f}s "
+                        f"[Ping] Session {session_id} stale: no heartbeat response "
                         f"(timeout={cls.PING_TIMEOUT}s). Closing connection."
                     )
                     await cls._evict_connection(
@@ -4407,6 +4409,8 @@ class PluginHub(WebSocketEndpoint):
                         websocket.send_json(ping_msg.model_dump()),
                         timeout=cls.PING_TIMEOUT,
                     )
+                    if challenge is not None and challenge_sent_at is None:
+                        challenge_sent_at = time.monotonic()
                     logger.debug(f"[Ping] Sent ping to session {session_id}")
                 except Exception as send_ex:
                     # Send failed - connection is dead

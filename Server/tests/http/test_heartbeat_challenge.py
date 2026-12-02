@@ -142,6 +142,49 @@ def test_legacy_peer_receives_plain_ping(client):
 
 
 @pytest.mark.asyncio
+async def test_delayed_loop_times_challenge_from_first_completed_send(monkeypatch):
+    from transport import plugin_hub
+
+    # After a scheduler pause, the first write starts at 100 and completes at 108.
+    now = 0
+    ticks = iter((100, 125, 130))
+    sent = []
+
+    async def next_tick(_):
+        nonlocal now
+        now = next(ticks)
+
+    async def send(message):
+        nonlocal now
+        sent.append((now, message["challenge"]))
+        if len(sent) == 1:
+            now = 108
+
+    socket = SimpleNamespace(
+        state=SimpleNamespace(
+            plugin_features=frozenset({"heartbeat_challenge_v1"}), plugin_heartbeat_challenge=None
+        ),
+        send_json=send,
+    )
+    registry = object()
+    evict = AsyncMock()
+    monkeypatch.setattr(plugin_hub, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(asyncio, "sleep", next_tick)
+    monkeypatch.setattr(PluginHub, "PING_TIMEOUT", 20)
+    monkeypatch.setattr(PluginHub, "_large_results", None)
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(PluginHub, "_registry", registry)
+    monkeypatch.setattr(PluginHub, "_connections", {"session": socket})
+    monkeypatch.setattr(PluginHub, "_last_pong", {"session": 0})
+    monkeypatch.setattr(PluginHub, "_evict_connection", evict)
+    await PluginHub._ping_loop("session", socket)
+    assert [timestamp for timestamp, _ in sent] == [100, 125]
+    assert sent[0][1] and sent[1][1] == sent[0][1]
+    assert now == 130
+    evict.assert_awaited_once_with("session", "heartbeat_timeout", _expected=(registry, socket))
+
+
+@pytest.mark.asyncio
 async def test_old_ping_loop_cannot_evict_replacement(monkeypatch):
     old = SimpleNamespace(send_json=AsyncMock())
     replacement = SimpleNamespace(send_json=AsyncMock())
