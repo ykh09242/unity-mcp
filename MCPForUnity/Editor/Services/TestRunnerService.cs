@@ -1135,7 +1135,7 @@ namespace MCPForUnity.Editor.Services
         public string TestId { get; }
         internal string ReloadIdentity { get; }
         internal int IdentityGeneration { get; }
-        internal bool IsInconclusive => string.Equals(State, "Inconclusive", StringComparison.OrdinalIgnoreCase);
+        internal bool IsInconclusive => HasStatus(State, "Inconclusive");
         internal bool IsFailure =>
             State?.IndexOf("fail", StringComparison.OrdinalIgnoreCase) >= 0 || State?.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0;
         public string Name { get; }
@@ -1145,6 +1145,12 @@ namespace MCPForUnity.Editor.Services
         public string Message { get; }
         public string StackTrace { get; }
         public string Output { get; }
+
+        // NUnit serializes a status followed by an optional :Label and/or (FailureSite).
+        internal static bool HasStatus(string state, string status) =>
+            state != null
+            && state.StartsWith(status, StringComparison.OrdinalIgnoreCase)
+            && (state.Length == status.Length || state[status.Length] == ':' || state[status.Length] == '(');
 
         internal object ToSerializable()
         {

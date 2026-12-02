@@ -1596,9 +1596,9 @@ namespace MCPForUnity.Editor.Services
                 inconclusive = 0;
             foreach (var row in rows)
             {
-                if (HasRootStatus(row.State, "Passed"))
+                if (TestRunTestResult.HasStatus(row.State, "Passed"))
                     passed++;
-                else if (HasRootStatus(row.State, "Skipped"))
+                else if (TestRunTestResult.HasStatus(row.State, "Skipped"))
                     skipped++;
                 else if (row.IsInconclusive)
                     inconclusive++;
@@ -1950,18 +1950,12 @@ namespace MCPForUnity.Editor.Services
             PersistToSessionState(force: true);
         }
 
+        // A suite setup or teardown failure does not increment the failed leaf count.
         internal static TestJobStatus ClassifySummary(TestRunSummary summary) =>
             IsCancelledSummary(summary) ? TestJobStatus.Cancelled
-            : summary?.Failed > 0 || HasRootStatus(summary?.ResultState, "Failed") ? TestJobStatus.Failed
-            : summary?.Inconclusive > 0 || HasRootStatus(summary?.ResultState, "Inconclusive") ? TestJobStatus.Inconclusive
+            : summary?.Failed > 0 || TestRunTestResult.HasStatus(summary?.ResultState, "Failed") ? TestJobStatus.Failed
+            : summary?.Inconclusive > 0 || TestRunTestResult.HasStatus(summary?.ResultState, "Inconclusive") ? TestJobStatus.Inconclusive
             : TestJobStatus.Succeeded;
-
-        // NUnit serializes a status followed by an optional :Label and/or (FailureSite).
-        // A suite setup or teardown failure does not increment the failed leaf count.
-        private static bool HasRootStatus(string state, string status) =>
-            state != null
-            && state.StartsWith(status, StringComparison.OrdinalIgnoreCase)
-            && (state.Length == status.Length || state[status.Length] == ':' || state[status.Length] == '(');
 
         private static bool IsCancelledSummary(TestRunSummary summary)
         {

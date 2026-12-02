@@ -1177,6 +1177,44 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void NUnitSetupInconclusiveSurvivesPassingReplayAfterReload()
+        {
+            var fixture = typeof(TestJobManagerReloadTests);
+            var test = new NUnitInternal.TestMethod(new NUnitInternal.MethodWrapper(fixture, nameof(NUnitSetupInconclusiveSurvivesPassingReplayAfterReload)));
+            var suite = new NUnitInternal.TestSuite("SetupReplay");
+            suite.Add(test);
+            var original = test.MakeTestResult();
+            original.RecordException(new InconclusiveException("Intentional inconclusive setup."), FailureSite.SetUp);
+            Assert.AreEqual("Inconclusive(SetUp)", original.ResultState.ToString());
+
+            var factoryType = typeof(TestRunnerApi).Assembly.GetType("UnityEditor.TestTools.TestRunner.Api.TestAdaptorFactory", true);
+            var adapt = factoryType.GetMethod("Create", new[] { typeof(ITestResult) });
+            var factory = Activator.CreateInstance(factoryType, true);
+            ITestResultAdaptor Adapt(ITestResult result) => (ITestResultAdaptor)adapt.Invoke(factory, new object[] { result });
+
+            var job = AddJob();
+            job.TotalTests = 1;
+            var service = RestoreCallbacks();
+            service.TestFinished(Adapt(original));
+            service = ReloadOwner(service);
+            job = _jobs[job.JobId];
+            Assert.AreEqual(1, job.RetainedSummary.Inconclusive);
+
+            var replay = test.MakeTestResult();
+            replay.SetResult(ResultState.Success);
+            var root = (NUnitInternal.TestSuiteResult)suite.MakeTestResult();
+            root.AddResult(replay);
+            service.RunFinished(Adapt(root));
+
+            Assert.AreEqual(TestJobStatus.Inconclusive, job.Status);
+            Assert.AreEqual("completed", job.CompletionKind);
+            Assert.AreEqual(1, job.RetainedSummary.Total);
+            Assert.AreEqual(1, job.RetainedSummary.Inconclusive);
+            Assert.Zero(job.RetainedSummary.Passed);
+            Assert.AreEqual("Inconclusive(SetUp)", job.Result.Results.Single().State);
+        }
+
+        [Test]
         public void SuiteTearDownFailureWithPassingLeafSurvivesCaptureAndHistoryRestore()
         {
             // Use NUnit's own teardown recording and child aggregation without scheduling a
