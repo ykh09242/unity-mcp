@@ -683,17 +683,22 @@ unity-mcp editor tests --mode PlayMode
 
 `unity-mcp tool catalog --group skills` lists the skill files shipped in the local Python package, with their `skill://` URIs and source revision. Follow `next_offset` with `--offset` to continue through the local listing. The CLI leaves live advertisement unobserved.
 
-### Custom Tools
+### Tool Inventory and Custom Tools
 
 ```bash
-# List custom tools / default tools for the active Unity project
+# List custom tools for the active Unity project
 unity-mcp tool list
 unity-mcp custom_tool list
+
+# List all tools advertised by the connected MCP server
+unity-mcp --format json tool list --advertised
 
 # Execute a custom tool by name
 unity-mcp editor custom-tool "MyBuildTool"
 unity-mcp editor custom-tool "Deploy" --params '{"target": "Android"}'
 ```
+
+`tool list --advertised` follows the connected server's `tools/list` pages. `--instance` scopes requests to the selected Editor, and local project guards require a matching project before the inventory is returned. Incomplete listings exit with an error. JSON includes the live tool descriptors and the listing scope.
 
 ### VFX Commands
 

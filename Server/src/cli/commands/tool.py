@@ -46,10 +46,27 @@ def tool():
 
 
 @tool.command("list")
+@click.option(
+    "--advertised", is_flag=True, help="Read all tools advertised by the connected MCP server."
+)
 @handle_unity_errors
-def list_tools():
-    """List custom tools registered for the active Unity project."""
-    _list_custom_tools()
+def list_tools(advertised: bool) -> None:
+    """List project custom tools, or the live MCP inventory with --advertised."""
+    if not advertised:
+        _list_custom_tools()
+        return
+
+    import anyio
+    from cli.utils.advertised_tools import list_advertised_tools
+
+    config = get_config()
+    result = anyio.run(list_advertised_tools, config)
+    if config.format != "text":
+        click.echo(format_output(result, config.format))
+        return
+    click.echo(f"Advertised tools ({result['total']}):")
+    for entry in result["tools"]:
+        click.echo(f"  {entry['name']}")
 
 
 def _validate_query(_ctx, _param, value):
