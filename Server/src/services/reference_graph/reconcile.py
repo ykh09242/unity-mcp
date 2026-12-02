@@ -347,7 +347,18 @@ class Reconciler:
         if self.workspace.restart_policy_pending:
             await drained_thread(self.workspace.require_restart_policy)
         status = await self.collect("status")
-        await self._phase("checking", editor=status, error=None)
+        previous = self.progress.copy()
+        # Keep the published checkpoint while checking an unchanged Editor.
+        # Actual collection phases and errors still publish as they occur.
+        unchanged_poll = (
+            external_mode == "tracked"
+            and not force_external
+            and previous.get("phase") in {"idle", "changes_pending"}
+            and previous.get("editor") == status
+            and previous.get("error") is None
+        )
+        if not unchanged_poll:
+            await self._phase("checking", editor=status, error=None)
         if any(status.get(key) for key in ("compiling", "importing", "compilation_failed")):
             await self._phase("waiting_for_editor")
             return False
@@ -468,9 +479,14 @@ class Reconciler:
             )
         )
         self.progress.pop("external_pass", None)
-        await self._phase(
-            "idle" if caught_up else "changes_pending", editor=status, completed_at=time.time()
-        )
+        phase = "idle" if caught_up else "changes_pending"
+        if (
+            not unchanged_poll
+            or previous != self.progress
+            or previous.get("phase") != phase
+            or previous.get("editor") != status
+        ):
+            await self._phase(phase, editor=status, completed_at=time.time())
         return caught_up
 
     async def _ignore_rules(self, status: dict) -> str | None:
@@ -887,7 +903,6 @@ class Reconciler:
         return (None if scan["ambiguous"] else scan["destination"]), scan.get("census", False)
 
     async def _assets(self, ignore_snapshot: str | None) -> None:
-        await self._phase("collecting")
         await drained_thread(
             self.workspace.asset_limits,
             self.worker,
@@ -899,9 +914,11 @@ class Reconciler:
         # Discover due work once, in bounded index order, before draining the
         # GUID-ordered ready queue. A retry becoming due later waits for the next
         # pass instead of repeatedly sorting the entire due backlog per page.
-        retry_scan = await drained_thread(self.workspace.state, "retry_scan") or {
-            "through": time.time()
-        }
+        retry_scan = await drained_thread(self.workspace.state, "retry_scan")
+        retry_pending = bool(retry_scan)
+        if retry_pending and self.progress.get("phase") != "collecting":
+            await self._phase("collecting")
+        retry_scan = retry_scan or {"through": time.time()}
         retry_after = retry_scan.get("after")
         while not retry_scan.get("ready"):
             await self.check()
@@ -914,6 +931,9 @@ class Reconciler:
             )
             if not retries:
                 break
+            retry_pending = True
+            if self.progress.get("phase") != "collecting":
+                await self._phase("collecting")
             self._budget.admit_items(len(retries))
             retry_after = retries[-1]
         after = ""
@@ -927,6 +947,8 @@ class Reconciler:
         )
         promote = self.supports_asset_guard(self.progress["editor"])
         while batch := await drained_thread(self.workspace.dirty_assets, after=after):
+            if self.progress.get("phase") != "collecting":
+                await self._phase("collecting")
             reused = await self._reuse_batch(donor, batch) if donor else {}
             batch_guids = {asset["guid"] for asset in batch}
             for asset in batch:
@@ -946,7 +968,8 @@ class Reconciler:
                         if promoted:
                             batch_guids.discard(promoted)
                 await self._collect_dirty_asset(asset, reused)
-        await drained_thread(self.workspace.finish_retry_scan, self.worker)
+        if retry_pending:
+            await drained_thread(self.workspace.finish_retry_scan, self.worker)
         self._requested_guids.clear()
 
     async def _promote_requested(self, regular: str, ignore_digest: str | None) -> str | None:

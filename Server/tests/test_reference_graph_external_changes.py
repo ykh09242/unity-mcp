@@ -99,6 +99,7 @@ async def test_idle_delta_and_registration_gap(tracked, monkeypatch):
     verified = workspace.provider_status()[provider]["last_verified_at"]
     assert await poll()
     assert counts == before
+    assert workspace.progress()["phase"] == "idle"
     assert workspace.provider_status()[provider]["last_verified_at"] == verified
     (root / "0.json").write_text('{"edit": true}')
     (root / "1.json").rename(root / "renamed.json")

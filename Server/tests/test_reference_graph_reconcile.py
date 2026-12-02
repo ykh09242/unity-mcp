@@ -274,6 +274,54 @@ async def test_analysis_reuses_unchanged_facts_and_reloads_after_cache_eviction(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_tracked_poll_avoids_writes_until_native_work_is_due(setup, monkeypatch, failed):
+    store, workspace, editor, engine = setup
+    clock = [100.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    guid = editor.add(1, "Assets/Retry.cs", "class Retry {}")[6:]
+    if failed:
+        editor.failed_sources.add(guid)
+    assert await engine.reconcile(external_mode="tracked") is (not failed)
+    before = workspace.progress()
+    revision = store.status()["revision"]
+    editor.failed_sources.clear()
+    editor.calls.clear()
+    connect = store._connect
+    writes = []
+
+    @contextmanager
+    def counted(**kwargs):
+        with connect(**kwargs) as connection:
+            yield connection
+            if kwargs.get("write"):
+                writes.append(connection.total_changes)
+
+    clock[0] += 4
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_connect", counted)
+        assert await engine.reconcile(external_mode="tracked") is (not failed)
+    assert len(writes) <= 3, writes
+    assert sum(writes) == 2  # Acquire and release the worker's durable lease.
+    assert store.status()["revision"] == revision
+    assert workspace.progress() == before
+    assert workspace.state("retry_scan") is None
+    actions = [action for action, _ in editor.calls]
+    assert "changes" in actions and "ignore_rules" in actions
+    assert "source" not in actions
+
+    clock[0] += 1
+    if failed:
+        assert await engine.reconcile(external_mode="tracked")
+        assert "source" in [action for action, _ in editor.calls]
+        assert store.status()["queue_idle"]
+        assert workspace.state("retry_scan") is None
+    else:
+        assert await engine.reconcile()  # Explicit full sync still publishes completion.
+    assert workspace.progress()["completed_at"] == clock[0]
+
+
+@pytest.mark.asyncio
 async def test_idle_external_scan_batches_bookkeeping_and_reuses_catalog(
     setup, tmp_path, monkeypatch
 ):

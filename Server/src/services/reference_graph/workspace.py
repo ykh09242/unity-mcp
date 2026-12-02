@@ -246,6 +246,9 @@ class GraphWorkspace:
         return self.state("progress", {"phase": "not_initialized"}, bounded=bounded)
 
     def ensure_analysis_version(self, worker: str, version: int) -> None:
+        with self._worker_read(worker) as connection:
+            if self._state(connection, "analysis_version") == version:
+                return
         with self._write(worker) as connection:
             previous = self._state(connection, "analysis_version")
             if previous == version:
@@ -295,6 +298,12 @@ class GraphWorkspace:
     def reclaim_staging_page(self, owner: str) -> None:
         # Advance the durable sweep once per collection, independently of the
         # lease transaction and even when the Editor has no changes to collect.
+        with self._worker_read(owner) as connection:
+            if not connection.execute(
+                "SELECT EXISTS(SELECT 1 FROM graph_staging) OR EXISTS("
+                "SELECT 1 FROM graph_staging_cleanup WHERE id=1 AND through_rowid IS NOT NULL)"
+            ).fetchone()[0]:
+                return
         with self._write(owner, preallocate=False) as connection:
             reclamation.staging(connection, 256, time.time())
 
@@ -355,6 +364,12 @@ class GraphWorkspace:
         with self.store._connect(write=True) as connection:
             if connection.execute("DELETE FROM graph_worker WHERE owner=?", (owner,)).rowcount:
                 connection.execute("DELETE FROM graph_staging WHERE worker=?", (owner,))
+
+    @contextmanager
+    def _worker_read(self, owner: str):
+        with self.store._connect() as connection:
+            self._require_worker(connection, owner)
+            yield connection
 
     @contextmanager
     def _write(self, owner: str, *, preallocate: bool = True):
@@ -1155,6 +1170,9 @@ class GraphWorkspace:
 
     def asset_limits(self, worker: str, limits: dict[str, int]) -> None:
         """Retry item-ceiling failures when operator provisioning changes."""
+        with self._worker_read(worker) as connection:
+            if self._state(connection, "asset_limits") == limits:
+                return
         with self._write(worker) as connection:
             previous = self._state(connection, "asset_limits")
             if previous == limits:
@@ -1173,6 +1191,15 @@ class GraphWorkspace:
         self, worker: str, through: float, *, after: tuple[float, str] | None = None
     ) -> list[tuple[float, str]]:
         """Promote one deadline-ordered retry page under the collector's durable lease."""
+        if after is None:
+            with self._worker_read(worker) as connection:
+                due = connection.execute(
+                    "SELECT 1 FROM graph_asset_failures INDEXED BY graph_asset_failures_retry "
+                    "WHERE retry_at<=? LIMIT 1",
+                    (through,),
+                ).fetchone()
+                if due is None:
+                    return []
         with self._write(worker) as connection:
             where, values = "retry_at<=?", [through]
             if after is not None:
@@ -1188,6 +1215,10 @@ class GraphWorkspace:
                     values,
                 )
             ]
+            # A due failure may have disappeared after the read-only probe.
+            # Only an already-started scan needs a durable end marker.
+            if not page and after is None:
+                return []
             # Keep failures until successful collection: attempts/backoff and
             # unavailable evidence still belong to the existing retry lifecycle.
             changed = connection.executemany(
