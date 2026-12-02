@@ -109,7 +109,8 @@ async def manage_material(
         Literal["shared", "instance", "property_block", "create_unique"] | None,
         required_for_actions("set_render_state"),
         used_by_actions("assign_material_to_renderer", "set_renderer_color"),
-        "Assignment/modification mode; behavior when omitted is action-specific on the Unity side.",
+        "Assignment/modification mode. create_unique reuses a matching generated material on retry "
+        "and creates a new asset for a color change. The default depends on the action.",
     ] = None,
     render_state: Annotated[
         dict[str, Any] | str | None,

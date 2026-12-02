@@ -572,14 +572,86 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
-        public void ValidLegacyRetryRetainsMaterialIdentityAndGuid()
+        public void MatchingLegacyRetryRetainsMaterialIdentityGuidAndBytes()
         {
             var legacy = Persist(UniquePath());
+            legacy.SetColor("_Color", Color.clear);
+            EditorUtility.SetDirty(legacy);
+            AssetDatabase.SaveAssetIfDirty(legacy);
             var identity = new AssetIdentity(legacy);
-            string guid = AssetDatabase.AssetPathToGUID(UniquePath());
+            string physical = AssetPathUtility.GetFullAssetPath(UniquePath());
+            byte[] original = File.ReadAllBytes(physical);
             Succeeds(ColorRequest("create_unique", 0));
             identity.AssertUnchanged(_renderer.sharedMaterials[0]);
-            Assert.That(AssetDatabase.AssetPathToGUID(UniquePath()), Is.EqualTo(guid));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(physical));
+        }
+
+        [Test]
+        public void DifferentColorForksUnassignedLegacyMaterialWithoutChangingItsBytes()
+        {
+            var legacy = Persist(UniquePath());
+            legacy.SetFloat("_Float", 13);
+            EditorUtility.SetDirty(legacy);
+            AssetDatabase.SaveAssetIfDirty(legacy);
+            var identity = new AssetIdentity(legacy);
+            string physical = AssetPathUtility.GetFullAssetPath(UniquePath());
+            byte[] before = File.ReadAllBytes(physical);
+            Color original = legacy.GetColor("_Color");
+
+            Succeeds(ColorRequest("create_unique", 0));
+
+            Material assigned = _renderer.sharedMaterials[0];
+            Assert.AreNotEqual(legacy, assigned);
+            Assert.AreEqual(Color.clear, assigned.GetColor("_Color"));
+            Assert.AreEqual(13f, assigned.GetFloat("_Float"));
+            identity.AssertUnchanged(AssetDatabase.LoadAssetAtPath<Material>(UniquePath()));
+            Assert.AreEqual(original, legacy.GetColor("_Color"));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(physical));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ChangedUniqueColorPreservesDuplicateAndSavedPrefab(bool keepDuplicateLoaded)
+        {
+            Succeeds(ColorRequest("create_unique", 0));
+            Material original = _renderer.sharedMaterial;
+            var identity = new AssetIdentity(original);
+            string physical = AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(original));
+            byte[] originalBytes = File.ReadAllBytes(physical);
+            var duplicate = UnityEngine.Object.Instantiate(_target);
+            string prefabPath = _root + "/Duplicate.prefab";
+            try
+            {
+                Assert.AreSame(original, duplicate.GetComponent<Renderer>().sharedMaterial);
+                Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(duplicate, prefabPath));
+                if (!keepDuplicateLoaded)
+                    UnityEngine.Object.DestroyImmediate(duplicate);
+                string prefabPhysical = AssetPathUtility.GetFullAssetPath(prefabPath);
+                byte[] prefabBytes = File.ReadAllBytes(prefabPhysical);
+
+                var request = ColorRequest("create_unique", 0);
+                request["color"] = new JArray(1, 0, 0, 1);
+                Succeeds(request);
+                Material changed = _renderer.sharedMaterial;
+                Assert.AreNotEqual(original, changed);
+                string colorProperty = changed.HasProperty("_BaseColor") ? "_BaseColor" : "_Color";
+                Assert.AreEqual(Color.red, changed.GetColor(colorProperty));
+                var changedIdentity = new AssetIdentity(changed);
+                Succeeds(request);
+                changedIdentity.AssertUnchanged(_renderer.sharedMaterial);
+                if (keepDuplicateLoaded)
+                    identity.AssertUnchanged(duplicate.GetComponent<Renderer>().sharedMaterial);
+                AssetDatabase.ImportAsset(prefabPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                identity.AssertUnchanged(AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath).GetComponent<Renderer>().sharedMaterial);
+                Assert.AreEqual(Color.clear, original.GetColor(colorProperty));
+                CollectionAssert.AreEqual(originalBytes, File.ReadAllBytes(physical));
+                CollectionAssert.AreEqual(prefabBytes, File.ReadAllBytes(prefabPhysical));
+            }
+            finally
+            {
+                if (duplicate != null)
+                    UnityEngine.Object.DestroyImmediate(duplicate);
+            }
         }
 
         [Test]

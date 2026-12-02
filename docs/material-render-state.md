@@ -20,6 +20,12 @@ already contains unsaved edits, the operation returns an error before changing i
 Save or revert the pending edits in Unity, then retry. A nonpersistent shared
 material receives the color in memory.
 
+`set_renderer_color` with `mode="create_unique"` assigns a generated material to
+the selected slot. Repeating the same color reuses its clean generated material.
+A color change creates a new material asset and preserves the previous file, so
+other renderers and saved scenes or prefabs retain their color and asset reference.
+The response includes the assigned `materialPath`.
+
 For `set_material_shader_property`, MCP `value` accepts JSON objects directly as
 well as JSON-encoded object strings. Texture instructions use `{"find":
 "Assets/Textures/Example.png", "method": "by_path"}`. Color objects use numeric

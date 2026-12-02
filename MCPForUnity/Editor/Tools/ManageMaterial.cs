@@ -525,6 +525,34 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        private static bool IsGeneratedAlternative(string path, string basePath)
+        {
+            string stem = basePath.Substring(0, basePath.Length - ".mat".Length) + " ";
+            if (string.IsNullOrEmpty(path) || !path.StartsWith(stem, StringComparison.Ordinal) || !path.EndsWith(".mat", StringComparison.Ordinal))
+                return false;
+            string suffix = path.Substring(stem.Length, path.Length - stem.Length - ".mat".Length);
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            return int.TryParse(suffix, System.Globalization.NumberStyles.None, culture, out int index) && index > 0 && suffix == index.ToString(culture);
+        }
+
+        private static bool CanReuseUniqueMaterial(Material candidate, Color color, Material[] slots, int slot)
+        {
+            if (EditorUtility.IsDirty(candidate))
+                return false;
+            for (int i = 0; i < slots.Length; i++)
+                if (i != slot && slots[i] == candidate)
+                    return false;
+            using var copy = new MaterialInspectionCopy(candidate);
+            bool found = false;
+            foreach (string property in ColorProperties(copy.Value))
+            {
+                if (!copy.Value.GetColor(property).Equals(color))
+                    return false;
+                found = true;
+            }
+            return found;
+        }
+
         private static object CreateUniqueAndAssign(Renderer renderer, GameObject go, Color color, int slot)
         {
             Material[] sharedMats = renderer.sharedMaterials;
@@ -555,90 +583,57 @@ namespace MCPForUnity.Editor.Tools
             Material existing = existingAsset as Material;
             if (existingAsset != null && existing == null)
                 return new ErrorResponse($"An asset already exists at {matPath}");
-            if (existing != null)
-            {
-                for (int i = 0; i < sharedMats.Length; i++)
-                {
-                    if (i != slot && sharedMats[i] == existing)
-                    {
-                        Material selected = slot < sharedMats.Length ? sharedMats[slot] : null;
-                        string selectedPath =
-                            selected != null && AssetDatabase.Contains(selected) ? AssetDatabase.GetAssetPath(selected).Replace("\\", "/") : string.Empty;
-                        string baseStem = System.IO.Path.GetFileNameWithoutExtension(matPath) + " ";
-                        string selectedStem = System.IO.Path.GetFileNameWithoutExtension(selectedPath);
-                        string suffix = selectedStem.StartsWith(baseStem, StringComparison.Ordinal) ? selectedStem.Substring(baseStem.Length) : string.Empty;
-                        bool safeRetry =
-                            !string.IsNullOrEmpty(selectedPath)
-                            && System.IO.Path.GetDirectoryName(selectedPath) == System.IO.Path.GetDirectoryName(matPath)
-                            && System.IO.Path.GetExtension(selectedPath) == ".mat"
-                            && int.TryParse(
-                                suffix,
-                                System.Globalization.NumberStyles.None,
-                                System.Globalization.CultureInfo.InvariantCulture,
-                                out int uniqueIndex
-                            )
-                            && uniqueIndex > 0
-                            && suffix == uniqueIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                        for (int j = 0; safeRetry && j < sharedMats.Length; j++)
-                            if (j != slot && sharedMats[j] == selected)
-                                safeRetry = false;
-                        if (safeRetry)
-                        {
-                            matPath = selectedPath;
-                            existing = selected;
-                        }
-                        else
-                        {
-                            matPath = AssetDatabase.GenerateUniqueAssetPath(matPath);
-                            existing = null;
-                        }
-                        break;
-                    }
-                }
-            }
+            Material selected = slot < sharedMats.Length ? sharedMats[slot] : null;
+            if (selected != null && IsGeneratedAlternative(AssetDatabase.GetAssetPath(selected), matPath))
+                existing = selected;
+            // Even a single loaded renderer can share its generated asset with an unloaded scene or prefab.
+            // Existing generated materials are read-only; a color change forks the material for this slot.
+            bool reuse = existing != null && CanReuseUniqueMaterial(existing, color, sharedMats, slot);
+            if (reuse)
+                matPath = AssetDatabase.GetAssetPath(existing);
+            else if (existing != null)
+                matPath = AssetDatabase.GenerateUniqueAssetPath(matPath);
 
             using var folders = new AssetFolderScope();
             Material created = null;
             try
             {
                 matPath = AssetPathUtility.GetContainedAssetPath(matPath);
-                if (existing != null)
+                if (!reuse)
                 {
-                    // Material already exists (e.g. retry) — update its color and re-assign
-                    AssetPathUtility.GetFullAssetPath(matPath);
-                    Undo.RecordObject(existing, "Update unique material color");
-                    SetColorProperties(existing, color);
-                    EditorUtility.SetDirty(existing);
-                }
-                else
-                {
-                    Shader shader = RenderPipelineUtility.ResolveShader("Standard");
-                    if (shader == null)
-                        return new ErrorResponse("Could not resolve a suitable shader for the active render pipeline.");
-
-                    existing = created = new Material(shader);
+                    if (existing != null)
+                        created = new Material(existing);
+                    else
+                    {
+                        Shader shader = RenderPipelineUtility.ResolveShader("Standard");
+                        if (shader == null)
+                            return new ErrorResponse("Could not resolve a suitable shader for the active render pipeline.");
+                        created = new Material(shader);
+                    }
+                    existing = created;
                     SetColorProperties(existing, color);
                     folders.EnsureParentDirectory(matPath);
                     AssetPathUtility.GetFullAssetPath(matPath);
                     AssetDatabase.CreateAsset(existing, matPath);
                     if (!AssetDatabase.Contains(existing) || AssetDatabase.GetAssetPath(existing) != matPath)
                         return new ErrorResponse($"Failed to create material asset at {matPath}");
+                    AssetDatabase.SaveAssetIfDirty(existing);
                 }
 
-                AssetDatabase.SaveAssetIfDirty(existing);
-
-                // Assign to renderer
-                Undo.RecordObject(renderer, "Assign unique material");
-                if (sharedMats.Length == 0)
-                    sharedMats = new Material[1];
-                sharedMats[slot] = existing;
-                renderer.sharedMaterials = sharedMats;
-                EditorUtility.SetDirty(renderer);
-                PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+                if (selected != existing)
+                {
+                    Undo.RecordObject(renderer, "Assign unique material");
+                    if (sharedMats.Length == 0)
+                        sharedMats = new Material[1];
+                    sharedMats[slot] = existing;
+                    renderer.sharedMaterials = sharedMats;
+                    EditorUtility.SetDirty(renderer);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+                }
 
                 folders.Complete();
                 return new SuccessResponse(
-                    $"Created unique material at {matPath} and assigned to {go.name}",
+                    $"Assigned unique material at {matPath} to {go.name}",
                     new
                     {
                         materialPath = matPath,
