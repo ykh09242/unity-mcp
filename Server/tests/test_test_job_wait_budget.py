@@ -533,15 +533,31 @@ async def test_long_wait_does_not_replay_authorization_or_uncertain_failure(job_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["hub", "native"])
 @pytest.mark.parametrize("wait_timeout, running", [(None, False), (10, False), (10, True)])
 async def test_lost_dispatched_status_reply_keeps_same_job_guidance(
-    job_transport, monkeypatch, wait_timeout, running
+    job_transport, monkeypatch, wait_timeout, running, source
 ):
+    from models.unity_response import normalize_unity_response
     from transport.command_budget import command_outcome_unknown
 
     monkeypatch.setattr(jobs, "_job_status_reads", DirectObservations())
     monkeypatch.setattr(jobs.asyncio, "sleep", AsyncMock())
-    lost = command_outcome_unknown("get_test_job", "socket closed", cause="disconnected")
+    if source == "native":
+        # TransportCommandResponse.Interrupted, after the bound arbitration envelope is removed.
+        lost = normalize_unity_response(
+            {
+                "status": "success",
+                "result": {
+                    "success": False,
+                    "error": "Command timed out. The command outcome is unknown.",
+                    "hint": "inspect_state_before_retry",
+                    "data": {"reason": "outcome_unknown"},
+                },
+            }
+        )
+    else:
+        lost = command_outcome_unknown("get_test_job", "socket closed", cause="disconnected")
     job_transport.side_effect = [deepcopy(RUNNING), lost] if running else [lost]
     result = await jobs.get_test_job(AsyncMock(), "job", wait_timeout=wait_timeout)
     if running:
@@ -553,6 +569,25 @@ async def test_lost_dispatched_status_reply_keeps_same_job_guidance(
     assert observation["status"] == "unavailable" and observation["last_known_status"] is running
     assert observation["next_action"] == "poll_same_job" and observation["retry_after_ms"] > 0
     assert job_transport.await_count == (2 if running else 1)
+    assert all(
+        call.args[2:] == ("get_test_job", {"job_id": "job"})
+        for call in job_transport.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_uncertain_mutation_cannot_be_downgraded_to_a_lost_job_read(job_transport):
+    data = {"reason": "outcome_unknown", "command": "run_tests"}
+    job_transport.return_value = {
+        "success": False,
+        "hint": "inspect_state_before_retry",
+        "data": data,
+    }
+    result = await jobs.get_test_job(AsyncMock(), "job", wait_timeout=10)
+    assert (
+        not result.success and result.data == data and result.hint == "inspect_state_before_retry"
+    )
+    assert job_transport.await_count == 1
 
 
 @pytest.mark.asyncio

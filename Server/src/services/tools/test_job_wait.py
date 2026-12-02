@@ -54,10 +54,11 @@ async def _poll_generation(ctx, unity_instance, user_id):
 
 
 def lost_test_job_read(data):
+    """Only used for a get_test_job reply; native interruption payloads omit command."""
     return (
         isinstance(data, dict)
         and data.get("reason") == "outcome_unknown"
-        and data.get("command") == "get_test_job"
+        and data.get("command", "get_test_job") == "get_test_job"
         and data.get("cause")
         in (None, "disconnected", "timeout", "send_cancelled", "transport_error")
     )
