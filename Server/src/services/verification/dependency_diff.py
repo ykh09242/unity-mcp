@@ -10,7 +10,13 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from cli.utils.play_scenario_analysis_io import safe_local_path
-from services.verification.dependency_scan import _APP_ID, _setup, checkpoint_path, scan_summary
+from services.verification.dependency_scan import (
+    _APP_ID,
+    _setup,
+    checkpoint_path,
+    scan_summary,
+    slot_parser_version,
+)
 
 
 def _open_scan(db, path, schema):
@@ -84,9 +90,13 @@ def _side(db, side, other):
     """
     for row in db.execute(query, (membership, relation)):
         if row["change"] in (membership, relation):
-            db.execute("INSERT OR IGNORE INTO affected VALUES (?,?)", (side, row["owner"]))
+            db.execute(
+                "INSERT OR IGNORE INTO affected(side,owner) VALUES (?,?)", (side, row["owner"])
+            )
         if row["change"] == relation:
-            db.execute("INSERT OR IGNORE INTO affected VALUES (?,?)", (other, row["owner"]))
+            db.execute(
+                "INSERT OR IGNORE INTO affected(side,owner) VALUES (?,?)", (other, row["owner"])
+            )
         yield {"kind": "relation", "side": side, **dict(row)}
 
 
@@ -113,25 +123,49 @@ def _locator(side, commit, node, path):
 def _retargeted(db, commits):
     # A native AssetDatabase dependency has no field identity. Confirm an actual
     # object/document/field slot in each immutable Git blob before joining targets.
-    query = """
+    baseline_parser = slot_parser_version(db, "baseline")
+    if baseline_parser is not None and baseline_parser == slot_parser_version(db, "candidate"):
+        # Identical blobs produce identical slots with the same parser. Keep the
+        # owner lookups ahead of the potentially much larger slots table.
+        sources = """
+            baseline.reachable b
+            CROSS JOIN candidate.reachable c ON c.node=b.node
+            CROSS JOIN baseline.assets a ON a.node=b.node
+            CROSS JOIN candidate.assets n ON n.node=b.node AND (
+                a.source_hash IS NOT n.source_hash OR typeof(a.source_hash)<>'text'
+                OR length(a.source_hash)<>64 OR length(CAST(a.source_hash AS BLOB))<>64
+                OR a.source_hash GLOB '*[^0-9a-f]*')
+            CROSS JOIN baseline.slots old ON old.owner=b.node
+            CROSS JOIN candidate.slots new ON new.owner=old.owner AND new.field=old.field
+        """
+        order_owner = "b.node"
+    else:
+        sources = """
+            baseline.slots old JOIN candidate.slots new USING(owner,field)
+            JOIN baseline.reachable b ON b.node=old.owner
+            JOIN candidate.reachable c ON c.node=new.owner
+            JOIN baseline.assets a ON a.node=old.owner JOIN candidate.assets n ON n.node=new.owner
+        """
+        order_owner = "old.owner"
+    query = f"""
         SELECT old.owner, a.path AS baseline_owner_path, n.path AS candidate_owner_path,
                old.field, old.target AS baseline_target, t.path AS baseline_target_path,
                new.target AS candidate_target, u.path AS candidate_target_path,
                a.source_hash AS baseline_source_hash, n.source_hash AS candidate_source_hash,
                old.file_id AS baseline_target_file_id, new.file_id AS candidate_target_file_id
-        FROM baseline.slots old JOIN candidate.slots new USING(owner,field)
-        JOIN baseline.reachable b ON b.node=old.owner
-        JOIN candidate.reachable c ON c.node=new.owner
-        JOIN baseline.assets a ON a.node=old.owner JOIN candidate.assets n ON n.node=new.owner
+        FROM {sources}
         JOIN baseline.assets t ON t.node=old.target JOIN candidate.assets u ON u.node=new.target
-        WHERE (old.target<>new.target OR old.file_id<>new.file_id)
-        AND EXISTS (SELECT 1 FROM baseline.edges e WHERE e.owner=old.owner AND e.target=old.target)
-        AND EXISTS (SELECT 1 FROM candidate.edges e WHERE e.owner=new.owner AND e.target=new.target)
-        ORDER BY old.owner,old.field
+        WHERE CASE WHEN old.target<>new.target OR old.file_id<>new.file_id THEN
+            EXISTS (SELECT 1 FROM baseline.edges e WHERE e.owner=old.owner AND e.target=old.target)
+            AND EXISTS (SELECT 1 FROM candidate.edges e WHERE e.owner=new.owner AND e.target=new.target)
+        END
+        ORDER BY {order_owner},old.field
     """
     for row in db.execute(query):
         for side in ("baseline", "candidate"):
-            db.execute("INSERT OR IGNORE INTO affected VALUES (?,?)", (side, row["owner"]))
+            db.execute(
+                "INSERT OR IGNORE INTO affected(side,owner) VALUES (?,?)", (side, row["owner"])
+            )
         field = json.loads(row["field"])
         property_path = _property_path(field)
         yield {
