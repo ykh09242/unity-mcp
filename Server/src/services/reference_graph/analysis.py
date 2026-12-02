@@ -34,12 +34,16 @@ from yaml.tokens import (
     ValueToken,
 )
 
-from services.reference_graph.compilation import source_for_build
+from services.reference_graph.compilation import (
+    CSHARP_NEWLINE,
+    CSHARP_NEWLINE_CHARS,
+    source_for_build,
+)
 from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 17
+ANALYSIS_VERSION = 18
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -191,6 +195,14 @@ class _StringFrame:
         return cls(marker, verbatim, prefix[0].count("$")), prefix.start(1) + len(marker)
 
 
+def _count_newlines(source: str, start: int, end: int, check: Callable[[], None]) -> int:
+    count = 0
+    for _ in CSHARP_NEWLINE.finditer(source, start, end):
+        check()
+        count += 1
+    return count
+
+
 def _read_string(
     source: str, prefix: re.Match, line: int, check: Callable[[], None]
 ) -> tuple[Token, int]:
@@ -234,10 +246,13 @@ def _read_string(
                 offset = run
             continue
         elif not frame.format_text:
-            if source.startswith("//", offset) or source.startswith("/*", offset):
-                terminator = "\n" if source[offset + 1] == "/" else "*/"
-                stop = source.find(terminator, offset + 2)
-                offset = len(source) if stop < 0 else stop + len(terminator)
+            if source.startswith("//", offset):
+                newline = CSHARP_NEWLINE.search(source, offset + 2)
+                offset = newline.end() if newline else len(source)
+                continue
+            if source.startswith("/*", offset):
+                stop = source.find("*/", offset + 2)
+                offset = len(source) if stop < 0 else stop + 2
                 continue
             nested = _STRING_PREFIX.match(source, offset) if char in "$@\"'" else None
             if nested:
@@ -262,12 +277,12 @@ def _read_string(
         raw = source[content:end]
         if len(outer.marker) > 1:
             # Multiline raw strings have indentation semantics.
-            value = raw if "\n" not in raw else None
+            value = raw if CSHARP_NEWLINE.search(raw) is None else None
         else:
             value = raw.replace('""', '"') if outer.verbatim else _string_value(raw, check)
     kind = "string" if hole is None else "unscanned_interpolation"
     if hole is not None:
-        line += source.count("\n", prefix.start(), hole)
+        line += _count_newlines(source, prefix.start(), hole, check)
     return Token(source[prefix.start() : offset], line, kind, value), offset
 
 
@@ -279,23 +294,27 @@ def _tokens(source: str, check: Callable[[], None] = lambda: None) -> list[Token
         start = offset
         char = source[offset]
         if char.isspace():
-            offset += 1
-            line += char == "\n"
+            if char in CSHARP_NEWLINE_CHARS:
+                newline = CSHARP_NEWLINE.match(source, offset)
+                offset = newline.end()
+                line += 1
+            else:
+                offset += 1
             continue
         if source.startswith("//", offset) or char == "#":
-            end = source.find("\n", offset)
-            offset = len(source) if end < 0 else end
+            newline = CSHARP_NEWLINE.search(source, offset)
+            offset = newline.start() if newline else len(source)
             continue
         if source.startswith("/*", offset):
             end = source.find("*/", offset + 2)
             offset = len(source) if end < 0 else end + 2
-            line += source[start:offset].count("\n")
+            line += _count_newlines(source, start, offset, check)
             continue
         prefix = _STRING_PREFIX.match(source, offset) if char in "$@\"'" else None
         if prefix:
             token, offset = _read_string(source, prefix, line, check)
             result.append(token)
-            line += source.count("\n", start, offset)
+            line += _count_newlines(source, start, offset, check)
             continue
         if char == "$":
             # A run without a string delimiter is invalid. Consume it once.

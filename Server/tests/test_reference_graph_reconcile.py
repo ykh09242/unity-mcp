@@ -3039,8 +3039,9 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         (12, 17, False),
         (16, 17, False),
         (6, 17, True),
-        (16, 18, True),
-        (17, 18, True),
+        (16, 18, False),
+        (17, 18, False),
+        (18, 19, True),
     ],
 )
 async def test_analysis_version_upgrade_scopes_only_known_migration(
@@ -3122,17 +3123,72 @@ async def test_v16_upgrade_rereads_binary_yaml_and_scopes_proven_yaml(setup, mon
     engine = Reconciler(reopened, collector, allowed)
     monkeypatch.setattr(reconcile, "ANALYSIS_VERSION", version)
     assert await engine.reconcile()
-    expected = {script[6:], bom[6:]}
-    if version == 17:
-        assert reopened.store.query(proven)["edges"] == before
-    else:
-        expected.add(proven[6:])
-    assert {params["guid"] for action, params in editor.calls if action == "source"} == expected
+    assert reopened.store.query(proven)["edges"] == before
+    assert {params["guid"] for action, params in editor.calls if action == "source"} == {
+        script[6:],
+        bom[6:],
+    }
     assert any(
         edge["target"] == target and edge["line"] == 4
         for edge in reopened.store.query(bom)["edges"]
     )
     assert not reopened.diagnostics(bom)["issues"]
+
+
+@pytest.mark.asyncio
+async def test_v17_upgrade_recovers_csharp_references_and_replaces_broad_dependencies(
+    setup, monkeypatch
+):
+    from dataclasses import replace
+    from services.reference_graph import reconcile
+    from services.reference_graph.analysis import CatalogLookups
+
+    store, workspace, editor, engine = setup
+    script = editor.add(
+        1,
+        "Assets/Use.cs",
+        "class Dynamic { void M(string key) { UnityEngine.Resources.Load(key); } }\r"
+        "// Comment\r"
+        'class Literal { void M() { UnityEngine.Resources.Load("Icon"); } }',
+    )
+    target = editor.add(
+        2, "Assets/Resources/Icon.prefab", keys=[{"scheme": "resources", "value": "Icon"}]
+    )
+    parse = reconcile.parse_csharp
+
+    def legacy_facts(owner, path, text, **kwargs):
+        # The v17 tokenizer consumed the rest of this CR-only file as a comment.
+        return replace(parse(owner, path, text.partition("// Comment")[0], **kwargs), version=17)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile, "ANALYSIS_VERSION", 17)
+        patch.setattr(reconcile, "parse_csharp", legacy_facts)
+        assert await engine.reconcile()
+    assert workspace.state("analysis_version") == 17
+    assert store.query(script)["edges"] == []
+    with store._connect(write=True) as db:
+        db.execute("INSERT INTO graph_dependencies VALUES (?,?)", (script, CatalogLookups.ANY))
+
+    editor.calls.clear()
+    reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+    engine = Reconciler(reopened, editor, allowed)
+    assert await engine.reconcile()
+
+    assert {params["guid"] for action, params in editor.calls if action == "source"} == {script[6:]}
+    assert [(edge["target"], edge["line"]) for edge in reopened.store.query(script)["edges"]] == [
+        (target, 3)
+    ]
+
+    def generation():
+        with reopened.store._connect() as db:
+            return db.execute(
+                "SELECT generation FROM observations WHERE owner=? AND provider='code'", (script,)
+            ).fetchone()[0]
+
+    before_unrelated_change = generation()
+    editor.add(3, "Assets/Art/Icon.png")
+    assert await engine.reconcile()
+    assert generation() == before_unrelated_change
 
 
 @pytest.mark.asyncio

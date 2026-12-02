@@ -373,6 +373,73 @@ Addressables.LoadAssetAsync<GameObject>(@"hud");
     assert all(edge.confidence == "possible" for edge in result.edges)
 
 
+@pytest.mark.parametrize("newline", ["\r", "\r\n", "\n", "\u0085", "\u2028", "\u2029"])
+def test_csharp_newlines_keep_reference_and_diagnostic_positions(newline):
+    source = newline.join(
+        [
+            "using UnityEngine;",
+            "class C { void Run() {",
+            "#if false",
+            'Resources.Load("Inactive");',
+            "#else",
+            '// Resources.Load("Comment");',
+            'Resources.Load("UI/Menu");',
+            '/* Ignore: Resources.Load("Comment");',
+            "still a comment */",
+            'var raw = """',
+            "#endif",
+            '""";',
+            'var interpolation = $"""',
+            '{ 1 // } Resources.Load("Comment");',
+            "}",
+            '""";',
+            'Resources.Load("UI/Menu");',
+            'Resources.Load(@"verbatim',
+            'key");',
+            'Resources.Load("""',
+            "raw key",
+            '""");',
+            "#endif",
+            "} }",
+        ]
+    )
+    facts = parse_csharp(
+        "script",
+        "Assets/Use.cs",
+        source,
+        context={"state": "available", "assembly": "Game", "defines": []},
+    )
+    result = AnalysisIndex([facts], catalog()).analyze("script")
+
+    assert {(edge.target, edge.line) for edge in result.edges} == {
+        ("asset:" + "a" * 32, 7),
+        ("asset:" + "a" * 32, 17),
+    }
+    assert {(item["reason"], item["line"], item.get("key")) for item in result.unresolved} == {
+        ("interpolation_expression_not_analyzed", 14, None),
+        ("key_not_found", 18, f"verbatim{newline}key"),
+        ("dynamic_key", 20, None),
+    }
+
+
+@pytest.mark.parametrize("whitespace", ["\v", "\f", "\x1c", "\x1d", "\x1e"])
+def test_non_csharp_line_separators_keep_directive_text_in_the_same_comment(whitespace):
+    source = (
+        "using UnityEngine;\nclass C { void Run() {\n#if true\n// comment"
+        + whitespace
+        + '#endif\nResources.Load("UI/Menu");\n#endif\n} }'
+    )
+    facts = parse_csharp(
+        "script",
+        "Assets/Use.cs",
+        source,
+        context={"state": "available", "assembly": "Game", "defines": []},
+    )
+    result = AnalysisIndex([facts], catalog()).analyze("script")
+
+    assert [(edge.target, edge.line) for edge in result.edges] == [("asset:" + "a" * 32, 5)]
+
+
 @pytest.mark.parametrize(
     "literal",
     [

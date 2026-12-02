@@ -262,11 +262,11 @@ class GraphWorkspace:
             previous = self._state(connection, "analysis_version")
             if previous == version:
                 return
-            if previous in range(7, 17) and previous < version <= 17:
+            if previous in range(7, 18) and previous < version <= 18:
                 # Known upgrades preserve proven YAML GUID/fileID observations.
                 # Version 17 can also recover BOM text previously classified as binary.
                 affected = "json_extract(graph_assets.payload,'$.source_format')='csharp'"
-                if version == 17:
+                if previous < 17 <= version:
                     affected += (
                         " OR (json_extract(graph_assets.payload,'$.source_format')='unity_yaml'"
                         " AND EXISTS (SELECT 1 FROM graph_documents d"

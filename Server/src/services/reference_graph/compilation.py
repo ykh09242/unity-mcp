@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 _WORD = re.compile(r"[^\W\d]\w*", re.UNICODE)
 _CONDITION = re.compile(r"\s*(&&|\|\||==|!=|[!()]|[^\W\d]\w*)", re.UNICODE)
 _PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "!": 4}
 _STRING_PREFIX = re.compile(r'(?:\$+@?|@\$?)?("{3,}|"|\')')
+CSHARP_NEWLINE_CHARS = "\r\n\u0085\u2028\u2029"
+CSHARP_NEWLINE = re.compile(rf"\r\n|[{CSHARP_NEWLINE_CHARS}]")
 
 
 class ConditionalScanError(ValueError):
@@ -127,12 +129,24 @@ def _lexical_state(line: str, state: str, check: Callable[[], None] = lambda: No
     return state
 
 
+def _source_lines(source: str) -> Iterator[str]:
+    start = 0
+    for newline in CSHARP_NEWLINE.finditer(source):
+        yield source[start : newline.end()]
+        start = newline.end()
+    if start < len(source):
+        yield source[start:]
+
+
 def _blank_line(line: str, check: Callable[[], None]) -> str:
     chunks = []
     for offset in range(0, len(line), 4096):
         check()
         chunks.append(
-            "".join(char if char in "\r\n" else " " for char in line[offset : offset + 4096])
+            "".join(
+                char if char in CSHARP_NEWLINE_CHARS else " "
+                for char in line[offset : offset + 4096]
+            )
         )
     return "".join(chunks)
 
@@ -198,7 +212,7 @@ def source_for_build(
         )
     defines, stack, output = set(supplied) if known else set(), [], []
     active, state, conditional = True, "", False
-    for number, line in enumerate(source.splitlines(keepends=True), 1):
+    for number, line in enumerate(_source_lines(source), 1):
         check()
         directive = re.match(r"\s*#\s*(\w+)\b(.*)", line) if not state or not active else None
         if directive:
