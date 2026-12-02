@@ -826,17 +826,18 @@ namespace MCPForUnityTests.EditMode.Tools
             var material = new Material(shader) { mainTexture = texture };
             AssetDatabase.CreateAsset(material, chain[2]);
             Scene previous = SceneManager.GetActiveScene();
-            Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            Assert.IsTrue(AssetDatabase.CopyAsset("Assets/Tests/EditMode/Tools/UIEditingEmptyScene.unity", chain[0]));
+            Scene scene = EditorSceneManager.OpenScene(chain[0], OpenSceneMode.Additive);
             try
             {
+                if (SceneManager.GetActiveScene() != scene)
+                    Assert.IsTrue(SceneManager.SetActiveScene(scene));
                 var source = new GameObject("Door");
-                SceneManager.MoveGameObjectToScene(source, scene);
                 source.AddComponent<MeshRenderer>().sharedMaterial = material;
                 GameObject prefab = PrefabUtility.SaveAsPrefabAsset(source, chain[1]);
                 UnityEngine.Object.DestroyImmediate(source);
                 Assert.IsNotNull(PrefabUtility.InstantiatePrefab(prefab, scene));
-                Assert.IsTrue(EditorSceneManager.SaveScene(scene, chain[0]));
-                AssetDatabase.SaveAssets();
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene));
                 for (int index = 0; index < chain.Length - 1; index++)
                 {
                     JObject page = Call("dependencies", "guid", AssetDatabase.AssetPathToGUID(chain[index]));
