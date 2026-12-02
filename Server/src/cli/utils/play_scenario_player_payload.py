@@ -23,6 +23,10 @@ class PlayerPayloadError(RuntimeError):
     """A selected payload does not match its frozen admission fingerprint."""
 
 
+class PlayerAdmissionTimeout(PlayerPayloadError):
+    """The caller's runtime budget expired before the Player process was launched."""
+
+
 class PayloadFile(BaseModel):
     """One exact regular file covered by the build payload inventory."""
 
@@ -114,7 +118,7 @@ class PlayerPayload(BaseModel):
 def check_deadline(deadline: float | None) -> None:
     """Stop bounded preflight work before admitting a process after its caller deadline."""
     if deadline is not None and time.monotonic() >= deadline:
-        raise PlayerPayloadError("Player admission deadline expired")
+        raise PlayerAdmissionTimeout("Player admission deadline expired")
 
 
 def _regular_path(path: Path, root: Path) -> None:

@@ -26,6 +26,7 @@ from cli.utils.play_scenario_player import (
     run_player,
 )
 from cli.utils.play_scenario_player_payload import (
+    PlayerAdmissionTimeout,
     PlayerPayload,
     PlayerPayloadError,
     PAYLOAD_MANIFEST_LIMIT,
@@ -221,7 +222,12 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
     if options.output_directory.resolve().is_relative_to(root):
         raise PlayerLaunchError("Player suite output must be outside the immutable build root")
     deadline = time.monotonic() + options.max_runtime_seconds
-    verify_player_payload(root, bundle, deadline)
+    deadline_reason = "Player suite whole-run deadline expired"
+    timed_out = False
+    try:
+        verify_player_payload(root, bundle, deadline)
+    except PlayerAdmissionTimeout:
+        timed_out = True
     manifest_hash = sha256(canonical(raw).encode("utf-8")).hexdigest()
     suite_id = uuid4().hex
     directory = options.output_directory.resolve() / suite_id
@@ -247,14 +253,13 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
             "failure_policy": options.failure_policy or bundle.failure_policy,
         },
     }
-    stop_reason = None
+    stop_reason = deadline_reason if timed_out else None
     cancelled = False
-    timed_out = False
     interrupted = False
     policy = options.failure_policy or bundle.failure_policy
     for entry in entries:
         if stop_reason is None and time.monotonic() >= deadline:
-            stop_reason = "Player suite whole-run deadline expired"
+            stop_reason = deadline_reason
             timed_out = True
         if stop_reason is not None:
             entry.update(status="skipped", skip_reason=stop_reason)
@@ -296,7 +301,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                 stop_reason = "Player suite interrupted; remaining children were not launched"
             elif outcome.diagnostics.get("caller_deadline_reached"):
                 timed_out = True
-                stop_reason = "Player suite whole-run deadline expired"
+                stop_reason = deadline_reason
             elif outcome.report["status"] == "cancelled" and not outcome.diagnostics.get(
                 "deadline_reached"
             ):
@@ -315,6 +320,11 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                 )
             cancelled = interrupted = True
             stop_reason = "Player suite interrupted; remaining children were not launched"
+        except PlayerAdmissionTimeout:
+            timed_out = True
+            stop_reason = deadline_reason
+            entry.pop("job_id")
+            entry.update(status="skipped", skip_reason=stop_reason)
         except (PlayerLaunchError, PlayerPayloadError, OSError, ValueError) as error:
             entry.update(status="failed", client_error=str(error)[:2048])
             report["client_error"] = (
@@ -327,7 +337,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                     stop_reason = "Player suite interrupted; remaining children were not launched"
                 elif error.caller_deadline_reached:
                     timed_out = True
-                    stop_reason = "Player suite whole-run deadline expired"
+                    stop_reason = deadline_reason
     report["status"] = (
         "cancelled"
         if cancelled

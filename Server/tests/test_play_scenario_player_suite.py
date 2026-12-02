@@ -13,6 +13,7 @@ from xml.etree import ElementTree
 from click.testing import CliRunner
 from cli.main import cli
 from cli.utils import play_scenario_player as player
+from cli.utils import play_scenario_player_payload as payload
 from models.play_scenarios import PlayScenario
 import pytest
 
@@ -344,6 +345,61 @@ def test_child_timeout_does_not_expire_the_whole_suite(suite_bundle, owned_child
         if mode == "wait_cancel"
         else ["timed_out", "succeeded", "succeeded"]
     )
+
+
+@pytest.mark.parametrize("completed_children", [0, 1])
+def test_whole_suite_deadline_during_immutable_payload_rehash(
+    suite_bundle, owned_children, monkeypatch, completed_children
+):
+    build, output, _ = suite_bundle
+    processes = owned_children[1]
+    clock = 0
+
+    def start_digest(*args):
+        nonlocal clock
+        # The streaming content verifier starts an empty digest immediately before its read loop.
+        if not args and len(processes) == completed_children:
+            clock = float("inf")
+        return sha256(*args)
+
+    monkeypatch.setattr(payload, "sha256", start_digest)
+    monkeypatch.setattr(payload, "time", SimpleNamespace(monotonic=lambda: clock))
+    module = api()
+    result = module.run_player_suite(
+        module.PlayerSuiteOptions(build_directory=build, output_directory=output)
+    )
+    assert result.exit_code == 1 and result.report["status"] == "timed_out"
+    assert "client_error" not in result.report
+    entries = json.loads((result.directory / "suite.json").read_text())["scenarios"]
+    assert len(processes) == completed_children
+    for entry in entries[:completed_children]:
+        assert entry["report"]["status"] == entry["status"] == "succeeded"
+    for entry in entries[completed_children:]:
+        assert entry["status"] == "skipped" and "whole-run deadline" in entry["skip_reason"]
+        assert "job_id" not in entry and "report" not in entry
+
+
+def test_content_corruption_during_second_child_admission_stays_a_failure(
+    suite_bundle, owned_children, monkeypatch
+):
+    build, output, _ = suite_bundle
+    module = api()
+    write_artifacts = module.write_player_artifacts
+
+    def change_build_after_first_child(*args):
+        write_artifacts(*args)
+        executable = build / "MCPScenarioPlayer.exe"
+        executable.write_bytes(b"x" * executable.stat().st_size)
+
+    monkeypatch.setattr(module, "write_player_artifacts", change_build_after_first_child)
+    result = module.run_player_suite(
+        module.PlayerSuiteOptions(build_directory=build, output_directory=output)
+    )
+    assert result.exit_code == 1 and result.report["status"] == "failed"
+    entries = result.report["scenarios"]
+    assert [entry["status"] for entry in entries] == ["succeeded", "failed", "skipped"]
+    assert "fingerprint mismatch" in entries[1]["client_error"]
+    assert len(owned_children[1]) == 1
 
 
 def test_manifest_drift_between_children_refuses_next_launch(
