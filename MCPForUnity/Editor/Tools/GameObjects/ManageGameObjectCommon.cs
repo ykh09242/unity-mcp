@@ -124,7 +124,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             return presentTypes;
         }
 
-        internal static GameObject FindMutationTarget(JToken targetToken, string searchMethod, JObject findParams = null)
+        internal static ErrorResponse ResolveMutationTarget(JToken targetToken, string searchMethod, out GameObject target, JObject findParams = null)
         {
             bool exactId = (string.IsNullOrEmpty(searchMethod) || searchMethod == "by_id") && int.TryParse(targetToken?.ToString(), out _);
             if (exactId)
@@ -132,7 +132,21 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 findParams = findParams == null ? new JObject() : (JObject)findParams.DeepClone();
                 findParams["searchInactive"] = true;
             }
-            return FindObjectInternal(targetToken, searchMethod, findParams);
+            const int candidateLimit = 8;
+            var matches = FindObjectsInternal(targetToken, searchMethod, true, findParams, candidateLimit);
+            target = matches.Count == 1 ? matches[0] : null;
+            if (target != null)
+                return null;
+            if (matches.Count == 0)
+                return new ErrorResponse($"Target GameObject ('{targetToken}') not found using method '{searchMethod ?? "default"}'.");
+            return new ErrorResponse(
+                "ambiguous_target",
+                new
+                {
+                    message = "Multiple GameObjects match the target. Retry with search_method='by_id' and the intended instance ID.",
+                    candidates = matches.Select(go => new { instanceID = go.GetInstanceIDCompat(), path = GameObjectLookup.GetGameObjectPath(go) }).ToArray(),
+                }
+            );
         }
 
         internal static GameObject FindObjectInternal(JToken targetToken, string searchMethod, JObject findParams = null)
@@ -148,7 +162,13 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             return results.Count > 0 ? results[0] : null;
         }
 
-        internal static List<GameObject> FindObjectsInternal(JToken targetToken, string searchMethod, bool findAll, JObject findParams = null)
+        internal static List<GameObject> FindObjectsInternal(
+            JToken targetToken,
+            string searchMethod,
+            bool findAll,
+            JObject findParams = null,
+            int limit = int.MaxValue
+        )
         {
             List<GameObject> results = new List<GameObject>();
             string searchTerm = findParams?["searchTerm"]?.ToString() ?? targetToken?.ToString();
@@ -191,7 +211,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     var searchPoolName = rootSearchObject
                         ? rootSearchObject.GetComponentsInChildren<Transform>(searchInactive).Select(t => t.gameObject)
                         : GetAllSceneObjects(searchInactive);
-                    AddMatches(results, searchPoolName.Where(go => go.name == searchTerm), findAll);
+                    AddMatches(results, searchPoolName.Where(go => go.name == searchTerm), findAll, limit);
                     break;
 
                 case "by_path":
@@ -213,9 +233,18 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                                 if (GameObjectLookup.MatchesPath(go, searchTerm))
                                 {
                                     results.Add(go);
-                                    if (!findAll)
+                                    if (!findAll || results.Count >= limit)
                                         break;
                                 }
+                            }
+                        }
+                        else if (findAll)
+                        {
+                            foreach (int match in GameObjectLookup.SearchGameObjects("by_path", searchTerm, false, limit))
+                            {
+                                var candidate = FindEligibleId(match, false);
+                                if (candidate != null)
+                                    results.Add(candidate);
                             }
                         }
                         else
@@ -231,7 +260,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     var searchPoolTag = rootSearchObject
                         ? rootSearchObject.GetComponentsInChildren<Transform>(searchInactive).Select(t => t.gameObject)
                         : GetAllSceneObjects(searchInactive);
-                    AddMatches(results, searchPoolTag.Where(go => go.CompareTag(searchTerm)), findAll);
+                    AddMatches(results, searchPoolTag.Where(go => go.CompareTag(searchTerm)), findAll, limit);
                     break;
 
                 case "by_layer":
@@ -240,13 +269,13 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         : GetAllSceneObjects(searchInactive);
                     if (int.TryParse(searchTerm, out int layerIndex))
                     {
-                        AddMatches(results, searchPoolLayer.Where(go => go.layer == layerIndex), findAll);
+                        AddMatches(results, searchPoolLayer.Where(go => go.layer == layerIndex), findAll, limit);
                     }
                     else
                     {
                         int namedLayer = LayerMask.NameToLayer(searchTerm);
                         if (namedLayer != -1)
-                            AddMatches(results, searchPoolLayer.Where(go => go.layer == namedLayer), findAll);
+                            AddMatches(results, searchPoolLayer.Where(go => go.layer == namedLayer), findAll, limit);
                     }
                     break;
 
@@ -257,7 +286,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         var searchPoolComp = rootSearchObject
                             ? rootSearchObject.GetComponentsInChildren<Transform>(searchInactive).Select(t => t.gameObject)
                             : GetAllSceneObjects(searchInactive);
-                        AddMatches(results, searchPoolComp.Where(go => go.GetComponent(componentType) != null), findAll);
+                        AddMatches(results, searchPoolComp.Where(go => go.GetComponent(componentType) != null), findAll, limit);
                     }
                     else
                     {
@@ -305,9 +334,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             return results.Distinct().ToList();
         }
 
-        internal static void AddMatches(List<GameObject> results, IEnumerable<GameObject> matches, bool findAll)
+        internal static void AddMatches(List<GameObject> results, IEnumerable<GameObject> matches, bool findAll, int limit = int.MaxValue)
         {
-            results.AddRange(findAll ? matches : matches.Take(1));
+            results.AddRange(matches.Take(findAll ? limit : 1));
         }
 
         private static GameObject FindEligibleId(int instanceId, bool includeInactive)

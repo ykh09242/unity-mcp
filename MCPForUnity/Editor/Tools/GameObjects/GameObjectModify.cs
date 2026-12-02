@@ -23,11 +23,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 findParams = new JObject { ["searchInactive"] = true };
             }
 
-            GameObject targetGo = ManageGameObjectCommon.FindMutationTarget(targetToken, searchMethod, findParams);
-            if (targetGo == null)
-            {
-                return new ErrorResponse($"Target GameObject ('{targetToken}') not found using method '{searchMethod ?? "default"}'.");
-            }
+            var targetError = ManageGameObjectCommon.ResolveMutationTarget(targetToken, searchMethod, out GameObject targetGo, findParams);
+            if (targetError != null)
+                return targetError;
 
             // Resolve deterministic inputs before any rename, asset rename, or Undo recording.
             string layerName = @params["layer"]?.ToString();

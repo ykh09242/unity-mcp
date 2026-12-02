@@ -186,7 +186,9 @@ async def manage_gameobject(
     | None = None,
     target: Annotated[
         str,
-        "GameObject identifier by name, path, or instance ID for modify/delete/duplicate actions",
+        "GameObject identifier for modify, delete, duplicate, move_relative and look_at. "
+        "Single-target actions require one match. ambiguous_target returns candidate instanceIDs "
+        "and hierarchy paths; retry with the intended ID and search_method='by_id'.",
     ]
     | None = None,
     search_method: Annotated[

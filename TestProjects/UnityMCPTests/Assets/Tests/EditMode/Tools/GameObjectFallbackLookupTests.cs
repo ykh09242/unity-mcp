@@ -49,6 +49,72 @@ namespace MCPForUnityTests.EditMode.Tools
         [TestCase(true, false)]
         [TestCase(false, true)]
         [TestCase(true, true)]
+        public void SingleMutationRejectsAmbiguousTargetsAndAcceptsAnExactId(bool usePath, bool duplicate)
+        {
+            string selector = usePath ? "/" + GameObjectLookup.GetGameObjectPath(first) : first.name;
+            var request = new JObject
+            {
+                ["action"] = duplicate ? "duplicate" : "modify",
+                ["target"] = selector,
+                ["position"] = new JArray(3, 4, 5),
+            };
+            JObject rejected = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            Assert.AreEqual("ambiguous_target", (string)rejected["code"], rejected.ToString());
+            var candidates = (JArray)rejected["data"]["candidates"];
+            CollectionAssert.AreEquivalent(
+                new[] { first.GetInstanceIDCompat(), second.GetInstanceIDCompat() },
+                candidates.Select(item => (int)item["instanceID"])
+            );
+            Assert.IsTrue(candidates.All(item => (string)item["path"] == GameObjectLookup.GetGameObjectPath(first)));
+            Assert.AreEqual(2, root.transform.childCount);
+            Assert.AreEqual(Vector3.zero, first.transform.position);
+            Assert.AreEqual(Vector3.zero, second.transform.position);
+
+            request["target"] = second.GetInstanceIDCompat().ToString();
+            request["searchMethod"] = "by_id";
+            JObject retried = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            Assert.IsTrue(retried.Value<bool>("success"), retried.ToString());
+            Assert.AreEqual(duplicate ? 3 : 2, root.transform.childCount);
+            Assert.AreEqual(Vector3.zero, first.transform.position);
+            Assert.AreEqual(duplicate ? Vector3.zero : new Vector3(3, 4, 5), second.transform.position);
+        }
+
+        [TestCase("look_at")]
+        [TestCase("move_relative")]
+        public void OrientationAndRelativeMovementRequireUniqueSubjects(string action)
+        {
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["target"] = first.name,
+                ["searchMethod"] = "by_name",
+                ["reference_object"] = root.GetInstanceIDCompat(),
+                ["direction"] = "right",
+                ["look_at_target"] = new JArray(1, 0, 0),
+            };
+            var rejected = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            Assert.AreEqual("ambiguous_target", (string)rejected["code"], rejected.ToString());
+            Assert.AreEqual(Quaternion.identity, first.transform.rotation);
+            Assert.AreEqual(Quaternion.identity, second.transform.rotation);
+            Assert.AreEqual(Vector3.zero, first.transform.position);
+            Assert.AreEqual(Vector3.zero, second.transform.position);
+
+            request["target"] = second.GetInstanceIDCompat().ToString();
+            request["searchMethod"] = "by_id";
+            var retried = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            Assert.IsTrue(retried.Value<bool>("success"), retried.ToString());
+            Assert.AreEqual(Quaternion.identity, first.transform.rotation);
+            Assert.AreEqual(Vector3.zero, first.transform.position);
+            if (action == "look_at")
+                Assert.Less(Vector3.Angle(second.transform.forward, Vector3.right), 0.01f);
+            else
+                Assert.AreEqual(Vector3.right, second.transform.position);
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
         public void ManualPath_PreservesFirstAllAndInactiveOrder(bool findAll, bool inactiveFirst)
         {
             first.SetActive(!inactiveFirst);

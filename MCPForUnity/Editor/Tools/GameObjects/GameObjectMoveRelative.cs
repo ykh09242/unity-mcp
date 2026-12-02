@@ -12,11 +12,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
     {
         internal static object Handle(JObject @params, JToken targetToken, string searchMethod)
         {
-            GameObject targetGo = ManageGameObjectCommon.FindMutationTarget(targetToken, searchMethod);
-            if (targetGo == null)
-            {
-                return new ErrorResponse($"Target GameObject ('{targetToken}') not found using method '{searchMethod ?? "default"}'.");
-            }
+            var targetError = ManageGameObjectCommon.ResolveMutationTarget(targetToken, searchMethod, out GameObject targetGo);
+            if (targetError != null)
+                return targetError;
 
             JToken referenceToken = @params["reference_object"];
             if (referenceToken == null)

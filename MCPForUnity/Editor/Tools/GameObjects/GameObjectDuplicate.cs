@@ -15,11 +15,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
         internal static object Handle(JObject @params, JToken targetToken, string searchMethod)
         {
-            GameObject sourceGo = ManageGameObjectCommon.FindMutationTarget(targetToken, searchMethod);
-            if (sourceGo == null)
-            {
-                return new ErrorResponse($"Target GameObject ('{targetToken}') not found using method '{searchMethod ?? "default"}'.");
-            }
+            var targetError = ManageGameObjectCommon.ResolveMutationTarget(targetToken, searchMethod, out GameObject sourceGo);
+            if (targetError != null)
+                return targetError;
 
             JToken nameToken = @params["new_name"];
             // Default Command JSON parsing represents ISO string names as Date tokens.
