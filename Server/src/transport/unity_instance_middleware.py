@@ -843,6 +843,18 @@ class UnityInstanceMiddleware(Middleware):
         receipt = None
         options = execution_options(ctx)
         selector = params.get("unity_instance")
+        if (
+            name == "set_active_instance"
+            and not config.http_remote_hosted
+            and (config.transport_mode or "stdio").lower() == "stdio"
+            and options is None
+            and selector is None
+            and _trusted_builtin_callback(getattr(resolved_tool, "fn", None), name, None)
+        ):
+            # The public control resolves its own destination, including an optional observation.
+            arguments.pop("unity_instance", None)
+            await self._inject_request_identity(ctx, user_id)
+            return await self._call_admitted_tool(context, call_next)
         if connection_inventory_call(server, name, params) and _trusted_builtin_callback(
             getattr(resolved_tool, "fn", None), name, None
         ):

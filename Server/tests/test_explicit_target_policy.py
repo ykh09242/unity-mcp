@@ -605,7 +605,7 @@ async def test_actual_builtin_callbacks_and_receipt_controls_keep_their_identity
         selection,
         "get_unity_connection_pool",
         lambda: SimpleNamespace(
-            discover_fresh_inventory=AsyncMock(return_value=target_server.inventory)
+            discover_exact_instance=AsyncMock(return_value=target_server.inventory)
         ),
     )
     server = FastMCP("actual-target-callback-identity")

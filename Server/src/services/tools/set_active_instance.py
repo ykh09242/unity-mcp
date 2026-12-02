@@ -6,7 +6,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 
 from services.registry import mcp_for_unity_tool
-from transport.legacy.unity_connection import get_unity_connection_pool
+from transport.legacy.unity_connection import UnityConnectionPool, get_unity_connection_pool
 from transport.unity_instance_middleware import (
     get_unity_instance_middleware,
     resolve_discovered_instance,
@@ -88,7 +88,11 @@ async def set_active_instance(
             )
     else:
         pool = get_unity_connection_pool()
-        instances = await pool.discover_fresh_inventory()
+        instances = (
+            await pool.discover_exact_instance(value)
+            if UnityConnectionPool.is_exact_instance_id(value)
+            else await pool.discover_fresh_inventory()
+        )
 
     if not instances and not value.isdigit():
         return {

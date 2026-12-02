@@ -411,6 +411,11 @@ async def test_completed_observation_cannot_satisfy_request_while_delivery_is_pe
     monkeypatch.setattr(uc, "submit_owned_executor", delay_first_result)
     monkeypatch.setattr(PortDiscovery, "discover_unity_instance", lambda _: inventory[0])
     monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
+    monkeypatch.setattr(
+        PortDiscovery,
+        "discover_unity_instance",
+        lambda value: next((candidate for candidate in inventory if candidate.id == value), None),
+    )
     first = asyncio.create_task(middleware._resolve_instance_value(selector, ctx))
     try:
         await await_signal(observed, "completed metadata worker", producers=[first])
@@ -574,6 +579,37 @@ def public_selection(local_discovery, monkeypatch):
     monkeypatch.setattr(selection_tool, "get_unity_instance_middleware", lambda: middleware)
     monkeypatch.setattr(selection_tool, "is_sessionless", lambda _: False)
     return selection_tool.set_active_instance
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selector,expected_scans", [("Main@deadbeef", ["Main@deadbeef"]), ("dead", ["all"])]
+)
+async def test_selection_tool_only_discovers_its_destination(
+    local_discovery, public_selection, monkeypatch, selector, expected_scans
+):
+    from fastmcp import Client, FastMCP
+
+    _, target, middleware, _ = local_discovery
+    scans = []
+
+    def discover_one(value):
+        scans.append(value)
+        return target
+
+    def discover_all():
+        scans.append("all")
+        return [target]
+
+    monkeypatch.setattr(PortDiscovery, "discover_unity_instance", discover_one)
+    monkeypatch.setattr(PortDiscovery, "discover_all_unity_instances", discover_all)
+    server = FastMCP("stdio selection")
+    server.add_middleware(middleware)
+    server.tool(public_selection)
+    async with Client(server, mode="legacy", cache=False) as client:
+        result = await client.call_tool("set_active_instance", {"instance": selector})
+    assert result.data["data"]["instance"] == target.id
+    assert scans == expected_scans
 
 
 @pytest.mark.asyncio
