@@ -21,7 +21,7 @@ Performs CRUD operations on GameObjects. Actions: create, modify, delete, duplic
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['create', 'modify', 'delete', 'duplicate', 'move_relative', 'look_at', 'placement'] \| None` | — | Action to perform on GameObject. |
-| `target` | `str \| None` | — | GameObject identifier by name, path, or instance ID for modify/delete/duplicate actions |
+| `target` | `str \| None` | — | GameObject identifier for modify, delete, duplicate, move_relative and look_at. Single-target actions require one match. ambiguous_target returns candidate instanceIDs and hierarchy paths; retry with the intended ID and search_method='by_id'. |
 | `search_method` | `Literal['by_id', 'by_name', 'by_path', 'by_tag', 'by_layer', 'by_component'] \| None` | — | How to resolve 'target'. If omitted, Unity infers: instance ID -> by_id, path (contains '/') -> by_path, otherwise by_name. Delete removes all matches, including inactive objects; use by_id with a current instance ID to delete one object. |
 | `name` | `str \| None` | — | GameObject name for 'create' (initial name) and 'modify' (rename) actions. |
 | `tag` | `str \| None` | — | Tag name - used for both 'create' (initial tag) and 'modify' (change tag) |
