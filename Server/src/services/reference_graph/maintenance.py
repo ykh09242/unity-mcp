@@ -126,11 +126,11 @@ def _ledger(root: Path, *, write: bool = False):
         yield db
 
 
-def _load(path: Path) -> dict:
+def _load(path: Path, *, limit: int = MAX_MANIFEST_BYTES) -> dict:
     _exact_file(path, required=True)
     with path.open("rb") as stream:
-        payload = stream.read(MAX_MANIFEST_BYTES + 1)
-    if len(payload) > MAX_MANIFEST_BYTES:
+        payload = stream.read(limit + 1)
+    if len(payload) > limit:
         raise ValueError("Maintenance manifest exceeds its size limit; preserve it")
     result = json.loads(payload)
     if not isinstance(result, dict):
@@ -147,9 +147,9 @@ def _sync_directory(path: Path) -> None:
             os.close(descriptor)
 
 
-def _write_new(path: Path, value: dict) -> None:
+def _write_new(path: Path, value: dict, *, limit: int = MAX_MANIFEST_BYTES) -> None:
     data = json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False).encode("utf-8")
-    if len(data) > MAX_MANIFEST_BYTES:
+    if len(data) > limit:
         raise ValueError("Maintenance manifest exceeds its size limit")
     _exact_file(path)
     if path.exists():
@@ -402,15 +402,20 @@ def _validate_manifest(manifest: dict, root: Path, name: str, destination: Path)
         raise ValueError("Invalid archive evidence or policy summary")
 
 
-def _copy_file(source: Path, destination: Path, record: dict) -> None:
+def _copy_file(
+    source: Path, destination: Path, record: dict, *, temporary: Path | None = None
+) -> None:
     if _exact_file(destination):
         _verify(destination, record)
         return
     _verify(source, record)
-    temporary = destination.with_name(destination.name + ".partial")
-    # Only our deterministic partial file is retryable; never overwrite a final copy.
+    # Both partial paths are reserved by an archive manifest or a recovery note.
+    temporary = temporary or destination.with_name(destination.name + ".partial")
     _exact_file(temporary)
-    with source.open("rb") as source_stream, temporary.open("wb") as target:
+    with (
+        source.open("rb") as source_stream,
+        os.fdopen(os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "wb") as target,
+    ):
         while chunk := source_stream.read(1024 * 1024):
             target.write(chunk)
         target.flush()
@@ -420,27 +425,125 @@ def _copy_file(source: Path, destination: Path, record: dict) -> None:
     _sync_directory(destination.parent)
 
 
-def _release_reservation(root: Path, manifest: dict) -> None:
-    with _ledger(root, write=True) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        old = db.execute(
-            "SELECT receipt FROM archived_scopes WHERE name=?", (manifest["name"],)
-        ).fetchone()
-        encoded = json.dumps(manifest, sort_keys=True, ensure_ascii=True, allow_nan=False)
-        if old:
-            if old[0] != encoded:
-                raise ValueError("Archive receipt conflicts with the ledger; preserve both")
-            return
-        row = db.execute(
-            "SELECT owner,project,capacity,reserved FROM scopes WHERE name=?", (manifest["name"],)
-        ).fetchone()
-        if row is None or dict(row) != manifest["reservation"]:
-            raise ValueError("Scope reservation changed; preserve the pending archive")
-        db.execute(
-            "INSERT INTO archived_scopes VALUES (?,?,?,?)",
-            (manifest["name"], row["owner"], row["project"], encoded),
+def _stage_receipt(db: sqlite3.Connection, manifest: dict) -> None:
+    db.execute("BEGIN IMMEDIATE")
+    name = manifest["name"]
+    old = db.execute("SELECT receipt FROM archived_scopes WHERE name=?", (name,)).fetchone()
+    encoded = json.dumps(manifest, sort_keys=True, ensure_ascii=True, allow_nan=False)
+    row = db.execute(
+        "SELECT owner,project,capacity,reserved FROM scopes WHERE name=?", (name,)
+    ).fetchone()
+    if old:
+        if old[0] != encoded or row is not None:
+            raise ValueError("Archive receipt conflicts with the ledger; preserve both")
+        return
+    if row is None or dict(row) != manifest["reservation"]:
+        raise ValueError("Scope reservation changed; preserve the pending archive")
+    db.execute(
+        "INSERT INTO archived_scopes VALUES (?,?,?,?)",
+        (name, row["owner"], row["project"], encoded),
+    )
+    # Stage both B-tree changes. Other connections retain the original quota
+    # until the archive is verified and the transaction commits.
+    db.execute("DELETE FROM scopes WHERE name=?", (name,))
+
+
+def _release_reservation(db: sqlite3.Connection) -> None:
+    db.commit()
+
+
+def _recovery_note(path: Path, name: str) -> dict | None:
+    if not _exact_file(path):
+        return None
+    note = _load(path, limit=MAX_MANIFEST_BYTES + 256)
+    if (
+        set(note) != {"manifest", "scratch", "directory"}
+        or not isinstance(note["manifest"], dict)
+        or not isinstance(note["manifest"].get("destination"), str)
+        or not isinstance(note["scratch"], str)
+        or not re.fullmatch(r"[a-f0-9]{32}", note["scratch"])
+        or (
+            note["directory"] is not None
+            and not (
+                isinstance(note["directory"], list)
+                and len(note["directory"]) == 2
+                and all(type(number) is int for number in note["directory"])
+            )
         )
-        db.execute("DELETE FROM scopes WHERE name=?", (manifest["name"],))
+    ):
+        raise ValueError("Invalid archive recovery note; preserve the directory")
+    _validate_manifest(note["manifest"], path.parent, name, Path(note["manifest"]["destination"]))
+    return note
+
+
+def _directory_identity(path: Path) -> list[int] | None:
+    if not path.is_dir():
+        return None
+    info = path.stat()
+    return [info.st_dev, info.st_ino]
+
+
+def _scratch(root: Path, note: dict) -> Path:
+    return root / (".archive-restore-" + note["scratch"] + ".partial")
+
+
+def _verify_partial(source: Path, partial: Path) -> None:
+    with source.open("rb") as original, partial.open("rb") as staged:
+        while chunk := staged.read(1024 * 1024):
+            if original.read(len(chunk)) != chunk:
+                raise ValueError("Archive partial does not match the source; preserve both files")
+
+
+def _verify_resume_destination(
+    root: Path, destination: Path, manifest: dict, note: dict | None
+) -> None:
+    if (
+        note is None
+        or note["manifest"] != manifest
+        or not destination.is_dir()
+        or _directory_identity(destination) != note["directory"]
+    ):
+        raise ValueError("Use a new archive directory; existing destination data is preserved")
+    metadata = destination / MANIFEST
+    has_manifest = _exact_file(metadata)
+    if has_manifest and _load(metadata) != manifest:
+        raise ValueError("Archive manifest changed; preserve it")
+    for record in manifest["files"]:
+        final = destination / record["name"]
+        if _exact_file(final):
+            _verify(final, record)
+        else:
+            partial = final.with_name(final.name + ".partial")
+            if _exact_file(partial):
+                # The archive protocol cannot create a partial before its manifest.
+                if not has_manifest:
+                    raise ValueError("Unknown archive partial; preserve the directory")
+                _verify_partial(root / record["name"], partial)
+
+
+def _restore_after_full(
+    root: Path, destination: Path, manifest: dict, recovery: Path, note: dict | None
+) -> None:
+    # Retain the original inventory and destination identity after releasing the
+    # directory-wide gate. A killed copy reuses only its recorded private scratch.
+    if note is None:
+        note = {
+            "manifest": manifest,
+            "scratch": uuid.uuid4().hex,
+            "directory": _directory_identity(destination),
+        }
+        if _exact_file(_scratch(root, note)):
+            raise ValueError("Archive recovery scratch path already exists; retry")
+        _write_new(recovery, note, limit=MAX_MANIFEST_BYTES + 256)
+    temporary = _scratch(root, note)
+    try:
+        for record in manifest["files"]:
+            _copy_file(
+                destination / record["name"], root / record["name"], record, temporary=temporary
+            )
+    finally:
+        if _exact_file(temporary):
+            temporary.unlink()
 
 
 def archive_scope(
@@ -458,6 +561,8 @@ def archive_scope(
     with _offline(root, all_servers_stopped) as stack:
         _selection_locks(stack, root, name)
         pending = root / ARCHIVE_PENDING
+        recovery = root / (".archive-recovery-" + scope + ".json")
+        note = _recovery_note(recovery, name)
         _exact_file(pending)
         if pending.exists():
             manifest = _load(pending)
@@ -484,34 +589,75 @@ def archive_scope(
                     "Select an owned scope reservation; unknown files must be preserved"
                 )
             reservation = dict(row)
-            report = _database_report(root, name, reservation)
-            if destination.exists():
-                raise ValueError(
-                    "Use a new archive directory; existing destination data is preserved"
-                )
-            files = [
-                _digest(root / (name + suffix))
-                for suffix in SIDECARS
-                if (root / (name + suffix)).exists()
-            ]
-            report.update(files=files, stored_bytes=sum(item["bytes"] for item in files))
-            manifest = {
-                "version": 1,
-                "root": str(root),
-                "name": name,
-                "destination": str(destination),
-                "files": files,
-                "reservation": reservation,
-                "report": report,
-            }
+            if note is not None and note["manifest"].get("destination") == str(destination):
+                manifest = note["manifest"]
+                _validate_manifest(manifest, root, name, destination)
+                records = {record["name"]: record for record in manifest["files"]}
+                if reservation != manifest["reservation"]:
+                    raise ValueError("Restored reservation changed; use a new archive destination")
+                for suffix in SIDECARS:
+                    source = root / (name + suffix)
+                    if _exact_file(source) != (source.name in records):
+                        raise ValueError(
+                            "Restored file inventory changed; use a new archive destination"
+                        )
+                    if source.name in records:
+                        _verify(source, records[source.name])
+            else:
+                report = _database_report(root, name, reservation)
+                files = [
+                    _digest(root / (name + suffix))
+                    for suffix in SIDECARS
+                    if (root / (name + suffix)).exists()
+                ]
+                report.update(files=files, stored_bytes=sum(item["bytes"] for item in files))
+                manifest = {
+                    "version": 1,
+                    "root": str(root),
+                    "name": name,
+                    "destination": str(destination),
+                    "files": files,
+                    "reservation": reservation,
+                    "report": report,
+                }
         _validate_manifest(manifest, root, name, destination)
+        resuming = note is not None and note["manifest"] == manifest
+        if pending.exists() and note is not None and not resuming:
+            raise ValueError("Archive recovery note conflicts with the pending archive")
+        if not pending.exists() and destination.exists():
+            _verify_resume_destination(root, destination, manifest, note)
         if not apply:
             return {
                 **manifest["report"],
-                "outcome": "recovery_required" if pending.exists() else "dry_run",
+                "outcome": "recovery_required" if pending.exists() or resuming else "dry_run",
                 "destination": str(destination),
             }
+        # The offline lock and this transaction hold the exact receipt allocation
+        # through copy verification. A crash rolls it back and leaves v1 pending
+        # files resumable. No fresh gate is published if the capped ledger is full.
+        db = stack.enter_context(_ledger(root, write=True))
+        try:
+            _stage_receipt(db, manifest)
+        except sqlite3.DatabaseError as error:
+            if (getattr(error, "sqlite_errorcode", 0) & 0xFF) != sqlite3.SQLITE_FULL:
+                raise
+            db.rollback()
+            if pending.exists():
+                # Older servers removed originals before attempting the receipt.
+                # Restore missing files from verified copies before reopening the
+                # directory, preserving the archive and the original reservation.
+                _restore_after_full(root, destination, manifest, recovery, note)
+                pending.unlink()
+                _sync_directory(root)
+            raise ValueError(
+                "Archive receipt exceeds available ledger space; scope files and reservation retained"
+            ) from error
         if not pending.exists():
+            if note is not None and not resuming:
+                if _exact_file(_scratch(root, note)):
+                    raise ValueError("A prior recovery still owns its scratch; preserve it")
+                recovery.unlink()
+                note = None
             _write_new(pending, manifest)
         destination.mkdir(mode=0o700, exist_ok=True)
         # Interrupted metadata writes and unknown files are preserved. Only the
@@ -533,7 +679,11 @@ def archive_scope(
                 _verify(source, record)
                 source.unlink()
                 _sync_directory(root)
-        _release_reservation(root, manifest)
+        _release_reservation(db)
+        if note is not None:
+            if _exact_file(_scratch(root, note)):
+                _scratch(root, note).unlink()
+            recovery.unlink()
         pending.unlink()
         _sync_directory(root)
         return {**manifest["report"], "outcome": "archived", "destination": str(destination)}

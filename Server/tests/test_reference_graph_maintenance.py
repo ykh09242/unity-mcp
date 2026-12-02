@@ -175,6 +175,9 @@ def test_interrupted_archive_blocks_open_then_retry_preserves_exact_bytes(
         if failure == "copy":
 
             def copy_failure(*_args):
+                with closing(sqlite3.connect(root / ".storage.sqlite")) as db:
+                    assert db.execute("SELECT count(*) FROM scopes").fetchone()[0] == 1
+                    assert db.execute("SELECT count(*) FROM archived_scopes").fetchone()[0] == 0
                 raise OSError("injected full volume")
 
             injected.setattr(maintenance, "_copy_file", copy_failure)
@@ -677,6 +680,9 @@ def test_ledger_transaction_failure_rolls_back_receipt_and_reservation_together(
         maintenance.archive_scope(
             root, scope.key, tmp_path / "archive", all_servers_stopped=True, apply=True
         )
+    assert (root / (scope.key + ".sqlite")).exists()
+    assert not (tmp_path / "archive").exists()
+    assert not (root / maintenance.ARCHIVE_PENDING).exists()
     with closing(sqlite3.connect(root / ".storage.sqlite")) as db, db:
         assert db.execute("SELECT count(*) FROM scopes").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM archived_scopes").fetchone()[0] == 0
@@ -688,3 +694,178 @@ def test_ledger_transaction_failure_rolls_back_receipt_and_reservation_together(
         == "archived"
     )
     assert _count(root) == 0
+
+
+@pytest.mark.parametrize("legacy_pending", [None, "before_manifest", "partial_copy", "removed"])
+def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
+    tmp_path, monkeypatch, legacy_pending
+):
+    maintenance = _maintenance()
+    root = tmp_path / "state"
+    scope, _ = _seed(root, "to-archive")
+    peer, _ = _seed(root, "other")
+    source = root / (scope.key + ".sqlite")
+    original = source.read_bytes()
+    destination = tmp_path / "archive"
+    ledger = root / ".storage.sqlite"
+    if legacy_pending:
+
+        def interrupted(*args, **kwargs):
+            raise OSError("receipt interrupted")
+
+        with monkeypatch.context() as injected:
+            if legacy_pending == "removed":
+                injected.setattr(maintenance, "_release_reservation", interrupted)
+            elif legacy_pending == "before_manifest":
+                write_new = maintenance._write_new
+
+                def stop_manifest(path, value, **kwargs):
+                    if path == destination / maintenance.MANIFEST:
+                        interrupted()
+                    write_new(path, value, **kwargs)
+
+                injected.setattr(maintenance, "_write_new", stop_manifest)
+            else:
+
+                def stop_copy(before, after, _record):
+                    after.with_name(after.name + ".partial").write_bytes(before.read_bytes()[:120])
+                    interrupted()
+
+                injected.setattr(maintenance, "_copy_file", stop_copy)
+            with pytest.raises(OSError, match="receipt interrupted"):
+                maintenance.archive_scope(
+                    root, scope.key, destination, all_servers_stopped=True, apply=True
+                )
+        assert source.exists() == (legacy_pending != "removed")
+        if legacy_pending == "removed":
+            assert (destination / source.name).read_bytes() == original
+        (destination / "operator.txt").write_bytes(b"keep")
+        assert (root / maintenance.ARCHIVE_PENDING).exists()
+
+    cap = maintenance.LEDGER_BYTES
+    with closing(sqlite3.connect(ledger, isolation_level=None)) as db:
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        # Only the synthetic filler uses a memory journal and relaxed sync.
+        db.execute("PRAGMA journal_mode=MEMORY")
+        db.execute("PRAGMA synchronous=OFF")
+        db.execute(f"PRAGMA max_page_count={cap // page_size}")
+        with pytest.raises(sqlite3.OperationalError) as full:
+            for index in range(cap // 3400 + 1):
+                db.execute(
+                    "INSERT INTO archived_scopes VALUES (?,?,NULL,zeroblob(3400))",
+                    (f"{index:064x}.sqlite", "1" * 64),
+                )
+        assert full.value.sqlite_errorcode == sqlite3.SQLITE_FULL
+
+    if legacy_pending == "removed":
+        # An orderly I/O failure releases its scratch. A killed process cannot
+        # run finally; its persisted scratch identity must be reused every time.
+        def fail_promotion(before, after):
+            if Path(after) == source:
+                raise PermissionError("restore promotion interrupted")
+            return rename(before, after)
+
+        rename = os.rename
+        with monkeypatch.context() as injected:
+            injected.setattr(os, "rename", fail_promotion)
+            with pytest.raises(PermissionError, match="restore promotion"):
+                maintenance.archive_scope(
+                    root, scope.key, destination, all_servers_stopped=True, apply=True
+                )
+        assert not list(root.glob(".archive-restore-*.partial"))
+        verify = maintenance._verify
+
+        def fail_verification(path, record):
+            if path.name.startswith(".archive-restore-"):
+                raise ValueError("restore verification interrupted")
+            verify(path, record)
+
+        def fail_sync(_descriptor):
+            raise OSError("restore write interrupted")
+
+        for receiver, method, failure in [
+            (maintenance, "_verify", fail_verification),
+            (os, "fsync", fail_sync),
+        ]:
+            with monkeypatch.context() as injected:
+                injected.setattr(receiver, method, failure)
+                with pytest.raises((ValueError, OSError), match="restore .* interrupted"):
+                    maintenance.archive_scope(
+                        root, scope.key, destination, all_servers_stopped=True, apply=True
+                    )
+            assert not list(root.glob(".archive-restore-*.partial"))
+        crash = """
+import os, sys
+from pathlib import Path
+from services.reference_graph import maintenance
+rename = os.rename
+def stop(before, after):
+    if Path(after).name == sys.argv[2] + ".sqlite":
+        os._exit(43)
+    rename(before, after)
+os.rename = stop
+maintenance.archive_scope(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), all_servers_stopped=True, apply=True)
+"""
+        for _ in range(2):
+            child = subprocess.run(
+                [sys.executable, "-B", "-c", crash, str(root), scope.key, str(destination)],
+                env=_environment(),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            assert child.returncode == 43, child.stderr
+            assert len(list(root.glob(".archive-restore-*.partial"))) == 1
+            assert (root / maintenance.ARCHIVE_PENDING).exists()
+            assert not source.exists()
+    with pytest.raises(ValueError, match="available ledger space"):
+        maintenance.archive_scope(
+            root, scope.key, destination, all_servers_stopped=True, apply=True
+        )
+    assert not (root / maintenance.ARCHIVE_PENDING).exists()
+    assert not list(root.glob(".archive-restore-*.partial"))
+    assert source.read_bytes() == original
+    assert destination.exists() == bool(legacy_pending)
+    with closing(sqlite3.connect(ledger)) as db:
+        assert db.execute("SELECT count(*) FROM scopes").fetchone()[0] == 2
+        assert not db.execute(
+            "SELECT 1 FROM archived_scopes WHERE name=?", (source.name,)
+        ).fetchone()
+    keep = GraphStore.open(root, peer)
+    assert keep.query("owner")["edges"][0]["target"] == "target"
+    del keep
+    gc.collect()
+    with closing(sqlite3.connect(ledger)) as db, db:
+        db.execute("DELETE FROM archived_scopes WHERE owner=?", ("1" * 64,))
+    if legacy_pending == "before_manifest":
+        moved = destination.rename(tmp_path / "held-original-destination")
+        destination.mkdir()
+        (destination / "private").write_bytes(b"owner")
+        with pytest.raises(ValueError, match="existing destination"):
+            maintenance.archive_scope(
+                root, scope.key, destination, all_servers_stopped=True, apply=True
+            )
+        assert list(destination.iterdir()) == [destination / "private"]
+        destination.rename(tmp_path / "operator-destination")
+        moved.rename(destination)
+        foreign = destination / (source.name + ".partial")
+        foreign.write_bytes(b"operator file")
+        with pytest.raises(ValueError, match="Unknown archive partial"):
+            maintenance.archive_scope(
+                root, scope.key, destination, all_servers_stopped=True, apply=True
+            )
+        assert not (root / maintenance.ARCHIVE_PENDING).exists()
+        assert foreign.read_bytes() == b"operator file"
+        foreign.unlink()
+    for outcome in ("archived", "already_archived"):
+        assert (
+            maintenance.archive_scope(
+                root, scope.key, destination, all_servers_stopped=True, apply=True
+            )["outcome"]
+            == outcome
+        )
+    assert (destination / source.name).read_bytes() == original
+    if legacy_pending:
+        assert (destination / "operator.txt").read_bytes() == b"keep"
+    assert not list(root.glob(".archive-recovery-*"))
