@@ -21,10 +21,14 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             "load_scene",
             "click_ui",
             "wait_scene",
+            "set_active_scene",
+            "unload_scene",
             "wait_object",
             "wait_ui_focus",
             "reset_state",
             "wait_state",
+            "mark_events",
+            "wait_events",
             "input",
         };
 
@@ -32,21 +36,29 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             action == "load_scene" ? "Load a scene"
             : action == "click_ui" ? "Click a UI element"
             : action == "wait_scene" ? "Wait for a scene"
+            : action == "set_active_scene" ? "Set the active scene"
+            : action == "unload_scene" ? "Unload a scene"
             : action == "wait_object" ? "Wait for an object"
             : action == "wait_ui_focus" ? "Wait for uGUI focus"
             : action == "reset_state" ? "Reset registered state"
             : action == "wait_state" ? "Wait for a state value"
+            : action == "mark_events" ? "Mark an event stream"
+            : action == "wait_events" ? "Wait for events"
             : action == "input" ? "Send input"
             : "Choose an action";
 
         private static string ActionHelp(string action) =>
-            action == "load_scene" ? "Open the scene that the following steps will use."
+            action == "load_scene" ? "Open a scene in Single or Additive mode."
             : action == "click_ui" ? "Choose the exact UI target to click."
-            : action == "wait_scene" ? "Continue when the expected scene is active."
+            : action == "wait_scene" ? "Continue when the scene is active, loaded or unloaded."
+            : action == "set_active_scene" ? "Select a loaded scene as active for unscoped targets."
+            : action == "unload_scene" ? "Unload an inactive scene. Select another active scene first if needed."
             : action == "wait_object" ? "Continue when the target is present and matches any optional conditions."
             : action == "wait_ui_focus" ? "Continue when the exact object holds EventSystem focus."
             : action == "reset_state" ? "Ask registered reset handlers to prepare the next repeat."
             : action == "wait_state" ? "Continue when a registered state value matches the expected value."
+            : action == "mark_events" ? "Record the current position in a registered event stream."
+            : action == "wait_events" ? "Wait for a count or ordered sequence of events after a mark in this stage."
             : "Send a keyboard, pointer or gamepad command.";
 
         private sealed class StateValueDraft
@@ -112,6 +124,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                     BuildResetFields(card, step, suffix, edit);
                 else if (step.Action == "wait_state")
                     BuildStateFields(card, step, suffix, edit);
+                else if (step.Action == "mark_events" || step.Action == "wait_events")
+                    BuildEventFields(card, step, suffix, edit);
                 else if (IsSceneAction(step.Action))
                     BuildSceneFields(card, step, suffix, edit);
                 else
@@ -159,6 +173,11 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 ResetIds = action == "reset_state" ? new List<string>() : null,
                 StateId = action == "wait_state" ? "" : null,
                 StateEquals = action == "wait_state" ? new JValue("") : null,
+                EventId = action == "mark_events" ? "" : null,
+                EventMark = action == "mark_events" ? "" : null,
+                EventSince = action == "wait_events" ? "" : null,
+                EventName = action == "wait_events" ? "" : null,
+                EventCount = action == "wait_events" ? 1 : (int?)null,
                 Input =
                     action == "input"
                         ? new JObject
@@ -170,6 +189,69 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                         : null,
                 ClickMode = action == "click_ui" ? "direct" : null,
             };
+
+        private static void BuildEventFields(VisualElement card, PlayScenarioStep step, string index, Action<Action> edit)
+        {
+            if (step.Action == "mark_events")
+            {
+                AddEventTextField(card, "Event stream ID", "stepEventId" + index, step.EventId, value => edit(() => step.EventId = value));
+                AddEventTextField(card, "Mark name", "stepEventMark" + index, step.EventMark, value => edit(() => step.EventMark = value));
+                return;
+            }
+
+            AddEventTextField(card, "Since mark", "stepEventSince" + index, step.EventSince, value => edit(() => step.EventSince = value));
+            const string byCount = "Event count";
+            const string byOrder = "Ordered events";
+            var mode = new PopupField<string>("Match", new List<string> { byCount, byOrder }, step.EventOrder == null ? 0 : 1)
+            {
+                name = "stepEventMode" + index,
+            };
+            var fields = new VisualElement();
+            void RenderMatch()
+            {
+                fields.Clear();
+                if (step.EventOrder != null)
+                {
+                    var order = new TextField("Event names (one per line)")
+                    {
+                        name = "stepEventOrder" + index,
+                        multiline = true,
+                        value = string.Join("\n", step.EventOrder),
+                    };
+                    order.RegisterValueChangedCallback(evt =>
+                        edit(() => step.EventOrder = new List<string>(evt.newValue.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)))
+                    );
+                    fields.Add(order);
+                    return;
+                }
+
+                AddEventTextField(fields, "Event name", "stepEventName" + index, step.EventName, value => edit(() => step.EventName = value));
+                var count = new IntegerField("Occurrences") { name = "stepEventCount" + index, value = step.EventCount ?? 1 };
+                count.RegisterValueChangedCallback(evt => edit(() => step.EventCount = evt.newValue));
+                fields.Add(count);
+            }
+            mode.RegisterValueChangedCallback(evt =>
+            {
+                bool ordered = evt.newValue == byOrder;
+                edit(() =>
+                {
+                    step.EventName = ordered ? null : "";
+                    step.EventCount = ordered ? (int?)null : 1;
+                    step.EventOrder = ordered ? new List<string>() : null;
+                });
+                RenderMatch();
+            });
+            card.Add(mode);
+            card.Add(fields);
+            RenderMatch();
+        }
+
+        private static void AddEventTextField(VisualElement container, string label, string name, string value, Action<string> change)
+        {
+            var field = new TextField(label) { name = name, value = value ?? "" };
+            field.RegisterValueChangedCallback(evt => change(evt.newValue));
+            container.Add(field);
+        }
 
         private static void BuildInputFields(VisualElement card, PlayScenarioStep step, string index, Action<Action> edit, Action<string, bool> setMessage)
         {
@@ -399,7 +481,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             );
         }
 
-        private static bool IsSceneAction(string action) => action == "load_scene" || action == "wait_scene";
+        private static bool IsSceneAction(string action) =>
+            action == "load_scene" || action == "wait_scene" || action == "set_active_scene" || action == "unload_scene";
 
         private static void BuildSceneFields(VisualElement card, PlayScenarioStep step, string index, Action<Action> edit, bool optional = false)
         {
@@ -440,6 +523,28 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             };
             manual.Add(path);
             card.Add(manual);
+            if (step.Action == "load_scene")
+                AddSceneOption(card, "Load mode", "stepLoadMode" + index, step.LoadMode, new List<string> { "default", "single", "additive" }, value =>
+                    edit(() => step.LoadMode = value)
+                );
+            else if (step.Action == "wait_scene")
+                AddSceneOption(
+                    card,
+                    "Scene state",
+                    "stepSceneState" + index,
+                    step.SceneState,
+                    new List<string> { "default", "active", "loaded", "unloaded" },
+                    value => edit(() => step.SceneState = value)
+                );
+        }
+
+        private static void AddSceneOption(VisualElement card, string label, string name, string value, List<string> choices, Action<string> change)
+        {
+            string Title(string choice) => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(choice ?? "");
+            string Format(string choice) => choice == "default" ? Title(choices[1]) + " (default)" : Title(choice);
+            var field = new PopupField<string>(label, choices, choices.IndexOf(value ?? "default"), Format, Format) { name = name };
+            field.RegisterValueChangedCallback(evt => change(evt.newValue == "default" ? null : evt.newValue));
+            card.Add(field);
         }
 
         private static void BuildTargetFields(VisualElement card, PlayScenarioStep step, string index, Action<Action> edit, Action<string, bool> setMessage)

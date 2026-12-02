@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Windows.PlayScenarios;
 using MCPForUnityTests.EditMode.Windows;
 using Newtonsoft.Json;
@@ -203,7 +204,21 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual("Load a scene", action.formatSelectedValueCallback?.Invoke(action.value));
             Assert.AreEqual("Load a scene", action.formatListItemCallback?.Invoke(action.value));
             CollectionAssert.AreEqual(
-                new[] { "load_scene", "click_ui", "wait_scene", "wait_object", "wait_ui_focus", "reset_state", "wait_state", "input" },
+                new[]
+                {
+                    "load_scene",
+                    "click_ui",
+                    "wait_scene",
+                    "set_active_scene",
+                    "unload_scene",
+                    "wait_object",
+                    "wait_ui_focus",
+                    "reset_state",
+                    "wait_state",
+                    "mark_events",
+                    "wait_events",
+                    "input",
+                },
                 action.choices
             );
             Assert.AreEqual("Wait for uGUI focus", action.formatListItemCallback?.Invoke("wait_ui_focus"));
@@ -223,6 +238,169 @@ namespace MCPForUnityTests.Editor.Windows
             StringAssert.Contains("Configured", conditions.text);
             Field<Toggle>("stepCount0Enabled").value = false;
             StringAssert.DoesNotContain("Configured", conditions.text);
+        }
+
+        [Test]
+        public void WindowAuthorsEventVariantsAndSceneActions()
+        {
+            ConfigureTemplate();
+            Field<PopupField<string>>("stepAction1").value = "mark_events";
+            Assert.IsNull(Field<TextField>("stepTarget1"));
+            Field<TextField>("stepEventId1").value = "game.events";
+            Field<TextField>("stepEventMark1").value = "before-start";
+            Field<PopupField<string>>("stepAction2").value = "wait_events";
+            Assert.IsNull(Field<TextField>("stepScene2"));
+            Field<TextField>("stepEventSince2").value = "before-start";
+            Field<TextField>("stepEventName2").value = "ready";
+            Assert.AreEqual(1, Field<IntegerField>("stepEventCount2").value);
+            Field<PopupField<string>>("stepEventMode2").value = "Ordered events";
+            Assert.IsNull(Field<TextField>("stepEventName2"));
+            Assert.IsNull(Field<IntegerField>("stepEventCount2"));
+            Field<TextField>("stepEventOrder2").value = "ready\nstart";
+            CollectionAssert.AreEqual(new[] { "ready", "start" }, window.Draft.Steps[2].EventOrder);
+            Assert.IsNull(window.Draft.Steps[2].EventCount);
+            Field<PopupField<string>>("stepEventMode2").value = "Event count";
+            Assert.IsNull(Field<TextField>("stepEventOrder2"));
+            Field<TextField>("stepEventName2").value = "start";
+            Field<IntegerField>("stepEventCount2").value = 2;
+            Field<PopupField<string>>("stepAction3").value = "load_scene";
+            Assert.IsNull(Field<TextField>("stepTarget3"));
+            Field<TextField>("stepScene3").value = "Assets/ScenarioGame.unity";
+            Field<PopupField<string>>("stepLoadMode3").value = "additive";
+            Click("addStep");
+            Field<PopupField<string>>("stepAction4").value = "set_active_scene";
+            Field<TextField>("stepScene4").value = "Assets/ScenarioMenu.unity";
+            Click("addStep");
+            Field<PopupField<string>>("stepAction5").value = "unload_scene";
+            Field<TextField>("stepScene5").value = "Assets/ScenarioGame.unity";
+            Click("addStep");
+            Field<PopupField<string>>("stepAction6").value = "wait_scene";
+            Field<TextField>("stepScene6").value = "Assets/ScenarioGame.unity";
+            Field<PopupField<string>>("stepSceneState6").value = "unloaded";
+
+            Click("saveScenario");
+            PlayScenarioDefinition definition = store.Get("created-flow");
+            Assert.AreEqual("game.events", definition.Steps[1].EventId);
+            Assert.AreEqual("before-start", definition.Steps[1].EventMark);
+            Assert.AreEqual("before-start", definition.Steps[2].EventSince);
+            Assert.AreEqual("start", definition.Steps[2].EventName);
+            Assert.AreEqual(2, definition.Steps[2].EventCount);
+            Assert.IsNull(definition.Steps[2].EventOrder);
+            Assert.AreEqual("additive", definition.Steps[3].LoadMode);
+            Assert.AreEqual("set_active_scene", definition.Steps[4].Action);
+            Assert.AreEqual("Assets/ScenarioMenu.unity", definition.Steps[4].Scene);
+            Assert.AreEqual("unload_scene", definition.Steps[5].Action);
+            Assert.AreEqual("Assets/ScenarioGame.unity", definition.Steps[5].Scene);
+            Assert.AreEqual("unloaded", definition.Steps[6].SceneState);
+        }
+
+        [Test]
+        public void EventAndSceneActionsRoundTripBetweenMcpAndWindow()
+        {
+            const string sceneA = "Assets/ScenarioMenu.unity";
+            const string sceneB = "Assets/ScenarioGame.unity";
+            string name = "window-event-scene-" + Guid.NewGuid().ToString("N");
+            JObject input = new JObject
+            {
+                ["name"] = name,
+                ["steps"] = new JArray(
+                    new JObject
+                    {
+                        ["name"] = "Anchor",
+                        ["action"] = "load_scene",
+                        ["scene"] = sceneA,
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Add game",
+                        ["action"] = "load_scene",
+                        ["scene"] = sceneB,
+                        ["load_mode"] = "additive",
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Activate game",
+                        ["action"] = "set_active_scene",
+                        ["scene"] = sceneB,
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Mark",
+                        ["action"] = "mark_events",
+                        ["event_id"] = "game.events",
+                        ["event_mark"] = "before-start",
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Count",
+                        ["action"] = "wait_events",
+                        ["event_since"] = "before-start",
+                        ["event_name"] = "ready",
+                        ["event_count"] = 2,
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Sequence",
+                        ["action"] = "wait_events",
+                        ["event_since"] = "before-start",
+                        ["event_order"] = new JArray("ready", "start"),
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Activate menu",
+                        ["action"] = "set_active_scene",
+                        ["scene"] = sceneA,
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Unload game",
+                        ["action"] = "unload_scene",
+                        ["scene"] = sceneB,
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Wait unloaded",
+                        ["action"] = "wait_scene",
+                        ["scene"] = sceneB,
+                        ["scene_state"] = "unloaded",
+                    }
+                ),
+            };
+            var saved = JObject.FromObject(ManagePlayScenario.HandleCommand(new JObject { ["action"] = "save", ["scenario"] = input }));
+            Assert.That((bool)saved["success"], Is.True, saved.ToString());
+            try
+            {
+                window.ConfigureForTests(new PlayScenarioStore(Path.GetDirectoryName(Application.dataPath)));
+                Click("refreshScenarios");
+                Click("savedScenario_" + name);
+                Assert.AreEqual("default", Field<PopupField<string>>("stepLoadMode0").value);
+                Assert.AreEqual("additive", Field<PopupField<string>>("stepLoadMode1").value);
+                Assert.AreEqual(sceneB, Field<TextField>("stepScene2").value);
+                Assert.AreEqual("game.events", Field<TextField>("stepEventId3").value);
+                Assert.AreEqual("before-start", Field<TextField>("stepEventMark3").value);
+                Assert.AreEqual("before-start", Field<TextField>("stepEventSince4").value);
+                Assert.AreEqual("ready", Field<TextField>("stepEventName4").value);
+                Assert.AreEqual(2, Field<IntegerField>("stepEventCount4").value);
+                Assert.AreEqual("Ordered events", Field<PopupField<string>>("stepEventMode5").value);
+                Assert.AreEqual("ready\nstart", Field<TextField>("stepEventOrder5").value);
+                Assert.AreEqual(sceneB, Field<TextField>("stepScene7").value);
+                Assert.AreEqual("unloaded", Field<PopupField<string>>("stepSceneState8").value);
+
+                Field<IntegerField>("stepEventCount4").value = 3;
+                Field<TextField>("stepEventOrder5").value = "ready\nready\nstart";
+                Click("saveScenario");
+                var read = JObject.FromObject(ManagePlayScenario.HandleCommand(new JObject { ["action"] = "get", ["name"] = name }));
+                Assert.That((bool)read["success"], Is.True, read.ToString());
+                JToken expected = saved["data"]["steps"].DeepClone();
+                expected[4]["event_count"] = 3;
+                expected[5]["event_order"] = new JArray("ready", "ready", "start");
+                Assert.That(JToken.DeepEquals(expected, read["data"]["steps"]), Is.True, read.ToString());
+            }
+            finally
+            {
+                ManagePlayScenario.HandleCommand(new JObject { ["action"] = "delete", ["name"] = name });
+                window.ConfigureForTests(store);
+            }
         }
 
         [Test]
