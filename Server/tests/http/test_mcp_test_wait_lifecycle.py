@@ -292,6 +292,24 @@ def test_terminal_state_and_retention_are_not_renewed_by_reads(tmp_path):
         assert not list((tmp_path / "waits").glob("*.json"))
 
 
+def test_control_ack_checks_owner_and_expiry_without_decoding_terminal_result(
+    tmp_path, monkeypatch
+):
+    now = [1000.0]
+    with WaitJournal(tmp_path / "waits", clock=lambda: now[0], ttl_seconds=10) as journal:
+        record = journal.create(operation())
+        journal.finish(record.task_id, "completed", result={"text": "x" * 131072})
+        monkeypatch.setattr(
+            journal, "_read", lambda *_args, **_kwargs: pytest.fail("terminal decode")
+        )
+        assert journal.request_cancel(record.task_id, "alice", metadata_only=True) is None
+        with pytest.raises(TaskNotFound):
+            journal.request_cancel(record.task_id, "bob", metadata_only=True)
+        now[0] += 10
+        with pytest.raises(TaskNotFound):
+            journal.request_cancel(record.task_id, "alice", metadata_only=True)
+
+
 def test_exclusive_writer_and_corruption_fail_closed(tmp_path):
     root = tmp_path / "waits"
     with WaitJournal(root, clock=lambda: 1000.0) as journal:

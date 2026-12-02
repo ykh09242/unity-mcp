@@ -674,7 +674,7 @@ async def test_shutdown_during_journal_creation_holds_admission_and_writer(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_shutdown_retains_admitted_cancel_between_lookup_and_commit(tmp_path, monkeypatch):
+async def test_shutdown_retains_admitted_cancel_until_acknowledged(tmp_path, monkeypatch):
     entered, release = anyio.Event(), anyio.Event()
 
     async def execute(_captured):
@@ -692,13 +692,13 @@ async def test_shutdown_retains_admitted_cancel_between_lookup_and_commit(tmp_pa
                 await anyio.sleep(0)
         lookup = extension._lookup
 
-        async def between_lookup_and_commit(*args):
-            record = await lookup(*args)
+        async def before_acknowledgement(*args, **kwargs):
+            record = await lookup(*args, **kwargs)
             entered.set()
             await release.wait()
             return record
 
-        monkeypatch.setattr(extension, "_lookup", between_lookup_and_commit)
+        monkeypatch.setattr(extension, "_lookup", before_acknowledgement)
         request = asyncio.create_task(wire(client, "tasks/cancel", {"taskId": task_id}))
         try:
             with anyio.fail_after(watchdog_timeout()):
@@ -707,7 +707,8 @@ async def test_shutdown_retains_admitted_cancel_between_lookup_and_commit(tmp_pa
             assert extension._io_owners == 0
             assert extension._method_owners == 1
             assert extension.journal._writer is not None
-            assert extension.delivery_admission.active
+            assert extension.cancel_admission.active
+            assert not extension.delivery_admission.active
         finally:
             release.set()
         _, ack = await request
@@ -751,8 +752,15 @@ async def test_task_result_delivery_is_held_through_shielded_asgi_send(tmp_path,
     from tests.http.test_request_body_limit import scope_for
     from transport.test_job_tasks import WaitDeliveryAdmission
 
-    async def execute(_captured):
-        return {"content": []}
+    observers = []
+    bob_started = anyio.Event()
+
+    async def execute(captured):
+        observers.append((captured.operation.owner, captured.operation.job_id))
+        if captured.operation.owner == "bob":
+            bob_started.set()
+            await anyio.sleep_forever()
+        return {"content": [{"type": "text", "text": "x" * 131072}]}
 
     async with isolated_tasks(tmp_path, monkeypatch, execute) as (client, extension, _):
         extension.delivery_admission = WaitDeliveryAdmission()
@@ -813,6 +821,27 @@ async def test_task_result_delivery_is_held_through_shielded_asgi_send(tmp_path,
             _, refused = await wire(client, "tasks/get", {"taskId": task_id})
             assert refused["error"]["code"] == -32603
             assert "delivery capacity" in refused["error"]["message"]
+            _, bob = await wire(
+                client,
+                "tools/call",
+                {"name": "get_test_job", "arguments": {"job_id": "other", "wait_timeout": 1}},
+                owner="bob",
+            )
+            bob_id = bob["result"]["taskId"]
+            with anyio.fail_after(watchdog_timeout()):
+                await bob_started.wait()
+            _, foreign = await wire(client, "tasks/cancel", {"taskId": bob_id})
+            _, missing = await wire(client, "tasks/cancel", {"taskId": "missing"})
+            assert foreign["error"] == missing["error"]
+            assert not extension.journal.get(bob_id, "bob").cancel_requested
+            _, ack = await wire(client, "tasks/cancel", {"taskId": bob_id}, owner="bob")
+            assert ack["result"]["resultType"] == "complete"
+            with anyio.fail_after(watchdog_timeout()):
+                while extension._workers:
+                    await anyio.sleep(0)
+            assert extension.journal.get(bob_id, "bob").status == "cancelled"
+            assert observers == [("alice", "existing"), ("bob", "other")]
+            assert not done.is_set()
             release.set()
             with anyio.fail_after(watchdog_timeout()):
                 await done.wait()

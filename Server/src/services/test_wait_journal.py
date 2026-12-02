@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from itertools import islice
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -125,6 +125,12 @@ class WaitRecord(BaseModel):
     error: dict[str, JsonValue] | None = None
 
 
+class _Retention(NamedTuple):
+    identity: tuple[int, ...]
+    expires_at: float
+    owner: str
+
+
 class WaitJournal:
     """One private directory, exclusive OS writer, bounded atomic replacements.
 
@@ -192,7 +198,7 @@ class WaitJournal:
         self._writer = None
         self._poisoned = False
         self._index: dict[str, tuple[int, bool]] = {}
-        self._retention: dict[str, tuple[tuple[int, ...], float]] = {}
+        self._retention: dict[str, _Retention] = {}
         self.installation_id = ""
         try:
             self._open()
@@ -331,14 +337,20 @@ class WaitJournal:
             info.st_uid,
         )
 
-    def _read(self, task_id: str) -> WaitRecord:
+    def _read(self, task_id: str, *, metadata_only: bool = False) -> WaitRecord:
         path = self.root / f"{task_id}.json"
         identity = self._record_identity(path)
         try:
-            raw = path.read_bytes()
+            if metadata_only:
+                if identity[2] > self.metadata_bytes:
+                    raise JournalUnavailable("Wait control metadata exceeds supported bounds")
+                with path.open("rb") as stream:
+                    raw = stream.read(self.metadata_bytes + 1)
+            else:
+                raw = path.read_bytes()
             bounded = bounded_json_text(
                 raw,
-                max_bytes=self._record_bytes,
+                max_bytes=self.metadata_bytes if metadata_only else self._record_bytes,
                 max_depth=MAX_RESPONSE_DEPTH + 4,
                 max_nodes=MAX_RESPONSE_NODES + 256,
             )
@@ -354,7 +366,9 @@ class WaitJournal:
             self._validate(record)
             if self._record_identity(path) != identity:
                 raise JournalUnavailable("Journal record changed while reading")
-            self._retention[task_id] = (identity, record.expires_at)
+            self._retention[task_id] = _Retention(
+                identity, record.expires_at, record.operation.owner
+            )
             if task_id in self._index:
                 self._index[task_id] = (len(raw), self._index[task_id][1])
                 if self.charged_bytes > self.quota_bytes:
@@ -419,7 +433,9 @@ class WaitJournal:
             if identity[2] != count:
                 raise JournalUnavailable("Journal record changed while committing")
             if type(record) is WaitRecord:
-                self._retention[record.task_id] = (identity, record.expires_at)
+                self._retention[record.task_id] = _Retention(
+                    identity, record.expires_at, record.operation.owner
+                )
             else:
                 # Extension serializers can change stored metadata as well as results.
                 self._retention.pop(record.task_id, None)
@@ -464,20 +480,34 @@ class WaitJournal:
                 raise
             return record
 
-    def get(self, task_id: str, owner: str) -> WaitRecord:
+    def get(self, task_id: str, owner: str, *, metadata_only: bool = False) -> WaitRecord | None:
         with self._lock:
             self._check_open()
             if task_id not in self._index:
                 raise TaskNotFound("Task not found")
-            record = self._read(task_id)
+            if metadata_only:
+                cached = self._retention.get(task_id)
+                if cached is not None and cached.identity == self._record_identity(
+                    self.root / f"{task_id}.json"
+                ):
+                    if cached.owner != owner or self.clock() >= cached.expires_at:
+                        raise TaskNotFound("Task not found")
+                    if not self._index[task_id][1]:
+                        # A terminal acknowledgement never needs the retained result graph.
+                        return None
+                record = self._read(task_id, metadata_only=True)
+            else:
+                record = self._read(task_id)
             if record.operation.owner != owner or self.clock() >= record.expires_at:
                 raise TaskNotFound("Task not found")
             return record
 
-    def request_cancel(self, task_id: str, owner: str) -> WaitRecord:
+    def request_cancel(
+        self, task_id: str, owner: str, *, metadata_only: bool = False
+    ) -> WaitRecord | None:
         with self._lock:
-            record = self.get(task_id, owner)
-            if record.status == "working" and not record.cancel_requested:
+            record = self.get(task_id, owner, metadata_only=metadata_only)
+            if record is not None and record.status == "working" and not record.cancel_requested:
                 record.cancel_requested = True
                 record.updated_at = self.clock()
                 self._write(record, active=True)
@@ -517,12 +547,16 @@ class WaitJournal:
                 path = self.root / f"{task_id}.json"
                 identity = self._record_identity(path)
                 cached = self._retention.get(task_id)
-                if cached is None or cached[0] != identity or self.clock() >= cached[1]:
+                if (
+                    cached is None
+                    or cached.identity != identity
+                    or self.clock() >= cached.expires_at
+                ):
                     # Destructive expiry always revalidates current bytes, even on
                     # filesystems where metadata can retain coarse timestamps.
                     self._read(task_id)
                     cached = self._retention[task_id]
-                if self.clock() >= cached[1]:
+                if self.clock() >= cached.expires_at:
                     try:
                         path.unlink()
                     except OSError:

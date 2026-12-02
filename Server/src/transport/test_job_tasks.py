@@ -81,6 +81,7 @@ class WaitDeliveryAdmission:
 
 
 _delivery_admission = WaitDeliveryAdmission()
+_cancel_admission = WaitDeliveryAdmission()
 
 
 @dataclass(slots=True)
@@ -256,6 +257,7 @@ class TestJobTasks(ServerExtension):
         self.result_delivery = result_delivery
         self.admission = admission if admission is not None else _worker_admission
         self.delivery_admission = _delivery_admission
+        self.cancel_admission = _cancel_admission
         self._workers: dict[str, asyncio.Task] = {}
         self._scopes: dict[str, anyio.CancelScope] = {}
         self._preparing: set[object] = set()
@@ -559,7 +561,7 @@ class TestJobTasks(ServerExtension):
             self.admission.release(admission)
             self._close_if_idle()
 
-    async def _authorize(self, ctx, params) -> str:
+    async def _authorize(self, ctx, params, admission: WaitDeliveryAdmission) -> str:
         if self._closed:
             raise MCPError(INTERNAL_ERROR, "Bounded wait Tasks are closed")
         if self.client_settings(ctx) is None:
@@ -580,14 +582,24 @@ class TestJobTasks(ServerExtension):
             if not isinstance(delivery, _DeliveryOwner):
                 raise MCPError(INTERNAL_ERROR, "Bounded wait delivery lifetime is unavailable")
             if delivery.admission is None:
-                self.delivery_admission.acquire()
-                delivery.admission = self.delivery_admission
+                admission.acquire()
+                delivery.admission = admission
+            elif delivery.admission is not admission:
+                raise MCPError(
+                    INTERNAL_ERROR, "Bounded wait request already owns another admission"
+                )
         else:
             raise MCPError(INVALID_PARAMS, "Authenticated HTTP is required for wait Tasks")
         return principal
 
-    async def _lookup(self, task_id: str, principal: str) -> WaitRecord:
+    async def _lookup(
+        self, task_id: str, principal: str, *, cancel: bool = False
+    ) -> WaitRecord | None:
         try:
+            if cancel:
+                return await self._io(
+                    self.journal.request_cancel, task_id, principal, metadata_only=True
+                )
             return await self._io(self.journal.get, task_id, principal)
         except TaskNotFound as error:
             raise MCPError(INVALID_PARAMS, "Task not found") from error
@@ -596,7 +608,7 @@ class TestJobTasks(ServerExtension):
 
     async def get_task(self, ctx, params):
         async with self._method_lifetime():
-            principal = await self._authorize(ctx, params)
+            principal = await self._authorize(ctx, params, self.delivery_admission)
             record = await self._lookup(params.task_id, principal)
             result = task_handle(record).model_dump(by_alias=True, exclude_none=True)
             result["resultType"] = "complete"
@@ -612,17 +624,21 @@ class TestJobTasks(ServerExtension):
 
     async def update_task(self, ctx, params):
         async with self._method_lifetime():
-            principal = await self._authorize(ctx, params)
+            principal = await self._authorize(ctx, params, self.delivery_admission)
             await self._lookup(params.task_id, principal)
             return {"resultType": "complete"}
 
     async def cancel_task(self, ctx, params):
         async with self._method_lifetime():
-            principal = await self._authorize(ctx, params)
-            await self._lookup(params.task_id, principal)
-            await self._io(self.journal.request_cancel, params.task_id, principal)
+            principal = await self._authorize(ctx, params, self.cancel_admission)
+            record = await self._lookup(params.task_id, principal, cancel=True)
             worker = self._workers.get(params.task_id)
-            if worker is not None and params.task_id not in self._cancelled:
+            if (
+                record is not None
+                and record.status == "working"
+                and worker is not None
+                and params.task_id not in self._cancelled
+            ):
                 self._cancelled.add(params.task_id)
                 self._scopes[params.task_id].cancel()
             return {"resultType": "complete"}

@@ -56,7 +56,8 @@ When the existing bounded-wait Tasks feature is enabled, authenticated modern HT
 clients advertising `io.modelcontextprotocol/tasks` can receive a durable handle
 for this same bounded wait. The existing journal/admission limits and SDK gate are
 unchanged. `tasks/get` returns its ordinary tool result; Task completion does not
-mean the native job completed. `tasks/cancel` cancels only the observer. Legacy or
+mean the native job completed. `tasks/cancel` uses a separate bounded slot so an
+owner can stop its observer while a retained result is being delivered. Legacy or
 non-Tasks clients use the same ordinary tool. A full journal falls back before
 creating a handle; an unsupported store/SDK leaves Tasks unadvertised.
 
