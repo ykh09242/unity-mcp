@@ -22,7 +22,10 @@ if SRC is None:
     )
 
 
-MAINTENANCE_CLI = Path("services") / "reference_graph" / "maintenance.py"
+OFFLINE_CLIS = {
+    Path("services") / "reference_graph" / "maintenance.py",
+    Path("core") / "sqlite_runtime.py",
+}
 
 
 def _stdout_writes(tree: ast.Module, *, cli_main: bool = False) -> bool:
@@ -77,7 +80,7 @@ def test_no_print_statements_in_codebase():
 
         rel_path = py_file.relative_to(SRC)
         if rel_path not in ALLOWED_PRINT_FILES and _stdout_writes(
-            tree, cli_main=rel_path == MAINTENANCE_CLI
+            tree, cli_main=rel_path in OFFLINE_CLIS
         ):
             offenders.append(rel_path)
     assert not syntax_errors, "syntax errors in: " + ", ".join(str(e) for e in syntax_errors)

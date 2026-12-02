@@ -21,6 +21,10 @@ def sqlite_runtime(connection: sqlite3.Connection) -> dict[str, str]:
     return {"version": version, "source_id": source, "wal_reset_fix": wal_reset_fix(version)}
 
 
-if __name__ == "__main__":
+def main() -> None:
     with closing(sqlite3.connect(":memory:")) as db:
         print(json.dumps(sqlite_runtime(db)))
+
+
+if __name__ == "__main__":
+    main()
