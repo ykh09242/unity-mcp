@@ -819,7 +819,7 @@ async def test_returns_instance_selection_failure_without_waiting_for_editor(
     send.assert_not_awaited()
     ready.assert_not_awaited()
     pause.assert_not_awaited()
-    assert listing.await_count == 2
+    listing.assert_awaited_once_with(user_id=None)
 
 
 @pytest.mark.asyncio
