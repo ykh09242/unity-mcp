@@ -17,14 +17,17 @@ def checkpoint(editor):
     return {"epoch": editor["epoch"], "revision": editor["revision"]}
 
 
-async def probe(entry, paths):
+def _admit(entry, paths):
     MutationReceipts.paths(paths)
-    for path in paths:
-        if not await drained_thread(entry.workspace.admitted, path):
-            raise InvalidGraphRequest(
-                "Mutation target is excluded by this scope's collection policy"
-            )
-    result = await entry.collect("probe", paths=paths)
+    token, admitted = entry.workspace.admission(with_token=True)
+    if not all(admitted(path) for path in paths):
+        raise InvalidGraphRequest("Mutation target is excluded by this scope's collection policy")
+    return token
+
+
+async def probe(entry, paths):
+    token = await drained_thread(_admit, entry, paths)
+    result = await entry.collect("probe", paths=paths, probe_admission=token)
     rows = result.get("targets")
     if not isinstance(rows, list) or [row.get("path") for row in rows] != paths:
         raise RevisionConflict("Native probe did not return the requested target page")

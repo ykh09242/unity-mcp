@@ -613,7 +613,9 @@ class ReferenceGraphService:
             if candidate is not None:
                 candidate.check_now()
 
-        async def send_requested_page(parameters: dict, lease: CredentialLease | None):
+        async def send_requested_page(
+            parameters: dict, lease: CredentialLease | None, probe_admission=None
+        ):
             from services.operation_policy import OperationMode
             from services.registry import operation_invocation as invocation
 
@@ -621,6 +623,8 @@ class ReferenceGraphService:
                 instance, user_id=lease.user_id if lease else None
             )
             if target is None:
+                if probe_admission is not None:
+                    raise RevisionConflict("Editor target changed before native mutation probe")
                 raise RequestedAssetChanged
             admission = invocation.admission_for(target, OperationMode.EXCLUSIVE, expires_at=None)
             # A public policy replacement may already own the Editor. Wait for
@@ -630,6 +634,9 @@ class ReferenceGraphService:
                 with ExitStack() as gate:
                     await drained_thread(gate.enter_context, workspace.requested_page_guard())
                     await check()
+                    if probe_admission is not None:
+                        await drained_thread(workspace.check_probe_admission, probe_admission)
+                        return await self.send(instance, parameters)
                     proof = entry.engine.partial_proof
                     eligible = await drained_thread(
                         workspace.requested_asset,
@@ -643,6 +650,7 @@ class ReferenceGraphService:
 
         async def collect(action: str, **values):
             await check()
+            probe_admission = values.pop("probe_admission", None)
             parameters = {
                 "action": action,
                 **{key: value for key, value in values.items() if value is not None},
@@ -652,8 +660,8 @@ class ReferenceGraphService:
             )
             lease = active_lease()
             with bind_credential_lease(lease):
-                if "asset_guard" in parameters:
-                    data = await send_requested_page(parameters, lease)
+                if "asset_guard" in parameters or probe_admission is not None:
+                    data = await send_requested_page(parameters, lease, probe_admission)
                 else:
                     data = await self.send(instance, parameters)
             await check()

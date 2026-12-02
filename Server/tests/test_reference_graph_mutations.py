@@ -289,8 +289,22 @@ class Context:
         return self.instance if name == "unity_instance" else None
 
 
+def install_native_target(monkeypatch):
+    from services.registry import operation_invocation as invocation
+    from services.registry.operation_scheduler import OperationScope
+    from services.registry.operation_target import OperationTarget
+
+    async def target(*args, **kwargs):
+        return OperationTarget(
+            OperationScope("local", "receipt-editor", "generation"), lambda: True, True
+        )
+
+    monkeypatch.setattr(invocation, "capture_target", target)
+
+
 @pytest_asyncio.fixture
 async def service_graph(tmp_path, monkeypatch):
+    install_native_target(monkeypatch)
     monkeypatch.setattr(config, "http_remote_hosted", False)
     native = Native()
     service = ReferenceGraphService(tmp_path, send=native)
@@ -863,6 +877,7 @@ async def test_duplicate_without_destination_includes_created_asset(tmp_path, mo
     from services.tools import manage_asset
 
     monkeypatch.setattr(config, "http_remote_hosted", False)
+    install_native_target(monkeypatch)
     native = DuplicateNative()
     service = ReferenceGraphService(tmp_path, send=native)
     monkeypatch.setattr(service, "start", lambda *_, **__: None)
@@ -1006,3 +1021,99 @@ def test_receipt_snapshots_cannot_be_deleted_or_released_as_queries(graph):
             ).fetchone()[0]
             == 0
         )
+
+
+@pytest.mark.asyncio
+async def test_probe_admits_one_page_before_native_without_a_live_transaction(graph, monkeypatch):
+    from contextlib import contextmanager
+    from services.reference_graph.mutation_service import probe as collect_probe
+
+    workspace, _ = graph
+    workspace.admission()  # Warm the same compiled policy as normal watcher traffic.
+    connect = workspace.store._connect
+    connections, selects = [], []
+    active = 0
+
+    @contextmanager
+    def counted(**options):
+        nonlocal active
+        with connect(**options) as db:
+            connections.append(options)
+            active += 1
+            db.set_trace_callback(
+                lambda sql: selects.append(sql) if sql.startswith("SELECT") else None
+            )
+            try:
+                yield db
+            finally:
+                active -= 1
+
+    monkeypatch.setattr(workspace.store, "_connect", counted)
+    paths = [f"Assets/{i}.asset" for i in range(1000)]
+
+    async def collect(action, **options):
+        assert active == 0
+        assert action == "probe"
+        return {
+            "epoch": "epoch",
+            "revision": 1,
+            "targets": [{"path": path} for path in options["paths"]],
+        }
+
+    rows, _ = await collect_probe(SimpleNamespace(workspace=workspace, collect=collect), paths)
+    assert [row["path"] for row in rows] == paths
+    assert len(connections) == 1
+    assert len(selects) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["set_policy", "ignore", "block", "invalidate", "block_then_restore"]
+)
+async def test_revoke_while_waiting_for_editor_prevents_native_probe(
+    service_graph, monkeypatch, change
+):
+    from services.registry import operation_invocation as invocation
+    from services.registry.operation_scheduler import OperationAdmission, OperationScope
+
+    service, sender, ctx, entry = service_graph
+    workspace = entry.workspace
+    assert workspace.acquire(entry.engine.worker)
+    received = []
+    native = service.send
+
+    async def observe(instance, params):
+        if params["action"] == "probe":
+            received.append(params["paths"])
+        return await native(instance, params)
+
+    monkeypatch.setattr(service, "send", observe)
+    queued = asyncio.Event()
+    target = invocation.capture_target
+
+    async def queuing(*args, **kwargs):
+        queued.set()
+        return await target(*args, **kwargs)
+
+    monkeypatch.setattr(invocation, "capture_target", queuing)
+    scope = OperationScope("local", "receipt-editor", "generation")
+    from contextvars import Context as FreshContext
+
+    async with invocation.operation_session(OperationAdmission(scope, "exclusive", lambda: True)):
+        pending = asyncio.create_task(
+            call(service, ctx, "begin_mutation", paths=[PATH]), context=FreshContext()
+        )
+        await asyncio.wait_for(queued.wait(), watchdog_timeout())
+        if change == "set_policy":
+            workspace.set_policy({"exclude": [PATH]}, expected_version=0)
+        elif change == "ignore":
+            workspace.set_ignore_rules(entry.engine.worker, [(".gitignore", PATH)], {})
+        elif change == "invalidate":
+            workspace.invalidate_ignore()
+        else:
+            workspace.block_admission()
+            if change == "block_then_restore":
+                workspace.finish_admission(entry.engine.worker)
+    with pytest.raises(RevisionConflict):
+        await asyncio.wait_for(pending, watchdog_timeout())
+    assert received == []

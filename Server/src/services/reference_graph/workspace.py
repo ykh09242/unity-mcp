@@ -47,7 +47,7 @@ class GraphWorkspace:
         self._key_cache_lock = threading.Lock()
         if store.read_only:
             return
-        with store._connect(write=True, preallocate=False) as connection:
+        with ExitStack() as gate, store._connect(write=True, preallocate=False) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_workspace(version INTEGER NOT NULL)"
             )
@@ -162,6 +162,12 @@ class GraphWorkspace:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_external_checkpoints(provider TEXT NOT NULL,owner TEXT NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(provider,owner))"
             )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS graph_probe_admission_generation AFTER UPDATE OF ready,revision "
+                "ON graph_admission WHEN NEW.ready<>OLD.ready OR NEW.revision<>OLD.revision BEGIN "
+                "INSERT INTO graph_state VALUES ('probe_admission_generation','1') ON CONFLICT(key) "
+                "DO UPDATE SET value=CAST(value AS INTEGER)+1; END"
+            )
             external_changes.initialize(connection)
             reclamation.initialize(connection)
             if connection.execute(
@@ -180,6 +186,7 @@ class GraphWorkspace:
                 initialize_bindings(connection)
                 initialize_retirement(connection)
                 if previous_runtime < 2:
+                    gate.enter_context(self.requested_page_guard())
                     connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
                     self.store._bump(connection)
 
@@ -372,10 +379,16 @@ class GraphWorkspace:
             yield connection
 
     @contextmanager
-    def _write(self, owner: str, *, preallocate: bool = True):
-        with self.store._connect(write=True, preallocate=preallocate) as connection:
+    def _write(self, owner: str, *, preallocate: bool = True, admission=False):
+        with (
+            ExitStack() as gate,
+            self.store._connect(write=True, preallocate=preallocate) as connection,
+        ):
             self._require_worker(connection, owner)
+            previous = self._state(connection, "probe_admission_generation") if admission else None
             yield connection
+            if admission and self._state(connection, "probe_admission_generation") != previous:
+                gate.enter_context(self.requested_page_guard())
 
     @staticmethod
     def _require_worker(connection, owner: str) -> None:
@@ -404,12 +417,20 @@ class GraphWorkspace:
             **self.state("policy", {"version": 0, "exclude": []}, bounded=bounded),
         }
 
-    def _admission(self, connection, *, bounded: bool = False, exclusions_only: bool = False):
+    def _admission(
+        self, connection, *, bounded: bool = False, exclusions_only: bool = False, with_token=False
+    ):
         policy = {
             "respect_gitignore": True,
             **self._state(connection, "policy", {"version": 0, "exclude": []}, bounded=bounded),
         }
-        key = (policy["version"], self._state(connection, "ignore_key", bounded=bounded))
+        token = self.admission_token(connection) if with_token else None
+        if token is not None and not token[-1]:
+            raise RevisionConflict("Graph collection admission is pending")
+        key = (
+            policy["version"],
+            token[1] if with_token else self._state(connection, "ignore_key", bounded=bounded),
+        )
         cache = self._admission_cache
         if cache is None or cache[0] != key:
             files = (
@@ -426,16 +447,36 @@ class GraphWorkspace:
         _, rules, patterns = cache
         if exclusions_only:
             return bool(patterns or rules.has_exclusions())
-        return lambda path: not _excluded(path, patterns) and not rules.ignored(path)
+
+        def admitted(path):
+            return not _excluded(path, patterns) and not rules.ignored(path)
+
+        return (token, admitted) if with_token else admitted
 
     def admitted(self, path: str) -> bool:
         with self.store._connect() as connection:
             return self._admission(connection)(path)
 
-    def admission(self):
+    def admission(self, *, with_token=False):
         """Capture one compiled policy for a bounded request or reconciliation batch."""
         with self.store._connect() as connection:
-            return self._admission(connection)
+            return self._admission(connection, with_token=with_token)
+
+    @staticmethod
+    def admission_token(connection):
+        return tuple(
+            connection.execute(
+                "SELECT coalesce((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),"
+                "(SELECT json_extract(value,'$') FROM graph_state WHERE key='ignore_key'),revision,"
+                "coalesce((SELECT CAST(value AS INTEGER) FROM graph_state WHERE key='probe_admission_generation'),0),ready "
+                "FROM graph_admission WHERE id=1"
+            ).fetchone()
+        )
+
+    def check_probe_admission(self, expected):
+        with self.store._connect() as connection:
+            if self.admission_token(connection) != expected:
+                raise RevisionConflict("Collection policy changed before native target probe")
 
     def has_exclusions(self, *, bounded: bool = False) -> bool:
         with self.store._connect() as connection:
@@ -472,8 +513,9 @@ class GraphWorkspace:
 
     def block_admission(self) -> None:
         """Fence cached results while current ignore rules are unknown or unavailable."""
-        with self.store._connect(write=True) as connection:
+        with ExitStack() as gate, self.store._connect(write=True) as connection:
             if connection.execute("SELECT ready FROM graph_admission WHERE id=1").fetchone()[0]:
+                gate.enter_context(self.requested_page_guard())
                 connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
                 self.store._bump(connection)
 
@@ -481,7 +523,7 @@ class GraphWorkspace:
         self, known: dict | None = None, policy_version: int | None = None
     ) -> None:
         """Retire an expired native token so a retry acquires a fresh rule snapshot."""
-        with self.store._connect(write=True) as connection:
+        with ExitStack() as gate, self.store._connect(write=True) as connection:
             if known is not None:
                 current = self._state(connection, "ignore_status", bounded=True)
                 version = connection.execute(
@@ -489,6 +531,7 @@ class GraphWorkspace:
                 ).fetchone()[0]
                 if current is None or _json(current) != _json(known) or version != policy_version:
                     return
+            gate.enter_context(self.requested_page_guard())
             connection.execute("DELETE FROM graph_state WHERE key='ignore_status'")
             connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
             self.store._bump(connection)
@@ -664,8 +707,10 @@ class GraphWorkspace:
     def set_ignore_rules(self, worker: str, files: list[tuple[str, str]], status: dict) -> bool:
         """Commit verified native rules and retire every generated pre-policy publication."""
         key = _hash(files)
-        with self._write(worker) as connection:
+        with ExitStack() as guard, self._write(worker) as connection:
             changed = self._state(connection, "ignore_key") != key
+            if changed:
+                guard.enter_context(self.requested_page_guard())
             self._set(connection, "ignore_files", files)
             self._set(connection, "ignore_key", key)
             self._set(connection, "ignore_status", status)
@@ -685,7 +730,7 @@ class GraphWorkspace:
             return changed
 
     def finish_admission(self, worker: str) -> None:
-        with self._write(worker) as connection:
+        with self._write(worker, admission=True) as connection:
             connection.execute("DELETE FROM graph_state WHERE key='folder_scan'")
             if not connection.execute("SELECT ready FROM graph_admission WHERE id=1").fetchone()[0]:
                 self._refresh_admission(connection, runtime=True)
@@ -932,7 +977,7 @@ class GraphWorkspace:
         force: bool = True,
         folder_scan: dict | None = None,
     ) -> None:
-        with self._write(worker) as connection:
+        with self._write(worker, admission=True) as connection:
             admitted = self._admission(connection)
             dirty_owners = []
             catalog_changes = []
@@ -1073,7 +1118,7 @@ class GraphWorkspace:
         return True
 
     def finish_census(self, worker: str, seen: str, progress: dict) -> None:
-        with self._write(worker) as connection:
+        with self._write(worker, admission=True) as connection:
             connection.execute("DELETE FROM graph_state WHERE key='change_page'")
 
             def owners():
@@ -1113,7 +1158,7 @@ class GraphWorkspace:
             self.store._bump(connection)
 
     def remove_path(self, worker: str, path: str, *, exact: bool = False) -> None:
-        with self._write(worker) as connection:
+        with self._write(worker, admission=True) as connection:
             if exact:
                 rows = connection.execute(
                     "SELECT guid FROM graph_asset_paths WHERE path=?", (path,)
@@ -1126,7 +1171,7 @@ class GraphWorkspace:
             self._remove_guids(connection, rows)
 
     def begin_folder_scan(self, worker: str, scan: dict, through: int) -> None:
-        with self._write(worker) as connection:
+        with self._write(worker, admission=True) as connection:
             self._set(connection, "folder_scan", scan)
             connection.execute(
                 "INSERT OR IGNORE INTO graph_state VALUES ('change_page',?)",
@@ -1138,7 +1183,7 @@ class GraphWorkspace:
                 self.store._bump(connection)
 
     def remove_missing_guids(self, worker: str, guids: list[str], scan: dict) -> None:
-        with self._write(worker) as connection:
+        with self._write(worker, admission=True) as connection:
             self._remove_guids(connection, [(guid,) for guid in guids])
             self._set(connection, "folder_scan", scan)
 
@@ -2057,7 +2102,7 @@ class GraphWorkspace:
             return nodes
 
     def hide_external(self, worker: str, paths: Iterable[tuple[str, str]]) -> None:
-        with self._write(worker) as connection:
+        with self._write(worker, admission=True) as connection:
             changed = False
             for owner, path in paths:
                 if (
