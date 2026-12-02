@@ -301,6 +301,90 @@ namespace MCPForUnityTests
             Assert.That(run.QueryCounts.TargetSearches, Is.Zero);
         }
 
+        private sealed class ProgressHost : IPlayScenarioHost
+        {
+            public PlayScenarioObservation Evaluate(PlayScenarioStep step, bool firstPoll) => new PlayScenarioObservation(true, "Observed " + step.Name);
+
+            public void Release() { }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ProgressTracksSettlingStepUntilCleanupOrNextIteration(bool withCleanup)
+        {
+            var definition = new JObject
+            {
+                ["name"] = "progress",
+                ["completion_stable_ms"] = 2000,
+                ["steps"] = new JArray(
+                    new JObject
+                    {
+                        ["name"] = "load",
+                        ["action"] = "load_scene",
+                        ["scene"] = "Assets/Unit.unity",
+                    },
+                    new JObject
+                    {
+                        ["name"] = "main ready",
+                        ["action"] = "wait_scene",
+                        ["scene"] = "Assets/Unit.unity",
+                    }
+                ),
+            };
+            if (withCleanup)
+                definition["cleanup_steps"] = new JArray(
+                    new JObject
+                    {
+                        ["name"] = "cleanup ready",
+                        ["action"] = "wait_scene",
+                        ["scene"] = "Assets/Unit.unity",
+                    }
+                );
+            var manifest = PlayScenarioPlayerBundle.Create(
+                PlayScenarioDefinition.Parse(definition),
+                "6000.0.69f1",
+                "1.0.0",
+                new string('a', 32),
+                "build-label"
+            );
+            var bundle = PlayScenarioPlayerBundle.Parse(manifest.ToString());
+            var request = PlayScenarioPlayerRequest.Parse(Request(manifest).ToString());
+            var run = PlayScenarioEngine.Create(bundle.Definition, request.JobId, 2, 60, 1000);
+            var engine = new PlayScenarioEngine(run, new ProgressHost());
+            var progress = new PlayScenarioPlayerProgress(directory, request, bundle, 42);
+            progress.PublishInitial(run);
+            engine.EnteredPlayMode();
+            int loop = 0;
+
+            void Tick(string phase, int iteration, string stage, int index, string detail)
+            {
+                loop++;
+                long elapsed = loop * 1000L;
+                engine.Tick(1000 + elapsed, true);
+                Assert.IsTrue(progress.PublishMainLoop(run, loop, 1000 + elapsed, elapsed));
+                var snapshot = JObject.Parse(File.ReadAllText(Path.Combine(directory, "progress.json")));
+                Assert.AreEqual(phase, (string)snapshot["phase"]);
+                Assert.AreEqual(iteration, (int)snapshot["iteration"]);
+                Assert.AreEqual(stage, (string)snapshot["stage"]);
+                Assert.AreEqual(index, (int)snapshot["step_index"]);
+                Assert.AreEqual(detail, (string)snapshot["last_observation"]);
+            }
+
+            for (int iteration = 1; iteration <= 2; iteration++)
+            {
+                Tick("executing", iteration, "main", 1, "");
+                Tick("settling", iteration, "main", 1, "Observed main ready");
+                Tick("settling", iteration, "main", 1, "Observed main ready");
+                if (withCleanup)
+                    Tick("cleaning", iteration, "cleanup", 0, "");
+                if (iteration == 1)
+                    Tick("executing", 2, "main", 0, "");
+                else
+                    Tick("finished", 2, withCleanup ? "cleanup" : "main", withCleanup ? 0 : 1, withCleanup ? "Observed cleanup ready" : "Observed main ready");
+            }
+            Assert.AreEqual("succeeded", run.Status);
+        }
+
         // Windows replacement can briefly deny a new reader handle. Retry only opening,
         // at most three attempts within 50 ms; reading and JSON validation are never retried.
         private static FileStream OpenProgressSnapshot(string path)

@@ -60,7 +60,9 @@ namespace MCPForUnity.Runtime.PlayScenarios
         {
             if (run == null)
                 throw new ArgumentNullException(nameof(run));
-            PlayScenarioStepResult step = run.Steps.Count == 0 ? null : run.Steps[Math.Min(Math.Max(0, run.Cursor), run.Steps.Count - 1)];
+            // The engine has already advanced its cursor while the final main step settles.
+            int index = run.Phase == "settling" ? run.Cursor - 1 : run.Cursor;
+            PlayScenarioStepResult step = run.Steps.Count == 0 ? null : run.Steps[Math.Min(Math.Max(0, index), run.Steps.Count - 1)];
             return new JObject
             {
                 ["schema_version"] = 1,
