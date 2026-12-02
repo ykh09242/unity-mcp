@@ -533,6 +533,43 @@ async def test_long_wait_does_not_replay_authorization_or_uncertain_failure(job_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait_timeout, running", [(None, False), (10, False), (10, True)])
+async def test_lost_dispatched_status_reply_keeps_same_job_guidance(
+    job_transport, monkeypatch, wait_timeout, running
+):
+    from transport.command_budget import command_outcome_unknown
+
+    monkeypatch.setattr(jobs, "_job_status_reads", DirectObservations())
+    monkeypatch.setattr(jobs.asyncio, "sleep", AsyncMock())
+    lost = command_outcome_unknown("get_test_job", "socket closed", cause="disconnected")
+    job_transport.side_effect = [deepcopy(RUNNING), lost] if running else [lost]
+    result = await jobs.get_test_job(AsyncMock(), "job", wait_timeout=wait_timeout)
+    if running:
+        assert result.success and result.data.job_id == "job" and result.data.status == "running"
+        observation = result.data.observation
+    else:
+        assert not result.success and result.data["job_id"] == "job"
+        observation = result.data
+    assert observation["status"] == "unavailable" and observation["last_known_status"] is running
+    assert observation["next_action"] == "poll_same_job" and observation["retry_after_ms"] > 0
+    assert job_transport.await_count == (2 if running else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["authentication_ended", "permission_ended"])
+async def test_authorization_ending_after_dispatch_preserves_failure(job_transport, cause):
+    from transport.command_budget import command_outcome_unknown
+
+    job_transport.return_value = command_outcome_unknown(
+        "get_test_job", "access ended", cause=cause
+    )
+    result = await jobs.get_test_job(AsyncMock(), "job", wait_timeout=10)
+    assert not result.success and result.data["cause"] == cause
+    assert "next_action" not in result.data
+    assert job_transport.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_failed_payload_is_collected_before_recovery_sleep(job_transport, monkeypatch):
     monkeypatch.setattr(jobs, "_job_status_reads", DirectObservations())
     now, references = [0.0], []

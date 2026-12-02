@@ -53,6 +53,16 @@ async def _poll_generation(ctx, unity_instance, user_id):
     return await ctx.get_state("unity_session_id")
 
 
+def lost_test_job_read(data):
+    return (
+        isinstance(data, dict)
+        and data.get("reason") == "outcome_unknown"
+        and data.get("command") == "get_test_job"
+        and data.get("cause")
+        in (None, "disconnected", "timeout", "send_cancelled", "transport_error")
+    )
+
+
 def unobserved_test_job(job_id, last_error=None):
     """Return retry guidance for the existing job when no status was received."""
     value = dict(last_error or {})
@@ -60,8 +70,8 @@ def unobserved_test_job(job_id, last_error=None):
         success=False,
         hint="retry",
         error=value.get("error") or "wait_timeout expired before a test job status was received",
-        message="The job's current status is unknown; the observation wait expired. "
-        "Poll the same job ID after the Editor reconnects; do not restart the tests.",
+        message="The job's current status is unknown. Poll the same job ID after the Editor "
+        "reconnects; do not restart the tests.",
         data={
             **(value.get("data") or {}),
             "job_id": job_id,
@@ -124,7 +134,7 @@ async def wait_for_test_job(
             }
             value.hint = "retry"
             value.message = (
-                "The wait expired during connection recovery. This is the last observed job "
+                "The current status could not be observed. This is the last observed job "
                 "status, not a current snapshot. Poll the same job ID; do not restart the tests."
             )
         return value
@@ -170,6 +180,13 @@ async def wait_for_test_job(
                     if isinstance(reason, str) and reason in _TRANSIENT_REASONS:
                         # A failed incoming reservation must not replace the last valid one.
                         raise _TemporaryObservationFailure(reason)
+                    if lost_test_job_read(detail):
+                        raise _TemporaryObservationFailure("outcome_unknown")
+                    if reason in ("auth_required", "permission_denied") or (
+                        isinstance(detail, dict)
+                        and detail.get("cause") in ("authentication_ended", "permission_ended")
+                    ):
+                        return candidate, order
                 if http_session != await generation():
                     raise _ObservationGenerationChanged()
                 return candidate, order
@@ -229,6 +246,9 @@ async def wait_for_test_job(
             except _TemporaryObservationFailure as error:
                 last_error = {"success": False, "data": {"reason": str(error)}}
                 await _job_status_reads.invalidate(poll_key)
+                if str(error) == "outcome_unknown":
+                    last_error["error"] = "The test job status reply was lost."
+                    return expired()
                 remaining = deadline - asyncio.get_event_loop().time()
                 if remaining <= 0:
                     return expired()

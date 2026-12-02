@@ -24,7 +24,7 @@ from services.tools import get_unity_instance_from_context
 from services.tools.preflight import RefreshIfDirty, preflight
 from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
-from services.tools.test_job_wait import wait_for_test_job
+from services.tools.test_job_wait import lost_test_job_read, unobserved_test_job, wait_for_test_job
 from services.test_selectors import validate_test_selectors
 import transport.unity_transport as unity_transport
 from transport.legacy.unity_connection import (
@@ -722,10 +722,16 @@ async def get_test_job(
     # No wait_timeout - return immediately (original behavior)
     response, observation_order = await _fetch_status()
     if isinstance(response, MCPResponse):
-        return response
+        if response.success:
+            return response
+        response = response.model_dump()
     if not isinstance(response, dict):
         return MCPResponse(success=False, error=str(response))
     if not response.get("success", True):
+        if lost_test_job_read(response.get("data")):
+            return unobserved_test_job(
+                job_id, {"error": "The test job status reply was lost.", "data": response["data"]}
+            )
         return MCPResponse(**response)
 
     data = response.get("data", {})
