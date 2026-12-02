@@ -374,6 +374,29 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void DirectApply_RejectsDistinctTinyFloatBeforeApplyingOtherEdits()
+        {
+            var go = Create("scene-edit-tiny");
+            go.transform.localPosition = new Vector3(1e-15f, 0, 0);
+            var scale = Edit(go, "localScale", new JArray(3, 3, 3));
+            scale["expected_old"] = new JArray(1, 1, 1);
+            var position = Edit(go, "localPosition", new JArray(4, 5, 6));
+            position["expected_old"] = new JArray(2e-15, 0, 0);
+            var request = new JObject { ["action"] = "apply", ["edits"] = new JArray(scale, position) };
+            var result = Send(request);
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("expected_old drift", result.ToString());
+            Assert.AreEqual(1e-15f, go.transform.localPosition.x);
+            Assert.AreEqual(Vector3.one, go.transform.localScale);
+
+            position["expected_old"] = new JArray(1e-15, 0, 0);
+            result = Send(request);
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(new Vector3(4, 5, 6), go.transform.localPosition);
+            Assert.AreEqual(Vector3.one * 3, go.transform.localScale);
+        }
+
+        [Test]
         public void DirectApply_RequiresExpectedOldAndRejectsMismatch()
         {
             var go = Create("scene-edit-expected");

@@ -209,7 +209,10 @@ namespace MCPForUnity.Editor.Tools
                     JToken after = SceneEditValues.Normalize(property, request["value"]);
                     if (requireExpected && request["expected_old"] == null)
                         throw new ArgumentException("Direct apply requires expected_old on every edit, or a preview_id.");
-                    if (request["expected_old"] != null && !JToken.DeepEquals(before, SceneEditValues.Normalize(property, request["expected_old"])))
+                    if (
+                        request["expected_old"] != null
+                        && !PropertyUndoReceipts.SameField(before, SceneEditValues.Normalize(property, request["expected_old"]))
+                    )
                         throw new ArgumentException($"expected_old drift for '{path}' on '{target.name}'.");
                     prepared.Add(
                         new Edit
