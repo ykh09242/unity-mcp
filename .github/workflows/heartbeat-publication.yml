@@ -8,6 +8,8 @@ on:
       - MCPForUnity/Editor/Services/Transport/Transports/StdioBridgeHost.cs
       - TestProjects/UnityMCPTests/Assets/Tests/EditMode/Services/StdioBridgeLifecycleTests.cs
       - tools/tests/fixtures/heartbeat_publication/**
+      - tools/heartbeat_runner_evidence.py
+      - tools/tests/test_heartbeat_publication_workflow.py
       - .github/workflows/heartbeat-publication.yml
   pull_request:
     branches: [main, beta]
@@ -25,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025]
+        os: [ubuntu-26.04, windows-2025]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,14 +47,53 @@ jobs:
       - name: Install Mono on Ubuntu
         if: runner.os == 'Linux' && !cancelled()
         run: sudo apt-get install --no-install-recommends -y mono-devel
+      - name: Verify native ACLs and recovery with Mono
+        if: runner.os != 'Windows' && !cancelled()
+        run: python3 tools/tests/fixtures/heartbeat_publication/run.py
+      - name: Verify native DACLs, file sharing and recovery with .NET Framework
+        if: runner.os == 'Windows' && !cancelled()
+        run: python tools/tests/fixtures/heartbeat_publication/run.py
+
+  macos_primary:
+    name: Heartbeat on macos-26
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      # Homebrew Mono 6.14.1, rebuild 4, arm64_tahoe
+      BOTTLE_SHA256: f5ea5ba70d06035e98457f490a33ac2e5e287c7fee8e788df009e6698702ed97
+    outputs: &macos_outputs
+      admitted: ${{ steps.admission.outputs.admitted }}
+      checked_sha: ${{ steps.identity.outputs.checked_sha }}
+      coreclr: ${{ steps.coreclr.outcome }}
+      mono: ${{ steps.mono.outcome }}
+    steps: &macos_steps
+      - name: Record runner admission
+        id: admission
+        run: |
+          echo 'admitted=true' >> "$GITHUB_OUTPUT"
+          printf 'Runner %s started for `%s` on %s (%s).\n' "$RUNNER_NAME" "$GITHUB_SHA" "$(sw_vers -productVersion)" "$(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+          test "$(uname -m)" = arm64
+      - &exact_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the selected checkout
+        id: identity
+        run: |
+          checked_sha="$(git rev-parse HEAD)"
+          test "$checked_sha" = "$GITHUB_SHA"
+          echo "checked_sha=$checked_sha" >> "$GITHUB_OUTPUT"
+      - name: Verify native ACLs and recovery with CoreCLR
+        id: coreclr
+        run: python3 tools/tests/fixtures/heartbeat_publication/run.py --coreclr
       - name: Verify and install Mono 6.14.1 for Apple Silicon
-        if: runner.os == 'macOS' && !cancelled()
+        id: install
+        if: "!cancelled() && steps.identity.outcome == 'success'"
         shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          # https://formulae.brew.sh/api/formula/mono.json — arm64_tahoe, rebuild 4
-          BOTTLE_SHA256: f5ea5ba70d06035e98457f490a33ac2e5e287c7fee8e788df009e6698702ed97
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
@@ -63,8 +104,61 @@ jobs:
           "$(brew --prefix mono)/bin/mono" --version | grep -F 'Mono JIT compiler version 6.14.1'
           echo "$(brew --prefix mono)/bin" >> "$GITHUB_PATH"
       - name: Verify native ACLs and recovery with Mono
-        if: runner.os != 'Windows' && !cancelled()
+        id: mono
+        if: "!cancelled() && steps.install.outcome == 'success'"
         run: python3 tools/tests/fixtures/heartbeat_publication/run.py
-      - name: Verify native DACLs, file sharing and recovery with .NET Framework
-        if: runner.os == 'Windows' && !cancelled()
-        run: python tools/tests/fixtures/heartbeat_publication/run.py
+      - name: Record native results
+        if: always()
+        env:
+          CHECKED_SHA: ${{ steps.identity.outputs.checked_sha }}
+          CORECLR: ${{ steps.coreclr.outcome }}
+          MONO: ${{ steps.mono.outcome }}
+        run: |
+          printf 'Checked SHA: `%s`. CoreCLR: %s. Mono: %s.\n' "${CHECKED_SHA:-unverified}" "$CORECLR" "$MONO" >> "$GITHUB_STEP_SUMMARY"
+
+  admission:
+    name: Observe Apple Silicon runner admission
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: &read_jobs
+      contents: read
+      actions: read
+    outputs:
+      fallback: ${{ steps.observe.outputs.fallback }}
+    steps:
+      - name: Record the requested native check
+        run: |
+          printf 'Requested macos-26 for `%s`; Apple Silicon native results are pending.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - *exact_checkout
+      - name: Observe the primary pool before scheduling the fallback
+        id: observe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/heartbeat_runner_evidence.py observe
+
+  macos_fallback:
+    name: Heartbeat on macos-15
+    needs: admission
+    if: needs.admission.outputs.fallback == 'true'
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      # Homebrew Mono 6.14.1, rebuild 4, arm64_sequoia
+      BOTTLE_SHA256: 8a45ead0f2fb2e11f539178f69c96f2a6957c06823125d400bdd7faa04dfc27f
+    outputs: *macos_outputs
+    steps: *macos_steps
+
+  macos_result:
+    name: Apple Silicon native heartbeat result
+    needs: [macos_primary, admission, macos_fallback]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: *read_jobs
+    steps:
+      - *exact_checkout
+      - name: Require ARM64 CoreCLR and Mono at the selected SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: python3 tools/heartbeat_runner_evidence.py report
