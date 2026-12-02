@@ -39,6 +39,36 @@ def keys(index, owner="caller"):
     return {edge.key for edge in index.analyze(owner).edges}
 
 
+def test_local_functions_bind_only_in_their_declaring_block_on_full_and_incremental_index():
+    caller = facts(
+        "caller",
+        """using static UnityEngine.Resources;
+partial class Use {
+    void Other() { Load("one"); }
+    void Run() {
+        { Load("one"); void Load(string key) {} { Load("two"); } }
+        { Load("two"); }
+    }
+    void Wrapped() {
+        Wrap("three");
+        void Wrap(string key) => UnityEngine.Resources.Load(key);
+    }
+}""",
+    )
+    sibling = facts(
+        "sibling", "partial class Use { void Elsewhere() { void Load(string key) {} } }"
+    )
+    caller = Facts.from_dict(asdict(caller))
+    incremental = AnalysisIndex([sibling], catalog())
+    incremental.update([caller])
+    for index in (incremental, AnalysisIndex([caller, sibling], catalog())):
+        assert {(edge.key, edge.line) for edge in index.analyze("caller").edges} == {
+            ("one", 3),
+            ("two", 6),
+            ("three", 9),
+        }
+
+
 @pytest.mark.parametrize(
     "body",
     [

@@ -37,7 +37,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 16
+ANALYSIS_VERSION = 17
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -398,6 +398,7 @@ class Call:
     argument_types: tuple[str, ...] = ()
     target_type: str = ""
     receiver_fields: tuple[str, ...] = ()
+    local_function: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,6 +467,7 @@ class Facts:
                     tuple(item.get("argument_types", ())),
                     item.get("target_type", ""),
                     tuple(item.get("receiver_fields", ())),
+                    item.get("local_function", ""),
                 )
                 for item in data["calls"]
             ),
@@ -632,12 +634,20 @@ def parse_csharp(
     candidates = []
     bare_arguments = set()
     declarations = {}
+    block = -1
+    block_parents = {}
+    local_functions = defaultdict(dict)
     type_arguments = _type_argument_openings(tokens, pairs, check)
     lambda_headers = (
         _mark_lambda_parameters(tokens, pairs, type_arguments, check) if "=>" in source else set()
     )
     for i, token in enumerate(tokens):
         check()
+        if token.text == "{":
+            block_parents[i] = block
+            block = i
+        elif token.text == "}" and block != -1:
+            block = block_parents[block]
         if token.text != "(" or i not in pairs or i in lambda_headers:
             continue
         name_end = i - 1
@@ -686,9 +696,15 @@ def parse_csharp(
                     check()
                     stop += 1
             identity = owner + ":" + str(i)
+            method_name = (scopes[i].name + "." if scopes[i].name else "") + name
+            if scopes[i].kind == "namespace" or pairs.get(block) != scopes[i].stop:
+                # The same block owns calls before and after this declaration.
+                # Its symbol cannot collide with type members or other documents.
+                method_name = f"local:{owner}:{block}:{name}"
+                local_functions[name][block] = method_name
             declarations[i] = (
                 identity,
-                (scopes[i].name + "." if scopes[i].name else "") + name,
+                method_name,
                 tuple(parameters),
                 after,
                 stop,
@@ -696,7 +712,7 @@ def parse_csharp(
                 tuple(defaults),
             )
         else:
-            candidates.append((i, name, start, end))
+            candidates.append((i, name, start, end, block))
             # A bare argument after a comma uses a name; it does not declare a
             # comma-separated local/field. Inspect only this call's top level.
             position = i + 1
@@ -832,7 +848,7 @@ def parse_csharp(
     calls, method_calls = [], defaultdict(list)
     active_methods = []
     cursor = 0
-    for i, name, start, end in candidates:
+    for i, name, start, end, block in candidates:
         check()
         while cursor < len(method_ranges) and method_ranges[cursor][3] < i:
             active_methods.append(method_ranges[cursor])
@@ -851,6 +867,13 @@ def parse_csharp(
             argument_names.append(part[0].text if named else "")
             argument_parts.append(part[2:] if named else part)
         parameter_types = dict(zip(parameters, method[5])) if method else {}
+        local_function = ""
+        if name in local_functions:
+            visible = local_functions[name]
+            while block not in visible and block != -1:
+                check()
+                block = block_parents[block]
+            local_function = visible.get(block, "")
         call = Call(
             name,
             tuple(
@@ -878,6 +901,7 @@ def parse_csharp(
             tuple(type_id + "." + receiver for type_id in scope.partial_types)
             if scope.partial_types and "." in name and "::" not in receiver
             else (),
+            local_function,
         )
         method_calls[identity].append(len(calls))
         calls.append(call)
@@ -1882,8 +1906,12 @@ class AnalysisIndex:
                 self._depend(item.owner, owners)
                 return [], None, "unresolved_receiver", ()
         partial_receiver = bool(call.receiver_fields)
-        names = self._names(
-            item, call.name, call.scope, call.import_scope, partial_receiver=partial_receiver
+        names = (
+            [call.local_function]
+            if call.local_function
+            else self._names(
+                item, call.name, call.scope, call.import_scope, partial_receiver=partial_receiver
+            )
         )
         rule_matches = [self.rules[name] for name in names if name in self.rules]
         if len(rule_matches) > 1:
