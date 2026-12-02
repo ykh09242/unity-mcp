@@ -1,5 +1,6 @@
-"""Install the exact public release assets after binding their contents to local Git objects."""
+"""Bind staged or published stable release assets to immutable Git objects."""
 
+import argparse
 import base64
 import configparser
 import csv
@@ -21,7 +22,7 @@ import tomllib
 from urllib.request import urlopen
 import zipfile
 
-from check_release_evidence import BASE, committed, git, load_json, require
+from check_release_evidence import BASE, EvidenceError, committed, git, load_json, require
 from check_source_pin_drift import source_pin
 from fork_release_tag import STABLE_TAG
 
@@ -29,6 +30,7 @@ PACKAGE = "com.ykh09242.unity-mcp"
 SERVER = "ykh09242-unity-mcp-server"
 UNPACK_LIMIT = 128 * 1024**2
 MEMBER_LIMIT = 8192
+STAGED_MARKER = "Staged SHA256SUMS.txt digest: "
 
 
 def download_bytes(url, limit):
@@ -316,8 +318,9 @@ def probe_wheel(wheel, project, work, env):
         )
 
 
-def verify_archives(release, repo, revision, resources, unity_version):
-    tag = release["tag_name"]
+def verify_archive_set(tag, repo, revision, names, read_asset, extra_digest, *, install=None):
+    require(STABLE_TAG.fullmatch(tag) is not None, "Expected a stable release tag")
+    require(re.fullmatch(r"[a-f0-9]{40}", revision) is not None, "Expected full package commit")
     package = load_json(committed(repo, revision, "MCPForUnity/package.json"))
     pin = source_pin(repo, revision)
     # The tools checkout is a trusted beta revision, independent of the release event.
@@ -332,20 +335,29 @@ def verify_archives(release, repo, revision, resources, unity_version):
         and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is not None,
         "Published version differs from committed package or server",
     )
-    sums = checksums(asset_bytes(release, "SHA256SUMS.txt", 16 * 1024))
+    sum_bytes = read_asset("SHA256SUMS.txt", 16 * 1024)
+    sums = checksums(sum_bytes)
+    require(
+        len(names) == len(set(names))
+        and "SHA256SUMS.txt" not in sums
+        and set(names) == sums.keys() | {"SHA256SUMS.txt"},
+        "Asset inventory differs from SHA256SUMS",
+    )
     upm = f"{PACKAGE}-{package['version']}.tgz"
     wheel = f"{SERVER.replace('-', '_')}-{version}-py3-none-any.whl"
-    names = [row["name"] for row in release["assets"] if row["name"].endswith((".tgz", ".whl"))]
-    require(sorted(names) == sorted([upm, wheel]), "Expected exactly the named UPM and wheel")
+    archives = {name for name in names if name.endswith((".tgz", ".whl"))}
+    require(archives == {upm, wheel}, "Expected exactly the named UPM and wheel")
     assets = {}
     for name, limit in [
         ("release-manifest.json", 8 * 1024**2),
         (upm, 32 * 1024**2),
         (wheel, 32 * 1024**2),
     ]:
-        raw = asset_bytes(release, name, limit)
+        raw = read_asset(name, limit)
         require(sums.get(name) == hashlib.sha256(raw).hexdigest(), f"SHA256SUMS mismatch: {name}")
         assets[name] = raw
+    for name in sums.keys() - assets.keys():
+        require(extra_digest(name) == sums[name], f"SHA256SUMS mismatch: {name}")
     manifest = load_json(assets["release-manifest.json"])
     require(
         manifest["release_version"] == package["version"]
@@ -375,6 +387,18 @@ def verify_archives(release, repo, revision, resources, unity_version):
     wheel_payload(assets[wheel], expected, project)
     unity_files = git_blobs(repo, revision, "MCPForUnity")
     check_upm_tarball(assets[upm], unity_files)
+    proof = {
+        "tag": tag,
+        "package_commit": revision,
+        "server_commit": pin,
+        "sha256sums_digest": hashlib.sha256(sum_bytes).hexdigest(),
+        "assets": {
+            name: {"bytes": len(assets[name]), "sha256": sums[name]} for name in (upm, wheel)
+        },
+    }
+    if install is None:
+        return proof
+    resources, unity_version = install
     with TemporaryDirectory() as temporary:
         work = Path(temporary).resolve()
         env = isolated_env(work)
@@ -386,16 +410,99 @@ def verify_archives(release, repo, revision, resources, unity_version):
         local_wheel = work / wheel
         local_wheel.write_bytes(assets[wheel])
         probe_wheel(local_wheel, project, work, env)
-    return {
-        "tag": tag,
-        "package_commit": revision,
-        "server_commit": pin,
-        "assets": {
-            name: {"bytes": len(assets[name]), "sha256": sums[name]} for name in (upm, wheel)
-        },
-        "upm_install": native_install,
-        "wheel_install": {
-            "from": "exact uploaded wheel",
-            "help_probes": sorted(project["scripts"]),
-        },
+    proof["upm_install"] = native_install
+    proof["wheel_install"] = {
+        "from": "exact uploaded wheel",
+        "help_probes": sorted(project["scripts"]),
     }
+    return proof
+
+
+def verify_staged_archives(directory, tag, repo, revision):
+    paths = {path.name: path for path in directory.iterdir()}
+    for path in paths.values():
+        require(path.is_file() and not path.is_symlink(), f"Expected a staged file: {path.name}")
+
+    def read_asset(name, limit):
+        require(name in paths, f"Missing staged asset: {name}")
+        with paths[name].open("rb") as stream:
+            data = stream.read(limit + 1)
+        require(0 < len(data) <= limit, f"Invalid staged asset size: {name}")
+        return data
+
+    def extra_digest(name):
+        with paths[name].open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    return verify_archive_set(tag, repo, revision, list(paths), read_asset, extra_digest)
+
+
+def verify_archives(release, repo, revision, resources, unity_version):
+    matches = re.findall(
+        rf"^{re.escape(STAGED_MARKER)}`([0-9a-f]{{64}})`\r?$", release["body"], re.M
+    )
+    require(
+        len(matches) == 1 and release["body"].count(STAGED_MARKER) == 1,
+        "Expected one staged digest in release notes",
+    )
+    rows = {row["name"]: row for row in release["assets"]}
+
+    def read_asset(name, limit):
+        data = asset_bytes(release, name, limit)
+        if name == "SHA256SUMS.txt":
+            require(
+                hashlib.sha256(data).hexdigest() == matches[0],
+                "Published SHA256SUMS differs from staged digest",
+            )
+        return data
+
+    def extra_digest(name):
+        row = rows[name]
+        require(
+            row["state"] == "uploaded" and row["digest"].startswith("sha256:"),
+            f"Invalid published asset inventory for {name}",
+        )
+        return row["digest"].removeprefix("sha256:")
+
+    return verify_archive_set(
+        release["tag_name"],
+        repo,
+        revision,
+        [row["name"] for row in release["assets"]],
+        read_asset,
+        extra_digest,
+        install=(resources, unity_version),
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Verify the exact staged stable release assets before publication."
+    )
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--assets", required=True, type=Path, help="Directory of selected upload files"
+    )
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--package-commit", required=True, help="Full prepared package commit")
+    args = parser.parse_args()
+    try:
+        proof = verify_staged_archives(args.assets, args.tag, args.repo, args.package_commit)
+    except (
+        EvidenceError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        tarfile.TarError,
+        zipfile.BadZipFile,
+    ) as error:
+        parser.exit(1, f"Staged release verification failed: {error}\n")
+    print(
+        f"Verified staged files for {proof['tag']} at {proof['package_commit']} (server {proof['server_commit']})."
+    )
+    print(f"{STAGED_MARKER}`{proof['sha256sums_digest']}`")
+
+
+if __name__ == "__main__":
+    main()

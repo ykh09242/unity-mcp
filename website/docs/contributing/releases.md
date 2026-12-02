@@ -153,11 +153,37 @@ The destination's parent must already exist. Existing destinations, parent trave
 Lead with a task someone can now complete, the problem they used to encounter, and the change they will see. Give a real command, Editor action, or before-and-after result when it helps readers try the feature. State the conditions behind any measurements and call out upgrade steps that affect existing projects. Keep the highlights in the [fork changelog](https://github.com/ykh09242/unity-mcp/blob/beta/CHANGELOG.md). On GitHub Releases, follow them with the versioned UPM URL and comparison link. Put detailed verification tables inside a collapsible section and keep material compatibility limits visible.
 
 1. Select the fork version and whether it is a prerelease or stable release. Complete [exact beta release qualification](https://github.com/ykh09242/unity-mcp/blob/beta/docs/development/ci-validation.md#exact-beta-release-qualification) for the prepared Git version and validate its prepared release evidence block.
-2. Create a fork release tag on the verified commit, then publish its GitHub release with the selected prerelease state and any explicitly prepared assets. Publication is a manual maintainer operation; it does not use the upstream release workflow.
+2. For a stable release, complete the staged archive check below before tagging or publishing. Create the fork tag on the verified commit and attach the exact selected files to the GitHub release. Choose the intended prerelease state. Publication is a manual maintainer operation.
 3. Explain the fork changes, identify the Unity and Python component versions, immutable server and skill commits, and actual bounded verification evidence, and credit the original MIT authorship. Link the upstream version and commit as the baseline.
 4. Verify the published tag, target commit, release notes, prerelease state, and attached assets. Users can pin the Unity Git installation URL to the verified fork tag or commit.
 
 Only tags and releases actually created for this fork belong on [Fork Releases](https://github.com/ykh09242/unity-mcp/releases). Do not relabel inherited upstream tags or release bodies as fork releases. The [Upstream Release History](/releases) page and `release-metadata.json` intentionally retain CoplayDev history.
+
+### Verify the staged stable release assets
+
+Use a dedicated directory containing exactly the files selected for upload. Every stable
+release requires the following four files. The package version comes from P and the server
+version comes from the server commit S referenced by P.
+
+- `com.ykh09242.unity-mcp-X.Y.Z.tgz` contains all committed `MCPForUnity/` files from P under `package/`.
+- `ykh09242_unity_mcp_server-A.B.C-py3-none-any.whl` is the wheel built from `Server/` at S.
+- `release-manifest.json` records `release_version`, `component_versions` (`unity` and `server`), `source_commits` (`package_P_and_tag_target` and `server_S`), and an `artifacts` row with `file`, `size` in bytes, and lowercase `sha256` for each archive.
+- `SHA256SUMS.txt` lists the lowercase SHA256, two spaces, and the filename for every selected file except itself, including the manifest and any supplemental uploads.
+
+From the repository root, use Python 3.11+ with the project's `packaging` dependency
+and local Git history for P and S. Substitute the full commit, stable tag and directory:
+
+```sh
+python tools/published_archives.py --repo . --package-commit FULL_P --tag ykh09242-vX.Y.Z --assets PATH_TO_STAGED_FILES
+```
+
+The offline preflight compares archive members, wheel metadata, checksums and manifest
+identities with the selected commits. A successful run prints a line beginning with
+`Staged SHA256SUMS.txt digest:`. Copy the entire line outside the checked evidence block
+in the prepared release body. Recheck the directory and update that line after any file
+change. Upload the checked directory's contents. The publication verifier compares the
+uploaded checksum file to the digest in the release body, verifies GitHub's asset digests,
+and installs the verified UPM tarball and wheel.
 
 ### Verify the public UPM source
 

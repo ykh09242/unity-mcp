@@ -1,5 +1,6 @@
 """Published archives must match both the public inventory and committed source."""
 
+import base64
 import gzip
 import hashlib
 import io
@@ -8,8 +9,11 @@ import tarfile
 import zipfile
 
 import pytest
+import published_archives as archives
 from check_release_evidence import EvidenceError
 from published_archives import asset_bytes, checksums, git_blob, check_upm_tarball, wheel_payload
+from tests.test_check_source_pin_drift import commit, set_pin
+from tests.test_update_source_pins import git, put
 
 
 def test_asset_inventory_requires_one_uploaded_file_and_checks_its_digest():
@@ -89,3 +93,122 @@ def test_wheel_extra_installable_files_are_rejected():
         wheel.writestr("surprise.pth", "content")
     with pytest.raises(EvidenceError, match="unexpected wheel"):
         wheel_payload(stream.getvalue(), {}, {"version": "1.0.0"})
+
+
+def staged_fixture(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    put(repo, "Server/src/main.py", "# fixture")
+    put(repo, "Server/LICENSE", "fixture license")
+    put(
+        repo,
+        "Server/pyproject.toml",
+        """[project]
+name = "ykh09242-unity-mcp-server"
+version = "2.0.0"
+requires-python = ">=3.11"
+dependencies = []
+[project.scripts]
+probe = "main:run"
+[tool.setuptools.package-data]
+""",
+    )
+    pin = commit(repo)
+    set_pin(repo, pin)
+    revision = commit(repo)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    upm = stage / "com.ykh09242.unity-mcp-1.0.0.tgz"
+    package_bytes = (repo / "MCPForUnity/package.json").read_bytes()
+    upm.write_bytes(tarball([("package/package.json", package_bytes)]))
+    dist = "ykh09242_unity_mcp_server-2.0.0"
+    wheel = stage / (dist + "-py3-none-any.whl")
+    prefix = dist + ".dist-info/"
+    payload = {
+        "main.py": b"# fixture",
+        prefix
+        + "METADATA": b"Name: ykh09242-unity-mcp-server\nVersion: 2.0.0\nRequires-Python: >=3.11\n",
+        prefix + "WHEEL": b"Tag: py3-none-any\nRoot-Is-Purelib: true\n",
+        prefix + "entry_points.txt": b"[console_scripts]\nprobe = main:run\n",
+        prefix + "top_level.txt": b"main\n",
+        prefix + "licenses/LICENSE": b"fixture license",
+    }
+    record = []
+    for path, content in payload.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+        record.append(f"{path},sha256={digest},{len(content)}\n")
+    record.append(f"{prefix}RECORD,,\n")
+    payload[prefix + "RECORD"] = "".join(record).encode()
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, content in payload.items():
+            archive.writestr(name, content)
+    manifest = {
+        "release_version": "1.0.0",
+        "component_versions": {"unity": "1.0.0", "server": "2.0.0"},
+        "source_commits": {"package_P_and_tag_target": revision, "server_S": pin},
+        "artifacts": [
+            {
+                "file": path.name,
+                "size": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+            for path in (upm, wheel)
+        ],
+    }
+    return stage, repo, revision, manifest
+
+
+def test_staged_and_published_assets_bind_the_same_sources_and_bytes(tmp_path, monkeypatch):
+    stage, repo, revision, manifest = staged_fixture(tmp_path)
+    tag = "ykh09242-v1.0.0"
+    sums = stage / "SHA256SUMS.txt"
+    (stage / "notes.txt").write_bytes(b"supplement")
+
+    def stage_manifest():
+        (stage / "release-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        sums.write_bytes(
+            "".join(
+                f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+                for path in sorted(stage.iterdir())
+                if path != sums
+            ).encode()
+        )
+
+    stage_manifest()
+
+    def preflight():
+        return archives.verify_staged_archives(stage, tag, repo, revision)
+
+    proof = preflight()
+    digest = hashlib.sha256(sums.read_bytes()).hexdigest()
+    assert proof["sha256sums_digest"] == digest and "upm_install" not in proof
+    rows = [
+        {
+            "name": p.name,
+            "state": "uploaded",
+            "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest(),
+        }
+        for p in stage.iterdir()
+    ]
+    release = {"tag_name": tag, "assets": rows, "body": f"{archives.STAGED_MARKER}`{digest}`"}
+    monkeypatch.setattr(archives, "asset_bytes", lambda _, name, limit: (stage / name).read_bytes())
+    monkeypatch.setattr(archives, "resolve_tarball", lambda *args: "stubbed in this test")
+    monkeypatch.setattr(archives, "probe_wheel", lambda *args: None)
+    assert (
+        archives.verify_archives(release, repo, revision, None, None)["sha256sums_digest"] == digest
+    )
+
+    (stage / "notes.txt").write_bytes(b"changed")
+    with pytest.raises(EvidenceError, match="SHA256SUMS mismatch"):
+        preflight()
+    stage_manifest()
+    with pytest.raises(EvidenceError, match="differs from staged digest"):
+        archives.verify_archives(release, repo, revision, None, None)
+    manifest["source_commits"]["server_S"] = revision
+    stage_manifest()
+    with pytest.raises(EvidenceError, match="manifest differs from Git"):
+        preflight()
+    next(stage.glob("*.whl")).unlink()
+    with pytest.raises(EvidenceError, match="inventory differs"):
+        preflight()
