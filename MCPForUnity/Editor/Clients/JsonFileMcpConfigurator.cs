@@ -359,7 +359,8 @@ namespace MCPForUnity.Editor.Clients
                     @"\Agit\+https://github\.com/ykh09242/unity-mcp\.git@[0-9a-fA-F]{40}#subdirectory=Server\z"
                 )
                 || source.StartsWith("https://github.com/ykh09242/unity-mcp/archive/", StringComparison.OrdinalIgnoreCase)
-                    && source.EndsWith(".zip#subdirectory=Server", StringComparison.Ordinal);
+                    && source.EndsWith(".zip#subdirectory=Server", StringComparison.Ordinal)
+                || System.Text.RegularExpressions.Regex.IsMatch(source, @"\Ahttps://github\.com/ykh09242/unity-mcp/archive/[0-9a-f]{40}\.zip\z");
             if (!knownSource)
                 return false;
             if (index + 1 < args.Length && args[index] == "--prerelease" && args[index + 1] == "allow")

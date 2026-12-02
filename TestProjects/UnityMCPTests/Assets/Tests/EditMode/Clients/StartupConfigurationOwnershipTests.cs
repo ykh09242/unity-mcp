@@ -24,6 +24,8 @@ namespace MCPForUnityTests.Editor.Clients
         private const string NextSource = "https://github.com/ykh09242/unity-mcp/archive/1111111111111111111111111111111111111111.zip#subdirectory=Server";
         private const string FirstGitSource = "git+https://github.com/ykh09242/unity-mcp.git@0000000000000000000000000000000000000000#subdirectory=Server";
         private const string NextGitSource = "git+https://github.com/ykh09242/unity-mcp.git@1111111111111111111111111111111111111111#subdirectory=Server";
+        private const string FirstTree = "https://github.com/ykh09242/unity-mcp/archive/1111111111111111111111111111111111111111.zip";
+        private const string NextTree = "https://github.com/ykh09242/unity-mcp/archive/2222222222222222222222222222222222222222.zip";
         private readonly Dictionary<string, string> strings = new();
         private readonly Dictionary<string, bool?> flags = new();
         private string directory;
@@ -202,6 +204,45 @@ namespace MCPForUnityTests.Editor.Clients
             EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, next);
             Assert.AreEqual(McpStatus.Configured, client.CheckStatus(true));
             StringAssert.Contains(next, File.ReadAllText(client.GetConfigPath()));
+        }
+
+        [TestCase("json")]
+        [TestCase("codex")]
+        [TestCase("opencode")]
+        public void ServerTreeOverrideRefreshesOwnedEntriesWhenChangedAndCleared(string kind)
+        {
+            var client = Create(kind);
+            string path = client.GetConfigPath();
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, FirstTree);
+            // A manual entry selecting exactly the same immutable tree remains unowned.
+            string manual = UnownedDocument(kind, "pinned").Replace("mcpforunity==0.1.0", FirstTree);
+            File.WriteAllText(path, manual);
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextTree);
+            client.CheckStatus(true);
+            Assert.AreEqual(manual, File.ReadAllText(path));
+
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, FirstTree);
+            client.Configure();
+            StringAssert.Contains(FirstTree, File.ReadAllText(path));
+            EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextTree);
+            Assert.AreEqual(McpStatus.Configured, client.CheckStatus(true));
+            StringAssert.Contains(NextTree, File.ReadAllText(path));
+            EditorPrefs.DeleteKey(EditorPrefKeys.GitUrlOverride);
+            Assert.AreEqual(McpStatus.Configured, client.CheckStatus(true));
+            StringAssert.Contains(AssetPathUtility.GetMcpServerPackageSource(), File.ReadAllText(path));
+            StringAssert.DoesNotContain(NextTree, File.ReadAllText(path));
+        }
+
+        [TestCase(FirstTree, true)]
+        [TestCase("https://github.com/ykh09242/unity-mcp/archive/short.zip", false)]
+        [TestCase("https://github.com/ykh09242/unity-mcp/archive/beta.zip", false)]
+        [TestCase("https://another.example/ykh09242/unity-mcp/archive/1111111111111111111111111111111111111111.zip", false)]
+        [TestCase("https://github.com/another/unity-mcp/archive/1111111111111111111111111111111111111111.zip", false)]
+        [TestCase(FirstTree + "?user=custom", false)]
+        public void ServerTreeRecognitionRequiresTheCanonicalImmutableForkUrl(string source, bool expected)
+        {
+            var entry = new JObject { ["command"] = "uvx", ["args"] = new JArray("--from", source, "mcp-for-unity") };
+            Assert.AreEqual(expected, JsonFileMcpConfigurator.IsGeneratedStdioEntry(entry));
         }
 
         [TestCase("json")]
