@@ -17,10 +17,6 @@ from tests.test_update_source_pins import git
 
 
 def test_public_selection_checks_annotated_tag_commit(tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "release@example.invalid")
-    monkeypatch.setenv("GIT_COMMITTER_NAME", "Release Tests")
-    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "release@example.invalid")
-    monkeypatch.setenv("GIT_AUTHOR_NAME", "Release Tests")
     git(tmp_path, "init", "-q")
     git(tmp_path, "commit", "--allow-empty", "-m", "stable")
     tag = "ykh09242-v2.7.0"
@@ -30,8 +26,11 @@ def test_public_selection_checks_annotated_tag_commit(tmp_path, monkeypatch):
     live_run = subprocess.run
 
     def public_api(command, **kwargs):
-        if command[0] != "gh":
-            return live_run(command, **kwargs)
+        if command[0] == "git":
+            redirect = (
+                f"url.{tmp_path.as_uri()}.insteadOf=https://github.com/ykh09242/unity-mcp.git"
+            )
+            return live_run(["git", "-c", redirect, *command[1:]], **kwargs)
         assert command == ["gh", "api", f"repos/ykh09242/unity-mcp/releases/tags/{tag}"]
         return subprocess.CompletedProcess(
             command,
@@ -46,10 +45,6 @@ def test_public_selection_checks_annotated_tag_commit(tmp_path, monkeypatch):
             ).encode(),
         )
 
-    config_key = "url." + tmp_path.as_uri() + ".insteadOf"
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", config_key)
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/ykh09242/unity-mcp.git")
     monkeypatch.setattr(subprocess, "run", public_api)
     verify_public_selection(selection)
     with pytest.raises(EvidenceError, match="differs from"):
