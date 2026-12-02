@@ -4,6 +4,7 @@ import json
 
 from click.testing import CliRunner
 from fastmcp import Client
+from mcp.shared.exceptions import MCPError
 import pytest
 
 from cli.main import cli
@@ -13,6 +14,7 @@ from services.resources import editor_observations as observation_resources
 from services.tools import editor_observations, manage_editor, manage_shader, manage_ui
 from tests.test_editor_observation_resources import (
     GAME_VIEW,
+    GRAPH,
     GRAPH_PATH,
     GRAPH_TEMPLATE,
     TARGET,
@@ -240,8 +242,10 @@ async def test_live_search_requires_an_advertised_route_and_can_execute_its_read
         [group] = result["route_groups"]
         best = group["representative"]
         assert route_key(best) == ("inspect_shader_graph", None)
+        assert best["arguments"]["unity_instance"] == TARGET["unity_instance"]
         read = await client.call_tool(
-            best["tool"], {"path": GRAPH_PATH, "page_size": 3, "page_number": 2, **TARGET}
+            best["tool"],
+            {**best["arguments"], "path": GRAPH_PATH, "page_size": 3, "page_number": 2},
         )
         assert read.structured_content["success"]
         [dispatch] = command_hub.sent
@@ -259,7 +263,9 @@ async def test_live_search_requires_an_advertised_route_and_can_execute_its_read
             await client.call_tool("manage_tools", {**args, "route_surfaces": "both"})
         ).structured_content
         assert result["route_groups"] == []
-        assert route_key(result["routes"][0]) == GRAPH_TEMPLATE
+        assert result["routes"] == []
+        with pytest.raises(MCPError):
+            await client.read_resource(GRAPH, meta=TARGET)
         assert command_hub.sent == []
 
 
