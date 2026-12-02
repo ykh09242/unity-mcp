@@ -22,10 +22,15 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         private static IDisposable _playRequest;
         private static PlayScenarioEditorFramePump _framePump;
         private static bool _finalized;
+        private static string _restoreReportError;
+        private static long _retryRestoreAt;
         private static bool _suppressCapture;
         private static int _processedUnexpectedLogCount;
         private static PlayScenarioFailureCapture _failureCapture;
-        internal static int ActiveSubscriptionCount => _attached ? 5 : 0;
+        internal static int ActiveSubscriptionCount =>
+            _attached ? 5
+            : _restoreReportError == null ? 0
+            : 1;
         private static readonly PlayScenarioSessionCheckpoint Checkpoint = new(SessionKey, typeof(PlayScenarioRun), "scenario");
         private static int _savedRevision;
         private static long _savedPollRevision;
@@ -46,32 +51,13 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             string saved = SessionState.GetString(SessionKey, "");
             if (string.IsNullOrEmpty(saved))
                 return;
+            PlayScenarioEngine restored;
             try
             {
-                PlayScenarioRun state = Checkpoint.Read(saved).ToObject<PlayScenarioRun>(JsonSerializer.Create());
+                var state = Checkpoint.Read(saved).ToObject<PlayScenarioRun>(JsonSerializer.Create());
                 if (state == null)
                     return;
-                // Report publication precedes the final session pointer. A reload between them must preserve the published outcome.
-                if (state.Status == "running")
-                {
-                    var published = FindPublishedReport(state.JobId);
-                    if (published != null && published.Status != "running" && published.StartedUnixMs == state.StartedUnixMs)
-                        state = published;
-                }
-                _failureCapture?.Dispose();
-                _failureCapture = null;
-                _processedUnexpectedLogCount = 0;
-                _engine = CreateEngine(state);
-                _finalized = !_engine.Running;
-                if (_engine.Running)
-                {
-                    Attach();
-                    if (state.Phase != "starting")
-                        _engine.Interrupt("Assembly reload interrupted scenario execution; effects were not replayed.", Now);
-                    Synchronize(true);
-                    if (_engine.Running && !state.PlayRequested)
-                        _playRequest = EditorMainThreadWakeup.Schedule(RequestPlay);
-                }
+                restored = CreateEngine(state);
             }
             catch (Exception exception)
             {
@@ -84,7 +70,76 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 SessionState.EraseString(SessionKey);
                 Checkpoint.Forget();
                 Debug.LogWarning("MCP play scenario restore failed: " + exception.Message);
+                return;
             }
+            Detach();
+            _failureCapture?.Dispose();
+            _failureCapture = null;
+            _logs = null;
+            _processedUnexpectedLogCount = 0;
+            _engine = restored;
+            _finalized = !_engine.Running;
+            if (!_finalized)
+                RestoreRunningJob();
+        }
+
+        private static void RestoreRunningJob()
+        {
+            PlayScenarioRun state = _engine.State;
+            PlayScenarioRun published;
+            try
+            {
+                // A terminal report can be newer than this checkpoint. Until it can be read, retain ownership without dispatching work.
+                published = FindPublishedReport(state.JobId);
+                if (published != null && (published.Status == "running" || published.StartedUnixMs != state.StartedUnixMs))
+                    throw new InvalidDataException("The stored report does not identify the completed run.");
+            }
+            catch (Exception exception)
+            {
+                if (_restoreReportError == null)
+                    EditorApplication.update += RetryRestore;
+                _restoreReportError = PlayScenarioEngine.Bounded("Recovery is waiting to read the job report. " + exception.Message, 1024);
+                _retryRestoreAt = Now + 5000;
+                return;
+            }
+            StopRestoreRetry();
+            if (published != null)
+            {
+                _engine = CreateEngine(published);
+                _finalized = true;
+            }
+            else
+            {
+                // A confirmed missing report is normal for an unfinished run, including after directory access recovers.
+                Attach();
+                if (state.Phase != "starting")
+                    _engine.Interrupt("Assembly reload interrupted scenario execution; effects were not replayed.", Now);
+            }
+            try
+            {
+                Synchronize(true);
+            }
+            catch (Exception exception)
+            {
+                // The previous pointer and any published terminal report still identify this job on the next reload.
+                Debug.LogWarning("MCP play scenario could not refresh its restored checkpoint: " + exception.Message);
+            }
+            if (_engine.Running && !state.PlayRequested)
+                _playRequest = EditorMainThreadWakeup.Schedule(RequestPlay);
+        }
+
+        private static void RetryRestore()
+        {
+            if (_restoreReportError != null && Now >= _retryRestoreAt)
+                RestoreRunningJob();
+        }
+
+        private static void StopRestoreRetry()
+        {
+            if (_restoreReportError == null)
+                return;
+            EditorApplication.update -= RetryRestore;
+            _restoreReportError = null;
         }
 
         internal static void AppendActivity(System.Collections.Generic.List<OperationActivityRow> rows)
@@ -110,7 +165,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 : null;
 
         internal static bool HasForeignNativeOwner(string startingJobId) =>
-            IsBusy && !(startingJobId != null && _engine?.Running == true && _engine.State.Phase == "starting" && _engine.State.JobId == startingJobId);
+            IsBusy
+            && !(
+                _restoreReportError == null
+                && startingJobId != null
+                && _engine?.Running == true
+                && _engine.State.Phase == "starting"
+                && _engine.State.JobId == startingJobId
+            );
 
         public static object Start(string name, int repeatCount, int timeoutSeconds, string jobId, string sourceRevision = null, string dataset = null)
         {
@@ -360,6 +422,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             if (_engine?.State.JobId == jobId)
             {
+                if (_restoreReportError != null)
+                    return new ErrorResponse(_restoreReportError, Snapshot(_engine.State));
                 DrainAndApplyErrors();
                 _engine.Cancel(Now);
                 Synchronize(true);
@@ -398,6 +462,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (ReferenceEquals(state, _engine?.State))
                 _logs?.DrainTo(state);
             var snapshot = forEditor ? PlayScenarioEditorSnapshot.FromState(state) : JObject.FromObject(state, JsonSerializer.Create());
+            if (ReferenceEquals(state, _engine?.State) && _restoreReportError != null)
+            {
+                snapshot["phase"] = "recovering_report";
+                snapshot["report_error"] = _restoreReportError;
+                snapshot["runner_resources_released"] = false;
+            }
             if (ReferenceEquals(state, _engine?.State) && !_engine.Running && !_finalized)
             {
                 // Publish a terminal outcome only after optional evidence and report saving finish.
@@ -413,7 +483,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private static void RequestPlay()
         {
-            if (_engine?.Running != true || _engine.State.Phase != "starting")
+            if (_restoreReportError != null || _engine?.Running != true || _engine.State.Phase != "starting")
                 return;
             if (Now >= _engine.State.DeadlineUnixMs)
             {
@@ -466,7 +536,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private static void TickEngine(bool playerFrame)
         {
-            if (_engine == null)
+            if (_engine == null || _restoreReportError != null)
                 return;
             _failureCapture?.Tick(Now);
             DrainAndApplyErrors();
@@ -560,6 +630,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private static void Detach()
         {
+            StopRestoreRetry();
             StopFramePump();
             if (!_attached)
                 return;

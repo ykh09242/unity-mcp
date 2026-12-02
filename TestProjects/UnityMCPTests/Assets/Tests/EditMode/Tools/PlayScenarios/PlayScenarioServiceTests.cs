@@ -545,6 +545,77 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             public void Release() { }
         }
 
+        [TestCase(true, true, true)]
+        [TestCase(true, true, false)]
+        [TestCase(false, true, true)]
+        [TestCase(false, true, false)]
+        [TestCase(false, false, true)]
+        [TestCase(false, false, false)]
+        public void InaccessiblePublishedReportRetainsSettledOrPendingOwnerAcrossReload(bool terminalCheckpoint, bool starting, bool locked)
+        {
+            var run = StartingRun();
+            var engine = new PlayScenarioEngine(run, new CountingHost());
+            var checkpoint = (PlayScenarioSessionCheckpoint)Service.GetField("Checkpoint", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), "MCPReportRecovery-" + run.JobId);
+            Directory.CreateDirectory(root);
+            Service.GetField("_storeRoot", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, root);
+            var store = new PlayScenarioStore(root);
+            if (!starting)
+                engine.EnteredPlayMode();
+            if (!terminalCheckpoint)
+                checkpoint.Write(run, run.Scenario);
+            engine.EnteredPlayMode();
+            engine.Tick(run.StartedUnixMs, true);
+            engine.Tick(run.StartedUnixMs + 500, true);
+            Assert.AreEqual("succeeded", run.Status);
+            string path = Path.Combine(root, store.SaveReport(run));
+            if (terminalCheckpoint)
+                checkpoint.Write(run, run.Scenario);
+            string saved = SessionState.GetString(SessionKey, "");
+            byte[] settled = File.ReadAllBytes(path);
+            FileStream handle = null;
+            try
+            {
+                if (locked)
+                    handle = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                else
+                    File.WriteAllText(path, "{");
+                Invoke("Restore");
+                JObject Status() => (JObject)((SuccessResponse)PlayScenarioService.Status(run.JobId)).Data;
+                Assert.AreEqual(saved, SessionState.GetString(SessionKey, ""));
+                Assert.AreEqual(0, QueuedPlayRequests());
+                if (!terminalCheckpoint)
+                {
+                    Assert.AreEqual("recovering_report", (string)Status()["phase"]);
+                    Assert.AreEqual("running", (string)Status()["status"]);
+                    Assert.IsTrue(PlayScenarioService.HasForeignNativeOwner(run.JobId));
+                    Assert.IsInstanceOf<ErrorResponse>(PlayScenarioService.Cancel(run.JobId));
+                    Assert.AreEqual(1, PlayScenarioService.ActiveSubscriptionCount);
+                    Invoke("RetryRestore");
+                    Assert.AreEqual(saved, SessionState.GetString(SessionKey, ""));
+                    Assert.AreEqual(0, QueuedPlayRequests());
+                }
+                else
+                    Assert.AreEqual("succeeded", (string)Status()["status"]);
+                handle?.Dispose();
+                handle = null;
+                if (!locked)
+                    File.WriteAllBytes(path, settled);
+                Service.GetField("_retryRestoreAt", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, 0L);
+                Invoke("RetryRestore");
+                Assert.AreEqual("succeeded", (string)Status()["status"]);
+                Assert.AreEqual("passed", (string)Status()["steps"][0]["status"]);
+                Assert.AreEqual(0, QueuedPlayRequests());
+                Assert.AreEqual(0, PlayScenarioService.ActiveSubscriptionCount);
+                CollectionAssert.AreEqual(settled, File.ReadAllBytes(path));
+            }
+            finally
+            {
+                handle?.Dispose();
+                Directory.Delete(root, true);
+            }
+        }
+
         private static void Finish(PlayScenarioEngine engine)
         {
             engine.EnteredPlayMode();
@@ -552,6 +623,52 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 engine.Tick(engine.State.StartedUnixMs + i * 250, true);
             Assert.AreEqual("succeeded", engine.State.Status, engine.State.Error);
             Service.GetMethod("Synchronize", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { true });
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ConfirmedMissingReportAfterRecoveryResumesOnlyUndispatchedPlayEntry(bool starting)
+        {
+            var run = StartingRun();
+            var engine = new PlayScenarioEngine(run, new CountingHost());
+            if (!starting)
+            {
+                engine.EnteredPlayMode();
+                engine.Tick(run.StartedUnixMs, true);
+                Assert.AreEqual("passed", run.Steps[0].Status);
+            }
+            var checkpoint = (PlayScenarioSessionCheckpoint)Service.GetField("Checkpoint", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            checkpoint.Write(run, run.Scenario);
+            string root = Path.Combine(Path.GetTempPath(), "MCPMissingReport-" + run.JobId);
+            string directory = Path.Combine(root, "Library", "MCPForUnity", "PlayScenarioRuns");
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, run.JobId + ".json");
+            Service.GetField("_storeRoot", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, root);
+            try
+            {
+                File.WriteAllText(path, "{");
+                Invoke("Restore");
+                Assert.AreEqual(1, PlayScenarioService.ActiveSubscriptionCount);
+                File.Delete(path);
+                Service.GetField("_retryRestoreAt", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, 0L);
+                Invoke("RetryRestore");
+                var status = (JObject)((SuccessResponse)PlayScenarioService.Status(run.JobId)).Data;
+                Assert.AreEqual(starting ? "running" : "failed", (string)status["status"]);
+                Assert.AreEqual(starting ? 1 : 0, QueuedPlayRequests());
+                Assert.AreEqual(starting, PlayScenarioService.IsBusy);
+                if (!starting)
+                {
+                    var report = new PlayScenarioStore(root).GetReport(run.JobId);
+                    Assert.AreEqual("interrupted", report.Failure.Code);
+                    Assert.AreEqual("passed", report.Steps[0].Status);
+                    Assert.AreEqual(1, report.Steps[0].PollCount);
+                }
+            }
+            finally
+            {
+                Invoke("Detach");
+                Directory.Delete(root, true);
+            }
         }
 
         [TestCase(false)]

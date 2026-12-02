@@ -13,7 +13,11 @@ stores completed step results in blocks of 16 and checkpoints the current partia
 run status. The frozen definition supplies pending rows on restore. Cancellation and interruption
 record skipped rows and cleanup evidence. A reload can resume a pending Play entry. Once execution
 has begun, recovery interrupts the run to avoid repeating project callbacks. If the terminal report
-was already published, recovery uses its recorded outcome.
+was already published, recovery uses its recorded outcome. If the report is locked or invalid
+while the checkpoint still shows a running job, status exposes `phase: recovering_report` and
+`report_error`. The Editor retains the job and retries the read every five seconds. Restoring a
+readable report for that job releases the wait without starting another step. If the read confirms
+that no report exists, the Editor resumes a pending Play entry or interrupts an executing run.
 
 ## Explicit repeat reset
 
