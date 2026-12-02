@@ -784,12 +784,16 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             string folderGuid = AssetDatabase.CreateFolder(_ownedFolder, "Other");
             string folder = AssetDatabase.GUIDToAssetPath(folderGuid);
             _otherOwnedScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-            Assert.That(SceneManager.SetActiveScene(_otherOwnedScene), Is.True);
+            Assert.That(EditorSceneManager.SaveScene(_otherOwnedScene, folder + "/Owned.unity"), Is.True);
+            if (SceneManager.GetActiveScene() != _ownedScene)
+                SceneManager.SetActiveScene(_ownedScene);
+            Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(_ownedScene));
             Transform otherRoot = CreateTarget().transform.parent;
             new GameObject("Player").transform.SetParent(otherRoot);
-            Assert.That(EditorSceneManager.SaveScene(_otherOwnedScene, folder + "/Owned.unity"), Is.True);
+            SceneManager.MoveGameObjectToScene(otherRoot.gameObject, _otherOwnedScene);
+            Assert.That(otherRoot.gameObject.scene, Is.EqualTo(_otherOwnedScene));
+            Assert.That(EditorSceneManager.SaveScene(_otherOwnedScene), Is.True);
             Assert.That(_otherOwnedScene.name, Is.EqualTo(_ownedScene.name));
-            Assert.That(SceneManager.SetActiveScene(_ownedScene), Is.True);
             int sceneCount = SceneManager.sceneCount;
 
             PlayScenarioStep target = ObjectStep();
