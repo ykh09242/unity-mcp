@@ -242,6 +242,44 @@ async def test_config_pages_cas_reauthorization_and_isolation(setup, tmp_path, m
 
 
 @pytest.mark.asyncio
+async def test_cleanup_keeps_scope_reservation_and_next_write_reuses_freed_pages(
+    setup, monkeypatch
+):
+    mib = 1024 * 1024
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_RESERVATION_BYTES", str(mib))
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        before = store._budget.reserved
+        with store._connect(write=True) as db:
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+            rows = 0
+            while db.execute("PRAGMA page_count").fetchone()[0] * page_size < mib * 4 // 5:
+                db.execute(
+                    "INSERT INTO graph_staging VALUES ('abandoned','owner',1,?,'kind',zeroblob(3800),0)",
+                    (str(rows),),
+                )
+                rows += 1
+        assert 0 < rows <= 1000
+        result = (await service.execute(ctx, "cleanup", {"before": time.time(), "limit": 1000}))[
+            "data"
+        ]
+        assert result["abandoned_staging_removed"] == rows
+        assert store._budget.reserved == before
+        with store._connect() as db:
+            assert db.execute("PRAGMA freelist_count").fetchone()[0] > 0
+        store.put_declaration("new", "owner", Edge("target", "manual"), expected_version=0)
+        with store._budget._ledger() as db:
+            assert db.execute(
+                "SELECT capacity,reserved FROM scopes WHERE name=?", (store.path.name,)
+            ).fetchone() == (mib, before)
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_cleanup_releases_runtime_catalog_and_preserves_durable_keys(setup):
     service, ctx = setup
     try:

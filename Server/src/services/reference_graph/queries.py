@@ -63,7 +63,7 @@ def decode_cursor(scope: str, cursor: str) -> dict:
 class GraphQueries:
     def __init__(self, store: GraphStore):
         self.store = store
-        with store._connect(write=True) as connection:
+        with store._connect(write=True, preallocate=False) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_queries_schema(version INTEGER NOT NULL)"
             )

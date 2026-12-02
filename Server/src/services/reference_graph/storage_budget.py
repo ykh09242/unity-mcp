@@ -345,7 +345,9 @@ class StorageBudget:
             return current + archived
 
     @contextmanager
-    def writer(self, connection: sqlite3.Connection) -> Iterator["WriteMeter"]:
+    def writer(
+        self, connection: sqlite3.Connection, *, preallocate: bool = True
+    ) -> Iterator["WriteMeter"]:
         with file_lock(Path(str(self.path) + ".lock")):
             page_size = connection.execute("PRAGMA page_size").fetchone()[0]
             pages = connection.execute("PRAGMA page_count").fetchone()[0]
@@ -353,13 +355,14 @@ class StorageBudget:
                 self.capacity, self.reserved = self._reserve(
                     self.capacity, admitting=True, existing_bytes=pages * page_size
                 )
-            if pages * page_size > self.capacity * 3 // 4:
-                try:
-                    self.grow()
-                except StorageBudgetError:
-                    # A denied increase does not prevent use of already reserved
-                    # pages, reads, or deletions that fit the current allowance.
-                    pass
+            if preallocate and pages * page_size > self.capacity * 3 // 4:
+                used = pages - connection.execute("PRAGMA freelist_count").fetchone()[0]
+                if used * page_size > self.capacity * 3 // 4:
+                    try:
+                        self.grow()
+                    except StorageBudgetError:
+                        # Current capacity remains available if preallocation is denied.
+                        pass
             connection.execute(f"PRAGMA max_page_count={max(pages, self.capacity // page_size)}")
             sizes = file_sizes(self.path)
             if sizes["-wal"] > self.capacity * 2:

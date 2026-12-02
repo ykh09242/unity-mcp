@@ -298,6 +298,7 @@ class GraphStore:
         *,
         write: bool = False,
         public_edit: bool = False,
+        preallocate: bool = True,
         _identity: list[tuple[int, int]] | None = None,
     ) -> Iterator[sqlite3.Connection]:
         if write and self.read_only:
@@ -334,7 +335,8 @@ class GraphStore:
             budget = self._budget
             if write and budget is None:
                 raise RuntimeError("Graph writes require completed storage admission")
-            with budget.writer(connection) if write else nullcontext() as meter:
+            writer = budget.writer(connection, preallocate=preallocate) if write else nullcontext()
+            with writer as meter:
                 work_error = []
 
                 def progress():

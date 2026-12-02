@@ -47,7 +47,7 @@ class GraphWorkspace:
         self._key_cache_lock = threading.Lock()
         if store.read_only:
             return
-        with store._connect(write=True) as connection:
+        with store._connect(write=True, preallocate=False) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_workspace(version INTEGER NOT NULL)"
             )
@@ -295,7 +295,7 @@ class GraphWorkspace:
     def reclaim_staging_page(self, owner: str) -> None:
         # Advance the durable sweep once per collection, independently of the
         # lease transaction and even when the Editor has no changes to collect.
-        with self._write(owner) as connection:
+        with self._write(owner, preallocate=False) as connection:
             reclamation.staging(connection, 256, time.time())
 
     def ensure_compilation_context(
@@ -357,8 +357,8 @@ class GraphWorkspace:
                 connection.execute("DELETE FROM graph_staging WHERE worker=?", (owner,))
 
     @contextmanager
-    def _write(self, owner: str):
-        with self.store._connect(write=True) as connection:
+    def _write(self, owner: str, *, preallocate: bool = True):
+        with self.store._connect(write=True, preallocate=preallocate) as connection:
             self._require_worker(connection, owner)
             yield connection
 

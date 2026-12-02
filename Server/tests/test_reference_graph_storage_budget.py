@@ -304,6 +304,26 @@ def test_byte_reservations_apply_to_user_and_root_before_creating_files(tmp_path
     )
 
 
+def test_writer_without_preallocation_still_rolls_back_and_grows_on_actual_full(
+    tmp_path, monkeypatch
+):
+    mib = 1024 * 1024
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_RESERVATION_BYTES", str(mib))
+    store = GraphStore.open(tmp_path, GraphScope("user", "editor", "project"))
+
+    def allocate():
+        with store._connect(write=True, preallocate=False) as db:
+            db.execute("CREATE TABLE allocating(value BLOB)")
+            db.execute("INSERT INTO allocating VALUES (zeroblob(?))", (mib,))
+
+    with pytest.raises(StorageBudgetError, match="reservation increased"):
+        allocate()
+    assert store._budget.capacity == 2 * mib
+    allocate()
+    with store._connect() as db:
+        assert db.execute("SELECT length(value) FROM allocating").fetchone()[0] == mib
+
+
 def test_storage_budget_does_not_read_the_collection_transfer_budget(tmp_path, monkeypatch):
     # Given independently configured transfer and persistent storage budgets.
     monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_MAX_BYTES", "1")

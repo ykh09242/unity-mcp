@@ -197,7 +197,7 @@ def cleanup(workspace, *, before, limit=100):
     # Initialize/migrate before taking the cleanup writer transaction. All selection
     # and deletion below share its revision and exclude concurrent continuations.
     workspace.queries()
-    with workspace.store._connect(write=True, public_edit=True) as db:
+    with workspace.store._connect(write=True, public_edit=True, preallocate=False) as db:
         revision = db.execute("SELECT revision FROM graph_meta").fetchone()[0]
         scan = db.execute("SELECT * FROM graph_query_cleanup WHERE id=1").fetchone()
         after = (
