@@ -46,6 +46,15 @@ def test_installed_origin_returns_only_immutable_commit(document):
     assert build.commit_from_direct_url(json.dumps(document)) == COMMIT
 
 
+def test_server_tree_archive_is_not_reported_as_a_commit():
+    archive = {
+        "url": f"https://github.com/ykh09242/unity-mcp/archive/{COMMIT}.zip",
+        "archive_info": {},
+    }
+    assert build.commit_from_direct_url(json.dumps(archive)) is None
+    assert build.commit_from_direct_url(json.dumps({**archive, "subdirectory": "Server"})) == COMMIT
+
+
 @pytest.mark.parametrize(
     "document",
     [

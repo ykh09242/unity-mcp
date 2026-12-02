@@ -133,6 +133,30 @@ For `source_mismatch`, identify the launcher for the server that answered the
 diagnostic before restarting it. A `comparison_unknown` diagnosis leaves the
 revision unverified. See [Server source mismatch](../guides/troubleshooting.md#server-source-mismatch).
 
+### Download just the Python server
+
+From a repository checkout, select the same package revision installed in Unity.
+The launcher takes its pinned server commit and asks Git for the object ID of
+that commit's `Server/` directory. GitHub serves that directory as a ZIP directly.
+The following commands print the URL and run the CLI from it. Replace
+`PACKAGE_REVISION` with the matching tag or commit.
+
+```text
+python tools/server_tree_launcher.py --package PACKAGE_REVISION source
+python tools/server_tree_launcher.py --package PACKAGE_REVISION cli --help
+```
+
+Use `server` in place of `cli` to launch `mcp-for-unity` with its usual arguments.
+You can also paste the printed URL into **Advanced Settings > Server Source Override**
+and regenerate your client configuration. Recompute the URL when updating the
+Unity package, or clear the override to resume automatic selection. If the
+server commit is missing from a shallow checkout, the launcher fetches that
+specific object from the public repository.
+Several commits can share a server tree. Use the package revision to identify
+the commit when a diagnostic cannot compare this override by commit ID.
+The `benchmark` command measures actual source ZIP response sizes and times a
+fresh `uvx` installation through CLI startup for each URL.
+
 Tool discovery selection is separate from the default Editor. Supported modern scopes can retain project-bound tool choices; modern HTTP using the existing API-key layer cannot change selection. For that mode, set `UNITY_MCP_TOOL_PROFILE=full` in the server environment, restart and reconnect to expose tools allowed by the Editor. See [Tool Visibility And Groups](../guides/tool-groups.md#modern-client-selection-and-inventory-refresh).
 
 Then try [Your First Prompt](./first-prompt.md) in a disposable or saved scene. Enable only the needed tools and review [consent and safe operation](../guides/security.md).

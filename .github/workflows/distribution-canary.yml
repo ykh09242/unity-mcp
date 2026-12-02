@@ -17,6 +17,8 @@ on:
       - manifest.json
       - release-source-inputs.json
       - tools/check_server_archive.py
+      - tools/server_tree_launcher.py
+      - tools/tests/test_server_tree_launcher.py
       - tools/check_server_startup.py
       - tools/installed_mcp_probe.py
       - tools/check_source_pin_drift.py
@@ -43,6 +45,38 @@ permissions:
   contents: read
 
 jobs:
+  server_tree_install:
+    if: inputs.qualification_run || github.event_name != 'push' || github.ref != 'refs/heads/beta' || vars.UNITY_RUN_LICENSED_TESTS != 'true'
+    name: Compare cold uvx installations of the same pinned server
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Measure source bytes and launch both public archives with empty caches
+        env:
+          PACKAGE_COMMIT: ${{ inputs.ref || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PACKAGE_COMMIT"
+          python tools/server_tree_launcher.py --package "$PACKAGE_COMMIT" benchmark > server-tree-install.json
+          cat server-tree-install.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-tree-install-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: server-tree-install.json
+          if-no-files-found: error
+          retention-days: 30
+
   stable_source:
     if: github.event_name == 'schedule' && github.repository == 'ykh09242/unity-mcp'
     name: Resolve published stable fork release

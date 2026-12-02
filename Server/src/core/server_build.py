@@ -42,6 +42,13 @@ def commit_from_direct_url(document: str | None) -> str | None:
         return None
     if parsed.scheme != "https" or parsed.hostname != "github.com":
         return None
+    # The fork also serves Server tree objects as root-level ZIPs. Only the
+    # repository archive install selects the Server subdirectory of a commit.
+    if (
+        parsed.path.lower().startswith("/ykh09242/unity-mcp/archive/")
+        and data.get("subdirectory") != "Server"
+    ):
+        return None
     match = re.fullmatch(
         r"/[^/]+/[^/]+/archive/([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?)\.(?:zip|tar\.gz)",
         parsed.path,
