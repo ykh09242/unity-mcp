@@ -57,6 +57,62 @@ async def test_public_sdk_retains_page_and_availability(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_metadata", [False, True])
+async def test_unpaged_public_sdk_preserves_native_truncation_fields(monkeypatch, with_metadata):
+    jobs = importlib.import_module("services.tools.run_tests")
+    monkeypatch.setattr(
+        jobs, "get_unity_instance_from_context", AsyncMock(return_value="Game@owned")
+    )
+    monkeypatch.setattr(jobs, "_update_job_nudge", AsyncMock())
+    row = {
+        "name": "Fail",
+        "fullName": "Fixture.Fail",
+        "state": "Failed",
+        "durationSeconds": 0.1,
+        "message": "m" * 12000,
+    }
+    if with_metadata:
+        row.update(truncated_fields=["message"], original_field_bytes={"message": 12001})
+    result = {
+        "mode": "EditMode",
+        "summary": {
+            "total": 1,
+            "passed": 0,
+            "failed": 1,
+            "skipped": 0,
+            "durationSeconds": 0.1,
+            "resultState": "Failed",
+        },
+        "results": [row],
+    }
+    sender = AsyncMock(
+        return_value={
+            "success": True,
+            "data": {
+                "job_id": "job",
+                "status": "failed",
+                "result": result,
+                "result_truncated_count": 1,
+            },
+        }
+    )
+    monkeypatch.setattr(jobs.unity_transport, "send_with_unity_instance", sender)
+    app = FastMCP("retained-test-detail")
+    app.tool(name="get_test_job")(jobs.get_test_job)
+    async with Client(app) as client:
+        reply = await client.call_tool("get_test_job", {"job_id": "job", "include_details": True})
+    data = json.loads(reply.content[0].text)["data"]
+    assert data["result_truncated_count"] == 1
+    detail = data["result"]["results"][0]
+    assert detail["message"] == row["message"]
+    for key in ("truncated_fields", "original_field_bytes"):
+        if with_metadata:
+            assert detail[key] == row[key]
+        else:
+            assert key not in detail
+
+
+@pytest.mark.asyncio
 async def test_public_sdk_export_preserves_native_chunk(monkeypatch):
     export = importlib.import_module("services.tools.export_test_job")
     monkeypatch.setattr(

@@ -1104,6 +1104,10 @@ namespace MCPForUnity.Editor.Services
 
     public sealed class TestRunTestResult
     {
+        private static readonly IReadOnlyDictionary<string, int> EmptyFieldBytes = new Dictionary<string, int>();
+        private readonly IReadOnlyList<string> _truncatedFields;
+        private readonly IReadOnlyDictionary<string, int> _originalFieldBytes;
+
         internal TestRunTestResult(
             string name,
             string fullName,
@@ -1114,7 +1118,9 @@ namespace MCPForUnity.Editor.Services
             string output,
             string testId = null,
             string reloadIdentity = null,
-            int identityGeneration = 0
+            int identityGeneration = 0,
+            IReadOnlyList<string> truncatedFields = null,
+            IReadOnlyDictionary<string, int> originalFieldBytes = null
         )
         {
             Name = name;
@@ -1127,6 +1133,8 @@ namespace MCPForUnity.Editor.Services
             TestId = testId;
             ReloadIdentity = reloadIdentity;
             IdentityGeneration = identityGeneration;
+            _truncatedFields = truncatedFields ?? Array.Empty<string>();
+            _originalFieldBytes = originalFieldBytes ?? EmptyFieldBytes;
         }
 
         public string TestId { get; }
@@ -1163,6 +1171,8 @@ namespace MCPForUnity.Editor.Services
                 message = Message,
                 stackTrace = StackTrace,
                 output = Output,
+                truncated_fields = _truncatedFields,
+                original_field_bytes = _originalFieldBytes,
             };
         }
 

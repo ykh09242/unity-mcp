@@ -6428,6 +6428,20 @@
                                             "name": {
                                               "type": "string"
                                             },
+                                            "original_field_bytes": {
+                                              "anyOf": [
+                                                {
+                                                  "additionalProperties": {
+                                                    "type": "integer"
+                                                  },
+                                                  "type": "object"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
+                                            },
                                             "output": {
                                               "anyOf": [
                                                 {
@@ -6452,6 +6466,20 @@
                                             },
                                             "state": {
                                               "type": "string"
+                                            },
+                                            "truncated_fields": {
+                                              "anyOf": [
+                                                {
+                                                  "items": {
+                                                    "type": "string"
+                                                  },
+                                                  "type": "array"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
                                             }
                                           },
                                           "required": [
@@ -38523,6 +38551,20 @@
                                             "name": {
                                               "type": "string"
                                             },
+                                            "original_field_bytes": {
+                                              "anyOf": [
+                                                {
+                                                  "additionalProperties": {
+                                                    "type": "integer"
+                                                  },
+                                                  "type": "object"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
+                                            },
                                             "output": {
                                               "anyOf": [
                                                 {
@@ -38547,6 +38589,20 @@
                                             },
                                             "state": {
                                               "type": "string"
+                                            },
+                                            "truncated_fields": {
+                                              "anyOf": [
+                                                {
+                                                  "items": {
+                                                    "type": "string"
+                                                  },
+                                                  "type": "array"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
                                             }
                                           },
                                           "required": [

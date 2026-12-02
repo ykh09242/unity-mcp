@@ -177,8 +177,8 @@ namespace MCPForUnity.Editor.Services
         private static JObject Row(TestRunTestResult result)
         {
             var row = JObject.FromObject(result.ToSerializable());
-            var truncated = new JArray();
-            var original = new JObject();
+            var truncated = (JArray)row["truncated_fields"];
+            var original = (JObject)row["original_field_bytes"];
             foreach (string key in new[] { "name", "fullName", "state", "message", "stackTrace", "output" })
             {
                 int cap =
@@ -200,8 +200,6 @@ namespace MCPForUnity.Editor.Services
                 row["durationSeconds"] = 0;
                 truncated.Add("durationSeconds");
             }
-            row["truncated_fields"] = truncated;
-            row["original_field_bytes"] = original;
             return row;
         }
 
@@ -599,7 +597,9 @@ namespace MCPForUnity.Editor.Services
                         (string)row["output"],
                         (string)row["testId"],
                         (string)row["reloadIdentity"],
-                        (int?)row["identityGeneration"] ?? 0
+                        (int?)row["identityGeneration"] ?? 0,
+                        row["truncated_fields"]?.HasValues == true ? row["truncated_fields"].ToObject<string[]>() : null,
+                        row["original_field_bytes"]?.HasValues == true ? row["original_field_bytes"].ToObject<Dictionary<string, int>>() : null
                     );
             }
 

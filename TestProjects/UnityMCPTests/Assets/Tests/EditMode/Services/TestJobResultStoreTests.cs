@@ -415,6 +415,29 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void RestoredRowsRetainAllTruncationMetadataOnResave()
+        {
+            string names = new string('n', 2049);
+            string state = new string('s', 129);
+            string text = new string('x', 12001);
+            var row = new TestRunTestResult(names, names, state, -1, text, text, text);
+            var summary = new TestRunSummary(1, 0, 1, 0, 0, "Failed");
+            var first = Save(new TestRunResult(summary, new[] { row }));
+            var reloaded = (TestJobResultStore)NewStore(root);
+            var rows = reloaded.Results(JobId, first);
+            var next = reloaded.Save(JobId, "EditMode", new TestRunResult(summary, rows), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var restored = reloaded.ReadPage(JobId, next, 1, null, false)["items"][0];
+            Assert.AreEqual(1, (int)next["truncated_result_count"]);
+            CollectionAssert.AreEquivalent(
+                new[] { "name", "fullName", "state", "message", "stackTrace", "output", "durationSeconds" },
+                restored["truncated_fields"].Values<string>()
+            );
+            foreach (string key in new[] { "name", "fullName", "state", "message", "stackTrace", "output" })
+                Assert.AreEqual(((string)restored[key]).Length + 1, (int)restored["original_field_bytes"][key], key);
+            Assert.AreEqual(0d, (double)restored["durationSeconds"]);
+        }
+
+        [Test]
         public void FlatLayoutBindsLogicalJobAndSessionWithoutDeepPhysicalPaths()
         {
             JObject descriptor = Save(Result(10));

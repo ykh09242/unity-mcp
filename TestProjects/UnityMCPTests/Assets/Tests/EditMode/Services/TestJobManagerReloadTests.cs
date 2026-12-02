@@ -919,6 +919,52 @@ namespace MCPForUnityTests.Editor.Services
 
         [TestCase(false)]
         [TestCase(true)]
+        public void CallbackMergeRetainsTruncationInPublicStatusPageAndJson(bool reloadDuringRun)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var service = RestoreCallbacks();
+            var first = new ResultStub("Fixture.Fail", "Failed", new string('m', 12001));
+            var second = new ResultStub("Fixture.Pass", "Passed");
+            service.TestFinished(first);
+            if (reloadDuringRun)
+                service = ReloadOwner(service);
+            service.TestFinished(second);
+            service.RunFinished(reloadDuringRun ? ResultStub.Suite(second) : ResultStub.Suite(first, second));
+
+            void CheckRow(JToken row)
+            {
+                Assert.AreEqual("Fixture.Fail", (string)row["fullName"]);
+                Assert.AreEqual(new string('m', 12000), (string)row["message"]);
+                CollectionAssert.AreEqual(new[] { "message" }, row["truncated_fields"].Values<string>());
+                Assert.AreEqual(12001, (int)row["original_field_bytes"]["message"]);
+            }
+            void CheckPublicResults()
+            {
+                var request = new JObject { ["job_id"] = job.JobId, ["includeDetails"] = true };
+                var status = JObject.FromObject(MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(request));
+                Assert.AreEqual(1, (int)status["data"]["result_truncated_count"]);
+                CheckRow(status["data"]["result"]["results"][0]);
+                request["page_size"] = 2;
+                var page = JObject.FromObject(MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(request));
+                CheckRow(page["data"]["result_page"]["items"][0]);
+                var export = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "json" })
+                );
+                Assert.IsTrue((bool)export["success"], export.ToString());
+                var json = JObject.Parse((string)export["data"]["content"]);
+                Assert.AreEqual(1, (int)json["truncated_result_count"]);
+                CheckRow(json["results"][0]);
+            }
+            CheckPublicResults();
+            _jobs.Clear();
+            ManagerField("ResultStoreOverride").SetValue(null, TestJobResultStoreTests.NewStore(_resultRoot));
+            InvokeManager("TryRestoreFromSessionState");
+            CheckPublicResults();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void FreshOwnerShortTerminalPreservesOriginalRunAndPriorFailure(bool priorFailure)
         {
             var job = AddJob();

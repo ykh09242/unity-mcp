@@ -326,6 +326,10 @@ class RunTestsTestResult(BaseModel):
     message: str | None = None
     stackTrace: str | None = None
     output: str | None = None
+    truncated_fields: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    original_field_bytes: dict[str, int] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RunTestsResult(BaseModel):
