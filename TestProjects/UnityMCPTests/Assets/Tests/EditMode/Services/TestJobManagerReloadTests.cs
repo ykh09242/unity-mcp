@@ -1083,6 +1083,78 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(2, restored.Result.Results.Count);
         }
 
+        [TestCase(1, "completed")]
+        [TestCase(2, "interrupted_by_reload")]
+        public void ReplayedSkipIsCountedOnlyAsItsRetainedFailure(int expected, string completion)
+        {
+            var job = AddJob();
+            job.TotalTests = expected;
+            var service = RestoreCallbacks();
+            service.TestFinished(new ResultStub("Fixture.Replayed", "Failed") { TestId = "old" });
+            service = ReloadOwner(service);
+            var replay = new ResultStub("Fixture.Replayed", "Skipped") { TestId = "new" };
+            service.RunFinished(ResultStub.Suite(replay));
+
+            var restored = _jobs[job.JobId];
+            Assert.AreEqual(completion, restored.CompletionKind);
+            Assert.AreEqual(TestJobStatus.Failed, restored.Status);
+            Assert.AreEqual("Failed", restored.Result.Results.Single().State);
+            Assert.AreEqual(1, restored.RetainedSummary.Total);
+            Assert.AreEqual(1, restored.RetainedSummary.Failed);
+            Assert.AreEqual(0, restored.RetainedSummary.Skipped);
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            Assert.AreEqual(0, _jobs[job.JobId].RetainedSummary.Skipped);
+        }
+
+        [Test]
+        public void DetailLessTerminalSummaryKeepsOutcomesForUnrepresentedLeaves()
+        {
+            var job = AddJob();
+            job.TotalTests = 4;
+            var service = RestoreCallbacks();
+            service.TestFinished(new ResultStub("Fixture.Prior", "Failed"));
+            ReloadOwner(service);
+            job = _jobs[job.JobId];
+            var terminal = new TestRunResult(new TestRunSummary(4, 1, 0, 2, 0.2, "Passed", 1), Array.Empty<TestRunTestResult>())
+            {
+                Availability = "quota_exceeded",
+            };
+            TestJobManager.FinalizeCurrentJobFromRunFinished(terminal);
+
+            Assert.AreEqual("quota_exceeded", job.ResultAvailability);
+            Assert.AreEqual(4, job.RetainedSummary.Total);
+            Assert.AreEqual(0, job.RetainedSummary.Passed);
+            Assert.AreEqual(1, job.RetainedSummary.Failed);
+            Assert.AreEqual(2, job.RetainedSummary.Skipped);
+            Assert.AreEqual(1, job.RetainedSummary.Inconclusive);
+        }
+
+        [Test]
+        public void PartiallyDetailedTerminalKeepsRealSkipsAndExcludesTheReplayedSkip()
+        {
+            var job = AddJob();
+            job.TotalTests = 4;
+            var service = RestoreCallbacks();
+            service.TestFinished(new ResultStub("Fixture.Replayed", "Failed") { TestId = "old" });
+            ReloadOwner(service);
+            job = _jobs[job.JobId];
+            var replay = new ResultStub("Fixture.Replayed", "Skipped") { TestId = "new" };
+            var ignored = new ResultStub("Fixture.Ignored", "Skipped:Ignored");
+            TestJobManager.FinalizeCurrentJobFromRunFinished(
+                new TestRunResult(
+                    new TestRunSummary(4, 1, 0, 3, 0.2, "Passed"),
+                    new[] { TestRunTestResult.FromAdaptor(replay, job.ReloadGeneration), TestRunTestResult.FromAdaptor(ignored, job.ReloadGeneration) }
+                )
+            );
+
+            Assert.AreEqual("completed", job.CompletionKind);
+            Assert.AreEqual(4, job.RetainedSummary.Total);
+            Assert.AreEqual(1, job.RetainedSummary.Passed);
+            Assert.AreEqual(1, job.RetainedSummary.Failed);
+            Assert.AreEqual(2, job.RetainedSummary.Skipped);
+        }
+
         [Test]
         public void TerminalCaptureLimitPreservesFailureReasonAndCheckpointPages()
         {
@@ -1412,7 +1484,10 @@ namespace MCPForUnityTests.Editor.Services
             }
             public string FullName { get; }
             public string ResultState { get; }
-            public TestStatus TestStatus => ResultState == "Passed" ? TestStatus.Passed : TestStatus.Failed;
+            public TestStatus TestStatus =>
+                ResultState == "Passed" ? TestStatus.Passed
+                : ResultState == "Skipped" ? TestStatus.Skipped
+                : TestStatus.Failed;
             public double Duration => 0.1;
             public DateTime StartTime => DateTime.UtcNow;
             public DateTime EndTime => DateTime.UtcNow;
@@ -1427,7 +1502,10 @@ namespace MCPForUnityTests.Editor.Services
                 HasChildren ? _children.Sum(c => c.PassCount)
                 : ResultState == "Passed" ? 1
                 : 0;
-            public int SkipCount => 0;
+            public int SkipCount =>
+                HasChildren ? _children.Sum(c => c.SkipCount)
+                : ResultState == "Skipped" ? 1
+                : 0;
             public int InconclusiveCount =>
                 HasChildren ? _children.Sum(c => c.InconclusiveCount)
                 : ResultState == "Inconclusive" ? 1

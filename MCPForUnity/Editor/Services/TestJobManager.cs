@@ -1180,14 +1180,35 @@ namespace MCPForUnity.Editor.Services
                         if (previous != null || job.ReloadGeneration > 0)
                         {
                             var rows = MergeResults(previous?.Results ?? Array.Empty<TestRunTestResult>(), resultPayload.Results);
-                            int total = Math.Max(rows.Count, resultPayload.Total);
-                            int failed = Math.Max(rows.Count(r => r.IsFailure), Math.Max(resultPayload.Failed, previous?.Failed ?? 0));
-                            if (job.FailuresSoFar?.Count > 0)
-                                failed = Math.Max(1, failed);
-                            int skipped = Math.Max(rows.Count(r => r.State == "Skipped"), resultPayload.Skipped);
-                            int inconclusive = Math.Max(rows.Count(r => r.IsInconclusive), Math.Max(resultPayload.Inconclusive, previous?.Inconclusive ?? 0));
-                            // A failure already retained for a replayed leaf takes precedence over its inconclusive callback.
-                            inconclusive = Math.Min(inconclusive, Math.Max(0, total - failed - skipped));
+                            int total = Math.Max(rows.Count, Math.Max(resultPayload.Total, previous?.Total ?? 0));
+                            var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
+                            int unrepresented = total - passed - failed - skipped - inconclusive;
+                            if (unrepresented > 0)
+                            {
+                                // Count only the portion of each summary that has no matching detail in its own callback.
+                                // Merged rows already account for replayed leaves, even when the replay changed outcomes.
+                                var priorCounts = previous == null ? default : CountOutcomes(previous.Results);
+                                var incomingCounts = CountOutcomes(resultPayload.Results);
+                                int progressFailure = failed == 0 && job.FailuresSoFar?.Count > 0 ? 1 : 0;
+                                failed += TakeUnrepresented(
+                                    Math.Max(progressFailure, (previous?.Failed ?? 0) - priorCounts.Failed),
+                                    resultPayload.Failed - incomingCounts.Failed
+                                );
+                                skipped += TakeUnrepresented((previous?.Skipped ?? 0) - priorCounts.Skipped, resultPayload.Skipped - incomingCounts.Skipped);
+                                inconclusive += TakeUnrepresented(
+                                    (previous?.Inconclusive ?? 0) - priorCounts.Inconclusive,
+                                    resultPayload.Inconclusive - incomingCounts.Inconclusive
+                                );
+                                passed += TakeUnrepresented((previous?.Passed ?? 0) - priorCounts.Passed, resultPayload.Passed - incomingCounts.Passed);
+                            }
+
+                            int TakeUnrepresented(int prior, int current)
+                            {
+                                int count = Math.Min(unrepresented, Math.Max(0, Math.Max(prior, current)));
+                                unrepresented -= count;
+                                return count;
+                            }
+
                             bool completeRows = rows.Count == job.TotalTests.GetValueOrDefault(rows.Count);
                             interrupted =
                                 !cancelled
@@ -1197,7 +1218,7 @@ namespace MCPForUnity.Editor.Services
                                 );
                             var summary = new TestRunSummary(
                                 total,
-                                Math.Max(0, total - failed - skipped - inconclusive),
+                                passed,
                                 failed,
                                 skipped,
                                 Math.Max(rows.Sum(r => r.DurationSeconds), resultPayload.Summary.DurationSeconds),
@@ -1551,15 +1572,8 @@ namespace MCPForUnity.Editor.Services
                 var previous = RestoreResult(job)?.Results ?? Array.Empty<TestRunTestResult>();
                 var captured = TestRunResult.Create(null, leaves, identityGeneration: job.ReloadGeneration).Results;
                 var rows = MergeResults(previous, captured);
-                var summary = new TestRunSummary(
-                    rows.Count,
-                    rows.Count(r => r.State == "Passed"),
-                    rows.Count(r => r.IsFailure),
-                    rows.Count(r => r.State == "Skipped"),
-                    rows.Sum(r => r.DurationSeconds),
-                    "Partial",
-                    rows.Count(r => r.IsInconclusive)
-                );
+                var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
+                var summary = new TestRunSummary(rows.Count, passed, failed, skipped, rows.Sum(r => r.DurationSeconds), "Partial", inconclusive);
                 var partial = new TestRunResult(summary, rows);
                 var artifact = ResultStore.Save(job.JobId, job.Mode, partial, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 job.Result = new TestRunResult(summary, ResultStore.Results(job.JobId, artifact));
@@ -1572,6 +1586,26 @@ namespace MCPForUnity.Editor.Services
             {
                 job.ResultAvailability = "partial_checkpoint_unavailable";
             }
+        }
+
+        private static (int Passed, int Failed, int Skipped, int Inconclusive) CountOutcomes(IReadOnlyList<TestRunTestResult> rows)
+        {
+            int passed = 0,
+                failed = 0,
+                skipped = 0,
+                inconclusive = 0;
+            foreach (var row in rows)
+            {
+                if (HasRootStatus(row.State, "Passed"))
+                    passed++;
+                else if (HasRootStatus(row.State, "Skipped"))
+                    skipped++;
+                else if (row.IsInconclusive)
+                    inconclusive++;
+                else if (row.IsFailure)
+                    failed++;
+            }
+            return (passed, failed, skipped, inconclusive);
         }
 
         private static List<TestRunTestResult> MergeResults(IReadOnlyList<TestRunTestResult> previous, IReadOnlyList<TestRunTestResult> captured)
