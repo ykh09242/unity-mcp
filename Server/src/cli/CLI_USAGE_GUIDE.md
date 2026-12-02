@@ -679,6 +679,10 @@ unity-mcp editor tests
 unity-mcp editor tests --mode PlayMode
 ```
 
+### Packaged Skill Catalog
+
+`unity-mcp tool catalog --group skills` lists the skill files shipped in the local Python package, with their `skill://` URIs and source revision. Follow `next_offset` with `--offset` to continue through the local listing. The CLI leaves live advertisement unobserved.
+
 ### Custom Tools
 
 ```bash

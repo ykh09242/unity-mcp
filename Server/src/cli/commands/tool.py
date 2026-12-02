@@ -192,7 +192,8 @@ def catalog(
     """Browse the complete offline catalog for agent semantic selection.
 
     Start with the group index, then compare tool purposes and actions. Use
-    tool describe NAME for the live schema before execution.
+    tool describe NAME for the live schema before execution. Use --group skills
+    to browse the skill files shipped with this Python package.
     """
     import json
     from pathlib import Path
@@ -220,9 +221,12 @@ def catalog(
                     Path(resources_package.__file__).parent, resources_package.__name__
                 )
             )
-        result = browse_catalog(
-            request, get_registered_tools(), resources=get_registered_resources()
-        )
+        resources = get_registered_resources()
+        if request.tool is None and request.group in (None, "skills"):
+            from transport.skills_extension import packaged_skill_catalog
+
+            resources = [*resources, *packaged_skill_catalog()]
+        result = browse_catalog(request, get_registered_tools(), resources=resources)
     except ValueError as error:
         raise click.UsageError(str(error)) from error
     # Catalog nesting and exact continuation offsets must survive text/table modes.

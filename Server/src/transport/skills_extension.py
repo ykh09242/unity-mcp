@@ -18,6 +18,7 @@ from models.response_limits import MAX_RESPONSE_BYTES, response_size
 if TYPE_CHECKING:
     from fastmcp import FastMCP
     from fastmcp.server.extensions import ServerExtension
+    from services.registry.action_catalog import CatalogResource
 
 logger = logging.getLogger(__name__)
 IDENTIFIER = "io.modelcontextprotocol/skills"
@@ -25,6 +26,8 @@ NAME = "unity-mcp-orchestrator"
 PREFIX = "skill://" + NAME + "/"
 SKILL_URI = PREFIX + "SKILL.md"
 REPOSITORY = "https://github.com/ykh09242/unity-mcp"
+SOURCE_REPOSITORY = "io.modelcontextprotocol.skills/sourceRepository"
+SOURCE_REVISION = "io.modelcontextprotocol.skills/sourceRevision"
 MAX_BUNDLE_BYTES = 24 * 1024 * 1024
 MAX_SKILL_BYTES = 16 * 1024 * 1024
 
@@ -111,8 +114,8 @@ def _snapshot(
         "frontmatter": frontmatter,
         "resources": sorted(manifest, key=lambda item: item["uri"]),
         "_meta": {
-            "io.modelcontextprotocol.skills/sourceRepository": REPOSITORY,
-            "io.modelcontextprotocol.skills/sourceRevision": payload["revision"],
+            SOURCE_REPOSITORY: REPOSITORY,
+            SOURCE_REVISION: payload["revision"],
         },
     }
     hints = {"resultType": "complete", "ttlMs": 0, "cacheScope": "private"}
@@ -126,6 +129,42 @@ def _snapshot(
     ):
         raise ValueError("Skill result exceeds shared response limits")
     return contents, listed, fetched
+
+
+def _read_bundle() -> bytes:
+    with resources.files("services").joinpath("skills_bundle.json").open("rb") as stream:
+        return stream.read(MAX_BUNDLE_BYTES + 1)
+
+
+def _file_labels(uri: str, name: str, description: str) -> tuple[str, str | None]:
+    return (name, description) if uri == SKILL_URI else (uri.removeprefix(PREFIX), None)
+
+
+def packaged_skill_catalog() -> list["CatalogResource"]:
+    """Project the validated local package manifest without advertising live resources."""
+    try:
+        from fastmcp.skills import GetSkillResult
+
+        contents, _, fetched = _snapshot(_read_bundle())
+        skill = GetSkillResult.model_validate(fetched).skill
+    except (ImportError, OSError, ValueError, TypeError, KeyError, RecursionError):
+        # A missing or invalid optional bundle leaves other offline declarations usable.
+        return []
+    source = skill.meta or {}
+    repository, revision = str(source[SOURCE_REPOSITORY]), str(source[SOURCE_REVISION])
+    files: list[CatalogResource] = []
+    for uri in sorted(contents):
+        name, description = _file_labels(uri, skill.frontmatter.name, skill.frontmatter.description)
+        files.append(
+            {
+                "uri": uri,
+                "name": name,
+                "description": description,
+                "source_repository": repository,
+                "source_revision": revision,
+            }
+        )
+    return files
 
 
 def install_skills(
@@ -176,8 +215,7 @@ def install_skills(
         ):
             return None
         if bundle_bytes is None:
-            with resources.files("services").joinpath("skills_bundle.json").open("rb") as stream:
-                bundle_bytes = stream.read(MAX_BUNDLE_BYTES + 1)
+            bundle_bytes = _read_bundle()
         contents, listed, fetched = _snapshot(bundle_bytes)
         # Validate the protocol projections once, before publishing any resources.
         list_result = ListSkillsResult.model_validate(listed)
@@ -223,12 +261,14 @@ def install_skills(
         extension = SkillsExtension()
         files = []
         for uri, (mime_type, content) in sorted(contents.items()):
-            root = get_result.skill if uri == get_result.skill.uri else None
+            name, description = _file_labels(
+                uri, get_result.skill.frontmatter.name, get_result.skill.frontmatter.description
+            )
             files.append(
                 PublishedSnapshotResource(
                     uri=uri,
-                    name=root.frontmatter.name if root else uri.removeprefix(PREFIX),
-                    description=root.frontmatter.description if root else None,
+                    name=name,
+                    description=description,
                     mime_type=mime_type,
                     content=content,
                 )

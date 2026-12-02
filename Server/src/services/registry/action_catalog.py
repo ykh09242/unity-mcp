@@ -230,6 +230,8 @@ class CatalogResource(TypedDict):
     name: str
     uri: str
     description: str | None
+    source_repository: NotRequired[str]
+    source_revision: NotRequired[str]
     func: NotRequired[Callable]
     catalog_observation: NotRequired[bool]
     observation_expansion: NotRequired[dict | None]
@@ -1511,6 +1513,11 @@ def browse_catalog(
                 "uri": item["uri"],
                 "description": item["description"],
                 "advertised": True if visible_names is not None else None,
+                **{
+                    field: item[field]
+                    for field in ("source_repository", "source_revision")
+                    if field in item
+                },
             }
             for item in available[request.offset : request.offset + request.limit]
         ]
@@ -1598,7 +1605,11 @@ def browse_catalog(
         response["view"] = "groups"
         if skills := concrete_resources(resources or [], scheme="skill"):
             response["skills"] = {
-                "purpose": "Read skill files published by this connection.",
+                "purpose": (
+                    "Read skill files published by this connection."
+                    if visible_names is not None
+                    else "Browse skill files from the local server package."
+                ),
                 "total": len(skills),
                 "browse": {"action": "catalog", "group": "skills"},
             }

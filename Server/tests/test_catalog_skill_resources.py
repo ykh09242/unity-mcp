@@ -1,8 +1,10 @@
 """Follow only concrete skill resources advertised to this MCP connection."""
 
 from functools import partial
+import json
 from unittest.mock import AsyncMock
 
+from click.testing import CliRunner
 from fastmcp import Client, Context, FastMCP
 from fastmcp.exceptions import AuthorizationError
 from fastmcp.server.middleware import Middleware
@@ -143,6 +145,55 @@ def test_local_catalog_does_not_invent_published_skill_resources():
     assert offline["skills"] == [] and offline["total"] == 0
     with pytest.raises(ValueError, match="tool group"):
         CatalogRequest(group="skills", intent="observe")
+
+
+@pytest.mark.asyncio
+async def test_offline_cli_catalog_pages_the_same_packaged_files_as_the_sdk():
+    from fastmcp.skills import SkillsClientExtension
+
+    from cli.main import cli
+    from transport.skills_extension import install_skills
+
+    # Given the SDK and CLI use the same installed Python package's bundle.
+    app = FastMCP("packaged skills comparison")
+    assert install_skills(app) is not None
+    async with Client(app, extensions=[SkillsClientExtension()]) as client:
+        (manifest,) = await client.list_skills()
+        sdk_files = {
+            str(item.uri): (item.name, item.description) for item in await client.list_resources()
+        }
+    assert isinstance(manifest.resources, list) and manifest.meta is not None
+
+    # When the disconnected CLI follows the groups index through every page.
+    runner = CliRunner()
+    args = ["--no-project-context", "tool", "catalog"]
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    index = json.loads(result.stdout)
+    branch = index["skills"]
+    files, offset = [], 0
+    while offset is not None:
+        result = runner.invoke(
+            cli,
+            [*args, "--group", branch["browse"]["group"], "--offset", str(offset), "--limit", "2"],
+        )
+        assert result.exit_code == 0, result.output
+        page = json.loads(result.stdout)
+        assert page["offset"] == offset and page["total"] == branch["total"]
+        assert page["scope"] == "local_catalog"
+        files.extend(page["skills"])
+        offset = page["next_offset"]
+        assert offset is None or offset == len(files)
+
+    # Then the package provenance and file metadata agree without claiming live advertisement.
+    assert [item["uri"] for item in files] == [item.uri for item in manifest.resources]
+    assert branch["total"] == len(sdk_files) == len(files)
+    assert {item["uri"]: (item["name"], item["description"]) for item in files} == sdk_files
+    assert {item["source_revision"] for item in files} == {
+        manifest.meta["io.modelcontextprotocol.skills/sourceRevision"]
+    }
+    assert any(item["uri"] == manifest.uri for item in files)
+    assert all(item["advertised"] is None for item in files)
 
 
 @pytest.mark.asyncio
