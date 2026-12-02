@@ -21,6 +21,39 @@ class ObservedKeys(list):
         return super().__getitem__(index)
 
 
+def test_external_scan_budget_charges_matching_memberships_and_preserves_empty_miss_cost():
+    catalog = Catalog(
+        [
+            {
+                "guid": "a",
+                "path": "Assets/a",
+                "keys": [
+                    {"scheme": "addressables", "value": "hit"},
+                    {"scheme": "addressables_label", "value": "hit"},
+                ],
+            }
+        ]
+    )
+
+    def scan(value):
+        visits = 0
+
+        def visit():
+            nonlocal visits
+            visits += 1
+
+        edges = list(document_events("doc.json", value, catalog, [], visit=visit))
+        return edges, visits
+
+    # The same JSON array and scalar take the same parser work. An unmatched
+    # string's five fixed index probes do not consume extra collection items.
+    _, parser_cost = scan("[123]")
+    assert scan('["absent"]') == ([], parser_cost)
+    edges, visits = scan('["hit"]')
+    assert [edge.target for edge in edges] == ["asset:a"]
+    assert visits == parser_cost + 2
+
+
 @pytest.mark.parametrize("consumer", ["csharp", "mapped", "unmapped", "folder"])
 def test_bulk_catalog_first_edge_work_is_bounded_and_delta_is_current(consumer):
     size = 20000

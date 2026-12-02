@@ -1371,7 +1371,6 @@ class Catalog:
         # Merging a fixed number of schemes needs only one head per bucket.
         buckets = []
         for key in keys:
-            visit()
             targets = self._ordered_targets.get(key)
             if targets is None:
                 targets = tuple(self.keys.get(key, ()))
@@ -1406,6 +1405,8 @@ class Catalog:
                     else lookups.ANY
                 )
             if target_order:
+                # The folder index lookup replaces one descendant-prefix seek.
+                visit()
                 keys.append(
                     (
                         "resources-prefix",
