@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 from click.testing import CliRunner
 import pytest
 
+from tests.test_http_command_outcome import command_hub  # pylint: disable=unused-import
+
 
 @pytest.mark.parametrize("command", ["describe", "schema"])
 def test_tool_inspection_is_advertised_without_connection(command):
@@ -99,3 +101,120 @@ def test_existing_custom_list_alias_keeps_endpoint_contract(monkeypatch, group):
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == payload
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command,case,code,reason",
+    [
+        ("describe", "match", 0, "advertised"),
+        ("schema", "hash", 0, "advertised"),
+        ("describe", "mismatch", 1, "project_mismatch"),
+        ("schema", "unsupported", 3, "project_guard_unsupported"),
+        ("describe", "disconnect", 1, "project_guard_unavailable"),
+        ("schema", "replacement", 3, "project_selection_changed"),
+    ],
+)
+async def test_tool_inspection_only_publishes_schema_for_verified_project(
+    command_hub, monkeypatch, tmp_path, command, case, code, reason
+):
+    from copy import copy
+
+    import anyio
+    from fastmcp.server.middleware import Middleware
+    from starlette.websockets import WebSocketState
+
+    from cli.main import cli
+    from tests.http.test_doctor import doctor_server, install_native_replies, observations
+    from tests.http.test_project_capabilities import capability_server
+    from tests.test_cli_doctor import live_mcp
+    from transport.plugin_hub import PluginHub
+
+    # Given two project roots and a server whose explicit selection resolves to B.
+    project_a, project_b = (tmp_path / name for name in ("Project A", "Project B"))
+    for root in (project_a, project_b):
+        (root / "Assets").mkdir(parents=True)
+        (root / "ProjectSettings").mkdir()
+        (root / "ProjectSettings" / "ProjectVersion.txt").touch()
+    target_hash = "bbbbaaaa11112222"
+    target = f"Project B@{target_hash}"
+    other_hash = "aaaabbbb11112222"
+    other = f"Project A@{other_hash}"
+    await command_hub.registry.unregister("session")
+    await command_hub.registry.register("other-session", "Project A", other_hash, "6000.3")
+    other_socket = copy(command_hub.websocket)
+    other_socket.state = copy(command_hub.websocket.state)
+    other_socket.state.plugin_session_id = "other-session"
+    other_socket.state.plugin_generation = "other-generation"
+    PluginHub._connections["other-session"] = other_socket
+    other_hub = SimpleNamespace(websocket=other_socket, endpoint=command_hub.endpoint, sent=[])
+    other_values = observations()
+    other_values["get_editor_state"]["unity"]["instance_id"] = other
+    other_values["get_project_info"]["projectRoot"] = str(project_a)
+    await install_native_replies(other_hub, other_values)
+    await command_hub.registry.register("session", "Project B", target_hash, "6000.3")
+    values = observations()
+    values["get_editor_state"]["unity"]["instance_id"] = target
+    values["get_project_info"]["projectRoot"] = str(project_b)
+    await install_native_replies(command_hub, values)
+    monkeypatch.setenv("UNITY_MCP_LOCAL_AUTH_TOKEN", "disposable-inspection-token")
+    monkeypatch.delenv("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE", raising=False)
+    server = capability_server() if case == "unsupported" else doctor_server()
+
+    @server.tool(name="guarded_fixture")
+    async def fixture_tool() -> str:
+        pytest.fail("tool inspection must not call the listed tool")
+
+    class ReplaceSelectedRoute(Middleware):
+        async def on_list_tools(self, context, call_next):
+            tools = await call_next(context)
+            if case == "disconnect":
+                command_hub.websocket.client_state = WebSocketState.DISCONNECTED
+            else:
+                command_hub.websocket.state.plugin_generation = "replacement-generation"
+            return tools
+
+    if case in ("disconnect", "replacement"):
+        server.add_middleware(ReplaceSelectedRoute())
+
+    # When the public CLI uses a fresh SDK connection with an explicit root guard.
+    trace = []
+    async with live_mcp(server, trace) as port:
+        result = await anyio.to_thread.run_sync(
+            CliRunner().invoke,
+            cli,
+            [
+                "--no-project-context",
+                "--port",
+                str(port),
+                "--instance",
+                target_hash if case == "hash" else target,
+                "--expect-project",
+                str(project_a if case == "mismatch" else project_b),
+                "--format",
+                "json",
+                "tool",
+                command,
+                "guarded_fixture",
+                "--protocol",
+                "legacy",
+            ],
+        )
+
+    # Then selection and schema reflect only a successful, stable project proof.
+    assert result.exit_code == code, result.output
+    receipt = json.loads(result.stdout)
+    assert receipt["reason"] == reason
+    assert receipt["selection_verified"] is (code == 0)
+    assert str(tmp_path) not in result.output
+    assert "tools/call" not in trace
+    assert not other_hub.sent
+    if case in ("mismatch", "unsupported"):
+        assert "tools/list" not in trace
+    if code == 0:
+        assert receipt["advertised"] is True
+        assert receipt["tool"]["name"] == "guarded_fixture"
+    else:
+        assert receipt["advertised"] is None
+        assert receipt["tool"] is None
+        assert receipt["project_descriptor"] is None

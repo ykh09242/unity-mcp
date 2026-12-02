@@ -1,7 +1,8 @@
 """Inspect one actual SDK advertisement without invoking tools or deriving schemas."""
 
-from contextlib import AsyncExitStack
+from contextlib import asynccontextmanager
 import copy
+from dataclasses import replace
 import json
 import math
 from urllib.parse import quote
@@ -11,8 +12,14 @@ import httpx2
 from pydantic import ValidationError
 
 from cli.utils.config import CLIConfig
-from cli.utils.connection import UnityConnectionError, _auth_headers
-from cli.utils.doctor_connection import DiagnosticClient, DiagnosticLimit, DoctorHttpFactory
+from cli.utils.connection import UnityConnectionError, _auth_headers, valid_project_target
+from cli.utils.doctor_connection import (
+    DiagnosticClient,
+    DiagnosticLimit,
+    DoctorHttpFactory,
+    ProjectGuardError,
+    read_guarded_project,
+)
 from models.capabilities import ProjectCapabilitiesResponse
 from models.tool_description import ToolAvailability, ToolDescriptionReceipt
 from models.tool_diagnostics import ToolDiagnosticsResponse
@@ -59,6 +66,16 @@ def _remaining(deadline):
     if value <= 0:
         raise TimeoutError()
     return value
+
+
+@asynccontextmanager
+async def _open_diagnostic_client(client, deadline):
+    # SDK task groups nest inside this setup scope until they close. Disable
+    # its timer once connected so the caller can bound reads and cleanup separately.
+    with anyio.fail_after(_remaining(deadline)) as setup_scope:
+        async with client:
+            setup_scope.deadline = math.inf
+            yield client
 
 
 def _checked_json(value, byte_limit=_MESSAGE_BYTES):
@@ -202,7 +219,7 @@ async def _read_project(client, meta, deadline, state, name):
                 group.start_soon(read, key, uri)
 
 
-def _project_fields(name, requested, state):
+def _project_fields(name, requested, state, generation=None):
     availability = ToolAvailability()
     verified = None
     cap = None
@@ -220,6 +237,8 @@ def _project_fields(name, requested, state):
             matches = target is not None and requested in (target, target.rsplit("@", 1)[-1])
             if target is not None and (not matches or cap.target.instance_id != target):
                 return discard_project("wrong_target")
+            if generation is not None and cap.connection.generation != generation:
+                return discard_project("project_selection_changed")
             if (
                 matches
                 and cap.target.instance_id == target
@@ -370,6 +389,17 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
         or not config.unity_instance.isprintable()
     ):
         return ToolDescriptionReceipt(name=name, reason="invalid_target", exit_code=2)
+    guarded = config.expected_project_root is not None
+    if guarded and not valid_project_target(config):
+        return ToolDescriptionReceipt(
+            name=name,
+            requested_instance=config.unity_instance,
+            scope="selected_project",
+            selection_verified=False,
+            reason="invalid_target",
+            next_action="select_exact_instance",
+            exit_code=2,
+        )
     timeout = min(float(config.timeout), _READ_TIMEOUT_SECONDS)
     deadline = anyio.current_time() + timeout
     factory = DoctorHttpFactory(
@@ -389,6 +419,8 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
     }
     observed_protocol, residual_auth = None, "none"
     maximum_scope, client_entered = None, False
+    selection, guard_failure = None, None
+    selected_config = config
     try:
         with anyio.fail_after(_remaining(deadline)):
             headers = await anyio.to_thread.run_sync(_auth_headers, config, abandon_on_cancel=True)
@@ -401,20 +433,37 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
             _remaining(deadline)
             client = DiagnosticClient(config, protocol, factory, headers)
             with anyio.fail_after(_remaining(deadline) + _CLEANUP_GRACE_SECONDS) as maximum_scope:
-                async with AsyncExitStack() as stack:
+                async with _open_diagnostic_client(client, deadline):
+                    client_entered = True
+                    observed_protocol = client.protocol_version
                     try:
                         with anyio.fail_after(_remaining(deadline)):
-                            client = await stack.enter_async_context(client)
-                            client_entered = True
-                            observed_protocol = client.protocol_version
+                            if guarded:
+                                selected = await read_guarded_project(client, config, protocol)
+                                selected_config = replace(
+                                    config, unity_instance=selected.instance_id
+                                )
                             meta = (
-                                {"unity_instance": config.unity_instance}
-                                if config.unity_instance
+                                {"unity_instance": selected_config.unity_instance}
+                                if selected_config.unity_instance
                                 else None
                             )
-                            await _listing(client, name, meta, deadline, state)
-                            if config.unity_instance:
-                                await _read_project(client, meta, deadline, state, name)
+                            try:
+                                await _listing(client, name, meta, deadline, state)
+                                if meta is not None:
+                                    await _read_project(client, meta, deadline, state, name)
+                            finally:
+                                if guarded:
+                                    confirmed = await read_guarded_project(
+                                        client, selected_config, protocol
+                                    )
+                                    if confirmed != selected:
+                                        raise ProjectGuardError(
+                                            "project_selection_changed", 3, "retry_later"
+                                        )
+                                    selection = confirmed
+                    except ProjectGuardError as error:
+                        guard_failure = error
                     finally:
                         # Keep the scope outside SDK contexts and never lend unused read time.
                         maximum_scope.deadline = min(
@@ -437,12 +486,37 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
         state["evidence"]["cleanup"] = _evidence("cleanup_incomplete")
     descriptor, availability, verified, groups = None, ToolAvailability(), None, []
     try:
-        if config.unity_instance:
+        if selected_config.unity_instance and (not guarded or selection is not None):
             descriptor, availability, verified, groups = _project_fields(
-                name, config.unity_instance, state
+                name,
+                selected_config.unity_instance,
+                state,
+                selection.generation if selection else None,
             )
     except DiagnosticLimit:
         state["failure"] = "inspection_limit"
+    guard_passed = not guarded or (selection is not None and verified is True)
+    if guarded and not guard_passed:
+        if guard_failure is None and state["failure"] != "auth_required":
+            evidence_reason = state["evidence"]["capabilities"]["reason"]
+            guard_reason = state["failure"] or (
+                evidence_reason
+                if evidence_reason in {"wrong_target", "project_selection_changed"}
+                else "project_guard_unavailable"
+            )
+            guard_failure = ProjectGuardError(guard_reason, 3, "retry_later")
+        verified = False
+        descriptor, availability, groups = None, ToolAvailability(), []
+        state["tool"], state["advertised"], state["fallback_advertised"] = None, None, None
+        state["listing_complete"] = False
+        for key in _RESOURCES:
+            state["evidence"][key] = _evidence("selection_unverified")
+    if guarded:
+        state["evidence"]["project_guard"] = (
+            _evidence("observed", observed=True)
+            if guard_passed
+            else _evidence(guard_failure.reason if guard_failure else "auth_required")
+        )
     tool = state["tool"]
     rich_declared = (
         descriptor is not None
@@ -465,6 +539,8 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
         else state["failure"] or "not_advertised"
     )
     code = 0 if tool is not None else 3
+    if guard_failure is not None:
+        reason, code = guard_failure.reason, guard_failure.exit_code
     if state["failure"] in ("auth_required", "server_unreachable"):
         reason, code = state["failure"], 1
     partial = not state["listing_complete"] or any(
@@ -490,6 +566,8 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
         if code == 0
         else "use_authenticated_client"
         if reason == "auth_required"
+        else guard_failure.next_action
+        if guard_failure is not None and reason == guard_failure.reason
         else "inspect_tool_availability",
         exit_code=code,
         residual_auth_io=residual_auth,

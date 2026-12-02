@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from cli.utils.config import CLIConfig
 from cli.utils.connection import UnityConnectionError, _auth_headers, _server_url
+from cli.utils.project_context import exact_hash
 from models.doctor import (
     EXACT_TARGET_PATTERN,
     SOURCE_MISMATCH_ACTIONS,
@@ -441,7 +442,7 @@ async def _target_failure(
             )
         if all(
             isinstance(item, dict) and isinstance(item.get("id"), str) for item in instances
-        ) and not any(item["id"] == config.unity_instance for item in instances):
+        ) and not any(_matches_requested_target(config, item["id"]) for item in instances):
             return _failure(
                 config,
                 protocol,
@@ -454,6 +455,16 @@ async def _target_failure(
     except (MCPError, ValueError, RecursionError):
         return failure
     return failure
+
+
+def _matches_requested_target(config: CLIConfig, instance_id: str | None) -> bool:
+    requested = config.unity_instance
+    if instance_id is None or requested is None:
+        return False
+    if config.expected_project_root is not None and "@" not in requested:
+        observed_hash = exact_hash(instance_id)
+        return observed_hash is not None and observed_hash == exact_hash(requested)
+    return instance_id == requested
 
 
 async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) -> DoctorCLIReceipt:
@@ -574,7 +585,7 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
         or (
             receipt.connection_verified
             and (
-                receipt.target.instance_id != config.unity_instance
+                not _matches_requested_target(config, receipt.target.instance_id)
                 or receipt.target.generation is None
                 or receipt.checks["target"].status != "passed"
             )
@@ -597,7 +608,9 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
             observed_protocol=client.protocol_version,
             discovery="passed",
         )
-    if receipt.target.instance_id and receipt.target.instance_id != config.unity_instance:
+    if receipt.target.instance_id and not _matches_requested_target(
+        config, receipt.target.instance_id
+    ):
         return _failure(
             config,
             protocol,
@@ -665,6 +678,49 @@ async def _read(client, config: CLIConfig, protocol: Literal["auto", "legacy"]) 
         data=receipt,
         source_mismatch_guidance=guidance,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedProjectSelection:
+    instance_id: str
+    generation: str
+    server_id: str
+
+
+class ProjectGuardError(ValueError):
+    def __init__(self, reason: str, exit_code: Literal[1, 3], next_action: str):
+        super().__init__(reason)
+        self.reason = reason
+        self.exit_code = exit_code
+        self.next_action = next_action
+
+
+async def read_guarded_project(
+    client, config: CLIConfig, protocol: Literal["auto", "legacy"]
+) -> VerifiedProjectSelection:
+    """Use the current SDK session's doctor proof without requiring a source-pin match."""
+    receipt = await _read(client, config, protocol)
+    data = receipt.data
+    if (
+        receipt.connection_verified
+        and data is not None
+        and data.project_guard is not None
+        and data.project_guard.status == "matched"
+        and data.target.instance_id is not None
+        and data.target.generation is not None
+    ):
+        return VerifiedProjectSelection(
+            data.target.instance_id, data.target.generation, data.server.server_id
+        )
+    if receipt.reason in {"project_mismatch", "wrong_target"}:
+        raise ProjectGuardError(receipt.reason, 1, "select_exact_instance")
+    if receipt.reason in {"doctor_unavailable", "project_guard_unsupported"}:
+        raise ProjectGuardError("project_guard_unsupported", 3, "update_selected_server")
+    if receipt.reason in {"unity_unavailable", "target_unavailable"}:
+        raise ProjectGuardError("project_guard_unavailable", 1, "inspect_editor")
+    if receipt.reason == "auth_required":
+        raise ProjectGuardError("auth_required", 1, "use_authenticated_client")
+    raise ProjectGuardError("project_guard_unavailable", 3, "retry_later")
 
 
 async def diagnose(
