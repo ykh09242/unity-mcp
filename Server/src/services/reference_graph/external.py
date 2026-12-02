@@ -8,7 +8,7 @@ publication and current access before exposing cached external evidence.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import csv
 import hashlib
@@ -812,22 +812,17 @@ def document_events(
 
     for field_name, value, line, pointer in _values(relative, text, check, visit):
         if not mappings and isinstance(value, str):
-            targets = set()
-            for scheme in ("resources", "addressables", "addressables_label", "path", "guid"):
-                for target in catalog.keys.get((scheme, catalog.canonical_key(scheme, value)), ()):
-                    visit_match()
-                    targets.add(target)
-            for target in sorted(targets):
-                check()
-                yield Edge(
-                    target,
-                    "external_key_candidate",
-                    value,
-                    line,
-                    "possible",
-                    field_name,
-                    source_pointer=pointer,
-                )
+            with closing(catalog.iter_candidates(value, visit_match)) as targets:
+                for target in targets:
+                    yield Edge(
+                        target,
+                        "external_key_candidate",
+                        value,
+                        line,
+                        "possible",
+                        field_name,
+                        source_pointer=pointer,
+                    )
         for i, mapping in enumerate(mappings):
             visit_match()
             if not _field_matches(mapping["field"], field_name):
@@ -849,23 +844,34 @@ def document_events(
                 }
                 continue
             key = mapping.get("prefix", "") + mapped + mapping.get("suffix", "")
-            targets, reason, subobject = catalog.resolve_detail(
-                mapping["scheme"], key, mapping.get("mode", "single"), visit=visit_match
-            )
-            if reason and reason != "excluded":
-                yield {"field": field_name, "line": line, "reason": reason, "key_redacted": True}
-            for target in sorted(targets):
-                check()
-                yield Edge(
-                    target,
-                    "external_mapped_key",
+            with closing(
+                catalog.iter_resolved_detail(
+                    mapping["scheme"],
                     key,
-                    line,
-                    "possible",
-                    field_name,
-                    source_pointer=pointer,
-                    subobject=subobject,
+                    mapping.get("mode", "single"),
+                    visit=visit_match,
+                    target_order=True,
                 )
+            ) as matches:
+                for target, reason, subobject in matches:
+                    if reason and reason != "excluded":
+                        yield {
+                            "field": field_name,
+                            "line": line,
+                            "reason": reason,
+                            "key_redacted": True,
+                        }
+                    if target is not None:
+                        yield Edge(
+                            target,
+                            "external_mapped_key",
+                            key,
+                            line,
+                            "possible",
+                            field_name,
+                            source_pointer=pointer,
+                            subobject=subobject,
+                        )
     for i, mapping in enumerate(mappings):
         if i not in seen:
             visit_match()

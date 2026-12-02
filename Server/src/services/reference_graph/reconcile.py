@@ -10,6 +10,7 @@ import asyncio
 import base64
 import csv
 import contextvars
+from contextlib import closing
 from functools import partial
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
@@ -1386,21 +1387,21 @@ class Reconciler:
             self._check_thread()
             lookups = CatalogLookups()
             if row["format"] == "csharp":
-                events = index.events(row["owner"], lookups)
-                preview = list(islice(events, 257))
-                if len(preview) > 256:
-                    self.workspace.publish_events(
-                        self.worker,
-                        row["owner"],
-                        generation,
-                        chain(preview, events),
-                        lambda owner=row["owner"]: index.direct_dependencies(owner),
-                        catalog_lookups=lookups,
-                        catalog_revision=catalog_revision,
-                        document_generation=document_generation,
-                        check=self._check_thread,
-                    )
-                    continue
+                with closing(index.events(row["owner"], lookups)) as events:
+                    preview = list(islice(events, 257))
+                    if len(preview) > 256:
+                        self.workspace.publish_events(
+                            self.worker,
+                            row["owner"],
+                            generation,
+                            chain(preview, events),
+                            lambda owner=row["owner"]: index.direct_dependencies(owner),
+                            catalog_lookups=lookups,
+                            catalog_revision=catalog_revision,
+                            document_generation=document_generation,
+                            check=self._check_thread,
+                        )
+                        continue
                 result = Analysis(
                     [event for event in preview if isinstance(event, Edge)],
                     [event for event in preview if isinstance(event, dict)],
@@ -1797,26 +1798,27 @@ class Reconciler:
                         seen=seen,
                     )
                     recorded = True
-                    events = document_events(
-                        path,
-                        document.text,
-                        catalog,
-                        adapter.mappings,
-                        check=self._check_thread,
-                        visit=visit_external_item,
-                    )
-
-                    self.workspace.publish_events(
-                        self.worker,
-                        owner,
-                        generation,
-                        events,
-                        provider=provider,
-                        coverage=document_coverage(adapter.mappings),
-                        catalog_revision=catalog_revision,
-                        check=self._check_thread,
-                        before_publish=partial(verify_document, path, stamp),
-                    )
+                    with closing(
+                        document_events(
+                            path,
+                            document.text,
+                            catalog,
+                            adapter.mappings,
+                            check=self._check_thread,
+                            visit=visit_external_item,
+                        )
+                    ) as events:
+                        self.workspace.publish_events(
+                            self.worker,
+                            owner,
+                            generation,
+                            events,
+                            provider=provider,
+                            coverage=document_coverage(adapter.mappings),
+                            catalog_revision=catalog_revision,
+                            check=self._check_thread,
+                            before_publish=partial(verify_document, path, stamp),
+                        )
             except RevisionConflict:
                 raise
             except (OSError, ValueError, csv.Error, RecursionError) as error:

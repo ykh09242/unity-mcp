@@ -14,8 +14,10 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from heapq import merge
+from hashlib import sha256
 import re
 import threading
+from itertools import chain
 from typing import NamedTuple
 
 import yaml
@@ -1211,22 +1213,39 @@ class Catalog:
         self._members = {}
         self._lock = threading.RLock()
         self.resource_keys = []
-        self._changed_resources = set()
+        self._ordered_targets = {}
+        self._changed_buckets = set()
         for asset in assets:
             self._add(asset)
-        self.resource_keys = sorted(value for scheme, value in self.keys if scheme == "resources")
-        self._resource_targets = {
-            key: tuple(sorted(self.keys[("resources", key)])) for key in self.resource_keys
-        }
-        self._changed_resources.clear()
+        self._refresh_buckets()
 
     @property
     def addressables_unavailable(self):
         return bool(self._unavailable)
 
+    @classmethod
+    def _member_keys(cls, asset):
+        keys = cls.asset_keys(asset)
+        if asset.get("_excluded"):
+            return keys
+        # Keep each folder's GUID order at catalog-update time. Multiple aliases
+        # share one membership. Incremental hashing bounds the space for deep
+        # paths without retaining a copy of every progressively longer prefix.
+        folders = set()
+        for scheme, value in keys:
+            if scheme == "resources":
+                digest = sha256()
+                folders.add(("resources-prefix", digest.hexdigest()))
+                start = 0
+                for separator in re.finditer("/", value):
+                    digest.update(value[start : separator.end()].encode("utf-8", "surrogatepass"))
+                    folders.add(("resources-prefix", digest.hexdigest()))
+                    start = separator.end()
+        return keys | folders
+
     def _add(self, asset: dict):
         guid = asset["guid"].lower()
-        keys = self.asset_keys(asset)
+        keys = self._member_keys(asset)
         excluded = bool(asset.get("_excluded"))
         self._members[guid] = (keys, excluded)
         if not excluded:
@@ -1240,10 +1259,12 @@ class Catalog:
             self._blocked_counts.update(keys)
             self.blocked.update(keys)
             return
+        target = "asset:" + guid
         for key in keys:
-            self.keys[key].add("asset:" + guid)
-            if key[0] == "resources":
-                self._changed_resources.add(key[1])
+            bucket = self.keys[key]
+            bucket.add(target)
+            if key[0] == "resources" or len(bucket) > 1:
+                self._changed_buckets.add(key)
 
     def _remove(self, guid: str):
         guid = guid.lower()
@@ -1263,10 +1284,11 @@ class Catalog:
                     del self._blocked_counts[key]
                     self.blocked.discard(key)
             else:
-                self.keys[key].discard("asset:" + guid)
-                if key[0] == "resources":
-                    self._changed_resources.add(key[1])
-                if not self.keys[key]:
+                bucket = self.keys[key]
+                if key[0] == "resources" or len(bucket) > 1:
+                    self._changed_buckets.add(key)
+                bucket.discard("asset:" + guid)
+                if not bucket:
                     del self.keys[key]
 
     def update(self, assets: Iterable[dict], *, removed: Iterable[str] = ()):
@@ -1278,7 +1300,7 @@ class Catalog:
                     self._remove(guid)
                 for asset in assets:
                     guid = asset["guid"].lower()
-                    keys, excluded = self.asset_keys(asset), bool(asset.get("_excluded"))
+                    keys, excluded = self._member_keys(asset), bool(asset.get("_excluded"))
                     previous, was_excluded = self._members.get(guid, (set(), excluded))
                     self._remove_keys(
                         guid,
@@ -1299,50 +1321,122 @@ class Catalog:
                         self._unavailable.discard(guid)
             finally:
                 # Preserve the applied prefix even if an input producer fails.
-                self._refresh_resources()
+                self._refresh_buckets()
 
-    def _refresh_resources(self) -> None:
+    def _refresh_buckets(self) -> None:
         # Ordering changes only when a key bucket appears/disappears, once
         # per delta batch. Metadata and collision-only changes do no list work.
         added, deleted = set(), set()
-        for key in self._changed_resources:
-            if ("resources", key) in self.keys:
-                if key not in self._resource_targets:
-                    added.add(key)
-            elif key in self._resource_targets:
-                deleted.add(key)
+        for key in self._changed_buckets:
+            targets = self.keys.get(key)
+            if key[0] == "resources":
+                if targets and key not in self._ordered_targets:
+                    added.add(key[1])
+                elif not targets and key in self._ordered_targets:
+                    deleted.add(key[1])
+            if targets and (key[0] == "resources" or len(targets) > 1):
+                self._ordered_targets[key] = tuple(sorted(targets))
+            else:
+                self._ordered_targets.pop(key, None)
         if added or deleted:
             self.resource_keys = list(
                 merge((key for key in self.resource_keys if key not in deleted), sorted(added))
             )
-        # Sort each changed bucket once, outside the per-call fanout walk.
-        for key in self._changed_resources:
-            targets = self.keys.get(("resources", key))
-            if targets:
-                self._resource_targets[key] = tuple(sorted(targets))
-            else:
-                self._resource_targets.pop(key, None)
-        self._changed_resources.clear()
+        self._changed_buckets.clear()
 
-    def _resource_descendants(self, key, lookups, visit):
-        prefix = key.rstrip("/") + "/" if key else ""
-        if lookups is not None:
-            lookups.add(
-                lookups.key("resources-prefix", prefix)
-                if prefix.count("/") <= lookups.MAX_PREFIX_DEPTH
-                else lookups.ANY
-            )
-        if visit is not None:
-            visit()
+    def _resource_descendants(self, key, prefix, visit):
+        visit()
         start = bisect_left(self.resource_keys, prefix)
         for index in range(start, len(self.resource_keys)):
             value = self.resource_keys[index]
             if not value.startswith(prefix):
                 break
-            if visit is not None:
-                visit()
+            visit()
             if value != key:
                 yield value
+
+    def _resource_matches(self, key, prefix, visit):
+        # C# LoadAll publishes the exact key first, then descendants in key order.
+        seen = set()
+        for value in chain((key,), self._resource_descendants(key, prefix, visit)):
+            visit()
+            for target in self._ordered_targets.get(("resources", value), ()):
+                visit()
+                if target not in seen:
+                    seen.add(target)
+                    yield target
+
+    def _ordered_matches(self, keys, visit):
+        # Every participating bucket is already ordered (or empty/singleton).
+        # Merging a fixed number of schemes needs only one head per bucket.
+        buckets = []
+        for key in keys:
+            visit()
+            targets = self._ordered_targets.get(key)
+            if targets is None:
+                targets = tuple(self.keys.get(key, ()))
+            buckets.append(targets)
+        previous = None
+        for target in merge(*buckets):
+            visit()
+            if target != previous:
+                yield target
+                previous = target
+
+    def iter_candidates(self, value, visit):
+        schemes = ("resources", "addressables", "addressables_label", "path", "guid")
+        keys = ((scheme, self.canonical_key(scheme, value)) for scheme in schemes)
+        with self._lock:
+            yield from self._ordered_matches(keys, visit)
+
+    def _matches(self, scheme, key, mode, lookups, visit, target_order):
+        key = self.canonical_key(scheme, key)
+        keys = [(scheme, key)]
+        if scheme == "addressables":
+            keys.append(("addressables_label", key))
+        for kind, value in keys:
+            if lookups is not None:
+                lookups.add(lookups.key(kind, value))
+        if scheme == "resources" and mode == "all":
+            prefix = key.rstrip("/") + "/" if key else ""
+            if lookups is not None:
+                lookups.add(
+                    lookups.key("resources-prefix", prefix)
+                    if prefix.count("/") <= lookups.MAX_PREFIX_DEPTH
+                    else lookups.ANY
+                )
+            if target_order:
+                keys.append(
+                    (
+                        "resources-prefix",
+                        sha256(prefix.encode("utf-8", "surrogatepass")).hexdigest(),
+                    )
+                )
+                matches = self._ordered_matches(keys, visit)
+            else:
+                matches = self._resource_matches(key, prefix, visit)
+        else:
+            matches = self._ordered_matches(keys, visit)
+        first = next(matches, None)
+        if first is None:
+            if (scheme, key) in self.blocked or (
+                scheme == "addressables" and ("addressables_label", key) in self.blocked
+            ):
+                yield None, "excluded"
+                return
+            if scheme in {"addressables", "addressables_label"}:
+                if lookups is not None:
+                    lookups.add(lookups.ADDRESSABLES_STATUS)
+                if self.addressables_unavailable:
+                    yield None, "provider_unavailable"
+                    return
+            yield None, "key_not_found"
+        elif mode == "single" and next(matches, None) is not None:
+            yield None, "ambiguous_key"
+        else:
+            yield first, None
+            for target in matches:
+                yield target, None
 
     def resolve(
         self,
@@ -1354,52 +1448,14 @@ class Catalog:
         visit: Callable[[], None] | None = None,
     ) -> tuple[set[str], str | None]:
         with self._lock:
-            return self._resolve(scheme, key, mode, lookups=lookups, visit=visit)
-
-    def _resolve(
-        self,
-        scheme: str,
-        key: str,
-        mode: str = "single",
-        *,
-        lookups: CatalogLookups | None = None,
-        visit: Callable[[], None] | None = None,
-    ) -> tuple[set[str], str | None]:
-        key = self.canonical_key(scheme, key)
-        if lookups is not None:
-            lookups.add(lookups.key(scheme, key))
-        targets = set()
-
-        def add_targets(ids):
-            if visit is None:
-                targets.update(ids)
-            else:
-                for target in ids:
-                    visit()
-                    targets.add(target)
-
-        add_targets(self.keys.get((scheme, key), ()))
-        if scheme == "resources" and mode == "all":
-            for value in self._resource_descendants(key, lookups, visit):
-                add_targets(self.keys[(scheme, value)])
-        if scheme == "addressables":
-            if lookups is not None:
-                lookups.add(lookups.key("addressables_label", key))
-            add_targets(self.keys.get(("addressables_label", key), ()))
-        if not targets:
-            if (scheme, key) in self.blocked or (
-                scheme == "addressables" and ("addressables_label", key) in self.blocked
+            targets = set()
+            for target, reason in self._matches(
+                scheme, key, mode, lookups, visit or (lambda: None), True
             ):
-                return set(), "excluded"
-            if scheme in {"addressables", "addressables_label"}:
-                if lookups is not None:
-                    lookups.add(lookups.ADDRESSABLES_STATUS)
-                if self.addressables_unavailable:
-                    return set(), "provider_unavailable"
-            return set(), "key_not_found"
-        if len(targets) > 1 and mode == "single":
-            return set(), "ambiguous_key"
-        return targets, None
+                if reason:
+                    return targets, reason
+                targets.add(target)
+            return targets, None
 
     def resolve_detail(
         self,
@@ -1410,52 +1466,40 @@ class Catalog:
         lookups: CatalogLookups | None = None,
         visit: Callable[[], None] | None = None,
     ) -> tuple[set[str], str | None, str]:
-        targets, reason = self.resolve(scheme, key, mode, lookups=lookups, visit=visit)
-        if scheme == "addressables" and reason in {"key_not_found", "provider_unavailable"}:
-            match = re.fullmatch(r"([^\[\]]+)\[([^\[\]]+)\]", key)
-            if match:
-                targets, reason = self.resolve(scheme, match[1], mode, lookups=lookups, visit=visit)
-                return targets, reason, match[2]
-        return targets, reason, ""
+        with closing(
+            self.iter_resolved_detail(
+                scheme, key, mode, lookups=lookups, visit=visit or (lambda: None), target_order=True
+            )
+        ) as matches:
+            first, reason, subobject = next(matches)
+            if reason:
+                return set(), reason, subobject
+            targets = {first}
+            targets.update(target for target, _, _ in matches)
+            return targets, None, subobject
 
     def iter_resolved_detail(
-        self, scheme: str, key: str, mode: str, *, lookups=None, visit=lambda: None
+        self,
+        scheme: str,
+        key: str,
+        mode: str,
+        *,
+        lookups=None,
+        visit=lambda: None,
+        target_order=False,
     ) -> Iterator[tuple[str | None, str | None, str]]:
-        """Yield stable key/bucket order without materializing a LoadAll result.
-
-        Consume or close on the calling thread: the lock preserves one catalog
-        revision for the lifetime of this synchronous evidence iterator.
-        """
-        if scheme != "resources" or mode != "all":
-            targets, reason, subobject = self.resolve_detail(
-                scheme, key, mode, lookups=lookups, visit=visit
-            )
-            if reason:
-                yield None, reason, subobject
-            for target in sorted(targets):
-                visit()
-                yield target, None, subobject
-            return
+        """Consume or close on this thread to release the catalog revision lock."""
         with self._lock:
-            key = self.canonical_key(scheme, key)
-            if lookups is not None:
-                lookups.add(lookups.key(scheme, key))
-            seen = set()
-
-            def buckets():
-                yield key
-                yield from self._resource_descendants(key, lookups, visit)
-
-            for value in buckets():
-                visit()
-                for target in self._resource_targets.get(value, ()):
-                    visit()
-                    if target not in seen:
-                        seen.add(target)
-                        yield target, None, ""
-            if not seen:
-                _, reason = self._resolve(scheme, key, mode, lookups=lookups, visit=visit)
-                yield None, reason, ""
+            for target, reason in self._matches(scheme, key, mode, lookups, visit, target_order):
+                if scheme == "addressables" and reason in {"key_not_found", "provider_unavailable"}:
+                    match = re.fullmatch(r"([^\[\]]+)\[([^\[\]]+)\]", key)
+                    if match:
+                        for target, reason in self._matches(
+                            scheme, match[1], mode, lookups, visit, target_order
+                        ):
+                            yield target, reason, match[2]
+                        return
+                yield target, reason, ""
 
 
 @dataclass(frozen=True, slots=True)

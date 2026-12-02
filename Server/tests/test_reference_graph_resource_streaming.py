@@ -1,9 +1,16 @@
-"""LoadAll starts producing evidence before traversing its complete catalog fanout."""
+"""Bulk C# and external lookups start emitting before traversing their catalog fanout."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 
 import pytest
 
 from services.reference_graph.analysis import AnalysisIndex, Catalog, parse_csharp
-from services.reference_graph.store import Edge
+from services.reference_graph.external import document_events
+from services.reference_graph.reconcile import Reconciler
+from services.reference_graph.store import Edge, GraphScope, GraphStore, RevisionConflict
+from services.reference_graph.workspace import GraphWorkspace
+from tests.test_reference_graph_reconcile import Editor, allowed
 
 
 class ObservedKeys(list):
@@ -12,6 +19,73 @@ class ObservedKeys(list):
     def __getitem__(self, index):
         self.reads += 1
         return super().__getitem__(index)
+
+
+@pytest.mark.parametrize("consumer", ["csharp", "mapped", "unmapped", "folder"])
+def test_bulk_catalog_first_edge_work_is_bounded_and_delta_is_current(consumer):
+    size = 20000
+    keys = [
+        {"scheme": "addressables", "value": "group"},
+        {"scheme": "addressables_label", "value": "group"},
+    ]
+    catalog = Catalog(
+        {
+            "guid": f"{i:032x}",
+            "path": f"Assets/{i}",
+            "keys": [*keys, {"scheme": "resources", "value": f"group/{i}"}],
+        }
+        for i in reversed(range(size))
+    )
+    visits = 0
+    cancelled = False
+
+    def visit():
+        nonlocal visits
+        visits += 1
+        if cancelled:
+            raise InterruptedError("cancelled bulk lookup")
+
+    def events():
+        if consumer == "csharp":
+            caller = parse_csharp(
+                "caller",
+                "Assets/C.cs",
+                'class C { void M() { UnityEngine.AddressableAssets.Addressables.LoadAssetsAsync<object>("group", null); } }',
+            )
+            index = AnalysisIndex([caller], catalog)
+            index.check = visit
+            return index.events("caller")
+        mappings = (
+            []
+            if consumer == "unmapped"
+            else [
+                {
+                    "field": "/value",
+                    "scheme": "resources" if consumer == "folder" else "addressables",
+                    "mode": "all",
+                }
+            ]
+        )
+        return document_events("doc.json", '{"value":"group"}', catalog, mappings, visit=visit)
+
+    stream = events()
+    try:
+        assert next(stream).target == "asset:" + "0" * 32
+        print(f"{consumer} first edge for {size} targets: {visits} visits")
+        assert visits < 64
+        assert next(stream).target == "asset:" + f"{1:032x}"
+        cancelled = True
+        with pytest.raises(InterruptedError, match="cancelled bulk lookup"):
+            next(stream)
+    finally:
+        stream.close()
+    catalog.update([], removed=[f"{i:032x}" for i in range(2)])
+    cancelled = False
+    stream = events()
+    try:
+        assert next(stream).target == "asset:" + f"{2:032x}"
+    finally:
+        stream.close()
 
 
 def make_index(size=2000):
@@ -31,6 +105,38 @@ def make_index(size=2000):
         'class Caller { void M() { UnityEngine.Resources.LoadAll("Folder"); } }',
     )
     return AnalysisIndex([facts], catalog, []), catalog
+
+
+def test_staging_failure_releases_catalog_with_publication_traceback_retained(
+    tmp_path, monkeypatch
+):
+    workspace = GraphWorkspace(GraphStore.open(tmp_path, GraphScope("user", "editor", "project")))
+    engine = Reconciler(workspace, Editor(), allowed)
+    assert workspace.acquire(engine.worker)
+    index, catalog = make_index(300)
+    row = {
+        "owner": "caller",
+        "format": "csharp",
+        "fingerprint": "1",
+        "data": asdict(index.facts["caller"]),
+    }
+
+    def fail_stage(*args, **kwargs):
+        raise RevisionConflict("stale catalog")
+
+    monkeypatch.setattr(workspace, "publish_events", fail_stage)
+    with pytest.raises(RevisionConflict) as failure:
+        engine._analyze_batch([row], index, 0)
+
+    def check_unlocked():
+        if not catalog._lock.acquire(blocking=False):
+            return False
+        catalog._lock.release()
+        return True
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(check_unlocked).result()
+    assert failure.value.args == ("stale catalog",)
 
 
 def test_first_load_all_evidence_does_not_scan_every_resource_key():
