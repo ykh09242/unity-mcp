@@ -3,6 +3,7 @@
 import inspect
 import json
 import re
+from collections.abc import Iterable
 from types import FunctionType
 from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
@@ -142,6 +143,41 @@ def connection_inventory_call(server: FastMCP, name: str, params: dict) -> bool:
         or name == "manage_tools"
         and params.get("action") == "read_resource"
     ) and connection_inventory(server, params.get("uri"))
+
+
+def editor_observation_parent(uri: str) -> str | None:
+    """Return the native tool required by a projected Editor read."""
+    route = uri.partition("?")[0]
+    if route == "mcpforunity://editor/game-view-size":
+        return "manage_editor"
+    if route.startswith("mcpforunity://shader/graph/"):
+        return "manage_shader"
+    return None
+
+
+async def unavailable_editor_observations(ctx: Context, uris: Iterable[str]) -> set[str]:
+    """Find observations with known parent denials without loading an Editor catalog."""
+    parents = {uri: parent for uri in uris if (parent := editor_observation_parent(uri))}
+    if not parents:
+        return set()
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+    router = next(
+        (item for item in ctx.fastmcp.middleware if isinstance(item, UnityInstanceMiddleware)), None
+    )
+    if router is None:
+        return set()
+    names = set(parents.values())
+    unavailable = await router.observed_unavailable_tools(ctx, names)
+    discovery = getattr(ctx.fastmcp, "_tool_discovery", None)
+    if discovery is not None:
+        for parent in (names - unavailable).intersection(discovery.definitions):
+            try:
+                if await ctx.fastmcp.get_tool(parent) is None:
+                    unavailable.add(parent)
+            except AuthorizationError:
+                unavailable.add(parent)
+    return {uri for uri, parent in parents.items() if parent in unavailable}
 
 
 def catalog_observation(

@@ -1424,14 +1424,17 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
         or name == "manage_tools"
         and arguments.get("action") == "read_resource"
     ) and arguments.get("uri") is not None:
+        from services.resource_inventory import unavailable_editor_observations
         from transport.unity_instance_middleware import _trusted_builtin_callback
 
-        if _trusted_builtin_callback(
-            getattr(definition, "fn", None), name, None
-        ) and not await can_prepare_observation(ctx, arguments["uri"], project):
-            return not_prepared(
-                "The requested URI or options are outside this observation tool's read policy. Getter execution requires native resources/read and its required grants."
-            )
+        if _trusted_builtin_callback(getattr(definition, "fn", None), name, None):
+            uri = arguments["uri"]
+            if not await can_prepare_observation(ctx, uri, project):
+                return not_prepared(
+                    "The requested URI or options are outside this observation tool's read policy. Getter execution requires native resources/read and its required grants."
+                )
+            if await unavailable_editor_observations(ctx, (uri,)):
+                return not_prepared("The resource's parent tool is disabled on the current target.")
     execution = await prepared_binding_execution(ctx, registered, definition, arguments)
     if execution is not None:
         result["execution"] = execution
@@ -1478,6 +1481,7 @@ async def _catalog_resources(
     from services.resource_inventory import (
         catalog_observation,
         same_resource_binding,
+        unavailable_editor_observations,
     )
 
     await authorize_remote_resource()
@@ -1535,7 +1539,8 @@ async def _catalog_resources(
         }
         for item in dedupe_with_versions(templates, lambda item: item.uri_template)
     )
-    return resources
+    unavailable = await unavailable_editor_observations(ctx, (item["uri"] for item in resources))
+    return [item for item in resources if item["uri"] not in unavailable]
 
 
 def _observation_domains(resources):

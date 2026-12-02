@@ -15,6 +15,7 @@ import logging
 import time
 
 import anyio
+from fastmcp import Context
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.exceptions import AuthorizationError, ToolError, ValidationError
 from fastmcp.tools.base import ToolResult
@@ -49,7 +50,7 @@ from transport.legacy.port_discovery import (
     selector_port,
 )
 from services.registry import get_registered_tools
-from services.resource_inventory import connection_inventory_call
+from services.resource_inventory import connection_inventory_call, editor_observation_parent
 from services.registry.capability_catalog import RESOURCE_INVENTORIES
 from services.registry.tool_registry import FIXED_OBSERVATION_ACTIONS
 from services.registry.operation_invocation import trusted_tool, wrap_tool
@@ -1234,6 +1235,30 @@ class UnityInstanceMiddleware(Middleware):
             names = (FIXED_OBSERVATION_ACTIONS[tool_name][0],)
         return await PluginHub.has_tool_for_identity(identity, project_hashes[0], user_id, names)
 
+    async def observed_unavailable_tools(self, ctx: Context, names: set[str]) -> set[str]:
+        """Report denials from the resolved Editor's existing catalog, when known."""
+        active_instance = await ctx.get_state("unity_instance")
+        if not active_instance:
+            return set()
+        if (config.transport_mode or "stdio").lower() == "stdio":
+            enabled_names = await self._resolve_enabled_tool_names_for_context(
+                SimpleNamespace(fastmcp_context=ctx), published_only=True
+            )
+            if enabled_names is None:
+                return set()
+        else:
+            session_id = await ctx.get_state("unity_session_id")
+            project_hashes = self._resolve_candidate_project_hashes(active_instance)
+            if not isinstance(session_id, str) or not project_hashes:
+                return set()
+            user_id = await ctx.get_state("user_id") if config.http_remote_hosted else None
+            snapshot = await PluginHub.get_catalog_for_project(project_hashes[0], user_id=user_id)
+            if snapshot is None or snapshot[0] != session_id or not snapshot[2]:
+                return set()
+            enabled_names = set(snapshot[3])
+        self._refresh_tool_visibility_metadata_from_registry()
+        return {name for name in names if not self._is_tool_visible(name, enabled_names)}
+
     async def check_resource_access(self, context: MiddlewareContext) -> None:
         """Apply the hosted URI grant to SDK metadata checks without selecting an Editor."""
         try:
@@ -1275,18 +1300,10 @@ class UnityInstanceMiddleware(Middleware):
                     await self._inject_unity_instance(context, allow_reconnect=False)
                 return await call_next(context)
         await self._inject_unity_instance(context)
-        route = uri.partition("?")[0]
-        if route == "mcpforunity://editor/game-view-size" or route.startswith(
-            "mcpforunity://shader/graph/"
-        ):
+        if parent := editor_observation_parent(uri):
             ctx = context.fastmcp_context
             if not await ctx.get_state("unity_instance"):
                 raise ValueError("Select a Unity instance before reading this resource.")
-            parent = (
-                "manage_editor"
-                if route == "mcpforunity://editor/game-view-size"
-                else "manage_shader"
-            )
             await self._admit_selected_tool(context, parent, await ctx.get_state("user_id"))
         return await call_next(context)
 
@@ -1473,6 +1490,7 @@ class UnityInstanceMiddleware(Middleware):
         context: MiddlewareContext,
         *,
         checked_stdio: tuple[str, str | None] | None = None,
+        published_only: bool = False,
     ) -> set[str] | None:
         ctx = context.fastmcp_context
         user_id = (await ctx.get_state("user_id")) if config.http_remote_hosted else None
@@ -1498,7 +1516,7 @@ class UnityInstanceMiddleware(Middleware):
                 ):
                     return set()
             available = service.get_stdio_availability(project, generation)
-            if available is not None:
+            if published_only or available is not None:
                 return available
             target = pool._known_instances.get(active_instance) if pool is not None else None
             # Offline/legacy discovery remains available. A resolved v2 peer's

@@ -44,7 +44,9 @@ the draft must resolve to the Editor whose inventory the request is reading.
 To prepare for another Editor, select it on the outer request. Annotated page sizes
 above the maximum can be reduced. Original text can be filled only from a
 verbatim request supplied by the caller. A successful preparation checks input
-shape. The actual public tool and a Unity readback establish the outcome.
+shape. Preparing a Game View size or Shader Graph resource read also checks
+whether its parent tool is known to be disabled on the selected Editor. The
+actual public tool and a Unity readback establish the outcome.
 
 When a tool has several actions, its input descriptions show where each scoped
 field applies. Describing one operation narrows those fields to the values it
@@ -313,7 +315,10 @@ exact schema, and preview wording alone does not imply a read-only effects hint.
 - The live catalog includes selectable built-ins and tools advertised for this
   request, including server utilities. The exact description uses the currently
   exposed schema when available. The resource branch lists metadata and never
-  reads the resource. Offline discovery uses local declarations.
+  reads the resource. It omits Game View size and Shader Graph routes when the
+  selected Editor's parent tool is known to be unavailable. An unpublished
+  Editor tool catalog leaves readiness unobserved. Offline discovery uses local
+  declarations.
 - `catalog` with `group="GROUP"` returns tool descriptions. With `tool="NAME"` it
   returns action cards and the enclosing tool description. Select one scope per
   call. Pages accept `limit` 1..20 and nonnegative `offset`. Follow `next_offset`

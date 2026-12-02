@@ -280,9 +280,90 @@ async def test_selected_observation_reads_and_invalid_pages(command_hub, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+@pytest.mark.parametrize("catalog_observed", [False, True], ids=["unknown", "disabled"])
+async def test_resource_discovery_uses_parent_admission_on_selected_editor(
+    command_hub, monkeypatch, mode, catalog_observed
+):
+    from copy import copy
+    from transport.plugin_hub import PluginHub
+
+    # The implicit default publishes both parents. The explicitly selected Editor
+    # either has an unknown catalog or has published an empty one.
+    default = "Default@default-hash"
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", default)
+    await command_hub.registry.register("default", "Default", "default-hash", "6000.3")
+    await command_hub.registry.register_tools_for_session(
+        "default", [ToolDefinitionModel(name=name) for _, name, _ in READS]
+    )
+    socket = copy(command_hub.websocket)
+    socket.state = copy(socket.state)
+    socket.state.plugin_session_id = "default"
+    PluginHub._connections["default"] = socket
+    if catalog_observed:
+        await command_hub.registry.register_tools_for_session("session", [])
+
+    async with Client(observation_server(monkeypatch), mode=mode, cache=False) as client:
+        for uri, group, family in (
+            (GAME_VIEW, "resources", GAME_VIEW),
+            (GRAPH, "resource_templates", GRAPH_TEMPLATE),
+        ):
+            catalog = {"action": "catalog", "group": group, "limit": 20}
+            for target, expected in (({}, True), (TARGET, not catalog_observed)):
+                page = await client.call_tool("manage_tools", {**catalog, **target})
+                rows = [
+                    row
+                    for row in page.structured_content[group]
+                    if row.get("uri", row.get("uri_template")) == family
+                ]
+                assert bool(rows) is expected
+                if rows:
+                    assert rows[0]["readiness"] == "unobserved"
+
+                found = await client.call_tool(
+                    "search_unity_tools", {"query": family, "route_surfaces": "resources", **target}
+                )
+                route_found = any(
+                    route.get("uri", route.get("uri_template")) == family
+                    for match in found.structured_content["route_groups"]
+                    for route in [match["representative"], *match["alternatives"]]
+                )
+                assert route_found is expected
+
+                for reader, arguments in (
+                    ("read_unity_resource", {"uri": uri}),
+                    ("manage_tools", {"action": "read_resource", "uri": uri}),
+                ):
+                    prepare = {
+                        "action": "prepare",
+                        "tool": reader,
+                        "arguments": arguments,
+                        **target,
+                    }
+                    result = (await client.call_tool("manage_tools", prepare)).structured_content
+                    assert result["ready"] is expected
+                    assert ("prepared_call" in result) is expected
+
+            if catalog_observed:
+                with pytest.raises(MCPError):
+                    await client.read_resource(uri, meta=TARGET)
+        assert command_hub.sent == []
+
+
+@pytest.mark.asyncio
 async def test_no_dispatch_when_parent_tool_unselected(command_hub, monkeypatch):
     async with Client(observation_server(monkeypatch, profile="minimal"), cache=False) as client:
         for uri, _, _ in READS:
+            prepared = await client.call_tool(
+                "manage_tools",
+                {
+                    "action": "prepare",
+                    "tool": "read_unity_resource",
+                    "arguments": {"uri": uri},
+                    **TARGET,
+                },
+            )
+            assert prepared.structured_content["ready"] is False
             with pytest.raises(MCPError):
                 await client.read_resource(uri, meta=TARGET)
     assert command_hub.sent == []
