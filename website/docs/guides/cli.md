@@ -22,12 +22,13 @@ For another installed Unity revision, use its `mcpServerSource`. If `unity-mcp` 
 
 ## Find a tool in the user's language
 
-Pass the original request verbatim and use `--selection agent`. Read the family directory
-through its last `next_offset`, then repeat the original query for each chosen family.
-Compare the purposes, inputs and effects of every operation before choosing a binding.
+Use `--selection agent` to open the family directory. Read through its last `next_offset`,
+then open each relevant family. Compare the purposes, inputs and effects with the complete
+request in context. `QUERY` is optional for agent browsing. Omit it for requests over 512
+characters.
 
 ```bash
-unity-mcp --format json tool search "Which scene is active?" --selection agent --limit 20
+unity-mcp --format json tool search --selection agent --limit 20
 ```
 
 Use `--family ID` to expand a returned family and `--offset N` for the next page.

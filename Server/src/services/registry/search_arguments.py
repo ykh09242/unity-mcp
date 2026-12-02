@@ -24,7 +24,6 @@ SEARCH_INPUT = {
     },
     "if": {"required": ["selection"], "properties": {"selection": {"const": "agent"}}},
     "then": {
-        **_one_search_value("query", "family"),
         "properties": {name: {"type": "null"} for name in RANKED_SEARCH_FIELDS},
     },
     "else": {

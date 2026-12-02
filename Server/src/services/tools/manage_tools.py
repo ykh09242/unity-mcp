@@ -91,15 +91,15 @@ _SearchQuery = Annotated[
         max_length=MAX_ORIGINAL_REQUEST_LENGTH,
         json_schema_extra={ORIGINAL_REQUEST: {}},
         description=(
-            "Original user request. Keep its language, names, paths and text verbatim. Required "
-            "for the agent directory. Optional for an exact agent family or ranked evidence search."
+            "Original user request (up to 512 characters). Keep its language, names, paths and "
+            "text verbatim. Optional for agent browsing and ranked evidence search."
         ),
     ),
 ]
 _ManageQuery = Annotated[
     _SearchQuery,
     Field(
-        description="Original request for search, unscoped catalog search or prepare. With a catalog group or tool, filter its public metadata by matching all query terms. Keep names, paths and text verbatim.",
+        description="Original request (up to 512 characters) for search, unscoped catalog search or prepare. Agent browsing can omit it. With a catalog group or tool, filter its public metadata by matching all query terms. Keep names, paths and text verbatim.",
         json_schema_extra={ORIGINAL_REQUEST: {"action": "search"}},
     ),
 ]
@@ -152,7 +152,8 @@ _INTENT_DESCRIPTION = (
     "interact for operating the Editor or running game, edit for changing project content."
 )
 _SEARCH_DESCRIPTION = (
-    'For exhaustive browsing, pass "selection": "agent" and "query": the original text. '
+    'For exhaustive browsing, pass "selection": "agent". Omit query for requests over 512 '
+    "characters and use the original locally to choose families. "
     "Supply all search fields together at the top level or in one query object. "
     'To open a family, set "family" to its returned ID in open_family.arguments. '
     "Follow next_offset. For lexical or required evidence searches, "
@@ -412,9 +413,7 @@ async def search_unity_tools(
             return {
                 "success": False,
                 "error": detail["msg"],
-                "required_one_of": ["query", "family"]
-                if selection == "agent"
-                else ["query", "observation_source", "required_values"],
+                "required_one_of": ["query", "observation_source", "required_values"],
             }
         if detail["type"] != "search_mode_conflict":
             field = ".".join(map(str, detail["loc"]))

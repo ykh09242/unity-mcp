@@ -2,18 +2,19 @@
 
 ## Capability Discovery
 
-Call `search_unity_tools(selection="agent", query=original, limit=20)` to see the
+Call `search_unity_tools(selection="agent", limit=20)` to see the
 public family directory for this connection. Follow every `next_offset`, select
 families by the requested outcome, and repeat the call with each exact `family`
 ID. Read every operation page before choosing. A focused tool can expose actions
 from a shared family. Compare the inputs and effects of each callable binding.
-Resources and templates have their own family IDs. Keep the original, target
-and host scope across pages. An exact family may be reopened without the query.
+Resources and templates have their own family IDs. Preserve the target and host
+scope across pages. Use the complete original request in your own context.
+If the full request fits the 512-character limit, you can pass it verbatim in
+`query`. Omit `query` for longer requests.
 
 Use the returned `next_call` to continue on the same connection. For a family
-directory, add the chosen ID as `family` to `open_family.arguments`. Pass
-`query` as the original text string alongside `selection`. Follow the selected
-row's `describe_call` to inspect its inputs. When you have only a tool name,
+directory, add the chosen ID as `family` to `open_family.arguments`. Follow the
+selected row's `describe_call` to inspect its inputs. When you have only a tool name,
 call `manage_tools(action="describe", tool=name)`. Follow `next_call` for more
 choices, then invoke the chosen `operation_choices` entry with its supplied
 arguments. A tool without a selector can be described by name alone. If the

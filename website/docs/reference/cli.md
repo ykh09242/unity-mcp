@@ -38,7 +38,7 @@ Place global options before subcommands. HTTP tokens are discovered automaticall
 
 The top-level commands are `animation`, `asset`, `asset-gen`, `audio`, `batch`, `blender`, `build`, `camera`, `code`, `component`, `custom_tool`, `docs`, `doctor`, `editor`, `gameobject`, `graphics`, `instance`, `instances`, `lighting`, `material`, `packages`, `physics`, `play-scenario`, `prefab`, `probuilder`, `profiler`, `project-auditor`, `raw`, `receipt`, `reflect`, `scenario-recording`, `scene`, `scene-edit`, `script`, `shader`, `sprite`, `status`, `texture`, `tool`, `ui`, `verification`, `verification-candidate`, `verification-evidence`, and `vfx`.
 
-Use `unity-mcp tool search QUERY --selection agent` to browse families and all their public operations. [Tool search guide](../guides/cli.md#find-a-tool-in-the-users-language)
+Use `unity-mcp tool search --selection agent` to browse families and all their public operations. [Tool search guide](../guides/cli.md#find-a-tool-in-the-users-language)
 
 CLI verbs/flags are not automatically generated from MCP tool parameters. Use exact help:
 

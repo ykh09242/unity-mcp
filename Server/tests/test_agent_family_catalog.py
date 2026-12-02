@@ -409,20 +409,28 @@ async def test_conflicting_search_modes_offer_valid_scoped_retries(
             assert [family["family"] for family in browse["families"]] == ["wire_meter"]
 
 
-def test_cli_can_browse_an_exact_family_without_repeating_the_original():
+@pytest.mark.parametrize(
+    ("family_args", "view"),
+    [([], "families"), (["--family", "manage_scene"], "operations")],
+)
+def test_cli_can_browse_without_sending_the_original(family_args, view):
     import json
 
     from click.testing import CliRunner
     from cli.main import cli
 
     result = CliRunner().invoke(
-        cli, ["tool", "search", "--selection", "agent", "--family", "manage_scene", "--limit", "20"]
+        cli, ["tool", "search", "--selection", "agent", "--limit", "20", *family_args]
     )
 
     assert result.exit_code == 0, result.output
     page = json.loads(result.stdout)
-    assert page["query"] is None and page["family"] == "manage_scene"
-    assert any(row["action"] == "set_active_scene" for row in page["operations"])
+    assert page["query"] is None and page["view"] == view
+    if family_args:
+        assert page["family"] == "manage_scene"
+        assert any(row["action"] == "set_active_scene" for row in page["operations"])
+    else:
+        assert len(page["families"]) == page["next_offset"] == 20
 
 
 @pytest.mark.asyncio

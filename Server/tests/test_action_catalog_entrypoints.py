@@ -137,6 +137,7 @@ async def test_structured_search_matches_flat_fields_on_the_advertised_connectio
             "limit": 100,
             "route_surfaces": "resources",
         },
+        {"selection": "agent", "limit": 1, "route_surfaces": "resources"},
         {
             "observation_source": "editor_live",
             "intent": "observe",
@@ -166,6 +167,7 @@ async def test_structured_search_matches_flat_fields_on_the_advertised_connectio
                 wrapped = {**prefix, "query": fields}
                 validator.validate(wrapped)
                 canonical = {"action": "search"} if prefix else {}
+                validator.validate({**canonical, **fields})
                 expected = (
                     await client.call_tool(tool, {**canonical, **fields})
                 ).structured_content
@@ -181,6 +183,7 @@ async def test_structured_search_matches_flat_fields_on_the_advertised_connectio
                     "selection": "ranked",
                 },
                 {**prefix, "query": {"query": "ports", "limit": 1}, "limit": 5},
+                {**prefix, "query": {"query": "장면の情報を確認して下さい。" * 40}},
             ):
                 assert not validator.is_valid(fields)
                 assert (await client.call_tool(tool, fields, raise_on_error=False)).is_error

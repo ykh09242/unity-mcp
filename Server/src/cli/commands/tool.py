@@ -116,7 +116,8 @@ def search(
 ) -> None:
     """Search the offline local catalog by task purpose, without a Unity connection.
 
-    For the agent directory, supply QUERY verbatim. Use --family for an exact family page.
+    Open the directory with --selection agent. Use --family for an exact family page.
+    QUERY is optional for agent browsing. Omit it for requests over 512 characters.
     Advertisement and project readiness remain unobserved in this offline scope.
     """
     from pathlib import Path

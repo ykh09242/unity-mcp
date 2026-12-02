@@ -43,15 +43,17 @@ async def test_tools_only_agent_search_pages_without_resource_catalog_access(
                 "selection": "agent",
                 "route_surfaces": "tools",
                 "host_tool_names": ["inspect_probe", "manage_tools"],
-                "query": "inspect probe",
                 "limit": 1,
             }
             first = (await client.call_tool(tool, request)).structured_content
+            assert first["query"] is None
             next_call = first["next_call"]
+            assert "query" not in next_call["arguments"]
             second = (
                 await client.call_tool(next_call["tool"], next_call["arguments"])
             ).structured_content
             family_ref = first["open_family"]
+            assert "query" not in family_ref["arguments"]
             family = (
                 await client.call_tool(
                     family_ref["tool"],

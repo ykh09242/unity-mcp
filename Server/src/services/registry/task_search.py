@@ -88,17 +88,9 @@ class SearchRequest(BaseModel):
             case "agent":
                 fields = [name for name in RANKED_SEARCH_FIELDS if getattr(self, name) is not None]
                 other_mode = "ranked"
-                missing_query = self.query is None and self.family is None
-                required = "the original query for the family directory or an exact family ID"
             case "ranked":
                 fields = [name for name in AGENT_SEARCH_FIELDS if getattr(self, name)]
                 other_mode = "agent"
-                missing_query = (
-                    self.query is None
-                    and self.observation_source is None
-                    and self.required_values is None
-                )
-                required = "query with the original request, observation_source or required_values"
             case unreachable:
                 assert_never(unreachable)
         if fields:
@@ -107,9 +99,15 @@ class SearchRequest(BaseModel):
                 "Use selection={mode} for {names}.",
                 {"mode": other_mode, "names": ", ".join(fields), "fields": fields},
             )
-        if missing_query:
+        if (
+            self.selection == "ranked"
+            and self.query is None
+            and self.observation_source is None
+            and self.required_values is None
+        ):
             raise PydanticCustomError(
-                "search_query_required", "Supply {required}.", {"required": required}
+                "search_query_required",
+                "Supply query with the original request, observation_source or required_values.",
             )
         return self
 

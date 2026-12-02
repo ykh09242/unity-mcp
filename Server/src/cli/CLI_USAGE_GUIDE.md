@@ -34,10 +34,11 @@ for enablement, key limits, examples and unknown-outcome rules.
 
 ## Discover operations from the original request
 
-Use `unity-mcp tool search QUERY --selection agent --limit 20` for the local family directory.
+Use `unity-mcp tool search --selection agent --limit 20` for the local family directory.
 Follow `next_offset` through the directory, then pass each chosen `--family ID` and page
-through all its operations. Compare each binding's outcome, inputs and effects. In an MCP
-session, `search_unity_tools` provides the same flow scoped to the connected host.
+through all its operations. Compare each binding's outcome, inputs and effects with the complete
+request in context. `QUERY` is optional for agent browsing. Omit it for requests over 512 characters.
+In an MCP session, `search_unity_tools` provides the same flow scoped to the connected host.
 A plain `tool search QUERY` matches identifiers and catalog terms. Both paths work offline.
 
 ## JSON files and stdin

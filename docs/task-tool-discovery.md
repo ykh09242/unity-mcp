@@ -1,20 +1,20 @@
 # Action catalog and task discovery
 
-For agent selection, send the original request verbatim to `search_unity_tools` with
-`selection="agent"` and `limit=20`. Read the family directory through its final
+For agent selection, call `search_unity_tools` with `selection="agent"` and `limit=20`.
+Keep the complete user request in the agent's context. Read the directory through its final
 `next_offset`. Choose the families whose declared purpose fits the requested outcome.
-Use each returned `family` ID and follow every operation page. An exact family page
-does not require repeating `query`; the directory still requires the original.
+Use each returned `family` ID and follow every operation page. Both the directory
+and exact family pages accept an optional verbatim `query` of up to 512 characters.
+Omit `query` for longer requests.
 Compare the bindings' results, required inputs and effects before choosing an action.
 Tool bindings carry their exact tool name and selector. Resource bindings identify a
 readable URI or template. This path enumerates the live scope without loading search
 weights or calling Unity. Preserve `route_surfaces`, host inventory constraints and
 any explicit `unity_instance` across pages. The offline CLI provides the same pages with
-`tool search QUERY --selection agent`, `--family ID`, `--limit` and `--offset`.
+`tool search --selection agent`, `--family ID`, `--limit` and `--offset`.
 
 MCP returns `next_call` for the next page. Add the chosen ID as `family` in
-`open_family.arguments`. Send the original text as the string value of `query`
-alongside `selection`. Inspect a selected row through its `describe_call`.
+`open_family.arguments`. Inspect a selected row through its `describe_call`.
 When only a tool name is known, call `manage_tools(action="describe", tool=name)`
 on the same connection. Its paged `operation_choices` contain exact calls for
 that tool's public actions or uniquely selectable input values. Follow `next_call`
@@ -501,8 +501,9 @@ generator and commit the generated fixture with the source change.
 ## Choosing an operation across languages
 
 For a request in any language, use an advertised operation directly when its
-source, effects and arguments fit. During discovery keep the original wording
-in `query`. For example, choose `observation_source="editor_live"` and
+source, effects and arguments fit. When ranked search includes `query`, pass the
+original wording within the 512-character limit. For example, choose
+`observation_source="editor_live"` and
 `required_values=["console.entries"]` to discover a paged Console read.
 To get errors only, add `types=["error"]` to the returned arguments. Copy user
 filter text, object identifiers and asset paths verbatim. On a lexical-only

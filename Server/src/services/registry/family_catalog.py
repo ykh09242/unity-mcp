@@ -116,7 +116,7 @@ def browse_families(
         response.update(
             view="families",
             families=[directory[k] for k in keys[start:end]],
-            hint="Read the directory through next_offset. Choose relevant families by the outcome requested in the original, then request each family with selection=agent.",
+            hint="Read the directory through next_offset. Compare each family's purpose with the user's request, then open relevant IDs with selection=agent.",
         )
     elif request.family in directory:
         family = request.family
