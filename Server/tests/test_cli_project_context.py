@@ -5,6 +5,7 @@ from importlib import import_module
 from pathlib import Path
 
 import httpx
+from httpx import AsyncClient
 import pytest
 from click.testing import CliRunner
 
@@ -34,17 +35,18 @@ def transport(monkeypatch, tmp_path):
     monkeypatch.setattr(config_module, "_config", None)
     monkeypatch.chdir(tmp_path)
     requests, auth, options = [], [], []
-    real_client = httpx.AsyncClient
 
     def respond(request):
         requests.append(request)
+        if request.url.path == "/api/custom-tools":
+            return httpx.Response(200, json={"success": True, "tools": [{"name": "guarded_tool"}]})
         if request.method == "GET":
             return httpx.Response(200, json={"success": True, "instances": []})
         return httpx.Response(200, json={"success": True, "data": {"retained": 0}})
 
     def client(**kwargs):
         options.append(kwargs)
-        return real_client(transport=httpx.MockTransport(respond), **kwargs)
+        return AsyncClient(transport=httpx.MockTransport(respond), **kwargs)
 
     def headers(config):
         auth.append(config)
@@ -59,6 +61,79 @@ def invoke(*args):
     return CliRunner().invoke(
         cli, [*args, "--format", "json", "raw", "owned_mutation", '{"zero":0}']
     )
+
+
+@pytest.mark.parametrize("command", ["tool", "custom_tool"])
+@pytest.mark.parametrize("explicit_root", [True, False])
+def test_custom_tool_inventory_transmits_only_the_guarded_identity(
+    transport, monkeypatch, tmp_path, command, explicit_root
+):
+    from transport.local_project_context import project_root_digest
+
+    root = project(tmp_path / "A")
+    if explicit_root:
+        options = ["--expect-project", str(root), "--instance", f"A@{A_HASH}"]
+    else:
+        monkeypatch.chdir(root)
+        options = []
+    result = CliRunner().invoke(cli, [*options, "--format", "json", command, "list"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["tools"] == [{"name": "guarded_tool"}]
+    (request,) = transport[0]
+    assert request.method == "POST" and request.url.path == "/api/custom-tools"
+    assert not request.url.params
+    assert json.loads(request.content) == {
+        "unity_instance": f"A@{A_HASH}" if explicit_root else A_HASH,
+        "expected_project_root_sha256": project_root_digest(str(root)),
+    }
+
+
+@pytest.mark.parametrize("command", ["tool", "custom_tool"])
+@pytest.mark.parametrize("target", [[], ["--instance", "A"], ["--instance", "aaaa"]])
+def test_guarded_custom_tool_inventory_never_uses_a_default_or_partial_hash(
+    transport, tmp_path, command, target
+):
+    root = project(tmp_path / "A")
+
+    result = CliRunner().invoke(
+        cli, ["--expect-project", str(root), *target, "--format", "json", command, "list"]
+    )
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["code"] == "invalid_project_target"
+    assert not transport[0]
+
+
+@pytest.mark.parametrize(
+    ("status", "response"), [(405, {"detail": "Method Not Allowed"}), (200, {"success": True})]
+)
+def test_guarded_custom_tool_inventory_fails_closed_without_a_valid_inventory_response(
+    transport, monkeypatch, tmp_path, status, response
+):
+    root = project(tmp_path / "A")
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        return httpx.Response(status, json=response)
+
+    # The fixture patches AsyncClient globally, so use the unchanged client class.
+    monkeypatch.setattr(
+        connection.httpx,
+        "AsyncClient",
+        lambda **kwargs: AsyncClient(transport=httpx.MockTransport(respond), **kwargs),
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["--expect-project", str(root), "--instance", A_HASH, "--format", "json", "tool", "list"],
+    )
+
+    assert requests == [("POST", "/api/custom-tools")]
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    assert payload["success"] is False and "tools" not in payload
 
 
 @pytest.mark.parametrize(

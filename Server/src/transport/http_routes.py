@@ -52,6 +52,18 @@ from transport.rest_command_input import InputFailure, ReceiptedCommand, RestCom
 logger = logging.getLogger("mcp-for-unity-server")
 
 
+async def _read_inventory_target(request: Request) -> InventoryTarget | JSONResponse:
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 4096:
+            return JSONResponse({"success": False}, status_code=413)
+        body.extend(chunk)
+    try:
+        return InventoryTarget.model_validate_json(body)
+    except ValueError:
+        return JSONResponse({"success": False}, status_code=400)
+
+
 def _local_target_refusal(sessions: SessionList, instance_token: str | None) -> JSONResponse:
     """Expose selectable IDs without dispatching an ambiguous or absent target."""
     default = configured_default() if instance_token is None else None
@@ -482,15 +494,9 @@ def install_http_routes(
             try:
                 target = None
                 if request.method == "POST":
-                    body = bytearray()
-                    async for chunk in request.stream():
-                        if len(body) + len(chunk) > 4096:
-                            return JSONResponse({"success": False}, status_code=413)
-                        body.extend(chunk)
-                    try:
-                        target = InventoryTarget.model_validate_json(body)
-                    except ValueError:
-                        return JSONResponse({"success": False}, status_code=400)
+                    target = await _read_inventory_target(request)
+                    if isinstance(target, JSONResponse):
+                        return target
                 selected = None
                 if target is not None and target.expected_project_root_sha256 is not None:
                     sessions = SessionList(sessions={})
@@ -527,31 +533,43 @@ def install_http_routes(
                     {"success": False, "error": "Instance discovery failed"}, status_code=500
                 )
 
-        @mcp.custom_route("/api/custom-tools", methods=["GET"])
+        @mcp.custom_route("/api/custom-tools", methods=["GET", "POST"])
         async def cli_custom_tools_route(request: Request) -> JSONResponse:
             """REST endpoint to list custom tools for the active Unity project."""
+            guarded = request.method == "POST"
             try:
-                unity_instance = request.query_params.get("instance")
-                sessions = await PluginHub.get_sessions()
-                if not sessions.sessions:
-                    return JSONResponse(
-                        no_unity_instances_response(),
-                        status_code=503,
+                service = runtime.custom_tools
+                target = await _read_inventory_target(request) if guarded else None
+                if isinstance(target, JSONResponse):
+                    return target
+                context = LocalProjectContext()
+                if target is not None:
+                    selected = await capture_guarded_target(
+                        context, target.unity_instance, target.expected_project_root_sha256
                     )
+                    if selected is None:
+                        return JSONResponse(
+                            context.refuse(context.refusal or "project_context_unavailable"),
+                            status_code=409,
+                        )
+                    project_hash = selected[1].hash
+                    project_id = service.get_project_id_for_hash(project_hash) or project_hash
+                else:
+                    unity_instance = request.query_params.get("instance")
+                    sessions = await PluginHub.get_sessions()
+                    if not sessions.sessions:
+                        return JSONResponse(no_unity_instances_response(), status_code=503)
 
-                _, session_details = _select_local_session(
-                    sessions, unity_instance, default=configured_default()
-                )
-                if not session_details:
-                    return _local_target_refusal(sessions, unity_instance)
+                    _, session_details = _select_local_session(
+                        sessions, unity_instance, default=configured_default()
+                    )
+                    if not session_details:
+                        return _local_target_refusal(sessions, unity_instance)
 
-                unity_instance_hint = unity_instance
-                if session_details and session_details.hash:
-                    unity_instance_hint = session_details.hash
-
-                project_id = await owned_to_thread(
-                    resolve_project_id_for_unity_instance, unity_instance_hint
-                )
+                    project_id = await owned_to_thread(
+                        resolve_project_id_for_unity_instance,
+                        session_details.hash or unity_instance,
+                    )
                 if not project_id:
                     return JSONResponse(
                         {
@@ -561,8 +579,17 @@ def install_http_routes(
                         status_code=400,
                     )
 
-                service = runtime.custom_tools
                 tools = await service.list_registered_tools(project_id)
+                if target is not None:
+                    # Inventory lookup can yield while the Editor disconnects or is replaced.
+                    current = LocalProjectContext()
+                    still_selected = await capture_guarded_target(
+                        current, target.unity_instance, target.expected_project_root_sha256
+                    )
+                    if still_selected is None or current.selection != context.selection:
+                        return JSONResponse(
+                            current.refuse("project_context_changed"), status_code=409
+                        )
                 tools_payload = [
                     tool.model_dump() if hasattr(tool, "model_dump") else tool for tool in tools
                 ]
@@ -577,4 +604,9 @@ def install_http_routes(
                 )
             except Exception as e:
                 logger.error("CLI custom tools failed (%s)", type(e).__name__)
+                if guarded:
+                    return JSONResponse(
+                        {"success": False, "error": "Project custom tool discovery failed"},
+                        status_code=500,
+                    )
                 return JSONResponse({"success": False, "error": str(e)}, status_code=500)

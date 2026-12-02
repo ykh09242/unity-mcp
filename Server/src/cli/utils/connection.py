@@ -511,17 +511,33 @@ async def list_custom_tools(config: Optional[CLIConfig] = None) -> Dict[str, Any
     """List custom tools registered for the active Unity project."""
     cfg = config or get_config()
     url = _server_url(cfg, "/api/custom-tools")
+    guarded = cfg.expected_project_root is not None
+    target = None
+    if guarded:
+        from transport.local_project_context import project_root_digest
+
+        digest = project_root_digest(cfg.expected_project_root)
+        if not valid_project_target(cfg) or digest is None:
+            raise CLIInputError(
+                "invalid_project_target",
+                "Project context requires a local server and a complete explicit instance hash.",
+            )
+        target = {"unity_instance": cfg.unity_instance, "expected_project_root_sha256": digest}
     params: Dict[str, Any] = {}
     if cfg.unity_instance:
         params["instance"] = cfg.unity_instance
 
     try:
         async with _http_client(cfg) as client:
-            response = await client.get(
-                url, params=params, headers=_auth_headers(cfg), timeout=cfg.timeout
-            )
+            headers = _auth_headers(cfg)
+            if target is None:
+                response = await client.get(
+                    url, params=params, headers=headers, timeout=cfg.timeout
+                )
+            else:
+                response = await client.post(url, json=target, headers=headers, timeout=cfg.timeout)
             response.raise_for_status()
-            return response.json()
+            result = response.json()
     except httpx.ConnectError as e:
         raise UnityConnectionError(
             f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "
@@ -535,12 +551,29 @@ async def list_custom_tools(config: Optional[CLIConfig] = None) -> Dict[str, Any
         )
     except httpx.HTTPStatusError as e:
         _raise_structured_target_refusal(e.response)
+        if guarded:
+            raise UnityConnectionError(
+                "Project context inventory request refused; verify the selected local server supports guarded inventory."
+            ) from None
         _raise_known_no_editor(e.response)
         raise UnityConnectionError(
             f"HTTP error from server: {e.response.status_code} - {e.response.text}"
         )
     except Exception as e:
+        if guarded:
+            raise UnityConnectionError("Project context inventory request failed.") from None
         raise UnityConnectionError(f"Unexpected error: {e}")
+
+    if guarded:
+        if isinstance(result, dict) and result.get("success") is False:
+            raise UnityCommandError(result)
+        if (
+            not isinstance(result, dict)
+            or result.get("success") is not True
+            or not isinstance(result.get("tools"), list)
+        ):
+            raise UnityConnectionError("Project context inventory returned an invalid response.")
+    return result
 
 
 def run_list_custom_tools(config: Optional[CLIConfig] = None) -> Dict[str, Any]:
