@@ -576,6 +576,37 @@ def _body_end(tokens, start, pairs, check):
     return end
 
 
+def _foreach_variable(tokens, start, pairs, check):
+    """Identify a single iteration variable and its block or simple embedded statement."""
+    opening = start + 1
+    closing = pairs.get(opening)
+    if closing is None or tokens[opening].text != "(" or closing + 1 >= len(tokens):
+        return None
+    position = opening + 1
+    while position < closing and tokens[position].text != "in":
+        check()
+        position = max(position, pairs.get(position, position)) + 1
+    variable = position - 1
+    if position == closing or variable <= opening + 1 or tokens[variable].kind != "id":
+        return None
+    body = closing + 1
+    if tokens[body].text == "{":
+        end = pairs.get(body)
+    elif (
+        tokens[body].text in _CONTROL
+        or tokens[body].text in ("do", "try", "unsafe", "fixed", "await")
+        or body + 1 < len(tokens)
+        and tokens[body + 1].text == ":"
+    ):
+        # Compound statements can continue after their first semicolon.
+        return None
+    else:
+        end = _body_end(tokens, closing, pairs, check)
+    if end is not None and end < len(tokens):
+        return variable, body, end
+    return None
+
+
 def parse_csharp(
     owner: str,
     path: str,
@@ -705,6 +736,8 @@ def parse_csharp(
     constant_ends = {}
     member_constants = set()
     bindings = defaultdict(dict)
+    foreach_ranges = defaultdict(list)
+    foreach_declarations = set()
     indexer_parameters, accessor_bodies = {}, []
     parameter_positions = set()
     local_functions = defaultdict(dict)
@@ -720,6 +753,13 @@ def parse_csharp(
         elif token.text == "}" and block != -1:
             block = block_parents[block]
         blocks.append(block)
+        if token.text == "foreach" and (iteration := _foreach_variable(tokens, i, pairs, check)):
+            variable, first, last = iteration
+            foreach_declarations.add(variable)
+            ranges = foreach_ranges[tokens[variable].text]
+            # A nested interval with the same spelling is covered by its outer interval.
+            if not ranges or first > ranges[-1][1]:
+                ranges.append((first, last))
         if (
             token.text == "this"
             and i + 1 in pairs
@@ -854,6 +894,7 @@ def parse_csharp(
             inside_body[i] = body
             if (
                 i in constant_ends
+                or i in foreach_declarations
                 or i in bare_arguments
                 or i in lambda_headers
                 or tokens[i].lambda_parameter
@@ -949,6 +990,7 @@ def parse_csharp(
         if (
             not inside_body[i]
             and i not in bare_arguments
+            and i not in foreach_declarations
             and i not in parameter_positions
             and i not in lambda_headers
             and not tokens[i].lambda_parameter
@@ -976,6 +1018,10 @@ def parse_csharp(
                 partial_fields.add(partial_bodies[body] + "." + tokens[i].text)
 
     def lexical_binding(position, name):
+        if ranges := foreach_ranges.get(name):
+            index = bisect_left(ranges, (position + 1,)) - 1
+            if index >= 0 and position <= ranges[index][1]:
+                return UNKNOWN
         if name in bindings:
             visible = bindings[name]
             block = blocks[position]

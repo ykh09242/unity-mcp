@@ -184,6 +184,34 @@ partial class Use {
         }
 
 
+@pytest.mark.parametrize("braced", [False, True])
+@pytest.mark.parametrize(
+    ("declaration", "expression", "key"),
+    [("string Key", "Key", "one"), ("var Keys", "Keys.Key", "two")],
+)
+def test_foreach_shadow_ends_at_its_embedded_statement(braced, declaration, expression, key):
+    statement = f"Resources.Load({expression});"
+    if braced:
+        statement = "{ " + statement + " }"
+    caller = facts(
+        "caller",
+        f"""using UnityEngine;
+class Keys {{ public const string Key = "two"; }}
+class Use {{
+    const string Key = "one";
+    object Prop {{ get {{
+        Resources.Load({expression});
+        foreach ({declaration} in Items) {statement}
+        {{ Resources.Load({expression}); }}
+        return Resources.Load({expression});
+    }} }}
+}}""",
+    )
+    result = AnalysisIndex([caller], catalog()).analyze("caller")
+    assert {(edge.line, edge.key) for edge in result.edges} == {(6, key), (8, key), (9, key)}
+    assert [(issue["line"], issue["reason"]) for issue in result.unresolved] == [(7, "dynamic_key")]
+
+
 @pytest.mark.parametrize(
     "body",
     [
