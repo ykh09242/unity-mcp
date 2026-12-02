@@ -6,9 +6,11 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
+using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEditor.TestTools.TestRunner.Api;
 using UnityEngine;
 using TNode = NUnit.Framework.Interfaces.TNode;
@@ -469,6 +471,66 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(current ? 1 : 0, invoked);
             StringAssert.Contains(current ? "native-execution-witness" : "source_freshness_changed", message);
             Assert.IsFalse(TestRunStatus.IsRunning);
+        }
+
+        [TestCase("stale", "source_freshness_changed")]
+        [TestCase("save_false", "Failed to save dirty scene")]
+        [TestCase("save_throws", "fixture save failed")]
+        [TestCase("source_changed_on_save", "source_freshness_changed")]
+        [TestCase("untitled", "native-execution-witness")]
+        public async Task PublicRunChecksSourceBeforeSavingAndRejectsFailedPreparation(string scenario, string expectedError)
+        {
+            const string prefix = "TestRunAdmissionScene";
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/" + prefix + ".unity");
+            var fixture = new PrefabTestSceneFixture();
+            fixture.PrepareRunnerBootstrap();
+            try
+            {
+                var owned = fixture.Create(prefix, "");
+                bool named = scenario != "untitled";
+                if (named)
+                    Assert.IsTrue(EditorSceneManager.SaveScene(owned, path));
+                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(owned));
+                int observations = 0,
+                    saves = 0,
+                    executions = 0;
+                string token = new string('a', 64);
+                _service.SourceAdmissionForTests = (received, _) =>
+                {
+                    Assert.AreEqual(token, received);
+                    observations++;
+                    return Task.FromResult(scenario != "stale" && (scenario != "source_changed_on_save" || saves == 0));
+                };
+                _service.SaveSceneForTests = scene =>
+                {
+                    if (scene != owned)
+                        return true;
+                    saves++;
+                    if (scenario == "save_throws")
+                        throw new IOException("fixture save failed");
+                    return scenario != "save_false" && EditorSceneManager.SaveScene(scene);
+                };
+                SetSchedule(_ =>
+                {
+                    executions++;
+                    throw new InvalidOperationException("native-execution-witness");
+                });
+                var reply = JObject.FromObject(await MCPForUnity.Editor.Tools.RunTests.HandleCommand(new JObject { ["source_token"] = token }));
+                Assert.IsTrue((bool)reply["success"], reply.ToString());
+                StringAssert.Contains(expectedError, ObserveFailure(_runner.LastRun).Message);
+                Assert.AreEqual(scenario == "stale" || !named ? 0 : 1, saves);
+                if (named)
+                    Assert.AreEqual(scenario == "source_changed_on_save" ? 2 : 1, observations);
+                Assert.AreEqual(named ? 0 : 1, executions);
+                Assert.AreEqual(scenario != "source_changed_on_save", owned.isDirty);
+            }
+            finally
+            {
+                fixture.Close();
+                if (scenario != "untitled")
+                    AssetDatabase.DeleteAsset(path);
+                fixture.RestoreRunnerBootstrap();
+            }
         }
 
         [Test]

@@ -40,6 +40,7 @@ namespace MCPForUnity.Editor.Services
         private string _trackedJobId;
         private bool _disposed;
         internal Func<string, CancellationToken, Task<bool>> SourceAdmissionForTests;
+        internal Func<Scene, bool> SaveSceneForTests;
         private bool _apiReleased;
         private static TestRunnerService _activeRunOwner;
         private static readonly HashSet<PendingRunAdmission> PendingRunAdmissions = new();
@@ -305,19 +306,28 @@ namespace MCPForUnity.Editor.Services
             bool appliedNoThrottling = false;
             try
             {
-                ThrowIfDisposed();
-                ThrowIfRetiredRunPending();
-                nativeControl?.CheckAdmission();
-                if (admission.RetirementError != null || (jobId != null && TestJobManager.CurrentJobId != jobId))
-                    throw new InvalidOperationException(admission.RetirementError ?? "Test job was retired before execution started.");
+                void CheckAdmission()
+                {
+                    ThrowIfDisposed();
+                    ThrowIfRetiredRunPending();
+                    nativeControl?.CheckAdmission();
+                    if (admission.RetirementError != null || (jobId != null && TestJobManager.CurrentJobId != jobId))
+                        throw new InvalidOperationException(admission.RetirementError ?? "Test job was retired before execution started.");
+                    if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
+                        throw new InvalidOperationException(
+                            "Cannot start a test run while the Editor is in or entering Play Mode. Stop Play Mode and try again."
+                        );
+                    if (jobId != null && Transport.NativeOperationBarriers.TryGetTestContinuationBlocker(jobId, out var blocker))
+                        throw new InvalidOperationException("Test execution blocked before native dispatch: " + blocker.Reason);
+                    if (EditorStateCache.GetActualIsCompiling() || EditorApplication.isUpdating || EditorStateCache.IsDomainReloadPending)
+                        throw new InvalidOperationException(
+                            "Editor became busy before test execution; wait for compilation, import and reload to settle before retrying."
+                        );
+                }
+                CheckAdmission();
                 if (_runCompletionSource != null && !_runCompletionSource.Task.IsCompleted)
                 {
                     throw new InvalidOperationException("A Unity test run is already in progress.");
-                }
-
-                if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
-                {
-                    throw new InvalidOperationException("Cannot start a test run while the Editor is in or entering Play Mode. Stop Play Mode and try again.");
                 }
 
                 var filter = new Filter
@@ -330,37 +340,26 @@ namespace MCPForUnity.Editor.Services
                 };
                 var settings = new ExecutionSettings(filter);
 
-                // Discovery or a reload may have delayed this job before it acquired the
-                // service semaphore. Check the exact reservation before saving scenes.
-                if (jobId != null && Transport.NativeOperationBarriers.TryGetTestContinuationBlocker(jobId, out var preparationBlocker))
-                    throw new InvalidOperationException("Test preparation blocked: " + preparationBlocker.Reason);
-                // Save dirty scenes for all test modes to prevent modal dialogs blocking MCP
-                // (Issue #525: EditMode tests were blocked by save dialog)
-                SaveDirtyScenesIfNeeded();
-
-                nativeControl?.CheckAdmission();
-                // Recheck after queued admission and scene preparation, immediately before Execute.
-                if (EditorStateCache.GetActualIsCompiling() || EditorApplication.isUpdating || EditorStateCache.IsDomainReloadPending)
-                    throw new InvalidOperationException(
-                        "Editor became busy before test execution; wait for compilation, import and reload to settle before retrying."
-                    );
-                if (filterOptions?.RequireSourceFreshness == true)
+                using var freshnessDeadline =
+                    filterOptions?.RequireSourceFreshness == true ? CancellationTokenSource.CreateLinkedTokenSource(admission.Cancellation.Token) : null;
+                freshnessDeadline?.CancelAfter(TimeSpan.FromSeconds(30));
+                async Task CheckSourceAsync()
                 {
-                    using var freshnessDeadline = CancellationTokenSource.CreateLinkedTokenSource(admission.Cancellation.Token);
-                    freshnessDeadline.CancelAfter(TimeSpan.FromSeconds(30));
                     var sourceCheck = SourceAdmissionForTests ?? SourceFreshness.SourceFreshnessService.CheckAdmissionAsync;
                     if (!await sourceCheck(filterOptions.SourceToken, freshnessDeadline.Token))
                         throw new InvalidOperationException("source_freshness_changed: obtain current source evidence before starting another test run.");
-                    nativeControl?.CheckAdmission();
-                    ThrowIfDisposed();
-                    ThrowIfRetiredRunPending();
-                    if (admission.RetirementError != null || (jobId != null && TestJobManager.CurrentJobId != jobId))
-                        throw new InvalidOperationException(admission.RetirementError ?? "Test job was retired during source observation.");
-                    if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
-                        throw new InvalidOperationException("Play Mode started during source observation.");
+                    CheckAdmission();
                 }
-                if (jobId != null && Transport.NativeOperationBarriers.TryGetTestContinuationBlocker(jobId, out var blocker))
-                    throw new InvalidOperationException("Test execution blocked before native dispatch: " + blocker.Reason);
+                if (freshnessDeadline != null)
+                    await CheckSourceAsync();
+                // A stale queued request cannot save user scenes. Save callbacks can themselves
+                // change source or admission, so recheck before native dispatch if a save occurred.
+                if (SaveDirtyScenesIfNeeded())
+                {
+                    CheckAdmission();
+                    if (freshnessDeadline != null)
+                        await CheckSourceAsync();
+                }
                 // Untagged Unity callbacks can arrive during asynchronous source observation.
                 // Only the native invocation owns them and the temporary Editor preferences.
                 appliedNoThrottling = true;
@@ -738,8 +737,9 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private static void SaveDirtyScenesIfNeeded()
+        private bool SaveDirtyScenesIfNeeded()
         {
+            bool saved = false;
             int sceneCount = SceneManager.sceneCount;
             for (int i = 0; i < sceneCount; i++)
             {
@@ -751,16 +751,13 @@ namespace MCPForUnity.Editor.Services
                         McpLog.Warn($"[TestRunnerService] Skipping unsaved scene '{scene.name}': save it manually before running tests.");
                         continue;
                     }
-                    try
-                    {
-                        EditorSceneManager.SaveScene(scene);
-                    }
-                    catch (Exception ex)
-                    {
-                        McpLog.Warn($"[TestRunnerService] Failed to save dirty scene '{scene.name}': {ex.Message}");
-                    }
+                    bool success = SaveSceneForTests != null ? SaveSceneForTests(scene) : EditorSceneManager.SaveScene(scene);
+                    if (!success)
+                        throw new InvalidOperationException($"Failed to save dirty scene '{scene.path}' before test execution.");
+                    saved = true;
                 }
             }
+            return saved;
         }
 
         #region Test list helpers
