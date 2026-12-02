@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
@@ -137,6 +138,86 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(File.Exists(_source));
             Assert.AreEqual("move fixture", File.ReadAllText(_destination));
             Assert.AreEqual(originalGuid, AssetDatabase.AssetPathToGUID(_destination));
+        }
+
+        [Test]
+        public void CaseOnlyRename_PreservesGuidAndChangesTheStoredAssetAndMetaSpelling()
+        {
+            string destination = _folder + "/SOURCE.txt";
+            string guid = AssetDatabase.AssetPathToGUID(_source);
+            var result = JObject.FromObject(
+                ManageAsset.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "rename",
+                        ["path"] = _source,
+                        ["destination"] = destination,
+                    }
+                )
+            );
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(destination, AssetDatabase.GUIDToAssetPath(guid));
+            CollectionAssert.AreEquivalent(new[] { "SOURCE.txt", "SOURCE.txt.meta" }, Directory.GetFileSystemEntries(_folder).Select(Path.GetFileName));
+            Assert.AreEqual("move fixture", File.ReadAllText(destination));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CaseOnlyRename_FailedSecondMovePreservesSourceAndReportsAnyRecoveryPath(bool blockRollback)
+        {
+            string guid = AssetDatabase.AssetPathToGUID(_source);
+            string destination = _folder + "/Source.txt";
+            AssetMoveRequest.Decode(new JObject { ["path"] = _source, ["destination"] = destination }, out var request);
+            string temporary = null;
+            var result = JObject.FromObject(AssetMoveOperation.Apply(request, (from, to) =>
+                {
+                    if (to == destination)
+                    {
+                        temporary = from;
+                        if (blockRollback)
+                            File.WriteAllText(_source, "independent file");
+                        throw new IOException("Injected failure at final destination");
+                    }
+                    return AssetDatabase.MoveAsset(from, to);
+                }));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("Injected failure", result.Value<string>("error"));
+            Assert.IsNotNull(temporary);
+            Assert.AreEqual(blockRollback ? temporary : _source, AssetDatabase.GUIDToAssetPath(guid));
+            Assert.AreEqual("move fixture", File.ReadAllText(AssetDatabase.GUIDToAssetPath(guid)));
+            if (blockRollback)
+            {
+                StringAssert.Contains(temporary, result.Value<string>("error"));
+                Assert.AreEqual("independent file", File.ReadAllText(_source));
+            }
+            else
+            {
+                CollectionAssert.AreEquivalent(new[] { "source.txt", "source.txt.meta" }, Directory.GetFileSystemEntries(_folder).Select(Path.GetFileName));
+            }
+        }
+
+        [Test]
+        public void CaseOnlyRename_RefusesAnExistingDistinctSpellingOnCaseSensitiveVolumes()
+        {
+            string destination = _folder + "/SOURCE.txt";
+            if (File.Exists(destination))
+                Assert.Ignore("A case-sensitive directory is needed to create both spellings at once.");
+            File.WriteAllText(destination, "independent file");
+            string guid = AssetDatabase.AssetPathToGUID(_source);
+            var result = JObject.FromObject(
+                ManageAsset.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "move",
+                        ["path"] = _source,
+                        ["destination"] = destination,
+                    }
+                )
+            );
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(_source, AssetDatabase.GUIDToAssetPath(guid));
+            Assert.AreEqual("move fixture", File.ReadAllText(_source));
+            Assert.AreEqual("independent file", File.ReadAllText(destination));
         }
 
         [Test]
