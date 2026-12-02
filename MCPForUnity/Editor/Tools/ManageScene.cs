@@ -2554,6 +2554,8 @@ namespace MCPForUnity.Editor.Tools
                     {
                         return new ErrorResponse($"Parent GameObject ('{cmd.parent}') not found.");
                     }
+                    if (!parentGo.scene.IsValid() || !parentGo.scene.isLoaded)
+                        return new ErrorResponse($"Parent GameObject ('{cmd.parent}') does not belong to a loaded scene.");
                     try
                     {
                         McpLog.Info($"[ManageScene] get_hierarchy: listing children of '{parentGo.name}' (paged summary)", always: false);
@@ -2581,9 +2583,13 @@ namespace MCPForUnity.Editor.Tools
                 bool truncated = end < total;
                 string nextCursor = truncated ? end.ToString() : null;
 
+                Scene scene = parentTransform != null ? parentGo.scene : activeScene;
                 var payload = new
                 {
                     scope = scope,
+                    sceneName = scene.name,
+                    scenePath = scene.path,
+                    scene_handle = SceneValidation.SceneHandle(scene),
                     cursor = resolvedCursor,
                     pageSize = effectiveTake,
                     next_cursor = nextCursor,
@@ -2592,7 +2598,7 @@ namespace MCPForUnity.Editor.Tools
                     items = items,
                 };
 
-                var resp = new SuccessResponse($"Retrieved hierarchy page for scene '{activeScene.name}'.", payload);
+                var resp = new SuccessResponse($"Retrieved hierarchy page for scene '{scene.name}'.", payload);
                 try
                 {
                     McpLog.Info("[ManageScene] get_hierarchy: success", always: false);

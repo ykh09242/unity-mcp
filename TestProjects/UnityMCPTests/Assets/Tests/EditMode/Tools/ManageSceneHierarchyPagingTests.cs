@@ -1,9 +1,12 @@
 using System.Reflection;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace MCPForUnityTests.Editor.Tools
 {
@@ -66,6 +69,37 @@ namespace MCPForUnityTests.Editor.Tools
                 }
                 return names.ToString();
             });
+        }
+
+        [Test]
+        public void GetHierarchy_AdditiveParentReportsItsSceneWhileRootPagesReportTheActiveScene()
+        {
+            var active = SceneManager.GetActiveScene();
+            var additive = SceneManager.CreateScene("Hierarchy_" + System.Guid.NewGuid().ToString("N"));
+            try
+            {
+                var parent = new GameObject("AdditiveParent");
+                SceneManager.MoveGameObjectToScene(parent, additive);
+                var child = new GameObject("AdditiveChild");
+                child.transform.SetParent(parent.transform);
+                var command = new JObject { ["action"] = "get_hierarchy", ["parent"] = parent.GetInstanceIDCompat() };
+                var children = JObject.FromObject(ManageScene.HandleCommand(command));
+                Assert.IsTrue(children.Value<bool>("success"), children.ToString());
+                StringAssert.Contains(additive.name, children.Value<string>("message"));
+                Assert.AreEqual(additive.name, children["data"].Value<string>("sceneName"));
+                Assert.IsTrue(JToken.DeepEquals(SceneValidation.SceneHandle(additive), children["data"]["scene_handle"]));
+                Assert.AreEqual(child.GetInstanceIDCompat(), children["data"]["items"][0].Value<int>("instanceID"));
+
+                command.Remove("parent");
+                var roots = JObject.FromObject(ManageScene.HandleCommand(command));
+                Assert.IsTrue(JToken.DeepEquals(SceneValidation.SceneHandle(active), roots["data"]["scene_handle"]));
+                Assert.AreEqual(active.path, roots["data"].Value<string>("scenePath"));
+                Assert.AreEqual(active, SceneManager.GetActiveScene());
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(additive, true);
+            }
         }
 
         [Test]
