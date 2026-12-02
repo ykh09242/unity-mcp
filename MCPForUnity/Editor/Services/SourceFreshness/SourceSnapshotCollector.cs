@@ -51,7 +51,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             long total = 0;
             int entries = 0;
             bool limit = false;
-            bool Excluded(string name, string path)
+            bool Excluded(string name, string path, bool compilerInput)
             {
                 bool Blocked(string value)
                 {
@@ -61,13 +61,13 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 }
                 if (!Blocked(name) && !Blocked(Path.GetFullPath(path)))
                     return false;
-                reasons.Add("excluded_compilation_input");
+                reasons.Add(compilerInput ? "excluded_compilation_input" : "excluded_discovery_path");
                 return true;
             }
-            void Add(string name, string path)
+            void Add(string name, string path, bool compilerInput = false)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (limit || Excluded(name, path) || files.ContainsKey(name))
+                if (limit || Excluded(name, path, compilerInput) || files.ContainsKey(name))
                     return;
                 if (files.Count >= scope.MaxFiles)
                 {
@@ -119,7 +119,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             void Walk(string name, string path)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (limit || Excluded(name, path) || !scope.FileSystem.DirectoryExists(path))
+                if (limit || Excluded(name, path, false) || !scope.FileSystem.DirectoryExists(path))
                     return;
                 try
                 {
@@ -139,7 +139,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                         }
                         string leaf = Path.GetFileName(child);
                         string relative = name + "/" + leaf;
-                        if (Excluded(relative, child))
+                        if (Excluded(relative, child, false))
                             continue;
                         if (scope.FileSystem.DirectoryExists(child))
                         {
@@ -169,7 +169,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 if (scope.FileSystem.FileExists(Path.Combine(scope.ProjectRoot, name)))
                     Add(name, Path.Combine(scope.ProjectRoot, name));
             foreach (var input in scope.Inputs.OrderBy(p => p.Key, StringComparer.Ordinal))
-                Add(input.Key, input.Value);
+                Add(input.Key, input.Value, true);
             bytes = total;
             return files;
         }

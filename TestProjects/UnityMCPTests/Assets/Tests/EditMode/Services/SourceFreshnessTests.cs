@@ -69,7 +69,10 @@ namespace MCPForUnityTests.Editor.Services
                 scope.Inputs["alias"] = route == "input" ? Path.Combine(excluded, "Input.cs") : Path.Combine(root, ".env.local");
             var snapshot = SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
             Assert.IsFalse(snapshot.Complete);
-            CollectionAssert.Contains(snapshot.Reasons, "excluded_compilation_input");
+            CollectionAssert.AreEqual(
+                new[] { route == "input" || route == "environment" ? "excluded_compilation_input" : "excluded_discovery_path" },
+                snapshot.Reasons
+            );
             Assert.AreEqual(route == "discovery" ? 1 : 0, snapshot.FileCount);
         }
 

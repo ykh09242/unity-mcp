@@ -54,7 +54,7 @@ async def test_test_start_without_refresh_still_requires_current_sources(transpo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gap", ["input_limit", "metadata_limit"])
+@pytest.mark.parametrize("gap", ["input_limit", "metadata_limit", "excluded_discovery_path"])
 async def test_public_test_start_returns_coverage_gap_without_refresh_or_dispatch(
     transport, monkeypatch, gap
 ):

@@ -12,7 +12,7 @@ from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.native_arbitration import VerifiedNotDispatched
 
 
-_COVERAGE_LIMITS = {"input_limit", "metadata_limit"}
+_GAPS_IMPORT_CANNOT_REPAIR = {"input_limit", "metadata_limit", "excluded_discovery_path"}
 
 
 async def ensure_source_freshness(
@@ -103,10 +103,10 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
             identity = pair
         if evidence.status in ("observed_current", "compile_failed", "unavailable"):
             return evidence
-        if evidence.status == "incomplete" and _COVERAGE_LIMITS.intersection(
+        if evidence.status == "incomplete" and _GAPS_IMPORT_CANNOT_REPAIR.intersection(
             evidence.coverage.reasons
         ):
-            # Reimporting cannot increase the observer's file, byte or metadata budgets.
+            # An import changes neither the observer's budgets nor its discovery exclusions.
             return evidence
         if evidence.status == "pending":
             await asyncio.sleep(min(0.1, max(0, deadline - time.monotonic())))
