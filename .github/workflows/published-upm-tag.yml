@@ -8,6 +8,44 @@ permissions:
   contents: read
 
 jobs:
+  archives:
+    if: github.repository == 'ykh09242/unity-mcp' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'ykh09242-v')
+    name: Install and probe the exact uploaded UPM and wheel
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out trusted verifier and immutable source objects
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/beta
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Provision the signed Unity Package Manager and resolve the release tarball
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'release-upm'
+          python tools/unity_windows_ci.py provision $root
+          if ($LASTEXITCODE -ne 0) { throw 'Unity Package Manager provisioning failed' }
+          $pin = Get-Content -Raw (Join-Path $root 'provision.json') | ConvertFrom-Json
+          $resources = Join-Path $root 'installed/Editor/Data/Resources/PackageManager'
+          uv run --no-project --no-config --python 3.11 --with packaging==26.4 python tools/check_published_upm_tag.py --archives --upm-resources $resources --unity-version $pin.unity_version
+      - name: Retain exact asset digests and installation proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-archives-${{ github.event.release.id }}-attempt-${{ github.run_attempt }}
+          path: published-archives.json
+          if-no-files-found: error
+          retention-days: 30
+
   verify:
     if: github.repository == 'ykh09242/unity-mcp' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'ykh09242-v')
     name: Match public Git tag to the qualified package commit

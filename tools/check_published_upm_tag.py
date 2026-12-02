@@ -1,5 +1,6 @@
 """Verify the published fork UPM tag against the package's completed qualification."""
 
+import argparse
 import base64
 import json
 import os
@@ -20,6 +21,7 @@ from check_release_evidence import (
 from ci_job_history import same_successful_execution
 from ci_test_performance import github_api
 from fork_release_tag import REMOTE, resolve_stable_tag
+from published_archives import verify_archives
 from unity_ci import parse_manifest
 
 REPOSITORY = "ykh09242/unity-mcp"
@@ -202,7 +204,7 @@ def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int
     )
 
 
-def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> dict:
+def public_package(release: dict, remote: str) -> str:
     require(
         release["draft"] is False and release["prerelease"] is False and release["published_at"],
         "Expected a published stable release",
@@ -214,12 +216,18 @@ def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> 
         actual == expected,
         f"Public Git tag {tag} resolves to {actual}, but release evidence specifies {expected}",
     )
+    return actual
+
+
+def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> dict:
+    expected = public_package(release, remote)
+    tag = release["tag_name"]
     run_id, attempt, windows_attempt, windows_job_id, compiled = qualification_run(
         expected, fetch=fetch
     )
     return {
         "tag": tag,
-        "package_commit": actual,
+        "package_commit": expected,
         "qualified_commit": expected,
         "qualification_run_id": run_id,
         "qualification_run_attempt": attempt,
@@ -231,10 +239,38 @@ def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> 
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--archives", action="store_true", help="Install and probe the public archives"
+    )
+    parser.add_argument(
+        "--upm-resources", type=Path, help="Unity Editor Data/Resources/PackageManager directory"
+    )
+    parser.add_argument(
+        "--unity-version", help="Version of the installed Unity Package Manager's Editor"
+    )
+    args = parser.parse_args()
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
         require(event["action"] == "published", "Expected a published release event")
         require(event["repository"]["full_name"] == REPOSITORY, "Expected the canonical fork")
+        if args.archives:
+            require(
+                args.upm_resources and args.unity_version,
+                "Specify --upm-resources and --unity-version",
+            )
+            release = event["release"]
+            proof = verify_archives(
+                release,
+                Path.cwd(),
+                public_package(release, REMOTE),
+                args.upm_resources.resolve(),
+                args.unity_version,
+            )
+            payload = json.dumps(proof, indent=2) + "\n"
+            Path("published-archives.json").write_text(payload, encoding="utf-8")
+            print(payload, end="")
+            return 0
         proof = verify_release(event["release"])
         payload = json.dumps(proof, indent=2) + "\n"
         Path("published-upm-tag.json").write_text(payload, encoding="utf-8")
