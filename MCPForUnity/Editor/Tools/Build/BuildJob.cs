@@ -186,8 +186,13 @@ namespace MCPForUnity.Editor.Tools.Build
 
         public static void AddBatchJob(BatchJob job)
         {
-            _batchJobs[job.JobId] = job;
+            RegisterBatchJob(job);
             BuildReportStore.Observe(job);
+        }
+
+        internal static void RegisterBatchJob(BatchJob job)
+        {
+            _batchJobs[job.JobId] = job;
             OperationActivity.Invalidate();
         }
 

@@ -127,6 +127,49 @@ namespace MCPForUnityTests.EditMode.Tools
             (Func<string, JObject>)
                 Delegate.CreateDelegate(typeof(Func<string, JObject>), Store.GetMethod("FindStatus", BindingFlags.NonPublic | BindingFlags.Static));
 
+        [TestCase(BuildJobState.Cancelled)]
+        [TestCase(BuildJobState.Succeeded)]
+        [TestCase(BuildJobState.Failed)]
+        public void RestoringSettledBatchPreservesPublishedReportAndDoesNotCreateActiveMarker(BuildJobState state)
+        {
+            var batch = new BatchJob(BuildJobStore.CreateBatchId()) { State = state, CurrentIndex = 2 };
+            var entry = new BuildQueueEntry
+            {
+                Id = batch.JobId,
+                Batch = true,
+                Cancelled = state == BuildJobState.Cancelled,
+                CurrentIndex = 2,
+            };
+            foreach (BuildJobState childState in new[] { BuildJobState.Succeeded, state == BuildJobState.Cancelled ? BuildJobState.Skipped : state })
+            {
+                BuildJob job = Complete(childState);
+                batch.Children.Add(job);
+                var child = new BuildQueueChild
+                {
+                    JobId = job.JobId,
+                    Target = job.Target,
+                    OutputPath = job.OutputPath,
+                    Phase = "terminal",
+                };
+                child.Observe(job);
+                entry.Children.Add(child);
+            }
+            BuildJobStore.AddBatchJob(batch);
+            entry.ReportId = batch.ReportId;
+            var report = Success(Send("report", "report_id", entry.ReportId));
+            ForgetStaticJobs();
+
+            BuildQueueCheckpoint.RestoreJobs(entry);
+
+            BatchJob restored = BuildJobStore.GetBatchJob(batch.JobId);
+            Assert.AreEqual(state, restored.State);
+            CollectionAssert.AreEqual(batch.Children.Select(child => child.ReportId), restored.Children.Select(child => child.ReportId));
+            Assert.That(Directory.GetFiles(ownedRoot, "*.active.json"), Is.Empty);
+            var after = Success(Send("report", "report_id", restored.ReportId));
+            Assert.AreEqual(2, (int)after["summary"]["child_count"]);
+            Assert.AreEqual(report["report_revision"], after["report_revision"]);
+        }
+
         [TestCase(1)]
         [TestCase(16)]
         [TestCase(64)]

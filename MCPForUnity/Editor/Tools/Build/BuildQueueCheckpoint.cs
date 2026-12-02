@@ -390,10 +390,11 @@ namespace MCPForUnity.Editor.Tools.Build
             }
         }
 
-        private static void RestoreJobs(BuildQueueEntry entry, bool recoveryRequired = false)
+        internal static void RestoreJobs(BuildQueueEntry entry, bool recoveryRequired = false)
         {
             BatchJob batch = entry.Batch ? BuildJobStore.GetBatchJob(entry.Id) : null;
-            if (entry.Batch && batch == null)
+            bool registerBatch = entry.Batch && batch == null;
+            if (registerBatch)
             {
                 batch = new BatchJob(entry.Id)
                 {
@@ -402,7 +403,6 @@ namespace MCPForUnity.Editor.Tools.Build
                     ReportId = entry.ReportId,
                     ReportPersistenceError = entry.ReportPersistenceError,
                 };
-                BuildJobStore.AddBatchJob(batch);
             }
             bool lostChild = false;
             foreach (BuildQueueChild child in entry.Children)
@@ -438,6 +438,14 @@ namespace MCPForUnity.Editor.Tools.Build
                     entry.Cancelled ? BuildJobState.Cancelled
                     : blocked || lostChild || entry.Children.Any(child => child.State == BuildJobState.Failed) ? BuildJobState.Failed
                     : BuildJobState.Succeeded;
+            if (registerBatch)
+            {
+                // A settled checkpoint already owns its published report. Registering it
+                // must not replace that snapshot or create a fresh active observation.
+                BuildJobStore.RegisterBatchJob(batch);
+                if (batch.State == BuildJobState.Building)
+                    BuildReportStore.Observe(batch);
+            }
         }
 
         private static void Continue(string id)
