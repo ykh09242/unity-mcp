@@ -132,8 +132,9 @@ def test_weekly_stable_and_beta_run_installed_server_tree_identity_checks():
     script = next(step["run"] for step in beta["steps"] if "run" in step)
     assert "Missing public stable package commit" in script
     assert 'package_commit="$CHECKED_SHA"' in script
+    assert "options=(--check-identity --require-tree-aware)" in script
     assert "options=(--check-identity)" in script
-    assert "options=(--repository)" in script
+    assert "options+=(--repository)" in script
     assert '"${options[@]}" benchmark' in script
 
 

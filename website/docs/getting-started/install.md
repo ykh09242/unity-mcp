@@ -143,8 +143,8 @@ identity. The two archive forms have the following compatibility:
 
 | Installed Unity package or server | Server-only ZIP | Full pinned repository ZIP |
 |---|---|---|
-| Fork package `1.2.1` | The package tag predates the launcher's `release-source-inputs.json` metadata. Use the full ZIP. | Read the installed `mcpServerSource` or use the launcher's `--repository` option. |
-| Published stable `2.7.0` | The CLI and server can run, but the released diagnostic parser reports the tree ID as `source_commit`. Treat source mismatch results from this override as inconclusive. | Use the full ZIP for commit comparison. Clear a tree URL override and regenerate the client configuration to switch back. |
+| Fork package `1.2.1` | The package tag predates the launcher's `release-source-inputs.json` metadata. Use the full ZIP. | Read the installed `mcpServerSource` or use the launcher's `--repository` option. The archive origin can be verified from installed metadata. The server has no build-commit diagnostic. |
+| Published releases `2.0.0` through `2.7.0` | The CLI and server can run, but the released diagnostic parser reports the tree ID as `source_commit`. Treat source mismatch results from this override as inconclusive. | Use the full ZIP for commit comparison. Clear a tree URL override and regenerate the client configuration to switch back. |
 | Beta revisions with the tree-aware server parser | The CLI and server can run. Diagnostics leave `source_commit` unknown because multiple commits can share the same tree. | Use the full ZIP when diagnostics need to confirm the exact server commit. |
 
 For a revision that supports the server-only ZIP, the following commands print
@@ -163,8 +163,8 @@ Settings > Server Source Override** and regenerate your client configuration.
 Recompute the URL when updating the
 Unity package, or clear the override to resume automatic selection. If the
 server commit is missing from a shallow checkout, the launcher fetches that
-specific object from the public repository when resolving the tree. The
-`benchmark` command measures source ZIP response sizes and times a cold
+specific object from the public repository when resolving the tree or checking
+installed identity. The `benchmark` command measures source ZIP response sizes and times a cold
 `uvx` installation through CLI startup for each URL. The distribution canary
 also checks the actual installed archive origin and reported identity for the
 selected beta and published stable revisions.

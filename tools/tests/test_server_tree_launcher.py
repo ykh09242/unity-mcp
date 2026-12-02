@@ -4,14 +4,18 @@ import hashlib
 import json
 import subprocess
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from check_release_evidence import EvidenceError
-from server_tree_launcher import LEGACY_2_7_0_SERVER, installed_build, sources, transferred_archive
+from check_release_evidence import git as read_git
+from server_tree_launcher import BuildDiagnostics, installed_build, sources, transferred_archive
 
 from tests.test_check_source_pin_drift import commit
 from tests.test_check_source_pin_drift import history as history  # noqa: PLC0414 - pytest fixture
 from tests.test_update_source_pins import git, put
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_server_only_source_uses_pinned_server_tree_not_the_package_commit(history):
@@ -36,6 +40,8 @@ def test_repository_fallback_supports_package_metadata_without_generated_inputs(
         "server_commit": pin,
         "repository_url": f"https://github.com/ykh09242/unity-mcp/archive/{pin}.zip#subdirectory=Server",
     }
+    selected = sources(repo, historical_package, repository_only=True, check_identity=True)
+    assert selected["build_diagnostics"] == BuildDiagnostics.UNAVAILABLE
 
 
 def test_repository_fallback_does_not_accept_inconsistent_generated_inputs(history):
@@ -45,24 +51,80 @@ def test_repository_fallback_does_not_accept_inconsistent_generated_inputs(histo
         sources(repo, commit(repo), repository_only=True)
 
 
+def test_beta_identity_requires_the_build_module(history):
+    repo, _, package = history
+    with pytest.raises(EvidenceError, match="requires the tree-aware build parser"):
+        sources(repo, package, check_identity=True, require_tree_aware=True)
+
+
 @pytest.mark.parametrize(
-    ("pin", "tree", "observed", "expected"),
+    ("tag", "pin", "repository", "expected"),
     [
-        ("a" * 40, False, "a" * 40, "commit"),
-        ("a" * 40, True, None, "tree_only"),
-        (LEGACY_2_7_0_SERVER, False, LEGACY_2_7_0_SERVER, "commit"),
-        (LEGACY_2_7_0_SERVER, True, "b" * 40, "legacy_tree_reported_as_commit"),
-        ("a" * 40, True, "b" * 40, "unexpected source commit"),
-        ("a" * 40, False, None, "unexpected source commit"),
+        (
+            "ykh09242-v2.6.0",
+            "737602878ce5b5b20bb1c60cb4b4ad81eeef2bba",
+            False,
+            BuildDiagnostics.LEGACY,
+        ),
+        (
+            "ykh09242-v1.2.1",
+            "54e3f1464620e1300fe8b81aef45dc14e6678e33",
+            True,
+            BuildDiagnostics.UNAVAILABLE,
+        ),
+    ],
+)
+def test_known_historical_tags_choose_the_committed_build_capability(
+    tag, pin, repository, expected
+):
+    try:
+        read_git(ROOT, "show-ref", "--verify", f"refs/tags/{tag}")
+        read_git(ROOT, "cat-file", "-t", pin)
+    except EvidenceError:
+        pytest.skip("Published Git tag and server object are unavailable in a shallow clone")
+
+    choice = sources(ROOT, tag, repository_only=repository, check_identity=True)
+    assert choice["server_commit"] == pin and choice["build_diagnostics"] == expected
+    if not repository:
+        with pytest.raises(EvidenceError, match="requires the tree-aware build parser"):
+            sources(ROOT, tag, check_identity=True, require_tree_aware=True)
+
+
+@pytest.mark.parametrize(
+    ("diagnostics", "available", "tree", "observed", "expected"),
+    [
+        (BuildDiagnostics.TREE_AWARE, True, False, "a" * 40, "commit"),
+        (BuildDiagnostics.TREE_AWARE, True, True, None, "tree_only"),
+        (BuildDiagnostics.LEGACY, True, False, "a" * 40, "commit"),
+        (BuildDiagnostics.LEGACY, True, True, "b" * 40, "legacy_tree_reported_as_commit"),
+        (BuildDiagnostics.UNAVAILABLE, False, False, None, "archive_origin_only"),
+        (BuildDiagnostics.TREE_AWARE, True, True, "b" * 40, "unexpected source commit"),
+        (BuildDiagnostics.TREE_AWARE, True, False, None, "unexpected source commit"),
+        (
+            BuildDiagnostics.TREE_AWARE,
+            False,
+            True,
+            None,
+            "differ from the selected source capability",
+        ),
+        (
+            BuildDiagnostics.UNAVAILABLE,
+            True,
+            False,
+            None,
+            "differ from the selected source capability",
+        ),
     ],
 )
 def test_installed_identity_distinguishes_repository_tree_and_legacy(
-    tmp_path, monkeypatch, pin, tree, observed, expected
+    tmp_path, monkeypatch, diagnostics, available, tree, observed, expected
 ):
     base = "https://github.com/ykh09242/unity-mcp/archive"
+    pin = "a" * 40
     selected = {
         "package_commit": "c" * 40,
         "server_commit": pin,
+        "build_diagnostics": diagnostics,
         "repository_url": f"{base}/{pin}.zip#subdirectory=Server",
         "server_tree": "b" * 40,
         "tree_url": f"{base}/{'b' * 40}.zip",
@@ -78,10 +140,17 @@ def test_installed_identity_distinguishes_repository_tree_and_legacy(
         assert timeout == 90
         assert "--offline" in args
         assert "ykh09242-unity-mcp-server @ " + source in args
-        return json.dumps({"archive": archive, "source_commit": observed, "version": "2.7.0"})
+        return json.dumps(
+            {
+                "archive": archive,
+                "has_build_diagnostics": available,
+                "source_commit": observed,
+                "version": "2.7.0",
+            }
+        )
 
     monkeypatch.setattr(subprocess, "check_output", installed)
-    if expected == "unexpected source commit":
+    if expected in {"unexpected source commit", "differ from the selected source capability"}:
         with pytest.raises(EvidenceError, match=expected):
             installed_build(
                 selected, source, "uv", tmp_path, {"UV_CACHE_DIR": "fixture"}, tree=tree

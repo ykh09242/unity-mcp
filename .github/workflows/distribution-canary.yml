@@ -70,12 +70,13 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CHECKED_SHA"
           package_commit="$CHECKED_SHA"
-          options=(--check-identity)
+          options=(--check-identity --require-tree-aware)
           if [[ "${SERVER_TREE_LANE:-}" == stable ]]; then
             package_commit="${STABLE_RELEASE_SHA:?Missing public stable package commit}"
+            options=(--check-identity)
             PYTHONPATH=tools python -c 'from pathlib import Path; import sys; from prepare_source_pin_history import ensure_pin; ensure_pin(Path.cwd(), sys.argv[1])' "$package_commit"
             if [[ -z "$(git ls-tree --name-only "$package_commit" -- release-source-inputs.json)" ]]; then
-              options=(--repository)
+              options+=(--repository)
               echo 'This historical stable publication only supports the full repository archive.' >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
