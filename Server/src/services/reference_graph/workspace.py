@@ -159,6 +159,7 @@ class GraphWorkspace:
                 "CREATE TABLE IF NOT EXISTS graph_external_checkpoints(provider TEXT NOT NULL,owner TEXT NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(provider,owner))"
             )
             external_changes.initialize(connection)
+            reclamation.initialize(connection)
             if connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_runtime_schema'"
             ).fetchone():
@@ -276,8 +277,13 @@ class GraphWorkspace:
                 "INSERT INTO graph_worker VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,expires=excluded.expires",
                 (owner, now + self.LEASE_SECONDS),
             )
-            connection.execute("DELETE FROM graph_staging WHERE worker<>?", (owner,))
             return True
+
+    def reclaim_staging_page(self, owner: str) -> None:
+        # Advance the durable sweep once per collection, independently of the
+        # lease transaction and even when the Editor has no changes to collect.
+        with self._write(owner) as connection:
+            reclamation.staging(connection, 256, time.time())
 
     def ensure_compilation_context(
         self, worker: str, context: dict | None, *, checked: bool = False
@@ -334,8 +340,8 @@ class GraphWorkspace:
 
     def release(self, owner: str) -> None:
         with self.store._connect(write=True) as connection:
-            connection.execute("DELETE FROM graph_staging WHERE worker=?", (owner,))
-            connection.execute("DELETE FROM graph_worker WHERE owner=?", (owner,))
+            if connection.execute("DELETE FROM graph_worker WHERE owner=?", (owner,)).rowcount:
+                connection.execute("DELETE FROM graph_staging WHERE worker=?", (owner,))
 
     @contextmanager
     def _write(self, owner: str):

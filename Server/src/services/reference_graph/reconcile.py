@@ -313,6 +313,7 @@ class Reconciler:
             deadline = asyncio.timeout(self._budget.remaining())
             try:
                 async with deadline:
+                    await drained_thread(self.workspace.reclaim_staging_page, self.worker)
                     return await self._run_reconcile(
                         force_external=force_external, external_mode=external_mode
                     )

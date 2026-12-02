@@ -8,8 +8,10 @@ import pytest
 from services.reference_graph import reclamation, snapshot_storage
 from services.reference_graph.operations import cleanup
 from services.reference_graph.queries import GraphQueries
+from services.reference_graph.reconcile import Reconciler
 from services.reference_graph.store import Edge, GraphScope, GraphStore, Observation
 from services.reference_graph.workspace import GraphWorkspace
+from tests.test_reference_graph_reconcile import Editor, allowed
 
 
 @contextmanager
@@ -47,6 +49,42 @@ def stage(db, worker, count, *, start=0):
         "INSERT INTO graph_staging VALUES (?,'owner',1,?,'edge','{}',?)",
         ((worker, str(index), index) for index in range(start, start + count)),
     )
+
+
+def test_worker_handoff_does_not_scan_or_delete_staging(workspace, monkeypatch):
+    with workspace.store._connect(write=True) as db:
+        db.execute("INSERT INTO graph_worker VALUES (1,'old',0)")
+        stage(db, "old", 20000)
+    with sql_steps(workspace.store, monkeypatch) as steps:
+        assert workspace.acquire("new")
+    assert steps[0] < 1000
+    with workspace.store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_staging").fetchone()[0] == 20000
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_drains_abandoned_staging_in_bounded_pages(workspace, monkeypatch):
+    engine = Reconciler(workspace, Editor(), allowed)
+    with workspace.store._connect(write=True) as db:
+        stage(db, engine.worker, 300)
+        stage(db, "abandoned", 700)
+    remaining = []
+
+    async def observe(**kwargs):
+        with workspace.store._connect() as db:
+            counts = dict(db.execute("SELECT worker,count(*) FROM graph_staging GROUP BY worker"))
+        if not remaining:
+            assert counts[engine.worker] == 300
+        remaining.append(counts.get("abandoned", 0))
+        return True
+
+    monkeypatch.setattr(engine, "_run_reconcile", observe)
+    for _ in range(6):
+        assert await engine.reconcile()
+        if remaining[-1] == 0:
+            break
+    assert remaining[-1] == 0
+    assert all(0 <= before - after <= 256 for before, after in zip([700, *remaining], remaining))
 
 
 def drain(workspace, monkeypatch, iterations):
