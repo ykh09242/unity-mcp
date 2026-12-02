@@ -480,9 +480,10 @@ namespace MCPForUnity.Editor.Windows
                                 "Configuration outcome is uncertain. Wait for any CLI process to stop, then inspect the selected local registration before retrying.";
                         }
                         else if (
-                            configurationTask.Status == TaskStatus.RanToCompletion
-                            && configurationTask.Result is JsonFileMcpConfigurator json
-                            && json.RequiresLocalServer
+                            error is McpConfigurationHelper.ConfigurationAuthenticationUnavailableException
+                            || configurationTask.Status == TaskStatus.RanToCompletion
+                                && configurationTask.Result is JsonFileMcpConfigurator json
+                                && json.RequiresLocalServer
                         )
                         {
                             // Only this recognized diagnosis is safe to display. File, process,

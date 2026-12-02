@@ -48,20 +48,14 @@ namespace MCPForUnityTests.EditMode.Windows
 
         private sealed class SetupHttpClient : JsonFileMcpConfigurator
         {
-            internal SetupHttpClient()
-                : base(new McpClient { name = "Synthetic HTTP" }) { }
+            private readonly string path;
+
+            internal SetupHttpClient(string path = null)
+                : base(new McpClient { name = "Synthetic HTTP" }) => this.path = path;
 
             public override bool IsInstalled => true;
 
-            public override string GetConfigPath() => "synthetic-http-config";
-
-            public override void Configure() => Assert.Fail("Real configuration is forbidden.");
-
-            internal void ValidateSyntheticHeaders(IDictionary<string, string> headers)
-            {
-                string prerequisite = AuthenticationPrerequisite(false, headers);
-                client.SetStatus(prerequisite == null ? McpStatus.Configured : McpStatus.IncorrectPath, prerequisite);
-            }
+            public override string GetConfigPath() => path;
 
             internal void PrivateFailure(string detail) => client.SetStatus(McpStatus.Error, detail);
         }
@@ -312,22 +306,42 @@ namespace MCPForUnityTests.EditMode.Windows
         }
 
         [Test]
-        public void MissingLocalTokenShowsConnectionRecoveryAndRetryOnlyConfiguresOutstandingClients()
+        public void MissingLocalTokenInRealJsonWriterShowsConnectionRecoveryAndRetriesOnlyOutstandingClients()
         {
             string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "setup-http-" + Guid.NewGuid().ToString("N"));
             string tokenFile = System.IO.Path.Combine(directory, "synthetic-token");
+            string configFile = System.IO.Path.Combine(directory, "client.json");
+            const string original = "{\"mcpServers\":{\"other\":{\"enabled\":false}}}";
             string previousToken = Environment.GetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN");
             string previousFile = Environment.GetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE");
+            var flags = new[] { EditorPrefKeys.LockCursorConfig, EditorPrefKeys.UseHttpTransport }.ToDictionary(
+                key => key,
+                key => EditorPrefs.HasKey(key) ? (bool?)EditorPrefs.GetBool(key) : null
+            );
+            var strings = new[] { EditorPrefKeys.HttpTransportScope, EditorPrefKeys.HttpBaseUrl }.ToDictionary(
+                key => key,
+                key => EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null
+            );
+            string pin = EditorConfigurationCache.SessionKeyForceStdio;
+            bool previousPin = SessionState.GetBool(pin, false);
+            bool hadPin = previousPin == SessionState.GetBool(pin, true);
             System.IO.Directory.CreateDirectory(directory);
             try
             {
+                SessionState.EraseBool(pin);
+                EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
+                EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:1");
+                EditorConfigurationCache.Instance.Refresh();
+                System.IO.File.WriteAllText(configFile, original);
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN", null);
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE", tokenFile);
                 WithReadySetup(
                     (window, _) =>
                     {
                         var successful = new Client { Id = "successful" };
-                        var http = new SetupHttpClient();
+                        var http = new SetupHttpClient(configFile);
                         var clients = new IMcpClientConfigurator[] { successful, http };
                         var calls = new Dictionary<string, int>();
                         int completed = 0,
@@ -343,14 +357,13 @@ namespace MCPForUnityTests.EditMode.Windows
                                 {
                                     calls[c.Id] = calls.TryGetValue(c.Id, out int count) ? count + 1 : 1;
                                     if (c == http)
-                                        http.ValidateSyntheticHeaders(
-                                            new HttpEndpointUtility.ConnectionSettings("http://127.0.0.1:1", false, "").GetAuthHeaders()
-                                        );
+                                        http.Configure();
                                 }
                             )
                         );
                         Invoke(window, "ShowClientsStep");
                         Invoke(window, "OnConfigureSelectedClicked");
+                        Assert.AreEqual(original, System.IO.File.ReadAllText(configFile));
                         var labels = window.rootVisualElement.Q("clients-list").Query<Label>(className: "help-text").ToList();
                         Assert.That(labels.Any(label => label.text.Contains(JsonFileMcpConfigurator.LocalServerRequiredReason)));
                         Assert.That(labels.Any(label => label.text.Contains("Start Server")));
@@ -364,6 +377,9 @@ namespace MCPForUnityTests.EditMode.Windows
                         Invoke(window, "OnConfigureSelectedClicked");
                         Assert.AreEqual(1, calls[successful.Id]);
                         Assert.AreEqual(2, calls[http.Id]);
+                        Assert.AreEqual(McpStatus.Configured, http.Status);
+                        var written = JObject.Parse(System.IO.File.ReadAllText(configFile));
+                        Assert.AreEqual("synthetic-private-launch-token", (string)written["mcpServers"]["unityMCP"]["headers"][AuthConstants.LocalTokenHeader]);
                         Assert.AreEqual(1, completed);
                         Assert.IsTrue(window.rootVisualElement.Q("open-connection-controls-button").ClassListContains("hidden"));
                         Assert.That(window.rootVisualElement.Q("clients-list").Query<Label>().ToList().All(label => !label.text.Contains("synthetic-private")));
@@ -374,6 +390,19 @@ namespace MCPForUnityTests.EditMode.Windows
             {
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN", previousToken);
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE", previousFile);
+                foreach (var pair in flags)
+                    if (pair.Value.HasValue)
+                        EditorPrefs.SetBool(pair.Key, pair.Value.Value);
+                    else
+                        EditorPrefs.DeleteKey(pair.Key);
+                foreach (var pair in strings)
+                    if (pair.Value != null)
+                        EditorPrefs.SetString(pair.Key, pair.Value);
+                    else
+                        EditorPrefs.DeleteKey(pair.Key);
+                if (hadPin)
+                    SessionState.SetBool(pin, previousPin);
+                EditorConfigurationCache.Instance.Refresh();
                 System.IO.Directory.Delete(directory, true);
             }
         }
