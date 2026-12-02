@@ -94,9 +94,12 @@ def test_validate_json_keeps_null_false_zero_containers_and_count_shapes(scene_h
 @pytest.mark.parametrize(
     "data,notice",
     [
-        ({"totalIssues": 0, "repaired": 0}, "Scene is clean"),
-        ({"totalIssues": 2, "repaired": 0}, "Found 2 issue(s), none repaired"),
-        ({"totalIssues": 2, "repaired": 1}, "Found 2 issue(s), repaired 1"),
+        ({"scanComplete": True, "totalIssues": 0, "repaired": 0}, "Scene is clean"),
+        (
+            {"scanComplete": True, "totalIssues": 2, "repaired": 0},
+            "Found 2 issue(s), none repaired",
+        ),
+        ({"scanComplete": True, "totalIssues": 2, "repaired": 1}, "Found 2 issue(s), repaired 1"),
     ],
 )
 def test_validate_documented_native_count_summaries_remain_readable(
@@ -108,6 +111,47 @@ def test_validate_documented_native_count_summaries_remain_readable(
     assert result.exit_code == 0, (result.output, result.exception)
     assert notice in result.stdout
     assert requests[0]["params"] == {"action": "validate", "autoRepair": True}
+
+
+def test_partial_validate_continues_without_a_clean_verdict(scene_http):
+    raw, requests = scene_http
+    token = "a" * 32
+    data = {"totalIssues": 0, "repaired": 0, "scanComplete": False, "continuation": token}
+    set_response(raw, {"success": True, "data": data}, False)
+    runner = CliRunner()
+    first = runner.invoke(cli, ["scene", "validate"])
+    assert first.exit_code == 0
+    assert "Scene is clean" not in first.output
+    assert f"--continuation {token}" in first.output
+
+    data.update(scanComplete=True, continuation=None)
+    set_response(raw, {"success": True, "data": data}, False)
+    last = runner.invoke(cli, ["scene", "validate", "--continuation", token])
+    assert last.exit_code == 0
+    assert requests[-1]["params"] == {"action": "validate", "continuation": token}
+    assert "Scene is clean" in last.output
+
+
+@pytest.mark.parametrize("extra", [{}, {"scanComplete": False, "stopReason": "depth_limit"}])
+def test_validate_without_completion_does_not_claim_success_or_offer_an_absent_cursor(
+    scene_http, extra
+):
+    raw, _ = scene_http
+    data = {"totalIssues": 0, "repaired": 0, **extra}
+    set_response(raw, {"success": True, "data": data}, False)
+    result = CliRunner().invoke(cli, ["scene", "validate"])
+    assert result.exit_code == 0
+    assert "Scene is clean" not in result.output
+    assert "--continuation" not in result.output
+
+
+def test_validate_repair_help_and_resume_are_consistent_with_editor(scene_http):
+    _, requests = scene_http
+    runner = CliRunner()
+    assert "cannot be undone" in runner.invoke(cli, ["scene", "validate", "--help"]).output
+    result = runner.invoke(cli, ["scene", "validate", "--repair", "--continuation", "a" * 32])
+    assert result.exit_code != 0
+    assert not requests
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

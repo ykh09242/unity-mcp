@@ -6,6 +6,7 @@ import click
 from typing import Optional, Any
 
 from cli.utils.config import get_config
+from cli.utils.followup import followup_command
 from cli.utils.output import format_output, print_success, print_warning
 from cli.utils.input_errors import CLIInputError
 from cli.utils.connection import run_command, handle_unity_errors
@@ -333,9 +334,10 @@ def move_to(target: str, scene_name: str, by_id: bool):
 
 
 @scene.command("validate")
-@click.option("--repair", is_flag=True, help="Auto-fix missing scripts (undoable).")
+@click.option("--repair", is_flag=True, help="Remove missing scripts. This cannot be undone.")
+@click.option("--continuation", help="Resume a partial scan with its returned token.")
 @handle_unity_errors
-def validate(repair: bool):
+def validate(repair: bool, continuation: Optional[str]):
     """Validate the active scene for issues (missing scripts, broken prefabs).
 
     \b
@@ -345,6 +347,12 @@ def validate(repair: bool):
     """
     config = get_config()
     params: dict[str, Any] = {"action": "validate"}
+    if continuation is not None:
+        if repair or not re.fullmatch(r"[0-9a-fA-F]{32}", continuation):
+            raise click.BadParameter(
+                "Use a returned scan token without --repair.", param_hint="--continuation"
+            )
+        params["continuation"] = continuation
     if repair:
         params["autoRepair"] = True
     result = run_command("manage_scene", params, config)
@@ -352,6 +360,15 @@ def validate(repair: bool):
     if result.get("success") and config.format != "json":
         data = result.get("data")
         if not isinstance(data, dict):
+            return
+        if data.get("scanComplete") is not True:
+            token = data.get("continuation")
+            if data.get("scanComplete") is False:
+                print_warning("Scene validation is incomplete.")
+                if isinstance(token, str) and re.fullmatch(r"[0-9a-fA-F]{32}", token):
+                    click.echo(
+                        followup_command(config, ["scene", "validate", "--continuation", token])
+                    )
             return
         total = data.get("totalIssues")
         repaired = data.get("repaired")

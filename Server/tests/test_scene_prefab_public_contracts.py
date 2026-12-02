@@ -149,7 +149,7 @@ for group, cases in (('scene', scene_cases), ('prefab', prefab_cases)):
                         'requests': requests[before:],
                     }))
 
-raw = {'success': True, 'message': 'Done', 'data': {'totalIssues': 0, 'repaired': 0}}
+raw = {'success': True, 'message': 'Done', 'data': {'scanComplete': True, 'totalIssues': 0, 'repaired': 0}}
 for args, notice in (
     (['load', '0', '--by-index'], 'Loaded scene'),
     (['save'], 'Scene saved'),
@@ -163,7 +163,7 @@ for args, notice in (
     result = runner.invoke(cli, ['scene', *args])
     check(result.exit_code == 0 and notice in result.stdout, 'text notice ' + notice)
 for total, repaired, notice in ((2, 1, 'repaired 1'), (2, 0, 'none repaired')):
-    raw['data'] = {'totalIssues': total, 'repaired': repaired}
+    raw['data'] = {'scanComplete': True, 'totalIssues': total, 'repaired': repaired}
     result = runner.invoke(cli, ['scene', 'validate', '--repair'])
     check(result.exit_code == 0 and notice in result.stdout, 'text validation ' + notice)
 
