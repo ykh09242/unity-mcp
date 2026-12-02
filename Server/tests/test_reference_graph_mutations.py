@@ -1110,7 +1110,7 @@ def seed_incident(store, guid, count, *, padding=""):
 
 
 def test_large_before_and_after_are_atomic_and_release_the_actual_writer(graph, monkeypatch):
-    from contextlib import contextmanager
+    from contextlib import closing, contextmanager
     from services.reference_graph import mutation_capture, snapshot_storage
     from services.reference_graph.queries import GraphQueries, _SELECT
     from services.reference_graph.storage_budget import file_lock
@@ -1154,7 +1154,7 @@ def test_large_before_and_after_are_atomic_and_release_the_actual_writer(graph, 
                         # Both the cooperative budget lock and SQLite write lock
                         # are available to an independent writer between chunks.
                         with file_lock(type(store.path)(str(store.path) + ".lock"), wait=False):
-                            with sqlite3.connect(store.path, timeout=0) as peer:
+                            with closing(sqlite3.connect(store.path, timeout=0)) as peer, peer:
                                 peer.execute("BEGIN IMMEDIATE")
                                 peer.execute("UPDATE graph_meta SET revision=revision")
                         observed.add(mode)
@@ -1410,7 +1410,7 @@ def crash_during_capture(root, scope):
     begin(receipts)
 
 
-def test_cleanup_after_process_exit_does_not_require_another_mutation(graph):
+def test_cleanup_after_process_exit_does_not_require_another_mutation(graph, capfd):
     import multiprocessing
     from services.reference_graph.operations import cleanup
 
@@ -1423,7 +1423,7 @@ def test_cleanup_after_process_exit_does_not_require_another_mutation(graph):
     child.start()
     child.join(watchdog_timeout(30))
     try:
-        assert child.exitcode == 83
+        assert child.exitcode == 83, capfd.readouterr().err
     finally:
         if child.is_alive():
             child.terminate()
