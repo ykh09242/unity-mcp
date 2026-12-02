@@ -14,6 +14,12 @@ The selected slot is forwarded with the existing color, search and modification-
 options. Native slot or material failures retain their structured response and cause
 an unsuccessful CLI exit.
 
+`set_material_color`, `set_material_shader_property` and `set_renderer_color`
+in `shared` mode save persistent materials immediately. If the material file
+already contains unsaved edits, the operation returns an error before changing it.
+Save or revert the pending edits in Unity, then retry. A nonpersistent shared
+material receives the color in memory.
+
 For `set_material_shader_property`, MCP `value` accepts JSON objects directly as
 well as JSON-encoded object strings. Texture instructions use `{"find":
 "Assets/Textures/Example.png", "method": "by_path"}`. Color objects use numeric

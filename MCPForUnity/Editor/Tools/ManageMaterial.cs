@@ -82,6 +82,16 @@ namespace MCPForUnity.Editor.Tools
             return path;
         }
 
+        private static void RequireCleanMaterialFile(Material material)
+        {
+            string path = AssetDatabase.GetAssetPath(material);
+            AssetPathUtility.GetFullAssetPath(path);
+            // SaveAssetIfDirty writes the asset file, including any sub-assets sharing it.
+            foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
+                if (asset != null && EditorUtility.IsDirty(asset))
+                    throw new InvalidOperationException($"Material file has pending unsaved edits. Resolve them before editing: {path}");
+        }
+
         private static object SetMaterialShaderProperty(JObject @params)
         {
             string materialPath = NormalizePath(@params["materialPath"]);
@@ -105,6 +115,7 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Normalize alias/casing once for all code paths
+            RequireCleanMaterialFile(mat);
             property = MaterialOps.ResolvePropertyName(mat, property);
 
             // 1. Try handling Texture instruction explicitly (ManageMaterial special feature)
@@ -117,7 +128,6 @@ namespace MCPForUnity.Editor.Tools
                     int propertyIndex = mat.shader != null ? mat.shader.FindPropertyIndex(property) : -1;
                     if (tex != null && propertyIndex >= 0 && mat.shader.GetPropertyType(propertyIndex) == UnityEngine.Rendering.ShaderPropertyType.Texture)
                     {
-                        AssetPathUtility.GetFullAssetPath(materialPath);
                         Undo.RecordObject(mat, "Set Material Property");
                         mat.SetTexture(property, tex);
                         EditorUtility.SetDirty(mat);
@@ -135,7 +145,6 @@ namespace MCPForUnity.Editor.Tools
 
             if (success)
             {
-                AssetPathUtility.GetFullAssetPath(materialPath);
                 Undo.RecordObject(mat, "Set Material Property");
                 apply();
                 EditorUtility.SetDirty(mat);
@@ -172,6 +181,7 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Could not find material at path: {materialPath}");
             }
 
+            RequireCleanMaterialFile(mat);
             Color color;
             try
             {
@@ -207,7 +217,6 @@ namespace MCPForUnity.Editor.Tools
                     )
                 )
                     return new ErrorResponse($"Property '{property}' does not support a color value.");
-                AssetPathUtility.GetFullAssetPath(materialPath);
                 Undo.RecordObject(mat, "Set Material Color");
                 apply();
                 EditorUtility.SetDirty(mat);
@@ -411,7 +420,7 @@ namespace MCPForUnity.Editor.Tools
                     }
                     bool assetPathValidated = AssetDatabase.Contains(mat);
                     if (assetPathValidated)
-                        AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(mat));
+                        RequireCleanMaterialFile(mat);
                     Undo.RecordObject(mat, "Set Material Color");
                     SetColorProperties(mat, color, assetPathValidated);
                     EditorUtility.SetDirty(mat);

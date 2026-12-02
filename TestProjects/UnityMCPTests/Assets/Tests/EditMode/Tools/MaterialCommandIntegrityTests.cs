@@ -119,6 +119,43 @@ namespace MCPForUnityTests.EditMode.Tools
         [TestCase("set_material_shader_property")]
         [TestCase("texture_instruction")]
         [TestCase("set_renderer_color")]
+        public void PendingChangesInTargetMaterialRemainUnsavedAndUnmodified(string action)
+        {
+            string path = AssetDatabase.GetAssetPath(_material);
+            AssetDatabase.SaveAssetIfDirty(_material);
+            string physical = AssetPathUtility.GetFullAssetPath(path);
+            byte[] originalBytes = File.ReadAllBytes(physical);
+            var texture = new Texture2D(1, 1);
+            _transient.Add(texture);
+            string texturePath = _root + "/Replacement.asset";
+            AssetDatabase.CreateAsset(texture, texturePath);
+            _material.SetFloat("_Float", 13);
+            EditorUtility.SetDirty(_material);
+            string pending = EditorJsonUtility.ToJson(_material);
+
+            var request =
+                action == "set_renderer_color"
+                    ? ColorRequest("shared", 0)
+                    : new JObject
+                    {
+                        ["action"] = action == "texture_instruction" ? "set_material_shader_property" : action,
+                        ["materialPath"] = path,
+                        ["property"] = action == "texture_instruction" ? "_MainTex" : "_Color",
+                        ["color"] = new JArray(1, 0, 0, 1),
+                        ["value"] = action == "texture_instruction" ? (JToken)new JObject { ["find"] = texturePath } : new JArray(1, 0, 0, 1),
+                    };
+            var result = Call(request);
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("pending unsaved edits", result.Value<string>("error"));
+            Assert.AreEqual(pending, EditorJsonUtility.ToJson(_material));
+            Assert.IsTrue(EditorUtility.IsDirty(_material));
+            CollectionAssert.AreEqual(originalBytes, File.ReadAllBytes(physical));
+        }
+
+        [TestCase("set_material_color")]
+        [TestCase("set_material_shader_property")]
+        [TestCase("texture_instruction")]
+        [TestCase("set_renderer_color")]
         public void PersistentMaterialEditSavesOnlyTargetAndSurvivesReimport(string action)
         {
             string path = AssetDatabase.GetAssetPath(_material);
