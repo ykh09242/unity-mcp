@@ -18,6 +18,7 @@ on:
       - release-source-inputs.json
       - tools/check_server_archive.py
       - tools/server_tree_launcher.py
+      - tools/prepare_source_pin_history.py
       - tools/tests/test_server_tree_launcher.py
       - tools/check_server_startup.py
       - tools/installed_mcp_probe.py
@@ -50,7 +51,7 @@ jobs:
     name: Compare cold uvx installations of the same pinned server
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    steps:
+    steps: &server_tree_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -62,17 +63,27 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - name: Measure source bytes and launch both public archives with empty caches
+      - name: Measure public archive size, start the CLI, and check installed source identity
         env:
-          PACKAGE_COMMIT: ${{ inputs.ref || github.sha }}
+          CHECKED_SHA: ${{ inputs.ref || github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$PACKAGE_COMMIT"
-          python tools/server_tree_launcher.py --package "$PACKAGE_COMMIT" benchmark > server-tree-install.json
+          test "$(git rev-parse HEAD)" = "$CHECKED_SHA"
+          package_commit="$CHECKED_SHA"
+          options=(--check-identity)
+          if [[ "${SERVER_TREE_LANE:-}" == stable ]]; then
+            package_commit="${STABLE_RELEASE_SHA:?Missing public stable package commit}"
+            PYTHONPATH=tools python -c 'from pathlib import Path; import sys; from prepare_source_pin_history import ensure_pin; ensure_pin(Path.cwd(), sys.argv[1])' "$package_commit"
+            if [[ -z "$(git ls-tree --name-only "$package_commit" -- release-source-inputs.json)" ]]; then
+              options=(--repository)
+              echo 'This historical stable publication only supports the full repository archive.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          python tools/server_tree_launcher.py --package "$package_commit" "${options[@]}" benchmark > server-tree-install.json
           cat server-tree-install.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server-tree-install-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          name: server-tree-install-${{ env.SERVER_TREE_LANE == 'stable' && 'stable-' || '' }}${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: server-tree-install.json
           if-no-files-found: error
           retention-days: 30
@@ -100,6 +111,16 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           python3 tools/fork_release_tag.py
+
+  stable_server_tree_install:
+    needs: stable_source
+    name: Compare published stable server archive installation and identity
+    env:
+      SERVER_TREE_LANE: stable
+      STABLE_RELEASE_SHA: ${{ needs.stable_source.outputs.sha }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps: *server_tree_steps
 
   canary:
     # Reusable workflows retain the caller event. Qualification explicitly owns
@@ -161,7 +182,7 @@ jobs:
               subprocess.run(['git', 'fetch', '--depth=1', '--no-tags', REMOTE, revision], check=True, timeout=180,
                              env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
               assert resolve_commit(repo, revision) == revision, 'Stable source is not a commit'
-          pin = source_pin(repo, revision)
+          pin = source_pin(repo, revision, allow_missing_inputs=lane == 'stable')
           source = BASE + '/archive/' + pin + '.zip#subdirectory=Server'
           report = {'lane': lane, 'launcher_ref': tag or os.environ.get('GITHUB_REF'),
                     'checked_commit': revision, 'server_commit': pin, 'server_source': source}

@@ -2,10 +2,10 @@
 
 import argparse
 import json
-from pathlib import Path
 import re
 import subprocess
 import tomllib
+from pathlib import Path
 
 from check_release_evidence import (
     BASE,
@@ -17,7 +17,6 @@ from check_release_evidence import (
     require,
     unity_package_version,
 )
-
 
 IGNORED_SERVER_FILES = frozenset(
     {"Server/README.md", "Server/DOCKER_OVERVIEW.md", "Server/pyrightconfig.json"}
@@ -32,7 +31,7 @@ def resolve_commit(repo: Path, revision: str) -> str:
     return result
 
 
-def source_pin(repo: Path, revision: str) -> str:
+def source_pin(repo: Path, revision: str, *, allow_missing_inputs: bool = False) -> str:
     package = load_json(committed(repo, revision, "MCPForUnity/package.json"))
     require(package.get("name") == "com.ykh09242.unity-mcp", "Wrong Unity package identity")
     source = package.get("mcpServerSource")
@@ -51,7 +50,11 @@ def source_pin(repo: Path, revision: str) -> str:
         manifest.get("version") == unity_package_version(package.get("version")),
         "Package versions differ",
     )
-    inputs = load_json(committed(repo, revision, "release-source-inputs.json"))
+    path = "release-source-inputs.json"
+    if not git(repo, "ls-tree", "--name-only", revision, "--", path).strip():
+        require(allow_missing_inputs, "Missing release-source-inputs.json")
+        return pin
+    inputs = load_json(committed(repo, revision, path))
     require(
         inputs
         == {

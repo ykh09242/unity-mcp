@@ -1,6 +1,5 @@
 """Exercise the canary's source selection and installed probe environment."""
 
-from contextlib import closing
 import json
 import os
 import runpy
@@ -8,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -72,8 +72,12 @@ def test_canary_rejects_mutable_committed_source_before_install(history, tmp_pat
     assert not (repo / ".tmp/distribution-canary/source.json").exists()
 
 
-def test_weekly_lanes_use_distinct_committed_launcher_pins(history, tmp_path):
+@pytest.mark.parametrize("legacy_stable", [False, True])
+def test_weekly_lanes_use_distinct_committed_launcher_pins(history, tmp_path, legacy_stable):
     repo, stable_pin, stable = history
+    if legacy_stable:
+        git(repo, "rm", "release-source-inputs.json")
+        stable = commit(repo)
     tag = "ykh09242-v1.0.0"
     git(repo, "tag", "--no-sign", "-am", "stable fixture", tag, stable)
     put(repo, "Server/src/main.py", "# beta change\n")
@@ -109,6 +113,28 @@ def test_weekly_lanes_use_distinct_committed_launcher_pins(history, tmp_path):
             "server_commit": pin,
             "server_source": f"{REMOTE.removesuffix('.git')}/archive/{pin}.zip#subdirectory=Server",
         }
+
+
+def test_weekly_stable_and_beta_run_installed_server_tree_identity_checks():
+    config = yaml.safe_load(
+        (ROOT / ".github/workflows/distribution-canary.yml").read_text(encoding="utf-8")
+    )
+    jobs = config["jobs"]
+    beta = jobs["server_tree_install"]
+    stable = jobs["stable_server_tree_install"]
+    assert stable["needs"] == "stable_source"
+    assert stable["env"] == {
+        "SERVER_TREE_LANE": "stable",
+        "STABLE_RELEASE_SHA": "${{ needs.stable_source.outputs.sha }}",
+    }
+    assert "github.event_name == 'schedule'" in jobs["stable_source"]["if"]
+    assert stable["steps"] == beta["steps"]
+    script = next(step["run"] for step in beta["steps"] if "run" in step)
+    assert "Missing public stable package commit" in script
+    assert 'package_commit="$CHECKED_SHA"' in script
+    assert "options=(--check-identity)" in script
+    assert "options=(--repository)" in script
+    assert '"${options[@]}" benchmark' in script
 
 
 def test_weekly_stable_selection_ignores_newer_preview_draft_and_upstream_releases():
