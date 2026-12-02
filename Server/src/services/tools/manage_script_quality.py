@@ -6,6 +6,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 
 from models.script_quality import QualityAction
+from services.composed_project import execute_composed
 from services.registry import mcp_for_unity_tool
 from services.script_quality.service import ScriptQualityService
 
@@ -40,4 +41,4 @@ async def manage_script_quality(
     if service is None:
         service = ScriptQualityService()
         ctx.fastmcp._script_quality_service = service
-    return await service.execute(ctx, action, options)
+    return await execute_composed(service, ctx, action, options)

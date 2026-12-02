@@ -9,7 +9,12 @@ import click
 from pydantic import ValidationError
 
 from cli.utils.config import get_config
-from cli.utils.connection import UnityCommandError, UnityConnectionError, _auth_headers
+from cli.utils.connection import (
+    UnityCommandError,
+    UnityConnectionError,
+    _auth_headers,
+    valid_project_target,
+)
 from cli.utils.doctor_connection import DiagnosticClient, DoctorHttpFactory, _endpoint
 from cli.utils.input_errors import CLIInputError
 from cli.utils.output import format_output
@@ -18,6 +23,7 @@ from cli.utils.tool_description import _checked_json
 from models.doctor import EXACT_TARGET_PATTERN
 from models.script_quality import parse_quality_options
 from models.verification import parse_verification_options
+from transport.local_project_context import project_root_digest
 
 
 def _options(name, action, options):
@@ -52,18 +58,24 @@ def echo_composed_tool(name, action, options):
 async def send_composed_tool(name, action, options, config):
     options = _options(name, action, options)
     if config.expected_project_root is not None:
-        raise CLIInputError(
-            "composition_project_guard_unsupported",
-            "Project context guards are not supported by this MCP surface. Use an explicitly selected instance with --no-project-context.",
-        )
-    if (
-        not re.fullmatch(EXACT_TARGET_PATTERN, config.unity_instance or "")
-        or _endpoint(config) is None
-    ):
+        digest = project_root_digest(config.expected_project_root)
+        if not valid_project_target(config) or digest is None:
+            raise CLIInputError(
+                "invalid_composition_target",
+                "Project context requires a local server, a complete instance hash and an absolute project root.",
+            )
+        # Older servers reject unknown action options before creating jobs or dispatching to Unity.
+        options["expected_project"] = {
+            "unity_instance": config.unity_instance,
+            "expected_project_root_sha256": digest,
+        }
+    elif not re.fullmatch(EXACT_TARGET_PATTERN, config.unity_instance or ""):
         raise CLIInputError(
             "invalid_composition_target",
             "Use --instance with the exact Name@hash target and a valid server address.",
         )
+    if _endpoint(config) is None:
+        raise CLIInputError("invalid_composition_target", "Use a valid server address.")
     deadline = anyio.current_time() + min(config.timeout, 300)
     factory = DoctorHttpFactory(deadline=deadline)
     try:

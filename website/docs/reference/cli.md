@@ -65,9 +65,9 @@ The `project-auditor availability` command checks the installed Project Auditor 
 ## Output and failures
 
 `script quality` and `verification` use the public MCP server to retain analysis,
-baseline and report identities. Select an exact `--instance` and explicitly use
-`--no-project-context`: the HTTP project-root guard is unavailable on this surface
-and a configured guard is refused. Inspect `unity-mcp script quality --help` and
+baseline and report identities. Select an exact instance. On a local server,
+`.unity-mcp.json` and `--expect-project` verify its registered project root and
+full instance hash before the action runs. Inspect `unity-mcp script quality --help` and
 `unity-mcp verification --help` for actions and bounded JSON options. See the
 [script diagnostics](./tools/testing/manage_script_quality.md) and
 [verification](./tools/testing/manage_verification.md) tool references.

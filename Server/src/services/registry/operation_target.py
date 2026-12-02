@@ -1,12 +1,13 @@
 """Capture bounded invocation fences without retaining requests or credentials."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from collections.abc import Callable, Awaitable
 
 from core.config import config
 from services.registry.operation_scheduler import OperationScope, OperationScopeChanged
 from transport.native_arbitration import CAPABILITY, valid_generation
 from transport.command_resume import ORIGIN_CAPABILITY
+from transport.local_project_context import full_hash, local_project_context
 from services.operation_permissions import JsonValue
 
 
@@ -33,6 +34,36 @@ async def capture_target(
     instance: str | None, *, user_id: str | None = None, deadline: float | None = None
 ) -> OperationTarget | None:
     """Pin a resolved instance's actual socket generation before waiting."""
+    guard = local_project_context.get()
+    if guard is not None:
+        from transport.plugin_hub import PluginHub
+
+        selected = guard.selection
+        if (
+            selected is None
+            or config.transport_mode != "http"
+            or config.http_remote_hosted
+            or full_hash(instance or "") != selected.project_hash
+            or user_id != selected.user_id
+        ):
+            return None
+        target = await capture_http_target(selected.session_id)
+        if target is None:
+            return None
+
+        def current() -> bool:
+            return (
+                target.is_current()
+                and PluginHub._connections.get(selected.session_id) is selected.websocket
+                and selected.matches(
+                    PluginHub._registry,
+                    selected.session_id,
+                    selected.websocket,
+                    selected.registry._sessions.get(selected.session_id),
+                )
+            )
+
+        return replace(target, is_current=current) if current() else None
     if (config.transport_mode or "stdio").lower() == "http":
         from transport.plugin_hub import PluginHub, NoUnitySessionError
 

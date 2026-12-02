@@ -12,6 +12,7 @@ from core import verification_timing
 from core.server_build import RUNNING_SERVER
 from models.script_quality import ScriptSelection
 from models.verification import VerificationProfile, parse_verification_options
+from services.composed_project import rebind_verification_project
 from services.credential_lease import bind_credential_lease, require_credential_lease
 from services.operation_permissions import authorize_remote_operation
 from services.registry.operation_context import current_operation
@@ -31,6 +32,7 @@ from services.verification.runner import VerificationRunner
 from services.verification.player_candidate import prepare_candidate
 from services.verification.player_runner import PlayerVerificationRunner
 from transport.legacy.unity_connection import async_send_command_with_retry
+from transport.local_project_context import local_project_context
 from transport.native_arbitration import VerifiedQueueRefusal
 from transport.unity_transport import send_with_unity_instance
 
@@ -103,6 +105,10 @@ class VerificationIO:
         target = await capture_target(
             self.ctx.instance, user_id=self.ctx.user_id, deadline=deadline
         )
+        if target is None and self.resume and await rebind_verification_project(self.resume):
+            target = await capture_target(
+                self.ctx.instance, user_id=self.ctx.user_id, deadline=deadline
+            )
         if target is None or not target.is_current():
             raise ConnectionError("verification_target_unavailable")
         if target.scope.key != self.owner or (
@@ -132,6 +138,8 @@ class VerificationIO:
             and not await target.public_available(names, self.ctx.fastmcp)
         ):
             raise ValueError("verification_child_tool_unavailable")
+        if not target.is_current():
+            raise ConnectionError("verification_target_unavailable")
         return target
 
     async def authorize_profile(self, profile):
@@ -615,9 +623,13 @@ class VerificationService:
             if operation is not None and operation.queue_ms is not None:
                 timing.record("scheduler_queue", operation.queue_ms)
             scheduled = monotonic()
+        detached = contextvars.Context()
+        if (guard := local_project_context.get()) is not None:
+            # Detached stages keep their project fence without retaining request credentials or state.
+            detached.run(local_project_context.set, guard)
         self.tasks[run_id] = asyncio.create_task(
             self._run(run_id, owner, runner, lease, timing, scheduled),
-            context=contextvars.Context(),
+            context=detached,
         )
         return run_id
 

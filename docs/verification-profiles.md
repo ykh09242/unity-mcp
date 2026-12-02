@@ -108,10 +108,10 @@ The diagnostic provider's Roslyn version describes the isolated analysis host;
 it does not identify Unity's native C# compiler version.
 
 ```sh
-unity-mcp --no-project-context --instance 'Game@0123456789abcdef' --format json verification profiles
-unity-mcp --no-project-context --instance 'Game@0123456789abcdef' --format json verification prepare --options '{"paths":["Assets/Scripts/Player.cs"],"profile_id":"script-check"}'
-unity-mcp --no-project-context --instance 'Game@0123456789abcdef' --format json verification run --options '{"preparation_id":"<returned-id>"}'
-unity-mcp --no-project-context --instance 'Game@0123456789abcdef' --format json verification report --options '{"run_id":"<returned-id>"}'
+unity-mcp --expect-project . --instance 'Game@0123456789abcdef' --format json verification profiles
+unity-mcp --expect-project . --instance 'Game@0123456789abcdef' --format json verification prepare --options '{"paths":["Assets/Scripts/Player.cs"],"profile_id":"script-check"}'
+unity-mcp --expect-project . --instance 'Game@0123456789abcdef' --format json verification run --options '{"preparation_id":"<returned-id>"}'
+unity-mcp --expect-project . --instance 'Game@0123456789abcdef' --format json verification report --options '{"run_id":"<returned-id>"}'
 ```
 
 The same JSON options, bounds and target restrictions apply as in

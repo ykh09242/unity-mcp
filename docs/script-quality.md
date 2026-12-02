@@ -151,15 +151,16 @@ The Editor reports `analysis_temp_unwritable` when the analysis host cannot use 
 The CLI uses the public MCP server composition, preserving baseline/report handles:
 
 ```sh
-unity-mcp --no-project-context --instance 'Game@0123456789abcdef' --format json script quality capabilities
-unity-mcp --no-project-context --instance 'Game@0123456789abcdef' --format json script quality analyze --options '{"paths":["Assets/Scripts/Player.cs"]}'
-unity-mcp --no-project-context --instance 'Game@0123456789abcdef' --format json script quality status --options '{"job_id":"<returned-id>"}'
+unity-mcp --expect-project . --instance 'Game@0123456789abcdef' --format json script quality capabilities
+unity-mcp --expect-project . --instance 'Game@0123456789abcdef' --format json script quality analyze --options '{"paths":["Assets/Scripts/Player.cs"]}'
+unity-mcp --expect-project . --instance 'Game@0123456789abcdef' --format json script quality status --options '{"job_id":"<returned-id>"}'
 ```
 
 `--options` also accepts `@file` or stdin (`-`). These composed commands require an
-exact instance. The existing HTTP project-root guard is not available on this MCP
-surface; a configured guard is explicitly refused, never silently dropped. Normal
-`raw` CLI/native calls do not provide the server baseline/report service.
+exact instance. On a local server, `.unity-mcp.json` or `--expect-project` binds
+the call to the registered root and full instance hash. Older servers reject the
+guard before starting the action. Use the dedicated CLI commands to retain
+server-owned baseline and report handles.
 
 See [verification profiles](verification-profiles.md) and
 [permission mapping](remote-operation-permissions.md). The SDK transport contract

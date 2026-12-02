@@ -3729,7 +3729,7 @@ Observe one audit without starting or cancelling work.
 
 ## `unity-mcp raw`
 
-Send a native command to the Unity Editor. This sends JSON to /api/command, or /api/context-command when a project guard is active. Python-composed MCP tools use dedicated CLI commands over tools/call. For a verification report, use \`verification report\` with the exact --instance Name@hash and --no-project-context. Examples: unity-mcp raw manage_scene '&#123;"action": "get_active"&#125;' unity-mcp raw read_console '&#123;"count": 10&#125;' JSON input also accepts @file or -/@- stdin.
+Send a native command to the Unity Editor. This sends JSON to /api/command, or /api/context-command when a project guard is active. Python-composed MCP tools use dedicated CLI commands over tools/call. For a verification report, use \`verification report\` with the exact project instance. Examples: unity-mcp raw manage_scene '&#123;"action": "get_active"&#125;' unity-mcp raw read_console '&#123;"count": 10&#125;' JSON input also accepts @file or -/@- stdin.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |

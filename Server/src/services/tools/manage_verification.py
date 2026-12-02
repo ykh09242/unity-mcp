@@ -6,6 +6,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 
 from models.verification import VerificationAction
+from services.composed_project import execute_composed
 from services.registry import mcp_for_unity_tool
 from services.verification.service import VerificationService
 
@@ -43,4 +44,4 @@ async def manage_verification(
     if service is None:
         service = VerificationService()
         ctx.fastmcp._verification_service = service
-    return await service.execute(ctx, action, options)
+    return await execute_composed(service, ctx, action, options)

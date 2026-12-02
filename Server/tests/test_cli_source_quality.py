@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from click.testing import CliRunner
 import pytest
 
+from tests.http.test_plugin_session_targeting_and_eviction import hub_environment
+
 
 @pytest.mark.asyncio
 async def test_composition_uses_the_actual_sdk_wire_once(monkeypatch):
@@ -227,7 +229,10 @@ async def test_public_dispatch_preserves_structured_child_handle(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_public_dispatch_never_downgrades_project_guard(monkeypatch):
+@pytest.mark.parametrize(
+    "host,target", [("127.0.0.1", "Fixture@aaaa1111"), ("remote.example", "a" * 16)]
+)
+async def test_public_dispatch_never_downgrades_project_guard(monkeypatch, host, target, tmp_path):
     from cli.utils.config import CLIConfig
     from cli.utils.input_errors import CLIInputError
     import cli.utils.composed_tools as composed
@@ -238,5 +243,246 @@ async def test_public_dispatch_never_downgrades_project_guard(monkeypatch):
             "manage_verification",
             "profiles",
             {},
-            CLIConfig(unity_instance="Fixture@aaaa1111", expected_project_root="/Owned"),
+            CLIConfig(host=host, unity_instance=target, expected_project_root=str(tmp_path)),
         )
+
+
+@pytest.mark.asyncio
+async def test_guarded_composition_selects_a_registered_editor_on_sdk_wire(
+    monkeypatch, tmp_path, hub_environment
+):
+    import anyio
+    from fastmcp import FastMCP
+    from cli.main import cli
+    from core.config import config
+    from services.tools.manage_script_quality import manage_script_quality
+    from services.tools.manage_verification import manage_verification
+    from tests.http.test_local_project_context import A_HASH, B_HASH, Peer
+    from tests.test_cli_doctor import live_mcp
+    from tests.test_cli_project_context import project
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setenv("UNITY_MCP_LOCAL_AUTH_TOKEN", "disposable-composition-token")
+    monkeypatch.delenv("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "Same@" + B_HASH)
+    root = project(tmp_path / "first" / "Same", instance=A_HASH)
+    other = project(tmp_path / "second" / "Same", instance=B_HASH)
+    monkeypatch.chdir(root / "Assets")
+    hub, registry = hub_environment
+    hub.configure(registry)
+    a = await Peer(hub, root, A_HASH).register()
+    b = await Peer(
+        hub,
+        other,
+        B_HASH,
+        {"success": True, "data": {"document": {"schema_version": 1, "profiles": {}}}},
+    ).register()
+    server, trace = FastMCP("guarded-composition"), []
+    server.add_middleware(UnityInstanceMiddleware())
+    server.tool(manage_script_quality)
+    server.tool(manage_verification)
+
+    try:
+        async with live_mcp(server, trace) as port:
+
+            async def invoke(*args):
+                return await anyio.to_thread.run_sync(
+                    lambda: CliRunner().invoke(
+                        cli, ["--port", str(port), "--format", "json", *args]
+                    )
+                )
+
+            quality = await invoke("script", "quality", "capabilities")
+            assert quality.exit_code == 0, quality.output
+            refused = await invoke("--instance", "Same@" + B_HASH, "verification", "profiles")
+            assert refused.exit_code == 1, refused.output
+            assert json.loads(refused.stdout)["data"]["reason"] == "project_context_mismatch"
+            profiles = await invoke(
+                "--instance",
+                "Same@" + B_HASH,
+                "--expect-project",
+                str(other),
+                "verification",
+                "profiles",
+            )
+            assert profiles.exit_code == 0, profiles.output
+            assert "script-check" in json.loads(profiles.stdout)["data"]["profiles"]
+        assert [(r["name"], r["params"]) for r in a.executes] == [
+            ("manage_script_quality", {"action": "capabilities"})
+        ]
+        assert [(r["name"], r["params"]) for r in b.executes] == [
+            ("manage_verification", {"action": "profiles"})
+        ]
+        assert trace.count("tools/call") == 3
+    finally:
+        await hub.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_detached_verification_keeps_its_project_fence_through_socket_write(
+    monkeypatch, tmp_path, hub_environment
+):
+    import asyncio
+    from core.config import config
+    from services.composed_project import execute_composed
+    from services.verification.runner import VerificationRunner
+    from services.verification.service import VerificationService
+    from tests.http.test_local_project_context import A_HASH, Peer
+    from tests.integration.test_helpers import DummyContext
+    from transport.command_dispatch import CommandDispatch
+    from transport.local_project_context import local_project_context, project_root_digest
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    hub, registry = hub_environment
+    hub.configure(registry)
+    peer = await Peer(
+        hub,
+        tmp_path,
+        A_HASH,
+        {"success": True, "data": {"document": {"schema_version": 1, "profiles": {}}}},
+    ).register()
+    ctx = DummyContext()
+    ctx.fastmcp = SimpleNamespace()
+    sid = peer.websocket.state.plugin_session_id
+    await ctx.set_state("unity_instance", "Same@" + A_HASH)
+    await ctx.set_state("unity_session_id", sid)
+    guard = {
+        "unity_instance": A_HASH,
+        "expected_project_root_sha256": project_root_digest(str(tmp_path)),
+    }
+    service = VerificationService()
+    release = asyncio.Event()
+    observed = []
+
+    async def detached_stage(runner):
+        await release.wait()
+        observed.append(local_project_context.get().selection.session_id)
+        await runner.io.native("manage_verification", {"action": "profiles"}, runner.deadline)
+        return runner.report
+
+    monkeypatch.setattr(VerificationRunner, "run", detached_stage)
+    try:
+        result = await execute_composed(
+            service, ctx, "run", {"expected_project": guard, "paths": ["Assets/File.cs"]}
+        )
+        assert result["success"] and local_project_context.get() is None
+        identity = result["data"]["run_id"]
+        assert [frame["name"] for frame in peer.executes] == [
+            "manage_verification",
+            "get_project_info",
+        ]
+        session = await registry.get_session(sid)
+        authorize = CommandDispatch.authorize_write
+
+        async def changed_at_write(dispatch):
+            # Keep the socket, owner and generation stable. Only its registered root changes.
+            session.project_path = str(tmp_path / "replacement")
+            return await authorize(dispatch)
+
+        monkeypatch.setattr(CommandDispatch, "authorize_write", changed_at_write)
+        release.set()
+        await asyncio.wait_for(service.tasks[identity], 5)
+        assert observed == [sid]
+        assert len(peer.executes) == 2
+    finally:
+        release.set()
+        await hub.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_process", [True, False])
+async def test_guarded_stage_after_editor_reload_requires_the_original_process(
+    hub_environment, tmp_path, monkeypatch, same_process
+):
+    from time import monotonic
+    from core.config import config
+    from services.registry.operation_target import capture_target
+    from services.verification.service import BoundContext, VerificationIO
+    from tests.http.test_local_project_context import A_HASH, Peer
+    from transport.command_resume import CAPABILITY
+    from transport.local_project_context import (
+        LocalProjectContext,
+        local_project_context,
+        project_root_digest,
+    )
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    hub, registry = hub_environment
+    hub.configure(registry)
+    original = await Peer(hub, tmp_path, A_HASH).register()
+    original.websocket.state.plugin_features = {CAPABILITY}
+    original.websocket.state.plugin_resume_generation = "1" * 32
+    guard = LocalProjectContext()
+    await hub.capture_local_project_context(guard, A_HASH, project_root_digest(str(tmp_path)))
+    token = local_project_context.set(guard)
+    try:
+        ctx = BoundContext(SimpleNamespace(), "Same@" + A_HASH, None)
+        io = VerificationIO(ctx, await capture_target(ctx.instance))
+        replacement = await Peer(hub, tmp_path, A_HASH).register()
+        replacement.websocket.state.plugin_features = {CAPABILITY}
+        replacement.websocket.state.plugin_resume_generation = ("1" if same_process else "2") * 32
+        if same_process:
+            await io.native("manage_verification", {"action": "profiles"}, monotonic() + 5)
+            assert len(replacement.executes) == 1
+        else:
+            with pytest.raises(ConnectionError, match="verification_target_unavailable"):
+                await io.native("manage_verification", {"action": "profiles"}, monotonic() + 5)
+            assert replacement.executes == []
+        assert original.executes == []
+    finally:
+        local_project_context.reset(token)
+        await hub.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,action,params",
+    [
+        ("manage_script_quality", "analyze", {"paths": ["Assets/Example.cs"]}),
+        ("manage_verification", "run", {"preparation_id": "b" * 32}),
+    ],
+)
+async def test_legacy_composition_validators_reject_guard_before_dispatch(
+    monkeypatch, tmp_path, name, action, params
+):
+    from cli.utils.config import CLIConfig
+    from cli.utils.connection import UnityCommandError
+    import cli.utils.composed_tools as composed
+    from models.script_quality import parse_quality_options
+    from models.verification import parse_verification_options
+
+    calls = []
+
+    class LegacyClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def call_tool_mcp(self, tool, arguments):
+            calls.append(tool)
+            parser = (
+                parse_quality_options
+                if tool == "manage_script_quality"
+                else parse_verification_options
+            )
+            with pytest.raises(ValueError, match="expected_project"):
+                parser(arguments["action"], arguments["options"])
+            return SimpleNamespace(
+                is_error=False,
+                structured_content={"success": False, "error": "invalid options"},
+                content=[],
+            )
+
+    monkeypatch.setattr(composed, "DiagnosticClient", lambda *_: LegacyClient())
+    monkeypatch.setattr(composed, "_auth_headers", lambda *_: {})
+    with pytest.raises(UnityCommandError):
+        await composed.send_composed_tool(
+            name,
+            action,
+            params,
+            CLIConfig(unity_instance="a" * 16, expected_project_root=str(tmp_path)),
+        )
+    assert calls == [name]

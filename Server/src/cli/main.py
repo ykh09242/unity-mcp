@@ -304,7 +304,7 @@ def raw_command(ctx: Context, command_type: str, params: tuple):
 
     This sends JSON to /api/command, or /api/context-command when a project guard is active.
     Python-composed MCP tools use dedicated CLI commands over tools/call. For a verification
-    report, use `verification report` with the exact --instance Name@hash and --no-project-context.
+    report, use `verification report` with the exact project instance.
 
     \b
     Examples:
