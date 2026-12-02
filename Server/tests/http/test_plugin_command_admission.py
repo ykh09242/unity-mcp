@@ -151,6 +151,51 @@ async def reject_without_send(
             await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.asyncio
+async def test_verification_releases_only_hub_refused_starts(admission_hub, monkeypatch):
+    from models.verification import VerificationProfile
+    from services.registry.operation_target import capture_target
+    from services.verification.reports import ReportStore
+    from services.verification.runner import VerificationRunner
+    from services.verification.service import BoundContext, VerificationIO
+
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(config, "transport_mode", "http")
+    session = "a" * 16
+    socket = await register_socket(admission_hub, session, None)
+    instance = f"{session}@{session}"
+    target = await capture_target(instance)
+    io = VerificationIO(BoundContext(None, instance, None), target)
+    store = ReportStore()
+    owner = target.scope.key
+
+    async def start():
+        identity = store.create(owner, {})
+        runner = VerificationRunner(io, VerificationProfile(test_mode="EditMode"), {})
+        await runner.run_test_job("a" * 64, SimpleNamespace(window_id=None))
+        report = runner.report
+        store.finish(identity, owner, report, settled=report["native_settled"])
+        return report["children"][0]
+
+    monkeypatch.setattr(PluginHub, "MAX_PENDING_COMMANDS", 0)
+    for _ in range(store.max_active_per_scope):
+        child = await start()
+        assert child == {"kind": "tests", "job_id": None, "dispatch": "refused", "settled": True}
+    socket.send_json.assert_not_awaited()
+
+    # Identical JSON returned over the wire cannot prove the handler never started.
+    async def reply(payload):
+        PluginHub._pending[payload["id"]]["future"].set_result(
+            json.loads(json.dumps(PluginHub._command_capacity_response()))
+        )
+
+    monkeypatch.setattr(PluginHub, "MAX_PENDING_COMMANDS", 1)
+    socket.send_json.side_effect = reply
+    child = await start()
+    assert child == {"kind": "tests", "job_id": None, "dispatch": "unknown", "settled": False}
+    socket.send_json.assert_awaited_once()
+
+
 @pytest_asyncio.fixture
 async def held_payload(monkeypatch):
     """Hold a large command after copying, before the production estimator returns."""

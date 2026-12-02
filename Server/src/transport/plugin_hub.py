@@ -140,6 +140,7 @@ from transport.native_arbitration import (
     CAPABILITY as ARBITRATION_CAPABILITY,
     NativeArbitrationRequest,
     NativeNotStarted,
+    VerifiedQueueRefusal,
     decode_native_reply,
     valid_generation,
     may_retry_wire_attempt,
@@ -983,13 +984,15 @@ class PluginHub(WebSocketEndpoint):
         )
 
     @staticmethod
-    def _command_capacity_response() -> dict[str, Any]:
-        return MCPResponse(
-            success=False,
-            error="Unity command capacity reached; please retry",
-            hint="retry",
-            data={"reason": "command_capacity", "retry_after_ms": 250},
-        ).model_dump()
+    def _command_capacity_response() -> VerifiedQueueRefusal:
+        return VerifiedQueueRefusal(
+            MCPResponse(
+                success=False,
+                error="Unity command capacity reached; please retry",
+                hint="retry",
+                data={"reason": "command_capacity", "retry_after_ms": 250},
+            ).model_dump()
+        )
 
     @classmethod
     def _pending_usage(cls, session_id, user_id, *, reserve=None):
@@ -2547,7 +2550,9 @@ class PluginHub(WebSocketEndpoint):
             )
             reserve = cls._pending_reservation(session_id, user_id, _payload_bytes, control=control)
             if reserve is None:
-                if budget.dispatched:
+                # A queued original already reached the Editor, even when its
+                # last reply cleared the current attempt's dispatch uncertainty.
+                if budget.dispatched or (_resume is not None and _resume.dispatched):
                     return command_outcome_unknown(
                         command_type,
                         "Command capacity prevented recovery of the previous attempt",

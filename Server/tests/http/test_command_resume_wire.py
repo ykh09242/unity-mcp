@@ -143,6 +143,26 @@ def respond(socket, command, state, payload=None, *, refusal_reason=None):
     )
 
 
+@pytest.mark.parametrize("state", ["queued", "executing"])
+def test_hub_capacity_after_original_dispatch_keeps_outcome_unknown(
+    wire_client, monkeypatch, state
+):
+    from transport.native_arbitration import VerifiedQueueRefusal
+
+    with wire_client.websocket_connect("/hub/plugin") as socket:
+        session_id = register(socket)["session_id"]
+        future = wire_client.portal.start_task_soon(
+            partial(PluginHub.send_command, session_id, "manage_scene", {"action": "save"})
+        )
+        original = socket.receive_json()
+        monkeypatch.setattr(PluginHub, "_pending_reservation", lambda *_args, **_kwargs: None)
+        respond(socket, original, state)
+        result = future.result(watchdog_timeout())
+    assert not isinstance(result, VerifiedQueueRefusal)
+    assert result["data"]["reason"] == "outcome_unknown"
+    assert result["data"]["command_id"] == original["id"]
+
+
 @pytest.mark.parametrize("replacement_editor", [EDITOR, "f" * 32])
 def test_failed_asgi_write_can_only_recover_the_original_invocation(
     wire_client, isolated_hub, replacement_editor, monkeypatch
