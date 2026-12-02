@@ -1,8 +1,10 @@
 """Bounded MCP SDK inventory for ``tool list --advertised``."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 
 import anyio
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from cli.utils.config import CLIConfig
 from cli.utils.connection import (
@@ -35,6 +37,7 @@ from cli.utils.tool_description import (
 )
 
 _TOOL_FIELDS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+_MAX_SCAN_ATTEMPTS = 3
 _GUARD_MESSAGES = {
     "project_mismatch": "The selected Editor belongs to a different local project.",
     "wrong_target": "The server did not confirm the requested Editor.",
@@ -45,7 +48,11 @@ _GUARD_MESSAGES = {
 }
 
 
-async def _collect_tools(client, meta, deadline):
+def _catalog_stamp(client) -> tuple[int, int | None]:
+    return client.tool_inventory_epoch, client.legacy_tool_inventory_stamp
+
+
+async def _collect_tools(client, meta, deadline, stamp):
     tools = {}
     cursors = set()
     cursor = None
@@ -53,6 +60,9 @@ async def _collect_tools(client, meta, deadline):
     for _ in range(_MAX_PAGES):
         _remaining(deadline)
         page = await client.list_tools_mcp(cursor=cursor, meta=meta)
+        await anyio.lowlevel.checkpoint()
+        if _catalog_stamp(client) != stamp:
+            return None
         count += len(page.tools)
         if count > _MAX_COMPONENTS:
             break
@@ -67,6 +77,30 @@ async def _collect_tools(client, meta, deadline):
         if not isinstance(cursor, str) or len(cursor) > 1024 or cursor in cursors:
             break
         cursors.add(cursor)
+    raise DiagnosticLimit()
+
+
+async def _collect_stable_tools(client, config, deadline, selection):
+    target = selection.instance_id if selection is not None else config.unity_instance
+    meta = {"unity_instance": target} if target else None
+    bound = replace(config, unity_instance=target) if selection is not None else None
+    modern = client.protocol_version in MODERN_PROTOCOL_VERSIONS
+    watch_seen = False
+    for _ in range(_MAX_SCAN_ATTEMPTS):
+        _remaining(deadline)
+        watch = client.watch_modern_tool_inventory() if modern else nullcontext(False)
+        async with watch as modern_watch:
+            stamp = _catalog_stamp(client)
+            watch_available = modern_watch or stamp[1] is not None
+            if watch_seen and not watch_available:
+                raise DiagnosticLimit()
+            watch_seen |= watch_available
+            tools = await _collect_tools(client, meta, deadline, stamp)
+            if bound is not None and await read_guarded_project(client, bound, "auto") != selection:
+                raise ProjectGuardError("project_selection_changed", 3, "retry_later")
+            await anyio.lowlevel.checkpoint()
+        if tools is not None and _catalog_stamp(client) == stamp:
+            return tools
     raise DiagnosticLimit()
 
 
@@ -100,21 +134,10 @@ async def list_advertised_tools(config: CLIConfig) -> dict:
             async with _open_diagnostic_client(client, deadline):
                 try:
                     with anyio.fail_after(_remaining(deadline)):
-                        target = config.unity_instance
                         selection = (
                             await read_guarded_project(client, config, "auto") if guarded else None
                         )
-                        if selection is not None:
-                            target = selection.instance_id
-                        tools = await _collect_tools(
-                            client, {"unity_instance": target} if target else None, deadline
-                        )
-                        if selection is not None:
-                            bound = replace(config, unity_instance=selection.instance_id)
-                            if await read_guarded_project(client, bound, "auto") != selection:
-                                raise ProjectGuardError(
-                                    "project_selection_changed", 3, "retry_later"
-                                )
+                        tools = await _collect_stable_tools(client, config, deadline, selection)
                         protocol = client.protocol_version
                 except ProjectGuardError as error:
                     guard_failure = error
@@ -130,7 +153,7 @@ async def list_advertised_tools(config: CLIConfig) -> dict:
                 {
                     "success": False,
                     "code": "advertised_listing_incomplete",
-                    "error": "The server tool list did not complete within the inventory limits.",
+                    "error": "The server tool list did not stabilize or finish within the inventory limits. Retry the listing.",
                 }
             ) from None
         raise UnityConnectionError(

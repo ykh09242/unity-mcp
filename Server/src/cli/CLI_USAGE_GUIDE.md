@@ -698,7 +698,7 @@ unity-mcp editor custom-tool "MyBuildTool"
 unity-mcp editor custom-tool "Deploy" --params '{"target": "Android"}'
 ```
 
-`tool list --advertised` follows the connected server's `tools/list` pages. `--instance` scopes requests to the selected Editor, and local project guards require a matching project before the inventory is returned. Incomplete listings exit with an error. JSON includes the live tool descriptors and the listing scope.
+`tool list --advertised` follows the connected server's `tools/list` pages. `--instance` scopes requests to the selected Editor, and local project guards require a matching project before the inventory is returned. A tool-list change notification triggers a fresh scan within the same request deadline. Incomplete or repeatedly changing listings exit with an error. JSON includes the live tool descriptors and the listing scope.
 
 ### VFX Commands
 
