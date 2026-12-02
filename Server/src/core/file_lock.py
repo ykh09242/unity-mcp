@@ -14,15 +14,18 @@ class FileLockError(OSError):
 
 
 @contextmanager
-def file_lock(path: Path, *, wait: bool = True, timeout_seconds: float = 30) -> Iterator[None]:
-    """Keep a stable inode; removing lock files can split cross-process ownership."""
+def file_lock(
+    path: Path, *, wait: bool = True, timeout_seconds: float = 30, read_only: bool = False
+) -> Iterator[None]:
+    """Keep a stable inode; read-only acquisition opens an existing lock without writing."""
     try:
         info = path.lstat()
     except FileNotFoundError:
         info = None
     if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1):
         raise ValueError("Lock files must be regular files without additional links")
-    descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    flags = os.O_RDONLY if read_only else os.O_CREAT | os.O_RDWR
+    descriptor = os.open(path, flags, 0o600)
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:

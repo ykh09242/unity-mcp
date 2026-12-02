@@ -443,6 +443,20 @@ before new members are published; interruption cannot leave a completed mixed pa
 publication restores the previous reports and completion manifest. A blocked rollback retains
 its private recovery directory and reports its path instead of discarding the originals.
 
+Writers take an OS lock on the persistent `.mcp-report-export.guard` file. Keep this file
+in place so concurrent publishers use the same lock. A process exit releases the lock
+automatically. After an interrupted export, a verified previous generation is still readable
+if it is intact. If replacement was interrupted, re-export into the directory to publish a new
+complete generation. The `.mcp-report-*` staging directory may still contain copies of earlier
+reports. Keep these files if they are needed for recovery.
+
+Older CLI versions use an exclusive-create file at `.mcp-report-export.lock` instead.
+Current writers create a temporary empty directory at that path to exclude older writers.
+If `.mcp-report-export.lock` is a regular file, confirm that all older exporters using the
+output directory have stopped, preserve any report copies you need, and remove that file
+before retrying with an updated CLI. The updated CLI cannot establish whether an older
+process still owns a regular marker and leaves it in place.
+
 A consumer that can run concurrently with export must require the completion manifest,
 verify each member's hash, and re-read the unchanged manifest after reading all members.
 The server environment provides `cli.utils.play_scenario_artifact_io.read_completed_reports`

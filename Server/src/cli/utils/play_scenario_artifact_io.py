@@ -1,4 +1,4 @@
-"""Guarded publication of a report pair with rollback on an interrupted write."""
+"""Guarded publication of a report pair with rollback and crash-safe ownership."""
 
 import hashlib
 import json
@@ -9,8 +9,20 @@ import tempfile
 from uuid import uuid4
 
 from cli.utils.play_scenario_analysis_io import safe_local_path
+from core.file_lock import file_lock
 
 COMPLETION_MANIFEST = "report.complete.json"
+_EXPORT_GUARD = ".mcp-report-export.guard"
+_EXPORT_MARKER = ".mcp-report-export.lock"
+_RESERVED_NAMES = {COMPLETION_MANIFEST, _EXPORT_GUARD, _EXPORT_MARKER}
+
+
+def _valid_report_name(name: str) -> bool:
+    return (
+        Path(name).name == name
+        and name not in ("", ".", "..")
+        and name.rstrip(" .").casefold() not in _RESERVED_NAMES
+    )
 
 
 def _identity(path: Path) -> tuple[int, int, int, int] | None:
@@ -24,13 +36,42 @@ def _identity(path: Path) -> tuple[int, int, int, int] | None:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def _publication_marker(path: Path) -> os.stat_result | None:
+    try:
+        info = safe_local_path(path).lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode):
+        raise OSError(
+            f"Legacy report publication lock at {path}. "
+            "Verify that older exporters have stopped before recovering this directory."
+        )
+    return info
+
+
+def _check_publication(directory: Path) -> None:
+    marker = directory / _EXPORT_MARKER
+    if _publication_marker(marker) is None:
+        return
+    # A crashed writer can leave the marker, while the OS releases its guard.
+    try:
+        with file_lock(safe_local_path(directory / _EXPORT_GUARD), wait=False, read_only=True):
+            pass
+    except BlockingIOError as error:
+        raise OSError("Report publication is in progress") from error
+    except FileNotFoundError as error:
+        raise OSError(f"Report publication guard is missing for {marker}") from error
+
+
 def preflight_report_output(directory: Path, names: tuple[str, ...]) -> Path:
     """Check final entries and writability before starting expensive native work."""
     directory = safe_local_path(directory)
-    for name in (*names, COMPLETION_MANIFEST):
-        if Path(name).name != name or name in ("", ".", ".."):
-            raise ValueError("Report names must be plain filenames")
+    _check_publication(directory)
+    for name in names:
+        if not _valid_report_name(name):
+            raise ValueError("Report names must be plain, unreserved filenames")
         _identity(directory / name)
+    _identity(directory / COMPLETION_MANIFEST)
     directory.mkdir(parents=True, exist_ok=True)
     safe_local_path(directory)
     descriptor, probe = tempfile.mkstemp(prefix=".mcp-write-check-", dir=directory)
@@ -49,8 +90,8 @@ def publish_reports(
     read_completed_reports, which rejects incomplete or changed generations.
     """
     preserved = preserved or {}
-    if COMPLETION_MANIFEST in reports or set(preserved) & set(reports):
-        raise ValueError("Reserved or duplicate report name")
+    if reports.keys() & preserved.keys():
+        raise ValueError("Duplicate report name")
     directory = preflight_report_output(directory, tuple(reports) + tuple(preserved))
     manifest = {
         "schema_version": 1,
@@ -64,9 +105,19 @@ def publish_reports(
         **reports,
         COMPLETION_MANIFEST: (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8"),
     }
-    lock = safe_local_path(directory / ".mcp-report-export.lock")
-    with lock.open("xb") as lock_stream:
-        lock_identity = os.fstat(lock_stream.fileno())
+    marker = safe_local_path(directory / _EXPORT_MARKER)
+    guard = safe_local_path(directory / _EXPORT_GUARD)
+    # Leave the guard in place so all processes lock the same inode. The
+    # marker directory keeps older clients out until this transaction ends.
+    with file_lock(guard, wait=False):
+        try:
+            marker.mkdir()
+        except FileExistsError:
+            _publication_marker(marker)
+            with os.scandir(marker) as entries:
+                if next(entries, None) is not None:
+                    raise OSError(f"Report publication marker is not empty: {marker}")
+        marker_info = safe_local_path(marker).lstat()
         stage = None
         keep_recovery = False
         try:
@@ -133,20 +184,16 @@ def publish_reports(
                     for owned in (stage / name, stage / (name + ".previous")):
                         safe_local_path(owned).unlink(missing_ok=True)
                 safe_local_path(stage).rmdir()
-            # Close before unlink for Windows; never remove a replaced lock entry.
-            lock_stream.close()
-            info = safe_local_path(lock).stat()
-            if (info.st_dev, info.st_ino) == (lock_identity.st_dev, lock_identity.st_ino):
-                lock.unlink()
+            current = _publication_marker(marker)
+            if current is not None and os.path.samestat(marker_info, current):
+                marker.rmdir()
 
 
 def read_completed_reports(directory: Path) -> dict[str, bytes]:
     """Read one verified generation, raising OSError while publication is incomplete."""
     directory = safe_local_path(directory)
-    lock = safe_local_path(directory / ".mcp-report-export.lock")
     marker = safe_local_path(directory / COMPLETION_MANIFEST)
-    if lock.exists():
-        raise OSError("Report publication is in progress")
+    _check_publication(directory)
     _identity(marker)
     content = marker.read_bytes()
     try:
@@ -158,7 +205,7 @@ def read_completed_reports(directory: Path) -> dict[str, bytes]:
             raise ValueError("Empty report completion manifest")
         result = {}
         for name, digest in files.items():
-            if Path(name).name != name or name in ("", ".", "..", COMPLETION_MANIFEST):
+            if not _valid_report_name(name):
                 raise ValueError("Invalid report name")
             path = safe_local_path(directory / name)
             _identity(path)
@@ -168,6 +215,7 @@ def read_completed_reports(directory: Path) -> dict[str, bytes]:
             result[name] = data
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise OSError("Invalid report completion manifest") from exc
-    if lock.exists() or marker.read_bytes() != content:
+    _check_publication(directory)
+    if marker.read_bytes() != content:
         raise OSError("Report generation changed while reading; retry")
     return result

@@ -2,13 +2,47 @@
 
 import os
 from pathlib import Path
+import subprocess
+import sys
+import time
 
 import pytest
 from cli.main import cli
+from cli.utils.play_scenario_artifact_io import (
+    COMPLETION_MANIFEST,
+    publish_reports,
+    read_completed_reports,
+)
 from cli.utils.play_scenario_reports import write_suite_artifacts, write_player_artifacts
 from click.testing import CliRunner
 
 REPORT = {"suite": {"name": "new"}, "status": "succeeded", "scenarios": []}
+
+_CRASHING_WRITER = """
+import os
+from pathlib import Path
+import sys
+from cli.utils import play_scenario_artifact_io as artifact_io
+
+directory, phase = Path(sys.argv[1]), sys.argv[2]
+def crash():
+    if phase == "holding":
+        Path(sys.argv[3]).touch()
+        sys.stdin.readline()
+    os._exit(23)
+
+if phase == "replacing":
+    replace = os.replace
+    def interrupt(source, target):
+        replace(source, target)
+        if Path(target) == directory / "suite.json":
+            crash()
+    os.replace = interrupt
+else:
+    artifact_io.tempfile.mkdtemp = lambda **kwargs: crash()
+
+artifact_io.publish_reports(directory, {"suite.json": b"child", "junit.xml": b"child"})
+"""
 
 
 def test_second_write_failure_preserves_previous_complete_pair(tmp_path, monkeypatch):
@@ -104,8 +138,6 @@ def test_player_export_preserves_exact_native_bytes(tmp_path):
 
 
 def test_publication_never_exposes_a_complete_mixed_pair(tmp_path, monkeypatch):
-    from cli.utils.play_scenario_artifact_io import publish_reports
-
     publish_reports(tmp_path, {"suite.json": b"old", "junit.xml": b"old"})
     replace = os.replace
     observed = []
@@ -123,12 +155,6 @@ def test_publication_never_exposes_a_complete_mixed_pair(tmp_path, monkeypatch):
 
 
 def test_manifest_is_last_and_restored_after_failed_commit(tmp_path, monkeypatch):
-    from cli.utils.play_scenario_artifact_io import (
-        COMPLETION_MANIFEST,
-        publish_reports,
-        read_completed_reports,
-    )
-
     old = {"suite.json": b"old", "junit.xml": b"old"}
     publish_reports(tmp_path, old)
     marker = (tmp_path / COMPLETION_MANIFEST).read_bytes()
@@ -155,8 +181,6 @@ def test_manifest_is_last_and_restored_after_failed_commit(tmp_path, monkeypatch
 
 
 def test_completed_reader_rejects_modified_member_and_player_includes_native_bytes(tmp_path):
-    from cli.utils.play_scenario_artifact_io import read_completed_reports
-
     native = b'{"status":"succeeded", "evidence":"native bytes"}\n'
     (tmp_path / "run.json").write_bytes(native)
     write_player_artifacts({"status": "succeeded"}, tmp_path)
@@ -164,3 +188,96 @@ def test_completed_reader_rejects_modified_member_and_player_includes_native_byt
     (tmp_path / "junit.xml").write_bytes(b"modified")
     with pytest.raises(OSError, match="differs"):
         read_completed_reports(tmp_path)
+
+
+@pytest.mark.parametrize("phase", ["staging", "replacing"])
+def test_crashed_export_can_be_republished(tmp_path, monkeypatch, phase):
+    previous = {"suite.json": b"old", "junit.xml": b"old"}
+    publish_reports(tmp_path, previous)
+    result = subprocess.run(
+        [sys.executable, "-c", _CRASHING_WRITER, str(tmp_path), phase],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 23, result.stderr.decode(errors="replace")
+
+    if phase == "staging":
+        open_file = os.open
+
+        def open_read_only(path, flags, *args, **kwargs):
+            assert not flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)
+            return open_file(path, flags, *args, **kwargs)
+
+        with monkeypatch.context() as read_only:
+            read_only.setattr(os, "open", open_read_only)
+            assert read_completed_reports(tmp_path) == previous
+    else:
+        assert (tmp_path / "suite.json").read_bytes() == b"child"
+        with pytest.raises(OSError):
+            read_completed_reports(tmp_path)
+
+    reports = {"suite.json": b"retry", "junit.xml": b"retry"}
+    publish_reports(tmp_path, reports)
+    assert read_completed_reports(tmp_path) == reports
+
+
+def test_active_exporter_keeps_ownership_until_process_exit(tmp_path):
+    directory = tmp_path / "export"
+    ready = tmp_path / "ready"
+    previous = {"suite.json": b"old", "junit.xml": b"old"}
+    publish_reports(directory, previous)
+    child = subprocess.Popen(
+        [sys.executable, "-c", _CRASHING_WRITER, str(directory), "holding", str(ready)],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists(), "Child did not acquire the publication lock"
+        with pytest.raises(OSError):
+            publish_reports(directory, {"suite.json": b"competing", "junit.xml": b"competing"})
+        with pytest.raises(OSError), (directory / ".mcp-report-export.lock").open("xb"):
+            pytest.fail("A legacy writer acquired the live publication marker")
+        with pytest.raises(OSError, match="in progress"):
+            read_completed_reports(directory)
+    finally:
+        try:
+            _, stderr = child.communicate("exit\n", timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            raise
+    assert child.returncode == 23, stderr
+    assert read_completed_reports(directory) == previous
+
+
+def test_legacy_regular_lock_is_preserved_until_verified_by_operator(tmp_path):
+    previous = {"suite.json": b"old", "junit.xml": b"old"}
+    publish_reports(tmp_path, previous)
+    legacy = tmp_path / ".mcp-report-export.lock"
+    legacy.write_bytes(b"")
+    with pytest.raises(OSError, match="Legacy report publication lock"):
+        read_completed_reports(tmp_path)
+    with pytest.raises(OSError, match="Legacy report publication lock"):
+        publish_reports(tmp_path, {"suite.json": b"new", "junit.xml": b"new"})
+    assert legacy.is_file()
+    assert (tmp_path / "suite.json").read_bytes() == previous["suite.json"]
+
+
+@pytest.mark.parametrize("name", [".mcp-report-export.guard", ".MCP-REPORT-EXPORT.GUARD."])
+def test_report_cannot_replace_stable_guard(tmp_path, name):
+    reports = {"suite.json": b"old", "junit.xml": b"old"}
+    publish_reports(tmp_path, reports)
+    guard = tmp_path / ".mcp-report-export.guard"
+    before = guard.stat()
+    with pytest.raises(ValueError, match="unreserved"):
+        publish_reports(tmp_path, {name: b"replacement"})
+    assert read_completed_reports(tmp_path) == reports
+    publish_reports(tmp_path, reports)
+    assert os.path.samestat(before, guard.stat())
