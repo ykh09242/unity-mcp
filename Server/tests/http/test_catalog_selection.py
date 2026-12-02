@@ -458,6 +458,75 @@ async def test_search_retries_preserve_only_an_explicit_project_binding(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["legacy", "2026-07-28"])
+@pytest.mark.parametrize("tool_name", ["manage_tools", "search_unity_tools"])
+@pytest.mark.parametrize("matched", [True, False])
+async def test_ranked_navigation_browse_preserves_the_resolved_project(
+    catalog_server, monkeypatch, protocol, tool_name, matched
+):
+    server, registry, _, _ = catalog_server
+    server.tool(name="search_unity_tools")(search_unity_tools)
+    middleware = next(
+        item for item in server.middleware if isinstance(item, UnityInstanceMiddleware)
+    )
+    monkeypatch.setattr(
+        middleware,
+        "_inject_unity_instance",
+        partial(UnityInstanceMiddleware._inject_unity_instance, middleware),
+    )
+    monkeypatch.setattr(
+        middleware, "_maybe_autoselect_instance", AsyncMock(return_value="First@first")
+    )
+    await registry.register("one", "First", "first", "6000")
+    await registry.register("two", "Second", "second", "6001")
+    await publish(registry, "one", ["scene_probe"])
+    await publish(registry, "two", ["scene_probe"])
+
+    @server.resource("mcpforunity://navigation/fixed")
+    def fixed() -> str:
+        pytest.fail("Catalog browsing read a resource")
+
+    @server.resource("mcpforunity://navigation/{item}")
+    def template(item: str) -> str:
+        pytest.fail("Catalog browsing expanded a resource template")
+
+    arguments = {"query": "scene_probe" if matched else "zzzxqnonexistenttt"}
+    if tool_name == "manage_tools":
+        arguments["action"] = "search"
+    async with Client(server, mode=protocol, cache=False) as client:
+        outcome = (
+            await client.call_tool(tool_name, {**arguments, "unity_instance": "seco"})
+        ).structured_content
+        implicit = (await client.call_tool(tool_name, arguments)).structured_content
+        assert bool(outcome["results"]) is matched
+        nav = outcome["navigation"]
+        assert nav["groups"]
+        branches = [*nav["groups"], nav["resources"], nav["resource_templates"]]
+        assert all(branch["browse"]["unity_instance"] == "Second@second" for branch in branches)
+        nav_implicit = implicit["navigation"]
+        assert all(
+            "unity_instance" not in branch["browse"]
+            for branch in (
+                *nav_implicit["groups"],
+                nav_implicit["resources"],
+                nav_implicit["resource_templates"],
+            )
+        )
+        fixed_page = (
+            await client.call_tool("manage_tools", nav["resources"]["browse"])
+        ).structured_content
+        template_page = (
+            await client.call_tool("manage_tools", nav["resource_templates"]["browse"])
+        ).structured_content
+    (item,) = fixed_page["resources"]
+    assert item["read_call"]["params"]["_meta"] == {"unity_instance": "Second@second"}
+    (item,) = template_page["resource_templates"]
+    assert item["native_read_after_expansion"]["params"]["_meta"] == {
+        "unity_instance": "Second@second"
+    }
+
+
+@pytest.mark.asyncio
 async def test_stdio_filters_after_session_transforms_and_discards_stale_catalog(
     catalog_server, monkeypatch
 ):

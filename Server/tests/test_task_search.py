@@ -407,7 +407,7 @@ async def test_mcp_resolves_scope_before_running_cpu_search_off_the_event_loop(m
         return search(request, entries, visible_names=visible_names, resources=resources)
 
     monkeypatch.setattr(task_search, "search_catalog", rank)
-    ctx = SimpleNamespace(fastmcp=SimpleNamespace())
+    ctx = SimpleNamespace(fastmcp=SimpleNamespace(), get_state=AsyncMock(return_value=None))
     result = await manage_tools.search_unity_tools(
         ctx, query="fonction disponible", catalog_query="read_sample"
     )

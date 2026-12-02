@@ -533,13 +533,21 @@ async def search_unity_tools(
                 if binding["kind"] == "resource_template":
                     binding["input_contract"] = RESOURCE_TEMPLATE_EXPANSION
         return outcome
+    project = await _retry_project_binding(ctx)
+    if project and (navigation := outcome.get("navigation")):
+        for branch in (
+            *navigation["groups"],
+            navigation["resources"],
+            navigation["resource_templates"],
+        ):
+            branch["browse"].update(project)
+
     ranked = [*outcome.get("routes", ()), *outcome.get("no_match", {}).get("alternatives", ())]
     for group in outcome.get("route_groups", ()):
         ranked.extend((group["representative"], *group["alternatives"]))
     tool_rows = [row for row in ranked if row["kind"] == "tool" and "arguments" in row]
     resource_rows = [row for row in ranked if row["kind"] in {"resource", "resource_template"}]
     if tool_rows or resource_rows:
-        project = await _retry_project_binding(ctx)
         for row in tool_rows:
             _bind_tool_project(ctx, project, entries[row["tool"]], row["arguments"])
         readers = await _resource_readers(ctx, request) if resource_rows else set()
@@ -568,7 +576,7 @@ async def search_unity_tools(
                             mode="json",
                         ),
                         "query": query,
-                        **(await _retry_project_binding(ctx)),
+                        **project,
                     },
                     "omit": ["observation_source", "required_values"],
                 }
