@@ -18,7 +18,8 @@ from services.script_quality.results import QualityResults, RetentionRefused
 from services.registry.operation_target import capture_target
 from services.tools import get_unity_instance_from_context
 from transport.legacy.unity_connection import async_send_command_with_retry
-from transport.native_arbitration import VerifiedQueueRefusal
+from transport.local_project_context import local_project_context
+from transport.native_arbitration import VerifiedNotDispatched
 from transport.unity_transport import send_with_unity_instance
 
 
@@ -396,9 +397,15 @@ class ScriptQualityService:
             remaining,
         )
         # Settle this attempt before rechecking access to its public response.
-        if on_refusal is not None and isinstance(response, VerifiedQueueRefusal):
+        refused = on_refusal is not None and isinstance(response, VerifiedNotDispatched)
+        if refused:
             on_refusal()
         if not target.is_current():
+            if refused and local_project_context.get() is not None:
+                # Return only the local admission outcome for the retired target.
+                return self.error(
+                    "analysis_target_changed", "Project-bound analysis did not start."
+                )
             raise ConnectionError("analysis_target_changed")
         if check is not None:
             check()

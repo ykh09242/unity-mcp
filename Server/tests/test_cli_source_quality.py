@@ -391,6 +391,96 @@ async def test_detached_verification_keeps_its_project_fence_through_socket_writ
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation", ["analysis", "verification_baseline", "verification_run", "dispatched"]
+)
+async def test_guarded_analysis_settles_only_a_proven_prewrite_refusal(
+    monkeypatch, tmp_path, hub_environment, operation
+):
+    import asyncio
+    from core.config import config
+    from services.composed_project import execute_composed
+    from services.script_quality.service import ScriptQualityService
+    from services.verification.runner import VerificationRunner
+    from services.verification.service import VerificationService
+    from tests.http.test_local_project_context import A_HASH, Peer
+    from tests.integration.test_helpers import DummyContext
+    from transport.command_dispatch import CommandDispatch
+    from transport.local_project_context import project_root_digest
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    hub, registry = hub_environment
+    hub.configure(registry)
+    reply = {"success": True, "data": {"document": {"schema_version": 1, "profiles": {}}}}
+    peer = await Peer(hub, tmp_path, A_HASH, reply).register()
+    sid = peer.websocket.state.plugin_session_id
+    session = await registry.get_session(sid)
+    quality = ScriptQualityService()
+    verification = VerificationService()
+    ctx = DummyContext()
+    ctx.fastmcp = SimpleNamespace(_script_quality_service=quality)
+    await ctx.set_state("unity_instance", "Same@" + A_HASH)
+    await ctx.set_state("unity_session_id", sid)
+    params = {
+        "paths": ["Assets/File.cs"],
+        "expected_project": {
+            "unity_instance": A_HASH,
+            "expected_project_root_sha256": project_root_digest(str(tmp_path)),
+        },
+    }
+    authorize = CommandDispatch.authorize_write
+
+    async def at_write(dispatch):
+        if dispatch.payload["name"] == "manage_script_quality" and operation != "dispatched":
+            session.project_path = str(tmp_path / "replacement")
+        return await authorize(dispatch)
+
+    async def after_write():
+        session.project_path = str(tmp_path / "replacement")
+        # Untrusted response fields alone cannot prove that the native job stayed unstarted.
+        peer.reply = {"success": False, "data": {"dispatch": "not_dispatched"}}
+
+    async def run_analysis(runner):
+        await runner.analysis(None)
+        runner.publish()
+        return runner.report
+
+    monkeypatch.setattr(CommandDispatch, "authorize_write", at_write)
+    try:
+        if operation == "verification_run":
+            monkeypatch.setattr(VerificationRunner, "run", run_analysis)
+            started = await execute_composed(verification, ctx, "run", params)
+            run_id = started["data"]["run_id"]
+            await asyncio.wait_for(verification.tasks[run_id], 5)
+            report = verification.store.read(run_id, ("local", A_HASH))
+            (child,) = report["children"]
+            assert child["settled"] and child["dispatch"] == "refused" and report["native_settled"]
+        elif operation == "verification_baseline":
+            response = await execute_composed(
+                verification, ctx, "prepare", {**params, "capture_baseline": True}
+            )
+            assert response["analysis_job_created"] is False
+            assert not verification.preparations
+        else:
+            if operation == "dispatched":
+                peer.before_reply = after_write
+            response = await execute_composed(quality, ctx, "analyze", params)
+            if operation == "dispatched":
+                assert response["code"] == "analysis_transport_unknown"
+                assert list(quality.results.active) == [response["job_id"]]
+                assert not quality.jobs[response["job_id"]].terminal
+            else:
+                assert response["analysis_job_created"] is False
+        frames = [frame for frame in peer.executes if frame["name"] == "manage_script_quality"]
+        assert len(frames) == int(operation == "dispatched")
+        if operation != "dispatched":
+            assert len(quality.jobs) == 1
+            assert all(job.terminal for job in quality.jobs.values()) and not quality.results.active
+    finally:
+        await hub.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("same_process", [True, False])
 async def test_guarded_stage_after_editor_reload_requires_the_original_process(
     hub_environment, tmp_path, monkeypatch, same_process

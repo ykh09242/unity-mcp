@@ -7,7 +7,7 @@ from core.verification_timing import interval
 from services.script_quality.pages import encoded_size
 from services.verification.console import ConsoleObservation
 from services.verification.reports import final_verdict, test_settled, test_verdict
-from transport.native_arbitration import VerifiedQueueRefusal
+from transport.native_arbitration import VerifiedNotDispatched
 
 
 class VerificationCanceled(Exception):
@@ -426,7 +426,7 @@ class VerificationRunner:
                 and data.get("job_id") is None
                 and isinstance(response.get("error"), str)
                 and (
-                    isinstance(response, VerifiedQueueRefusal)
+                    isinstance(response, VerifiedNotDispatched)
                     or data.get("test_job_created") is False
                     or not data
                     and response["error"] == "unsupported_native_test_control"

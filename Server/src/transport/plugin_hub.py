@@ -140,6 +140,7 @@ from transport.native_arbitration import (
     CAPABILITY as ARBITRATION_CAPABILITY,
     NativeArbitrationRequest,
     NativeNotStarted,
+    VerifiedNotDispatched,
     VerifiedQueueRefusal,
     decode_native_reply,
     valid_generation,
@@ -4867,15 +4868,29 @@ class PluginHub(WebSocketEndpoint):
                 or full_hash(unity_instance or "") != selected.project_hash
                 or user_id != selected.user_id
             ):
-                return context.refuse("project_context_changed", params)
-            return await cls.send_command(
-                selected.session_id,
-                command_type,
-                params,
-                _budget=budget,
-                **({"_catalog_guard": _catalog_guard} if _catalog_guard is not None else {}),
-                **({"_progress": _progress} if _progress is not None else {}),
-            )
+                return VerifiedNotDispatched(context.refuse("project_context_changed", params))
+            try:
+                result = await cls.send_command(
+                    selected.session_id,
+                    command_type,
+                    params,
+                    _budget=budget,
+                    **({"_catalog_guard": _catalog_guard} if _catalog_guard is not None else {}),
+                    **({"_progress": _progress} if _progress is not None else {}),
+                )
+            except CommandNotDispatchedError:
+                if budget.execution_evidence().dispatched:
+                    return command_outcome_unknown(
+                        command_type,
+                        "Project-bound continuation was refused after dispatch",
+                        cause="project_context_changed",
+                        command_id=budget.command_id,
+                    )
+                result = context.refuse("project_context_changed", params)
+            # Each child owns its command budget. A wire response cannot manufacture this witness.
+            if result.get("success") is False and not budget.execution_evidence().dispatched:
+                return VerifiedNotDispatched(result)
+            return result
         if _catalog_guard is not None:
             retry_on_reload = False
         try:

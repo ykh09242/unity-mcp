@@ -69,7 +69,11 @@ class NativeReply:
         )
 
 
-class VerifiedQueueRefusal(dict[str, JsonValue]):
+class VerifiedNotDispatched(dict[str, JsonValue]):
+    """Transport-owned proof that this command did not start native work."""
+
+
+class VerifiedQueueRefusal(VerifiedNotDispatched):
     """In-process witness for a queue rejection of the original, unstarted command."""
 
 

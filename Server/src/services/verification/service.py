@@ -33,7 +33,7 @@ from services.verification.player_candidate import prepare_candidate
 from services.verification.player_runner import PlayerVerificationRunner
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.local_project_context import local_project_context
-from transport.native_arbitration import VerifiedQueueRefusal
+from transport.native_arbitration import VerifiedNotDispatched
 from transport.unity_transport import send_with_unity_instance
 
 
@@ -182,7 +182,7 @@ class VerificationIO:
             ),
             max(0, deadline - monotonic()),
         )
-        if on_refusal is not None and isinstance(response, VerifiedQueueRefusal):
+        if on_refusal is not None and isinstance(response, VerifiedNotDispatched):
             on_refusal()
         # Mutating acknowledgments are never reissued even when their connection retires.
         value = (
