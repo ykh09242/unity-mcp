@@ -489,6 +489,30 @@ async def get_editor_state_authoritative(
     return await _read_editor_state(ctx, require_fresh=True, command_deadline=command_deadline)
 
 
+def unavailable_editor_state(response: dict) -> MCPResponse:
+    detail = response["data"]
+    return MCPResponse.model_validate(
+        {
+            **response,
+            "message": (
+                "A current Editor state snapshot could not be obtained. This is an observation "
+                "failure, not evidence that the Editor or compilation failed. Retry only "
+                "mcpforunity://editor/state after reconnect/reload; if it persists, inspect "
+                "the Editor and Editor.log. Do not repeat preceding mutations."
+            ),
+            "data": {
+                **detail,
+                "observation": {
+                    "status": "unavailable",
+                    "editor_health": "unknown",
+                    "next_action": "retry_editor_state",
+                    "retry_after_ms": detail.get("retry_after_ms", 500),
+                },
+            },
+        }
+    )
+
+
 async def _read_editor_state(
     ctx: Context, *, require_fresh: bool, command_deadline: float | None = None
 ) -> MCPResponse:
@@ -585,24 +609,7 @@ async def _read_editor_state(
             "editor_not_ready",
             "outcome_unknown",
         }:
-            response = {
-                **response,
-                "message": (
-                    "A current Editor state snapshot could not be obtained. This is an observation "
-                    "failure, not evidence that the Editor or compilation failed. Retry only "
-                    "mcpforunity://editor/state after reconnect/reload; if it persists, inspect "
-                    "the Editor and Editor.log. Do not repeat preceding mutations."
-                ),
-                "data": {
-                    **detail,
-                    "observation": {
-                        "status": "unavailable",
-                        "editor_health": "unknown",
-                        "next_action": "retry_editor_state",
-                        "retry_after_ms": detail.get("retry_after_ms", 500),
-                    },
-                },
-            }
+            return unavailable_editor_state(response)
         return MCPResponse(**response)
 
     if not isinstance(response, dict) or not isinstance(response.get("data"), dict):

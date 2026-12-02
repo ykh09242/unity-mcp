@@ -17,7 +17,8 @@ import time
 import anyio
 from fastmcp import Context
 from fastmcp.server.middleware import Middleware, MiddlewareContext
-from fastmcp.exceptions import AuthorizationError, ToolError, ValidationError
+from fastmcp.exceptions import AuthorizationError, ResourceError, ToolError, ValidationError
+from fastmcp.resources import ResourceResult
 from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.versions import VersionSpec
 from pydantic import TypeAdapter
@@ -1281,6 +1282,12 @@ class UnityInstanceMiddleware(Middleware):
     async def on_read_resource(self, context: MiddlewareContext, call_next):
         """Inject active Unity instance into resource context if available."""
         uri = str(getattr(context.message, "uri", ""))
+        if (
+            uri == "mcpforunity://editor/state"
+            and (config.transport_mode or "stdio").lower() == "http"
+            and PluginHub.is_configured()
+        ):
+            return await self._read_http_editor_state(context, call_next)
         await authorize_remote_resource(uri)
         if (
             uri in RESOURCE_INVENTORIES.values()
@@ -1311,6 +1318,9 @@ class UnityInstanceMiddleware(Middleware):
                 with anyio.move_on_at(deadline):
                     await self._inject_unity_instance(context, allow_reconnect=False)
                 return await call_next(context)
+        if uri in {"mcpforunity://prefab-api", "mcpforunity://scene/gameobject-api"}:
+            await self._inject_unity_instance(context, allow_reconnect=False)
+            return await call_next(context)
         await self._inject_unity_instance(context)
         if parent := editor_observation_parent(uri):
             ctx = context.fastmcp_context
@@ -1318,6 +1328,41 @@ class UnityInstanceMiddleware(Middleware):
                 raise ValueError("Select a Unity instance before reading this resource.")
             await self._admit_selected_tool(context, parent, await ctx.get_state("user_id"))
         return await call_next(context)
+
+    async def _read_http_editor_state(self, context, call_next):
+        from services.resources.editor_state import unavailable_editor_state
+
+        started = asyncio.get_running_loop().time()
+        deadline = started + PluginHub._command_timeouts("get_editor_state", {})[1]
+        if enclosing := http_request_budget.get():
+            deadline = min(deadline, enclosing.budget.expires_at)
+        budget = _CommandBudget(deadline)
+        if enclosing is not None:
+            previous = enclosing.budget.execution_evidence()
+            if previous.dispatched:
+                enclosing.budget.prior_dispatch = previous
+            enclosing.budget.active = budget
+        scope = asyncio.timeout_at(deadline)
+        token = http_request_budget.set(
+            _HttpRequestBudget(started, budget, scope, hard_expires_at=deadline)
+        )
+        try:
+            async with scope:
+                await authorize_remote_resource(str(context.message.uri))
+                await self._inject_unity_instance(context, allow_reconnect=False)
+                return await call_next(context)
+        except TimeoutError:
+            if not scope.expired():
+                raise
+            if budget.active is None:
+                # A timeout during selection or SDK access checks cannot serve resource contents.
+                raise ResourceError(
+                    "Timed out resolving or reading the selected Editor state."
+                ) from None
+            response = unavailable_editor_state(budget.timeout_response("get_editor_state"))
+            return ResourceResult(response.model_dump_json())
+        finally:
+            http_request_budget.reset(token)
 
     async def on_list_resources(self, context: MiddlewareContext, call_next):
         await authorize_remote_resource()

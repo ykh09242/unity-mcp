@@ -1,14 +1,92 @@
 """Fresh main-thread state owns readiness without a separate ping roundtrip."""
 
 import asyncio  # noqa: ANYIO_OK -- exercise the Hub's event-loop contract.
+import json
 import statistics
 import time
 
 import pytest
+from fastmcp import Client, Context, FastMCP
+from mcp.shared.exceptions import MCPError
 
 from tests.http.test_plugin_read_sharing import peer, read  # noqa: F401 -- pytest fixture.
+from tests.test_http_command_outcome import command_hub  # noqa: F401 -- pytest fixture.
 from tests.timing import watchdog_timeout
 from transport.plugin_hub import PluginHub
+from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+
+def resource_server():
+    from services.resources import register_all_resources
+
+    server = FastMCP("resource routing")
+    router = UnityInstanceMiddleware()
+    server.add_middleware(router)
+    register_all_resources(server)
+
+    @server.tool
+    async def select_fixture(ctx: Context):
+        await router.set_active_instance(ctx, "Fixture@hash")
+
+    return server
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uri", ["mcpforunity://prefab-api", "mcpforunity://scene/gameobject-api"])
+async def test_static_resource_available_after_selected_editor_disconnects(
+    command_hub, monkeypatch, uri
+):
+    monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "300")
+    server = resource_server()
+    async with Client(server, mode="legacy", cache=False) as client:
+        await client.call_tool("select_fixture")
+        await command_hub.registry.unregister("session")
+        resource = await asyncio.wait_for(client.read_resource(uri), watchdog_timeout())
+        assert json.loads(resource[0].text)["success"]
+        with pytest.raises(MCPError):
+            await client.read_resource(uri, meta={"unity_instance": "Other@offline"})
+        server.disable(keys={(await server.get_resource(uri)).key})
+        with pytest.raises(MCPError):
+            await client.read_resource(uri)
+    assert command_hub.sent == []
+
+
+@pytest.mark.asyncio
+async def test_state_resource_bounds_disconnected_selection_and_rpc(command_hub, monkeypatch):
+    from transport.plugin_hub import http_request_budget
+
+    monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "300")
+    monkeypatch.setenv("UNITY_MCP_STATE_TIMEOUT", "0.5")
+    async with Client(resource_server(), mode="legacy", cache=False) as client:
+        await client.call_tool("select_fixture")
+        await command_hub.registry.unregister("session")
+        selection_deadlines = []
+        rpc_deadlines = []
+        resolve = PluginHub._resolve_session_id
+        send = PluginHub._send_command_for_instance
+
+        async def delayed_selection(*args, **kwargs):
+            request = http_request_budget.get()
+            selection_deadlines.append(request.budget.expires_at if request else None)
+            if len(selection_deadlines) == 1:
+                await asyncio.sleep(0.03)
+            return await resolve(*args, **kwargs)
+
+        async def observe_rpc(*args, budget, **kwargs):
+            rpc_deadlines.append(budget.expires_at)
+            return await send(*args, budget=budget, **kwargs)
+
+        monkeypatch.setattr(PluginHub, "_resolve_session_id", delayed_selection)
+        monkeypatch.setattr(PluginHub, "_send_command_for_instance", observe_rpc)
+        result = await asyncio.wait_for(
+            client.read_resource("mcpforunity://editor/state"), watchdog_timeout()
+        )
+        payload = json.loads(result[0].text)
+        assert payload["success"] is False
+        assert payload["data"]["observation"]["status"] == "unavailable"
+        assert selection_deadlines[0] and len(set(selection_deadlines)) == 1
+        assert rpc_deadlines == [selection_deadlines[0]]
+    assert not command_hub.sent
 
 
 @pytest.mark.parametrize(
