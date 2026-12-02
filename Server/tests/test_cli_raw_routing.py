@@ -33,8 +33,8 @@ RUN_ID = "0123456789abcdef0123456789abcdef"
             (
                 "/mcp",
                 "manage_verification",
-                {"action": "report", "options": {"run_id": RUN_ID}},
-                TARGET,
+                {"action": "report", "options": {"run_id": RUN_ID}, "unity_instance": TARGET},
+                None,
             ),
         ),
     ],
@@ -74,7 +74,7 @@ def test_documented_examples_send_native_requests_or_mcp_tool_calls(
                         request.url.path,
                         params["name"],
                         params["arguments"],
-                        params["_meta"]["unity_instance"],
+                        params.get("_meta", {}).get("unity_instance"),
                     )
                 )
                 result = {"content": [], "structuredContent": {"success": True, "data": {}}}

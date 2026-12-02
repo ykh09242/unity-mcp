@@ -56,11 +56,11 @@ def test_sdk_rejects_invalid_shapes_before_routing_state_or_editor_io(tmp_path, 
             PluginHub._registry = None
             events = []
             payloads = []
-            pool = Mock(default_instance_id=None)
-            def discover(**kwargs):
+            pool = Mock(spec=connection.UnityConnectionPool, default_instance_id=None)
+            def discover():
                 events.append("discover")
                 return [SimpleNamespace(id="Project@hash", hash="hash", port=6401)]
-            pool.discover_all_instances.side_effect = discover
+            pool.discover_fresh_inventory.side_effect = discover
             connection.get_unity_connection_pool = lambda: pool
             original_set_state = Context.set_state
             async def set_state(self, key, value, **kwargs):
