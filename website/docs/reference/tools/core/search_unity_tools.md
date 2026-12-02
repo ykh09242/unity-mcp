@@ -14,13 +14,13 @@ description: "Search Unity tools, actions and readable resources without changin
 
 ## Description
 
-Search Unity tools, actions and readable resources without changing selection or invoking Unity. For exhaustive browsing, pass "selection": "agent" and "query": the original text. Supply all search fields together at the top level or in one query object. To open a family, set "family" to its returned ID in open_family.arguments. Follow next_offset. For lexical or required evidence searches, use selection=ranked. catalog_query, intent, observation_source and required_values are ranked only. Inspect route_groups for invocations and evidence limits, or no_match for scoped alternatives.
+Search Unity tools, actions and readable resources without changing selection or invoking Unity. For exhaustive browsing, pass "selection": "agent". Omit query for requests over 512 characters and use the original locally to choose families. Supply all search fields together at the top level or in one query object. To open a family, set "family" to its returned ID in open_family.arguments. Follow next_offset. For lexical or required evidence searches, use selection=ranked. catalog_query, intent, observation_source and required_values are ranked only. Inspect route_groups for invocations and evidence limits, or no_match for scoped alternatives.
 
 ## Parameters
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `query` | `str \| None` | — | Original user request. Keep its language, names, paths and text verbatim. Required for the agent directory. Optional for an exact agent family or ranked evidence search. |
+| `query` | `str \| None` | — | Original user request (up to 512 characters). Keep its language, names, paths and text verbatim. Optional for agent browsing and ranked evidence search. |
 | `limit` | `int` | — | Requested entries per page for search, catalog or a tool's operation choices. At most 20 per page. |
 | `catalog_query` | `str \| None` | — | Ranked search only. Optional English action and target terms or exact tool/action identifier for lexical matching. Keep the original request in query. |
 | `intent` | `Literal['observe', 'interact', 'edit'] \| None` | — | Ranked search only. Choose the requested purpose by meaning in any language: observe for reading state, interact for operating the Editor or running game, edit for changing project content. |

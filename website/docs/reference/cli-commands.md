@@ -3224,7 +3224,7 @@ Create a prefab from a scene GameObject. Examples: unity-mcp prefab create "Play
 | path | text | required | nargs=1 | — | — |  |
 | --overwrite | boolean | optional | nargs=1, flag | — | — | Overwrite existing prefab at path. |
 | --include-inactive | boolean | optional | nargs=1, flag | — | — | Include inactive objects when finding target. |
-| --unlink-if-instance | boolean | optional | nargs=1, flag | — | — | Unlink from existing prefab before creating new one. |
+| --unlink-if-instance | boolean | optional | nargs=1, flag | — | — | Create an independent prefab from the outermost instance root. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp prefab hierarchy`
@@ -3998,7 +3998,8 @@ Validate the active scene for issues (missing scripts, broken prefabs). Examples
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
-| --repair | boolean | optional | nargs=1, flag | — | — | Auto-fix missing scripts (undoable). |
+| --repair | boolean | optional | nargs=1, flag | — | — | Remove missing scripts. This cannot be undone. |
+| --continuation | text | optional | nargs=1 | — | — | Resume a partial scan with its returned token. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp scene-edit`
@@ -4388,7 +4389,7 @@ List project tools or inspect a named server-advertised tool.
 
 ## `unity-mcp tool catalog`
 
-Browse the complete offline catalog for agent semantic selection. Start with the group index, then compare tool purposes and actions. Use tool describe NAME for the live schema before execution.
+Browse the complete offline catalog for agent semantic selection. Start with the group index, then compare tool purposes and actions. Use tool describe NAME for the live schema before execution. Use --group skills to browse the skill files shipped with this Python package.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -4413,10 +4414,11 @@ Describe NAME for this CLI connection; hidden-tool causes may be unknown.
 
 ## `unity-mcp tool list`
 
-List custom tools registered for the active Unity project.
+List project custom tools, or the live MCP inventory with --advertised.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
+| --advertised | boolean | optional | nargs=1, flag | — | — | Read all tools advertised by the connected MCP server. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp tool scaffold`
@@ -4446,7 +4448,7 @@ Print NAME's complete schema receipt as JSON, regardless of --format. Project-de
 
 ## `unity-mcp tool search`
 
-Search the offline local catalog by task purpose, without a Unity connection. For the agent directory, supply QUERY verbatim. Use --family for an exact family page. Advertisement and project readiness remain unobserved in this offline scope.
+Search the offline local catalog by task purpose, without a Unity connection. Open the directory with --selection agent. Use --family for an exact family page. QUERY is optional for agent browsing. Omit it for requests over 512 characters. Advertisement and project readiness remain unobserved in this offline scope.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -23952,32 +23952,6 @@
                         }
                       },
                       "then": {
-                        "anyOf": [
-                          {
-                            "properties": {
-                              "query": {
-                                "not": {
-                                  "type": "null"
-                                }
-                              }
-                            },
-                            "required": [
-                              "query"
-                            ]
-                          },
-                          {
-                            "properties": {
-                              "family": {
-                                "not": {
-                                  "type": "null"
-                                }
-                              }
-                            },
-                            "required": [
-                              "family"
-                            ]
-                          }
-                        ],
                         "properties": {
                           "catalog_query": {
                             "type": "null"
@@ -24635,32 +24609,6 @@
                           }
                         },
                         "then": {
-                          "anyOf": [
-                            {
-                              "properties": {
-                                "query": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "query"
-                              ]
-                            },
-                            {
-                              "properties": {
-                                "family": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "family"
-                              ]
-                            }
-                          ],
                           "properties": {
                             "catalog_query": {
                               "type": "null"
@@ -30022,32 +29970,6 @@
                   }
                 },
                 "then": {
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "query": {
-                          "not": {
-                            "type": "null"
-                          }
-                        }
-                      },
-                      "required": [
-                        "query"
-                      ]
-                    },
-                    {
-                      "properties": {
-                        "family": {
-                          "not": {
-                            "type": "null"
-                          }
-                        }
-                      },
-                      "required": [
-                        "family"
-                      ]
-                    }
-                  ],
                   "properties": {
                     "catalog_query": {
                       "type": "null"
@@ -30316,32 +30238,6 @@
                           }
                         },
                         "then": {
-                          "anyOf": [
-                            {
-                              "properties": {
-                                "query": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "query"
-                              ]
-                            },
-                            {
-                              "properties": {
-                                "family": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "family"
-                              ]
-                            }
-                          ],
                           "properties": {
                             "catalog_query": {
                               "type": "null"
@@ -56151,32 +56047,6 @@
                         }
                       },
                       "then": {
-                        "anyOf": [
-                          {
-                            "properties": {
-                              "query": {
-                                "not": {
-                                  "type": "null"
-                                }
-                              }
-                            },
-                            "required": [
-                              "query"
-                            ]
-                          },
-                          {
-                            "properties": {
-                              "family": {
-                                "not": {
-                                  "type": "null"
-                                }
-                              }
-                            },
-                            "required": [
-                              "family"
-                            ]
-                          }
-                        ],
                         "properties": {
                           "catalog_query": {
                             "type": "null"
@@ -56834,32 +56704,6 @@
                           }
                         },
                         "then": {
-                          "anyOf": [
-                            {
-                              "properties": {
-                                "query": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "query"
-                              ]
-                            },
-                            {
-                              "properties": {
-                                "family": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "family"
-                              ]
-                            }
-                          ],
                           "properties": {
                             "catalog_query": {
                               "type": "null"
@@ -62221,32 +62065,6 @@
                   }
                 },
                 "then": {
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "query": {
-                          "not": {
-                            "type": "null"
-                          }
-                        }
-                      },
-                      "required": [
-                        "query"
-                      ]
-                    },
-                    {
-                      "properties": {
-                        "family": {
-                          "not": {
-                            "type": "null"
-                          }
-                        }
-                      },
-                      "required": [
-                        "family"
-                      ]
-                    }
-                  ],
                   "properties": {
                     "catalog_query": {
                       "type": "null"
@@ -62515,32 +62333,6 @@
                           }
                         },
                         "then": {
-                          "anyOf": [
-                            {
-                              "properties": {
-                                "query": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "query"
-                              ]
-                            },
-                            {
-                              "properties": {
-                                "family": {
-                                  "not": {
-                                    "type": "null"
-                                  }
-                                }
-                              },
-                              "required": [
-                                "family"
-                              ]
-                            }
-                          ],
                           "properties": {
                             "catalog_query": {
                               "type": "null"
