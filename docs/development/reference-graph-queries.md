@@ -12,7 +12,7 @@ and snapshots in that same private graph database. No additional package is need
 | `snapshot` | `name?`, `limit?`, `cursor?`, `consistency?` | Copy one graph revision into a named snapshot. Continue until `snapshot.state` is `ready`; use its `id` for comparison. |
 | `snapshots` | `after?`, `limit?` | List saved user snapshots by ID, including name, revision and creation time. Pass `next_after` as `after` until null. Duplicate names have distinct IDs. Reconnect to the same scope to recover an ID for diff or deletion. |
 | `diff` | `before`, `after`, `limit?`, `cursor?` | Added, removed and modified evidence between two ready snapshot IDs, including old and new provenance. |
-| `release_query` | `id` | Release a `query_id` and its continuation data; discard an incomplete snapshot. Ready snapshots are preserved. |
+| `release_query` | `id` | Invalidate a `query_id` and its cursors immediately and queue its scratch rows for cleanup. Discard an incomplete snapshot. Ready snapshots are preserved. |
 | `delete_snapshot` | `id` | Delete that scope's captured snapshot and associated query data. Authored declarations and automatic graph inputs are preserved. |
 
 These operations require read permission. They modify only private derived query
@@ -80,9 +80,14 @@ only on the first page and then omit it. Traversal and snapshot cursors require 
 same graph revision; changes cause an explicit restart error rather than a mixed
 snapshot. They survive server restart. Each job retains its latest page to replay
 a lost-response retry; an older cursor cannot rewind an advanced job. Continue one
-cursor sequentially. After completion, large traversal queues and visited rows are
-released automatically. Release the remaining job receipt explicitly when done.
-There is no automatic expiration that abandons an active large traversal.
+cursor sequentially. When `next_cursor` is null and the terminal page has been
+received, call `release_query` with its `query_id`. Release makes the receipt and
+continuation unavailable immediately and queues traversal scratch for reclamation.
+Call `cleanup` with a Unix timestamp in `before` and an optional `limit`. Repeat
+with the same options until `more` is false. Cleanup deletes scratch rows from
+released jobs in batches and also removes eligible completed, abandoned or stale
+jobs last used before the cutoff. Freed pages stay in the database file for SQLite
+to reuse. Active traversals on the current graph revision remain continuable.
 
 Path query schema version 6 maintains proof count and last sequence in the same
 transaction as proof insertion and page progress. Its one-time migration backfills
@@ -130,6 +135,7 @@ without a captured path, `source_path` is empty and `source_path_origin` reports
 `tools/experiments/reference_graph_queries.py --scratch <owned-directory> --count 50000`
 creates synthetic scope-owned data, captures two snapshots, measures the first
 unchanged comparison page, and traverses every fanout edge through continuation.
-It checks complete counts and disposal of finished traversal rows. The reported
-Python traced peak excludes SQLite native memory; SQLite VM instruction counts
-measure bounded query work, not physical disk latency.
+It checks complete counts, releases the finished traversal and runs cleanup to
+verify scratch row reclamation. The reported Python traced peak excludes SQLite
+native memory. SQLite VM instruction counts measure bounded query work separately
+from disk latency.

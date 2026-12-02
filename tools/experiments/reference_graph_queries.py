@@ -13,17 +13,36 @@ import tracemalloc
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Server" / "src"))
 
-from services.reference_graph.queries import GraphQueries  # noqa: E402
+from services.reference_graph.operations import cleanup  # noqa: E402
+from services.reference_graph.storage_budget import StorageBudgetError  # noqa: E402
 from services.reference_graph.store import Edge, GraphScope, GraphStore  # noqa: E402
+from services.reference_graph.workspace import GraphWorkspace  # noqa: E402
 
 
 def measure(root: Path, count: int) -> dict:
     store = GraphStore.open(root, GraphScope("synthetic", "experiment", "owned"))
+    try:
+        return _measure_store(store, count)
+    finally:
+        # The exception traceback can retain the store while Windows removes the scratch directory.
+        store._directory_owner()
+
+
+def _measure_store(store: GraphStore, count: int) -> dict:
     generation = store.observe("root", "code", "synthetic", path="Assets/Synthetic.cs")
-    store.publish(
-        "root", "code", generation, (Edge(f"child:{i}", "synthetic") for i in range(count))
-    )
-    queries = GraphQueries(store)
+    while True:
+        capacity = store._budget.capacity
+        try:
+            published = store.publish(
+                "root", "code", generation, (Edge(f"child:{i}", "synthetic") for i in range(count))
+            )
+            assert published
+            break
+        except StorageBudgetError:
+            if store._budget.capacity <= capacity:
+                raise
+    workspace = GraphWorkspace(store)
+    queries = workspace.queries()
 
     def capture(name):
         cursor = None
@@ -53,15 +72,17 @@ def measure(root: Path, count: int) -> dict:
 
     store._connect = counted
     tracemalloc.start()
-    started = time.perf_counter()
-    comparison = queries.diff(before, after, limit=100)
-    comparison_seconds = time.perf_counter() - started
-    _, comparison_peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    try:
+        started = time.perf_counter()
+        comparison = queries.diff(before, after, limit=100)
+        comparison_seconds = time.perf_counter() - started
+        _, comparison_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        del store._connect
     comparison_instructions = instructions
     assert comparison["changes"] == [] and comparison["compared"] == min(100, count)
     assert bool(comparison["next_cursor"]) == (count > 100)
-    store._connect = connect
 
     started = time.perf_counter()
     cursor, total, pages = None, 0, 0
@@ -72,7 +93,13 @@ def measure(root: Path, count: int) -> dict:
         cursor = result["next_cursor"]
         if not cursor:
             break
+    traversal_seconds = time.perf_counter() - started
     assert total == count
+    released = queries.release(result["query_id"])
+    assert released
+    cutoff = time.time()
+    while cleanup(workspace, before=cutoff, limit=1000)["more"]:
+        pass
     with store._connect() as connection:
         assert connection.execute("SELECT count(*) FROM graph_query_nodes").fetchone()[0] == 0
         assert connection.execute("SELECT count(*) FROM graph_query_queue").fetchone()[0] == 0
@@ -88,7 +115,7 @@ def measure(root: Path, count: int) -> dict:
         "complete_fanout": {
             "edges": total,
             "pages": pages,
-            "seconds": time.perf_counter() - started,
+            "seconds": traversal_seconds,
         },
     }
 
