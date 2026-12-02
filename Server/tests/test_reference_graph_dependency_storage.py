@@ -100,6 +100,77 @@ async def test_default_constant_chain_rebinds_leaf_and_catalog_changes(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "extra_keys", "republish", "target"),
+    [
+        ("unrelated_asset", 0, False, "asset:old"),
+        ("unrelated_asset", 256, True, "asset:old"),
+        ("matching_key", 0, True, None),
+        ("wrapper", 0, True, "asset:new"),
+    ],
+)
+async def test_mixed_dynamic_and_literal_loads_preserve_catalog_invalidation(
+    tmp_path, change, extra_keys, republish, target
+):
+    workspace = GraphWorkspace(GraphStore.open(tmp_path, GraphScope("u", "e", "p")))
+    engine = Reconciler(workspace, Editor(), allowed)
+    worker = engine.worker
+    assert workspace.acquire(worker)
+    assets = [
+        {
+            "guid": key,
+            "path": f"Assets/Resources/{key}.prefab",
+            "keys": [{"scheme": "resources", "value": key}],
+        }
+        for key in ("Old", "New")
+    ]
+    workspace.record_page(worker, assets, {}, "scan")
+    overflow = "".join(f'Loader.Load("Missing{index}");' for index in range(extra_keys))
+    save_csharp(
+        workspace,
+        worker,
+        "caller",
+        'class Caller { void M(string runtimeKey) { Loader.Load(runtimeKey); Loader.Load("Old");'
+        + overflow
+        + "} }",
+    )
+    save_csharp(
+        workspace,
+        worker,
+        "loader",
+        "class Loader { public static void Load(string key) { UnityEngine.Resources.Load(key); } }",
+    )
+    await engine._analysis()
+
+    def generation():
+        with workspace.store._connect() as db:
+            return db.execute(
+                "SELECT generation FROM observations WHERE owner='caller' AND provider='code'"
+            ).fetchone()[0]
+
+    previous = generation()
+    assert [edge["target"] for edge in workspace.store.query("caller")["edges"]] == ["asset:old"]
+
+    if change == "unrelated_asset":
+        workspace.record_page(worker, [{"guid": "png", "path": "Assets/Art/Icon.png"}], {}, "scan")
+    elif change == "matching_key":
+        workspace.remove_path(worker, "Assets/Resources/Old.prefab")
+    else:
+        save_csharp(
+            workspace,
+            worker,
+            "loader",
+            'class Loader { public static void Load(string key) { UnityEngine.Resources.Load("New"); } }',
+        )
+    await engine._analysis()
+
+    assert (generation() != previous) == republish
+    assert [edge["target"] for edge in workspace.store.query("caller")["edges"]] == (
+        [target] if target else []
+    )
+
+
+@pytest.mark.asyncio
 async def test_recursive_code_dependencies_invalidate_without_looping(tmp_path):
     workspace = GraphWorkspace(GraphStore.open(tmp_path, GraphScope("u", "e", "p")))
     engine = Reconciler(workspace, Editor(), allowed)

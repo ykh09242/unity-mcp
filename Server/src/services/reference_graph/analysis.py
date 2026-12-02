@@ -2162,8 +2162,7 @@ class AnalysisIndex:
                 continue
             expr = effect.expression
             if any(kind != "literal" for kind, _ in expr):
-                if lookups is not None:
-                    lookups.add(lookups.ANY)
+                # No catalog entry can resolve a key the source did not reveal.
                 issues.add("dynamic_key")
                 continue
             key = "".join(value for _, value in expr)
