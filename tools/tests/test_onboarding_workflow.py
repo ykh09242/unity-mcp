@@ -1,15 +1,14 @@
 """Docs-only edits must select semantic onboarding checks, including failure controls."""
 
+import shlex
 from fnmatch import fnmatchcase
 from pathlib import Path
-import shlex
 from urllib.parse import unquote, urlsplit
 
 import pytest
 import yaml
 
 from tools.tests import test_fork_documentation as contracts
-
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -28,6 +27,7 @@ def test_all_authored_contract_inputs_select_the_focused_gate(workflow, event):
     inputs = [
         *contracts.PAGES,
         "website/docs/another-route.md",
+        "website/current-stable-release.json",
         "MCPForUnity/package.json",
         "Server/src/cli/main.py",
         "Server/src/services/resources/project_info.py",
@@ -35,6 +35,9 @@ def test_all_authored_contract_inputs_select_the_focused_gate(workflow, event):
         "Server/uv.lock",
         "tools/cli_reference.py",
         "tools/cli_example_validation.py",
+        "tools/check_stable_install.py",
+        "tools/fork_release_tag.py",
+        "tools/tests/test_check_stable_install.py",
         "tools/tests/test_fork_documentation.py",
     ]
     for path in inputs:
@@ -48,11 +51,26 @@ def test_focused_gate_executes_existing_contracts_without_site_or_unity_setup(wo
     assert "needs" not in job and "if" not in job and not job.get("continue-on-error")
     commands = [shlex.split(step["run"]) for step in job["steps"] if "run" in step]
     assert commands[0] == ["uv", "sync", "--directory", "Server", "--locked", "--extra", "dev"]
-    check = commands[1]
+    assert commands[1] == ["python3", "tools/check_stable_install.py"]
+    check = commands[2]
     assert check[:8] == ["uv", "run", "--project", "Server", "--locked", "--extra", "dev", "python"]
     assert check[8:11] == ["-m", "pytest", "tools/tests/test_fork_documentation.py"]
     assert "-W" in check and check[check.index("-W") + 1] == "error"
-    assert len(commands) == 2
+    assert "tools/tests/test_check_stable_install.py" in check
+    assert len(commands) == 3
+
+
+@pytest.mark.parametrize("development_version", ["2.8.0-beta.1", "2.8.0"])
+def test_stable_install_contract_survives_beta_and_release_prep(monkeypatch, development_version):
+    read = contracts._read
+
+    def beta_package(path):
+        if path == ROOT / "MCPForUnity/package.json":
+            return contracts.json.dumps({"version": development_version})
+        return read(path)
+
+    monkeypatch.setattr(contracts, "_read", beta_package)
+    contracts.test_upm_install_examples_select_the_fork_subdirectory_and_release()
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
@@ -104,18 +122,21 @@ def test_removed_linked_target_selects_and_fails_existing_link_contract(
         contracts.test_onboarding_links_have_local_targets("SECURITY.md", frozenset())
 
 
-@pytest.mark.parametrize("fault", ["source", "header", "upm"])
+@pytest.mark.parametrize("fault", ["source", "header", "upm", "release_notes", "migrate_tag"])
 def test_actual_onboarding_contracts_reject_malformed_documentation(monkeypatch, fault):
     """Exercise the existing assertions against altered authored input, without writing docs."""
     read = contracts._read
     clients = contracts.SITE / "getting-started/clients.md"
     install = contracts.SITE / "getting-started/install.md"
-    package = contracts.json.loads(read(ROOT / "MCPForUnity/package.json"))
+    overview = contracts.SITE / "getting-started/index.md"
+    migrate = contracts.SITE / "getting-started/migrate.md"
+    selection = contracts.read_selection(ROOT)
 
     def malformed(path):
         text = read(path)
         if path == clients:
             if fault == "source":
+                package = contracts.json.loads(read(ROOT / "MCPForUnity/package.json"))
                 assert package["mcpServerSource"] in text
                 return text.replace(package["mcpServerSource"], "git+https://example.invalid/wrong")
             if fault == "header":
@@ -124,11 +145,15 @@ def test_actual_onboarding_contracts_reject_malformed_documentation(monkeypatch,
         if path == install and fault == "upm":
             assert "path=/MCPForUnity" in text
             return text.replace("path=/MCPForUnity", "path=/WrongPackage")
+        if (path == overview and fault == "release_notes") or (
+            path == migrate and fault == "migrate_tag"
+        ):
+            return text.replace(selection.tag, "ykh09242-v0.0.0")
         return text
 
     monkeypatch.setattr(contracts, "_read", malformed)
     with pytest.raises(AssertionError):
-        if fault == "upm":
+        if fault in {"upm", "release_notes", "migrate_tag"}:
             contracts.test_upm_install_examples_select_the_fork_subdirectory_and_release()
         else:
             contracts.test_pinned_client_and_launch_examples_match_package_source()

@@ -11,6 +11,7 @@ on:
       - CONTRIBUTING.md
       - SECURITY.md
       - website/README.md
+      - website/current-stable-release.json
       # All routes participate in the local-link contract.
       - website/docs/**
       # Local link targets are inputs even when the referring page is unchanged.
@@ -29,8 +30,12 @@ on:
       - mcp_source.py
       - tools/cli_reference.py
       - tools/cli_example_validation.py
+      - tools/check_stable_install.py
+      - tools/check_release_evidence.py
+      - tools/fork_release_tag.py
       - tools/tests/test_fork_documentation.py
       - tools/tests/test_onboarding_workflow.py
+      - tools/tests/test_check_stable_install.py
       - .github/workflows/onboarding-contracts.yml
   push:
     branches: [beta]
@@ -59,10 +64,16 @@ jobs:
           enable-cache: false
       - name: Install locked Python test dependencies
         run: uv sync --directory Server --locked --extra dev
+      - name: Verify the selected public stable release
+        if: github.repository == 'ykh09242/unity-mcp'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/check_stable_install.py
       - name: Verify onboarding contracts without Unity or site dependencies
         env:
           UNITY_MCP_DISABLE_TELEMETRY: "1"
         run: >-
           uv run --project Server --locked --extra dev python -m pytest
           tools/tests/test_fork_documentation.py tools/tests/test_onboarding_workflow.py
+          tools/tests/test_check_stable_install.py
           -o asyncio_default_fixture_loop_scope=function -q -W error -p no:cacheprovider

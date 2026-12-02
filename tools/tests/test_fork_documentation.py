@@ -1,13 +1,13 @@
 """Validate maintained onboarding examples against local metadata and schemas."""
 
 import ast
-from html.parser import HTMLParser
 import json
-from pathlib import Path
 import re
 import shlex
 import sys
 import unicodedata
+from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -18,8 +18,8 @@ TOOLS = Path(__file__).resolve().parents[1]
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
+from check_stable_install import read_selection
 from cli_reference import CliReference, prepare_cli_reference
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "website/docs"
@@ -225,8 +225,7 @@ def test_pinned_client_and_launch_examples_match_package_source() -> None:
 
 
 def test_upm_install_examples_select_the_fork_subdirectory_and_release() -> None:
-    package = json.loads(_read(ROOT / "MCPForUnity/package.json"))
-    stable = f"ykh09242-v{package['version']}"
+    selection = read_selection(ROOT)
     for page in (
         SITE / "getting-started/install.md",
         ROOT / "README.md",
@@ -238,12 +237,25 @@ def test_upm_install_examples_select_the_fork_subdirectory_and_release() -> None
                 r"https://github\.com/ykh09242/unity-mcp\.git[^\s`]+", _read(page)
             )
         ]
-        assert any(url.fragment == stable for url in urls), (page, stable)
+        assert any(url.fragment == selection.tag for url in urls), (page, selection.tag)
         assert all(
             url.query == "path=/MCPForUnity"
-            and (url.fragment == stable or re.fullmatch(r"[0-9a-f]{40}", url.fragment))
+            and (url.fragment == selection.tag or url.fragment == selection.package_commit)
             for url in urls
         ), page
+    for page in (
+        ROOT / "README.md",
+        ROOT / "docs/i18n/README-zh.md",
+        SITE / "getting-started/index.md",
+        SITE / "getting-started/install.md",
+    ):
+        # These stable release-note links must move together with the install examples.
+        links = re.findall(
+            r"https://github\.com/ykh09242/unity-mcp/releases/tag/ykh09242-v[^)\s]+",
+            _read(page),
+        )
+        assert selection.release_url in links, (page, selection.release_url)
+    assert f"| `#{selection.tag}` |" in _read(SITE / "getting-started/migrate.md")
 
 
 def test_server_readme_uses_reviewed_fastmcp_and_mcp_versions() -> None:

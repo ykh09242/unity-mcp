@@ -184,6 +184,20 @@ Windows result takes precedence. The workflow retains the public tag URL, commit
 qualification attempt, and actual Windows job ID and attempt for 30 days.
 Check that receipt before reporting that the published tag points to the qualified package.
 
+### Update the stable install examples after publication
+
+Keep `website/current-stable-release.json` and its stable install links on the last verified
+stable publication while developing on `beta`, preparing a release or publishing a prerelease.
+After the stable release is public and its UPM tag verification passes, update the tracked
+record with its tag and full package commit. In the same change, update the README, translated
+README, and the Getting Started, Install and Migration pages. The onboarding contract checks
+these links against the tracked record independently of the checkout's development version.
+
+Run `python tools/check_stable_install.py` from the checkout with Git and an authenticated
+GitHub CLI to verify that GitHub marks the selected release as published and stable and that
+its public Git tag resolves to the recorded package commit. The check also runs in the fork's
+onboarding workflow. Use the publication receipt above for the qualification evidence.
+
 ## Legacy upstream automation
 
 The inherited release and release-note synchronization workflows are restricted to the upstream repository. They are not a fork publication procedure. Their historical PyPI, Docker, and MCPB steps must not be used as evidence that those fork channels exist.
