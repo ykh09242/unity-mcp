@@ -123,6 +123,36 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
         }
 
         [Test]
+        public void SelectedReportPreservesDateShapedStringsAndBuildIdentity()
+        {
+            const string revision = "2026-01-02T03:04:05.000+00:00";
+            const string stepName = "2026-02-03T04:05:06.000Z";
+            bundle.Definition.Steps[0].Name = stepName;
+            bundle = PlayScenarioPlayerBundle.Parse(
+                PlayScenarioPlayerBundle.Create(bundle.Definition, "test", "test", bundle.BuildId, revision).ToString(Formatting.None)
+            );
+            requestJson["definition_hash"] = bundle.DefinitionHash;
+            requestJson["build_source_revision"] = revision;
+            requestJson["soak"]["iterations"] = 2;
+
+            using var journal = Journal();
+            PlayScenarioRun first = Execute(1, new Host());
+            Assert.That(journal.Append(first, Report(first)), Is.True);
+            PlayScenarioRun last = Execute(2, new Host());
+            JObject expected = Report(last);
+            Assert.That(journal.Append(last, expected), Is.False);
+            JObject summary = journal.Finish(null, null, true, Start + 3000);
+
+            Assert.That((string)summary["status"], Is.EqualTo("succeeded"));
+            JObject actual = journal.SelectedReport();
+            Assert.That(actual["reproduction"]["build_source_revision"].Type, Is.EqualTo(JTokenType.String));
+            Assert.That((string)actual["reproduction"]["build_source_revision"], Is.EqualTo(revision));
+            Assert.That(actual["steps"][0]["name"].Type, Is.EqualTo(JTokenType.String));
+            Assert.That((string)actual["steps"][0]["name"], Is.EqualTo(stepName));
+            Assert.That(JToken.DeepEquals(expected, actual), Is.True);
+        }
+
+        [Test]
         public void ThousandFreshEnginesRetainOneReportTenSamplesAndOneLocalLedgerPerRun()
         {
             PlayScenarioPlayerRequest request = Request();

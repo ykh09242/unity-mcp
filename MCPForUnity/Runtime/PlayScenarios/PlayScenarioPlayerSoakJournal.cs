@@ -231,7 +231,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
         {
             JObject report = null;
             Persistence.Execute("final_report", FirstFailure ?? lastStarted, () =>
-                report = JObject.Parse(PlayScenarioPlayerFiles.Read(Path.Combine(directory, SelectedReportFile), ReportLimit))
+                report = PlayScenarioPlayerBundle.Read(PlayScenarioPlayerFiles.Read(Path.Combine(directory, SelectedReportFile), ReportLimit), ReportLimit)
             );
             return report;
         }
