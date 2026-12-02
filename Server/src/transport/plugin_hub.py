@@ -1505,7 +1505,7 @@ class PluginHub(WebSocketEndpoint):
             project=session.project_name,
             hash=session.project_hash,
             unity_version=session.unity_version,
-            connected_at=session.connected_at.isoformat(),
+            connected_at=session.registered_at.isoformat(),
         )
 
     @classmethod

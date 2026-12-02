@@ -1057,10 +1057,11 @@ class TestPluginRegistryFunctionality:
         assert "tool2" in updated_session.tools
 
     @pytest.mark.asyncio
-    async def test_registry_touch_updates_connected_at(self, plugin_registry):
-        """
-        Current behavior: touch() updates the connected_at timestamp on heartbeat.
-        """
+    async def test_instance_connection_time_survives_heartbeat(self, plugin_registry, monkeypatch):
+        from services.resources.unity_instances import unity_instances
+
+        monkeypatch.setattr(config, "transport_mode", "http")
+        monkeypatch.setattr(PluginHub, "_registry", plugin_registry)
         session, _ = await plugin_registry.register(
             session_id="sess-y",
             project_name="Project",
@@ -1068,16 +1069,24 @@ class TestPluginRegistryFunctionality:
             unity_version="2022.3",
         )
 
-        original_timestamp = session.connected_at
+        original_timestamp = session.registered_at
+        listed = await unity_instances(None)
+        assert listed["instances"][0]["connected_at"] == original_timestamp.isoformat()
 
         # Wait a tiny bit
         await asyncio.sleep(0.01)
 
-        # Touch should update timestamp
         await plugin_registry.touch("sess-y")
 
-        updated = await plugin_registry.get_session("sess-y")
-        assert updated.connected_at > original_timestamp
+        assert session.connected_at > original_timestamp
+        assert await unity_instances(None) == listed
+
+        replacement, _ = await plugin_registry.register("new", "Project", "hash-y", "2022.3")
+        reconnected = (await unity_instances(None))["instances"]
+        assert len(reconnected) == 1
+        assert reconnected[0]["session_id"] == "new"
+        assert reconnected[0]["connected_at"] == replacement.registered_at.isoformat()
+        assert replacement.registered_at > original_timestamp
 
     @pytest.mark.asyncio
     async def test_registry_unregister_removes_session(self, plugin_registry):
