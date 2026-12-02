@@ -835,14 +835,32 @@ namespace MCPForUnityTests.Editor.Tools
         {
             string path = CreatePagingPrefab(1);
             var request = new JObject { ["action"] = "get_hierarchy", ["prefabPath"] = path };
-            var response = ToJObject(ManagePrefabs.HandleCommand(request, CancellationToken.None).GetAwaiter().GetResult());
-            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
-            Assert.AreEqual(2, ((JArray)response["data"]["items"]).Count);
-            int previews = EditorSceneManager.previewSceneCount;
-            using var cancellation = new CancellationTokenSource();
-            cancellation.Cancel();
-            Assert.Throws<OperationCanceledException>(() => ManagePrefabs.HandleCommand(request, cancellation.Token));
-            Assert.AreEqual(previews, EditorSceneManager.previewSceneCount);
+            var field = typeof(ManagePrefabs).GetField("LoadHierarchyPrefabContents", BindingFlags.Static | BindingFlags.NonPublic);
+            var original = (Func<string, GameObject>)field.GetValue(null);
+            int loads = 0;
+            Func<string, GameObject> observe = assetPath =>
+            {
+                loads++;
+                return original(assetPath);
+            };
+            try
+            {
+                field.SetValue(null, observe);
+                var response = ToJObject(ManagePrefabs.HandleCommand(request, CancellationToken.None).GetAwaiter().GetResult());
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                Assert.AreEqual(2, ((JArray)response["data"]["items"]).Count);
+                Assert.AreEqual(1, loads);
+                int previews = EditorSceneManager.previewSceneCount;
+                using var cancellation = new CancellationTokenSource();
+                cancellation.Cancel();
+                Assert.Throws<OperationCanceledException>(() => ManagePrefabs.HandleCommand(request, cancellation.Token));
+                Assert.AreEqual(1, loads, "Pre-cancelled dispatch must not open the prefab.");
+                Assert.AreEqual(previews, EditorSceneManager.previewSceneCount);
+            }
+            finally
+            {
+                field.SetValue(null, original);
+            }
         }
 
         [Test]

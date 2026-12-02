@@ -2,8 +2,10 @@ using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Runtime.Helpers;
+using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -61,6 +63,9 @@ namespace MCPForUnityTests.Editor.Tools
                     Assert.AreEqual(count, data.Value<int>("total"));
                     var items = (JArray)data["items"];
                     Assert.AreEqual(100, items.Count);
+                    int end = cursor + items.Count;
+                    Assert.AreEqual(end < count, data.Value<bool>("truncated"));
+                    Assert.AreEqual(end < count ? end.ToString() : null, data.Value<string>("next_cursor"));
                     for (int i = 0; i < items.Count; i++)
                     {
                         Assert.AreEqual(_root.transform.GetChild(cursor + i).gameObject.GetInstanceIDCompat(), items[i].Value<int>("instanceID"));
@@ -74,14 +79,23 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void GetHierarchy_AdditiveParentReportsItsSceneWhileRootPagesReportTheActiveScene()
         {
-            var active = SceneManager.GetActiveScene();
-            var additive = SceneManager.CreateScene("Hierarchy_" + System.Guid.NewGuid().ToString("N"));
+            var fixture = new PrefabTestSceneFixture();
+            Scene additive = default;
+            string seedPath = null;
+            fixture.PrepareRunnerBootstrap();
             try
             {
+                var active = fixture.Create("HierarchySeed_", System.Guid.NewGuid().ToString("N"));
+                seedPath = "Assets/" + active.name + ".unity";
+                Assert.IsTrue(EditorSceneManager.SaveScene(active, seedPath));
+                additive = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                additive.name = "AdditiveHierarchy";
+                if (SceneManager.GetActiveScene() != additive)
+                    Assert.IsTrue(SceneManager.SetActiveScene(additive));
                 var parent = new GameObject("AdditiveParent");
-                SceneManager.MoveGameObjectToScene(parent, additive);
                 var child = new GameObject("AdditiveChild");
                 child.transform.SetParent(parent.transform);
+                Assert.IsTrue(SceneManager.SetActiveScene(active));
                 var command = new JObject { ["action"] = "get_hierarchy", ["parent"] = parent.GetInstanceIDCompat() };
                 var children = JObject.FromObject(ManageScene.HandleCommand(command));
                 Assert.IsTrue(children.Value<bool>("success"), children.ToString());
@@ -98,7 +112,12 @@ namespace MCPForUnityTests.Editor.Tools
             }
             finally
             {
-                EditorSceneManager.CloseScene(additive, true);
+                if (additive.IsValid() && additive.isLoaded)
+                    EditorSceneManager.CloseScene(additive, true);
+                fixture.Close();
+                if (seedPath != null)
+                    AssetDatabase.DeleteAsset(seedPath);
+                fixture.RestoreRunnerBootstrap();
             }
         }
 

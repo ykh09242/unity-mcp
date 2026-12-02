@@ -73,12 +73,12 @@ namespace MCPForUnity.Editor.Tools.Prefabs
         public static Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken)
         {
             // CommandRegistry invokes this on its existing Unity main-thread dispatcher.
+            cancellationToken.ThrowIfCancellationRequested();
             return HandleCommandCore(@params, true, cancellationToken);
         }
 
         private static async Task<object> HandleCommandCore(JObject @params, bool background, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             if (@params == null)
             {
                 return new ErrorResponse("Parameters cannot be null.");
