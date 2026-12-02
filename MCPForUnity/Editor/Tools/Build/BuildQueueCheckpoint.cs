@@ -17,6 +17,11 @@ namespace MCPForUnity.Editor.Tools.Build
     internal sealed class BuildQueueJournal
     {
         private const int MaxBytes = 1048576;
+
+        // Covers both timestamps, numeric results, phase, report metadata and the
+        // bounded JSON error below, including field names and escape sequences.
+        private const int ChildTransitionBytes = 640;
+        private const int EntryTransitionBytes = 160;
         internal const int MaxActiveEntries = 32;
         internal const int MaxChildren = 128;
         internal const int MaxRecentTerminalEntries = 64;
@@ -76,7 +81,7 @@ namespace MCPForUnity.Editor.Tools.Build
             }
         }
 
-        internal List<BuildQueueEntry> Save(IEnumerable<BuildQueueEntry> source)
+        internal List<BuildQueueEntry> Save(IEnumerable<BuildQueueEntry> source, bool admitting = false)
         {
             if (readWriting())
                 throw new InvalidDataException("Build continuation storage has an incomplete write.");
@@ -93,28 +98,50 @@ namespace MCPForUnity.Editor.Tools.Build
             var retired = entries.Where(entry => entry.Settled).Reverse().Skip(MaxRecentTerminalEntries).ToList();
             foreach (BuildQueueEntry entry in retired)
             {
-                nextHistory.Add(
-                    new BuildQueueTombstone
-                    {
-                        Id = entry.Id,
-                        ChildIds = entry.Children.Select(child => child.JobId).ToArray(),
-                        DeadlineUnixMs = entry.DeadlineUnixMs,
-                    }
-                );
+                nextHistory.Add(Tombstone(entry));
                 entries.Remove(entry);
             }
             JArray body = JArray.FromObject(entries);
             JArray retained = JArray.FromObject(nextHistory);
-            string json = new JObject
+            int budget = MaxBytes;
+            if (admitting)
+                budget -= entries.Where(entry => !entry.Settled).Sum(entry => EntryTransitionBytes + entry.Children.Count * ChildTransitionBytes);
+            string json = Encode(body, retained);
+            if (Encoding.UTF8.GetByteCount(json) > budget)
             {
-                ["version"] = 2,
-                ["project"] = project,
-                ["entries"] = body,
-                ["history"] = retained,
-                ["sha256"] = Hash(new JArray(body, retained).ToString(Formatting.None)),
-            }.ToString(Formatting.None);
-            if (Encoding.UTF8.GetByteCount(json) > MaxBytes)
-                throw new InvalidDataException("Build continuation storage is full. No build was scheduled.");
+                // Previously accepted checkpoints used the entire limit. Reclaim their
+                // default fields and consumed options before recording a transition.
+                body = JArray.FromObject(entries, JsonSerializer.Create(new JsonSerializerSettings { DefaultValueHandling = DefaultValueHandling.Ignore }));
+                foreach (JObject child in body.SelectMany(entry => entry[nameof(BuildQueueEntry.Children)]).Cast<JObject>())
+                {
+                    if ((string)child[nameof(BuildQueueChild.Phase)] == "terminal")
+                        child.Remove(nameof(BuildQueueChild.Options));
+                    if (child[nameof(BuildQueueChild.Error)] != null)
+                        child[nameof(BuildQueueChild.Error)] = BuildQueueChild.CheckpointError((string)child[nameof(BuildQueueChild.Error)]);
+                }
+                json = Encode(body, retained);
+                int bytes = Encoding.UTF8.GetByteCount(json);
+                int recentCount = entries.Count;
+                foreach (BuildQueueEntry entry in entries.Where(entry => entry.Settled).ToList())
+                {
+                    if (bytes <= budget)
+                        break;
+                    int index = entries.IndexOf(entry);
+                    var tombstone = Tombstone(entry);
+                    JObject token = JObject.FromObject(tombstone);
+                    // Account for the comma entering/leaving each array.
+                    bytes += Encoding.UTF8.GetByteCount(token.ToString(Formatting.None)) + (retained.Count > 0 ? 1 : 0);
+                    bytes -= Encoding.UTF8.GetByteCount(body[index].ToString(Formatting.None)) + (body.Count > 1 ? 1 : 0);
+                    retained.Add(token);
+                    nextHistory.Add(tombstone);
+                    body.RemoveAt(index);
+                    entries.RemoveAt(index);
+                }
+                if (bytes > budget)
+                    throw new InvalidDataException("Build continuation storage is full. No build was scheduled.");
+                if (entries.Count != recentCount)
+                    json = Encode(body, retained);
+            }
             // A stale queued record must not become runnable after a failed transition write.
             writeWriting(true);
             if (!readWriting())
@@ -129,6 +156,24 @@ namespace MCPForUnity.Editor.Tools.Build
             return entries;
         }
 
+        private string Encode(JArray body, JArray retained) =>
+            new JObject
+            {
+                ["version"] = 2,
+                ["project"] = project,
+                ["entries"] = body,
+                ["history"] = retained,
+                ["sha256"] = Hash(new JArray(body, retained).ToString(Formatting.None)),
+            }.ToString(Formatting.None);
+
+        private static BuildQueueTombstone Tombstone(BuildQueueEntry entry) =>
+            new BuildQueueTombstone
+            {
+                Id = entry.Id,
+                ChildIds = entry.Children.Select(child => child.JobId).ToArray(),
+                DeadlineUnixMs = entry.DeadlineUnixMs,
+            };
+
         internal bool ContainsRetainedId(string id) => history != null && history.Any(item => item.Id == id || item.ChildIds.Contains(id));
 
         private static void ValidateHistory(List<BuildQueueEntry> entries, List<BuildQueueTombstone> retained)
@@ -136,16 +181,7 @@ namespace MCPForUnity.Editor.Tools.Build
             if (retained == null || entries.Count + retained.Count > MaxHistoryEntries)
                 throw new InvalidDataException("Build continuation history capacity exceeded. Wait for retained deadlines before admitting new builds.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
-            foreach (
-                var item in entries
-                    .Select(entry => new BuildQueueTombstone
-                    {
-                        Id = entry.Id,
-                        ChildIds = entry.Children.Select(child => child.JobId).ToArray(),
-                        DeadlineUnixMs = entry.DeadlineUnixMs,
-                    })
-                    .Concat(retained)
-            )
+            foreach (var item in entries.Select(Tombstone).Concat(retained))
             {
                 if (
                     item == null
@@ -288,7 +324,7 @@ namespace MCPForUnity.Editor.Tools.Build
         internal void Observe(BuildJob job)
         {
             State = job.State;
-            Error = job.ErrorMessage;
+            Error = CheckpointError(job.ErrorMessage);
             StartedAt = job.StartedAt;
             CompletedAt = job.CompletedAt;
             TotalSizeMb = job.TotalSizeMb;
@@ -296,6 +332,23 @@ namespace MCPForUnity.Editor.Tools.Build
             TotalWarnings = job.TotalWarnings;
             ReportId = job.ReportId;
             ReportPersistenceError = job.ReportPersistenceError;
+        }
+
+        internal static string CheckpointError(string message)
+        {
+            if (message == null)
+                return null;
+            const int maxJsonBytes = 192;
+            int length = Math.Min(message.Length, maxJsonBytes);
+            while (true)
+            {
+                if (length > 0 && length < message.Length && char.IsHighSurrogate(message[length - 1]))
+                    length--;
+                string excerpt = length == message.Length ? message : message.Substring(0, length) + "…";
+                if (Encoding.UTF8.GetByteCount(JsonConvert.ToString(excerpt)) <= maxJsonBytes)
+                    return excerpt;
+                length /= 2;
+            }
         }
 
         internal BuildJob Restore() =>
@@ -343,7 +396,7 @@ namespace MCPForUnity.Editor.Tools.Build
             if (new[] { entry.Id }.Concat(entry.Children.Select(child => child.JobId)).Any(Journal.ContainsRetainedId))
                 throw new InvalidOperationException("The build job ID already has a retained terminal checkpoint.");
             var next = new List<BuildQueueEntry>(Entries) { entry };
-            entries = Journal.Save(next);
+            entries = Journal.Save(next, admitting: true);
             if (batch != null)
                 BuildJobStore.AddBatchJob(batch);
             if (jobs != null)

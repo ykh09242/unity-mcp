@@ -198,6 +198,81 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void AdmissionLeavesRoomForTerminalMetadataOrPreservesPreviousBytes()
+        {
+            var journal = Journal();
+            var accepted = journal.Save(new[] { Entry("accepted") }, admitting: true);
+            string previous = stored;
+            var candidate = Entry("candidate");
+            candidate.Children[0].Options.scenes = new[] { "" };
+            var next = accepted.Concat(new[] { candidate }).ToArray();
+            journal.Save(next);
+            candidate.Children[0].Options.scenes[0] = new string('s', 1048576 - Encoding.UTF8.GetByteCount(stored));
+            journal.Save(next); // A dense checkpoint that an older release could accept.
+            stored = previous;
+            Assert.Throws<InvalidDataException>(() => Journal().Save(next, admitting: true));
+            Assert.AreEqual(previous, stored);
+            Assert.IsFalse(writing);
+        }
+
+        [Test]
+        public void BytePressureRetiresSettledDetailsButKeepsBothIdsAndTheNewReservation()
+        {
+            var journal = Journal();
+            BuildQueueEntry old = Settled("old-child");
+            old.Batch = true;
+            old.Id = "old-parent";
+            journal.Save(new[] { old });
+            old.Children[0].OutputPath = new string('x', 1048576 - Encoding.UTF8.GetByteCount(stored));
+            var recent = journal.Save(new[] { old });
+            journal.Save(recent.Concat(new[] { Entry("next") }), admitting: true);
+
+            var reloaded = Journal();
+            Assert.AreEqual("next", reloaded.Load().Single().Id);
+            Assert.IsTrue(reloaded.ContainsRetainedId("old-parent"));
+            Assert.IsTrue(reloaded.ContainsRetainedId("old-child"));
+            Assert.IsFalse(writing);
+        }
+
+        [Test]
+        public void LegacyFullBatchCanRecordFailureWhilePreservingRemainingFrozenOptions()
+        {
+            var batch = Entry("first");
+            batch.Id = "batch-full";
+            batch.Batch = true;
+            for (int i = 1; i < 64; i++)
+                batch.Children.Add(Entry("child-" + i).Children[0]);
+            foreach (BuildQueueChild child in batch.Children)
+                child.Options.scenes = Enumerable.Repeat("Assets/" + new string('s', 140) + ".unity", 100).ToArray();
+            batch.Children[0].Phase = "native_started";
+            var journal = Journal();
+            journal.Save(new[] { batch });
+            batch.Children[0].Options.scenes[0] += new string('s', 1048576 - Encoding.UTF8.GetByteCount(stored));
+            journal.Save(new[] { batch });
+            Assert.AreEqual(1048576, Encoding.UTF8.GetByteCount(stored));
+
+            batch = Journal().Load().Single();
+            BuildQueueChild first = batch.Children[0];
+            first.State = BuildJobState.Failed;
+            first.Phase = "terminal";
+            first.Error = new string('\u0001', 8192);
+            first.ReportId = "br-" + new string('f', 32);
+            first.CompletedAt = DateTime.UtcNow;
+            batch.CurrentIndex = 1;
+            journal.Save(new[] { batch });
+            BuildQueueEntry recovered = Journal().Load().Single();
+            Assert.AreEqual(1, recovered.CurrentIndex);
+            Assert.AreEqual("terminal", recovered.Children[0].Phase);
+            Assert.AreEqual(first.ReportId, recovered.Children[0].ReportId);
+            Assert.AreEqual(BuildJobState.Failed, recovered.Children[0].State);
+            Assert.IsNotEmpty(recovered.Children[0].Error);
+            Assert.AreEqual("queued", recovered.Children[1].Phase);
+            CollectionAssert.AreEqual(batch.Children[1].Options.scenes, recovered.Children[1].Options.scenes);
+            Assert.LessOrEqual(Encoding.UTF8.GetByteCount(stored), 1048576);
+            Assert.IsFalse(writing);
+        }
+
+        [Test]
         public void VersionOneCheckpointMigratesWithoutChangingDeadlineOrNativePhase()
         {
             BuildQueueEntry entry = Entry("legacy");

@@ -175,6 +175,48 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void LegacyFullBatchReleasesNativeOwnershipAfterLargeFailureAndAllowsNextReservation()
+        {
+            string project = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string checkpoint = "";
+            bool writing = false;
+            var journal = new BuildQueueJournal(() => checkpoint, value => checkpoint = value, () => writing, value => writing = value, project);
+            BuildJob job = Job();
+            var entry = BuildQueueEntry.Single(job, Options(job));
+            entry.Batch = true;
+            entry.Id = BuildJobStore.CreateBatchId();
+            entry.Children[0].Options.extraScriptingDefines = new[] { "" };
+            journal.Save(new[] { entry });
+            entry.Children[0].Options.extraScriptingDefines[0] = new string('X', 1048576 - System.Text.Encoding.UTF8.GetByteCount(checkpoint));
+            journal.Save(new[] { entry });
+            SessionState.SetString(BuildQueueCheckpoint.StorageKey, checkpoint);
+            BuildRunner.BuildPlayerForQueuedBuild = options =>
+            {
+                invocations++;
+                throw new InvalidOperationException("controlled full checkpoint " + new string('e', 8192));
+            };
+
+            Restore();
+            LogAssert.Expect(LogType.Error, new Regex("controlled full checkpoint"));
+            for (int i = 0; i < 6; i++)
+                Advance();
+            Assert.AreEqual(1, invocations);
+            Assert.AreEqual(BuildJobState.Failed, BuildJobStore.GetBatchJob(entry.Id).State);
+            Assert.IsFalse(BuildRunner.HasNativeOwner || BuildRunner.NativeRecoveryRequired);
+            SimulateDomainLoss();
+            Restore();
+            Assert.AreEqual(BuildJobState.Failed, BuildJobStore.GetBuildJob(job.JobId).State);
+            Assert.IsTrue(Entries.Single(item => item.Id == entry.Id).Settled);
+            var next = Job();
+            BuildRunner.ScheduleBuild(next, Options(next));
+            Assert.IsTrue(BuildQueueCheckpoint.Cancel(next.JobId));
+            Advance();
+            Advance();
+            Assert.AreEqual(1, invocations);
+            Assert.IsFalse(BuildRunner.HasNativeOwner || BuildRunner.NativeRecoveryRequired);
+        }
+
+        [Test]
         public void ExpiredOriginalDeadlineIsTerminalWithoutInvocation()
         {
             BuildJob job = Job();
