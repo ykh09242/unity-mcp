@@ -245,6 +245,27 @@ class CommandResumeInvocation:
 
     def normalize_reply(self, command: str, reply: NativeReply) -> NativeReply:
         """Keep terminal uncertainty structured through both existing transport adapters."""
+        if (
+            self.state == "completed"
+            and not reply.not_started
+            and reply.payload.get("status") == "error"
+            and reply.payload.get("code") == "result_payload_limit"
+        ):
+            return NativeReply(
+                {
+                    "success": False,
+                    "error": "The command completed, but its result exceeded the transport limit.",
+                    "message": "Inspect the target state. Do not repeat the command to obtain its result.",
+                    "hint": "inspect_state_before_retry",
+                    "code": "result_payload_limit",
+                    "data": {
+                        "reason": "result_payload_limit",
+                        "command": command,
+                        "execution": "completed",
+                        "native_resume_state": self.state,
+                    },
+                }
+            )
         if self.state not in {"unknown", "unavailable"}:
             return reply
         detail = reply.payload.get("error")

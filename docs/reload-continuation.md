@@ -22,6 +22,7 @@ this capability cannot safely continue that cross-domain queue entry.
 | Executing in a lost domain | Report an unknown outcome; inspect its job or resulting state. |
 | Completed, result retained | Return the saved business response without invoking the handler. |
 | Completed, result too large to retain | Deliver the initial full result; a later recovery reports `completed_result_not_retained`. |
+| Completed, result exceeds the wire size or complexity limit | Return `result_payload_limit` with `data.execution=completed` when the bound receipts establish execution. Inspect the target state without rerunning the command. |
 | Explicitly canceled | Preserve cancellation; never restore the queued invocation. |
 | Deadline expired | Stop waiting and prevent a new admission; reload does not renew the deadline. |
 | Missing, corrupt or unavailable checkpoint | Refuse automatic execution. |

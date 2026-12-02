@@ -143,6 +143,21 @@ def respond(socket, command, state, payload=None, *, refusal_reason=None):
     )
 
 
+def test_completed_result_limit_preserves_execution_on_websocket(wire_client):
+    with wire_client.websocket_connect("/hub/plugin") as socket:
+        session_id = register(socket)["session_id"]
+        future = wire_client.portal.start_task_soon(
+            partial(PluginHub.send_command, session_id, "manage_scene", {"action": "save"})
+        )
+        command = socket.receive_json()
+        respond(socket, command, "completed", {"status": "error", "code": "result_payload_limit"})
+        response = future.result(watchdog_timeout())
+    assert not response["success"]
+    assert response["data"]["execution"] == "completed"
+    assert response["data"]["reason"] == "result_payload_limit"
+    assert "Do not repeat" in response["message"]
+
+
 @pytest.mark.parametrize("state", ["queued", "executing"])
 def test_hub_capacity_after_original_dispatch_keeps_outcome_unknown(
     wire_client, monkeypatch, state

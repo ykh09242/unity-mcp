@@ -420,6 +420,24 @@ async def test_public_read_recognizes_negotiated_stdio_queue_refusal(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_completed_result_limit_preserves_execution_on_stdio(monkeypatch):
+    payload = {"status": "error", "code": "result_payload_limit"}
+    with resume_peer(reloads=0, business_result=payload) as (port, commands, _, _):
+        connection = configure(monkeypatch, port)
+        try:
+            response = await uc.async_send_command_with_retry(
+                "manage_scene", {"action": "save"}, instance_id=connection.instance_id
+            )
+            assert not response["success"]
+            assert response["data"]["execution"] == "completed"
+            assert response["data"]["reason"] == "result_payload_limit"
+            assert "Do not repeat" in response["message"]
+            assert len(commands) == 1
+        finally:
+            connection.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_stdio_unavailable_journal_retains_health_without_replaying(monkeypatch):
     health = {
         "state": "unavailable",

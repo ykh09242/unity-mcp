@@ -103,9 +103,7 @@ namespace MCPForUnity.Editor.Services.Transport
             {
                 // Only replace the business result. These proofs were established by the
                 // transport, and cannot be reconstructed from a handler's JSON.
-                return BoundedResponseJson.Serialize(
-                    Wire(id == null ? LimitPayload() : new { status = "error", error = "Command result exceeds the transport size limit" })
-                );
+                return BoundedResponseJson.Serialize(Wire(LimitPayload()));
             }
         }
 
@@ -187,7 +185,13 @@ namespace MCPForUnity.Editor.Services.Transport
             return response.WithResume(receipt);
         }
 
-        private static object LimitPayload() => new { status = "error", error = "Command result exceeds the transport size or complexity limit" };
+        internal static JObject LimitPayload() =>
+            new JObject
+            {
+                ["status"] = "error",
+                ["code"] = "result_payload_limit",
+                ["error"] = "Command result exceeds the transport size or complexity limit. Inspect the target state before repeating the command.",
+            };
 
         // Freeze Unity-facing values on the dispatcher thread without an intermediate JSON string.
         public static TransportCommandResponse FromObject(object payload)
@@ -198,7 +202,7 @@ namespace MCPForUnity.Editor.Services.Transport
             }
             catch (ResponseLimitException)
             {
-                return new TransportCommandResponse(JObject.FromObject(LimitPayload()));
+                return new TransportCommandResponse(LimitPayload());
             }
         }
 

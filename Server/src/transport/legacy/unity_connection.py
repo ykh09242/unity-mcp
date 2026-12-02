@@ -1329,6 +1329,7 @@ class UnityConnection:
                     # Public resume normalization can replace contradictory business fields.
                     # Only the original bound frame supplies the internal settlement witness.
                     fresh_queue_refusal = reply.proves_fresh_queue_refusal(_resume)
+                    wire_reply = reply
                     if _resume is not None:
                         _resume.validate_reply(reply)
                         if _resume.action == "cancel":
@@ -1375,7 +1376,7 @@ class UnityConnection:
                             observed=True,
                             cause="observed",
                         )
-                    if _resume is not None and _resume.state in {"unknown", "unavailable"}:
+                    if reply is not wire_reply:
                         return resp
                     if resp.get("status") == "error":
                         err = resp.get("error") or resp.get("message", "Unknown Unity error")

@@ -219,6 +219,17 @@ def test_native_terminal_uncertainty_keeps_structured_outcome(state, code):
         assert result["data"]["execution"] == "completed"
 
 
+@pytest.mark.parametrize("state,not_started", [("unknown", False), ("completed", True)])
+def test_result_limit_does_not_prove_execution(state, not_started):
+    invocation = CommandResumeInvocation.create("a" * 32, time.monotonic() + 60)
+    invocation.state = state
+    reply = NativeReply(
+        {"status": "error", "code": "result_payload_limit"}, not_started=not_started
+    )
+    result = invocation.normalize_reply("manage_scene", reply).payload
+    assert (result.get("data") or {}).get("execution") != "completed"
+
+
 @pytest.mark.parametrize("proved", [False, True])
 def test_journal_capacity_only_reports_nonexecution_with_pre_dispatch_proof(proved):
     invocation = CommandResumeInvocation.create("a" * 32, time.monotonic() + 60)

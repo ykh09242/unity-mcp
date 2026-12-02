@@ -776,7 +776,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 // This fixed envelope must remain useful even if custom serializers caused
                 // the refusal or attempted to expand the handler's error response itself.
-                return "{\"status\":\"error\",\"error\":\"Command result exceeds the transport size or complexity limit\"}";
+                return TransportCommandResponse.LimitPayload().ToString(Newtonsoft.Json.Formatting.None);
             }
         }
 

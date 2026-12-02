@@ -322,12 +322,15 @@ namespace MCPForUnityTests.Editor.Services
             var unbound = TransportCommandResponse.FromObject(new JObject { ["native_arbitration"] = "handler-controlled", ["payload"] = nested });
             var raw = JObject.Parse(TransportCommandResponse.ToWebSocketJson("id", unbound));
             Assert.IsNull(raw.SelectToken("result.native_arbitration"));
+            Assert.AreEqual("result_payload_limit", (string)raw.SelectToken("result.code"));
+            Assert.IsNull(raw.SelectToken("result.command_resume"));
 
             void Check(JObject envelope)
             {
                 Assert.IsTrue(JToken.DeepEquals(receipt, envelope["command_resume"]));
                 Assert.AreEqual(binding["request_nonce"], envelope.SelectToken("payload.native_arbitration.request_nonce"));
                 Assert.AreEqual("started", (string)envelope.SelectToken("payload.native_arbitration.disposition"));
+                Assert.AreEqual("result_payload_limit", (string)envelope.SelectToken("payload.payload.code"));
                 StringAssert.Contains("transport", (string)envelope.SelectToken("payload.payload.error"));
             }
         }
