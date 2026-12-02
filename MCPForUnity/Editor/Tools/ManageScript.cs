@@ -282,7 +282,7 @@ namespace MCPForUnity.Editor.Tools
                         options = options == null ? new JObject() : (JObject)options.DeepClone();
                         options["precondition_sha256"] = @params["precondition_sha256"].DeepClone();
                     }
-                    return EditScript(fullPath, relativePath, name, structEdits, options, action == "preview_edit");
+                    return EditScript(fullPath, relativePath, name, structEdits, options, action == "preview_edit", defaultNamespace: namespaceName);
                 }
                 // Internal mixed-edit preflight: inspect input without reading or matching the file.
                 case "validate_edit":
@@ -2337,7 +2337,8 @@ namespace MCPForUnity.Editor.Tools
             JObject options,
             bool preview = false,
             string sourceBuffer = null,
-            bool computeOnly = false
+            bool computeOnly = false,
+            string defaultNamespace = null
         )
         {
             var editError = ValidateStructuredEdits(edits);
@@ -2394,13 +2395,13 @@ namespace MCPForUnity.Editor.Tools
                 {
                     var op = (JObject)e;
                     var mode = (op.Value<string>("mode") ?? op.Value<string>("op") ?? string.Empty).ToLowerInvariant();
+                    string ns = op.Value<string>("namespace") ?? defaultNamespace;
 
                     switch (mode)
                     {
                         case "replace_class":
                         {
                             string className = op.Value<string>("className");
-                            string ns = op.Value<string>("namespace");
                             string replacement = ExtractReplacement(op);
 
                             if (string.IsNullOrWhiteSpace(className))
@@ -2431,7 +2432,6 @@ namespace MCPForUnity.Editor.Tools
                         case "delete_class":
                         {
                             string className = op.Value<string>("className");
-                            string ns = op.Value<string>("namespace");
                             if (string.IsNullOrWhiteSpace(className))
                                 return new ErrorResponse("delete_class requires 'className'.");
 
@@ -2453,7 +2453,6 @@ namespace MCPForUnity.Editor.Tools
                         case "replace_method":
                         {
                             string className = op.Value<string>("className");
-                            string ns = op.Value<string>("namespace");
                             string methodName = op.Value<string>("methodName");
                             string replacement = ExtractReplacement(op);
                             string returnType = op.Value<string>("returnType");
@@ -2514,7 +2513,6 @@ namespace MCPForUnity.Editor.Tools
                         case "delete_method":
                         {
                             string className = op.Value<string>("className");
-                            string ns = op.Value<string>("namespace");
                             string methodName = op.Value<string>("methodName");
                             string returnType = op.Value<string>("returnType");
                             string parametersSignature = op.Value<string>("parametersSignature");
@@ -2571,7 +2569,6 @@ namespace MCPForUnity.Editor.Tools
                         case "insert_method":
                         {
                             string className = op.Value<string>("className");
-                            string ns = op.Value<string>("namespace");
                             string position = (op.Value<string>("position") ?? "end").ToLowerInvariant();
                             string afterMethodName = op.Value<string>("afterMethodName");
                             string afterReturnType = op.Value<string>("afterReturnType");
@@ -3363,71 +3360,170 @@ namespace MCPForUnity.Editor.Tools
                 .Ancestors()
                 .Where(node => node.ChildTokens().Any(token => token.IsKind(SyntaxKind.NamespaceKeyword)))
                 .SelectMany(node => node.ChildNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.NameSyntax>())
+                .Select(name => string.Concat(name.DescendantTokens().Select(token => token.ValueText)))
                 .Reverse();
             return string.Join(".", names);
         }
 #endif
 
+        private const string Identifier = @"@?[\p{L}_]\w*";
+        private const string NamespaceDeclaration = @"(?<![\w@])namespace\s+(?<namespace>" + Identifier + @"(?:\s*\.\s*" + Identifier + @")*)\s*";
+        private const string ClassModifiers = "public|private|protected|internal|abstract|sealed|static|partial|unsafe|new|file";
+
+        private static readonly Regex DeclarationScopes = new Regex(
+            NamespaceDeclaration + @"(?<scope>[{;])" + @"|(?<![\w@])(?:(?:" + ClassModifiers + @")\s+)*class\s+(?<class>" + Identifier + @")|[{}]",
+            RegexOptions.CultureInvariant,
+            TimeSpan.FromSeconds(2)
+        );
+
+        // Preserve UTF-16 offsets so every match can be applied to the original source.
+        private static string StructuralCode(string source)
+        {
+            var code = source.ToCharArray();
+            var lexer = new CSharpLexer(source);
+            int start = 0;
+            while (lexer.Advance(out char c))
+            {
+                if (!lexer.InNonCode && c == '#')
+                    lexer.SkipDirectiveLine();
+                if (lexer.InNonCode || c == '#')
+                    for (int i = start; i < lexer.Position; i++)
+                        if (code[i] != '\r' && code[i] != '\n')
+                            code[i] = ' ';
+                start = lexer.Position;
+            }
+            return new string(code);
+        }
+
+        private static int WithLineIndent(string source, int start)
+        {
+            int i = start;
+            while (i > 0 && (source[i - 1] == ' ' || source[i - 1] == '\t'))
+                i--;
+            return i == 0 || source[i - 1] == '\n' || source[i - 1] == '\r' ? i : start;
+        }
+
+        private static int AfterDelimited(string code, int open, char close)
+        {
+            int depth = 1;
+            for (int i = open + 1; i < code.Length; i++)
+            {
+                if (code[i] == code[open])
+                    depth++;
+                else if (code[i] == close && --depth == 0)
+                    return i + 1;
+            }
+            return code.Length + 1;
+        }
+
+        // Skip attributes and parameter lists, which can contain nested initializer braces.
+        private static int HeaderEnd(string code, int start)
+        {
+            for (int i = start; i < code.Length; i++)
+                switch (code[i])
+                {
+                    case '(':
+                        i = AfterDelimited(code, i, ')') - 1;
+                        break;
+                    case '[':
+                        i = AfterDelimited(code, i, ']') - 1;
+                        break;
+                    case '{':
+                    case '}':
+                    case ';':
+                    case '=':
+                        return i;
+                }
+            return code.Length;
+        }
+
         private static bool TryComputeClassSpanBalanced(string source, string className, string ns, out int start, out int length, out string why)
         {
             start = length = 0;
-            why = null;
-            var idx = IndexOfClassToken(source, className);
-            if (idx < 0)
+            string code = StructuralCode(source);
+            string owner = "";
+            var namespaces = new Stack<(int depth, string parent)>();
+            int depth = 0;
+            Match selected = null;
+            for (Match token = DeclarationScopes.Match(code); token.Success; token = token.NextMatch())
             {
-                why = $"class '{className}' not found (balanced scan)";
+                if (token.Groups["namespace"].Success)
+                {
+                    if (token.Groups["scope"].Value == "{")
+                        namespaces.Push((++depth, owner));
+                    string name = Regex.Replace(token.Groups["namespace"].Value, @"[\s@]+", "");
+                    owner = owner.Length == 0 ? name : owner + "." + name;
+                }
+                else if (token.Groups["class"].Success)
+                {
+                    if (token.Groups["class"].Value.TrimStart('@') != className || (!string.IsNullOrEmpty(ns) && owner != ns))
+                        continue;
+                    if (selected != null)
+                    {
+                        why = $"class '{className}' matched multiple declarations. Disambiguate.";
+                        return false;
+                    }
+                    selected = token;
+                }
+                else if (code[token.Index] == '{')
+                    depth++;
+                else
+                {
+                    if (namespaces.Count > 0 && namespaces.Peek().depth == depth)
+                        owner = namespaces.Pop().parent;
+                    depth--;
+                }
+            }
+            if (selected == null)
+            {
+                why = $"class '{className}' not found" + (string.IsNullOrEmpty(ns) ? "" : $" in namespace '{ns}'");
                 return false;
             }
 
-            if (!string.IsNullOrEmpty(ns) && !AppearsWithinNamespaceHeader(source, idx, ns))
-            {
-                why = $"class '{className}' not under namespace '{ns}' (balanced scan)";
-                return false;
-            }
-
-            // Include modifiers/attributes on the same line: back up to the start of line
-            int lineStart = idx;
-            while (lineStart > 0 && source[lineStart - 1] != '\n' && source[lineStart - 1] != '\r')
-                lineStart--;
-
-            int i = idx;
-            while (i < source.Length && source[i] != '{')
-                i++;
-            if (i >= source.Length)
+            int open = HeaderEnd(code, selected.Index + selected.Length);
+            if (open >= code.Length || code[open] != '{')
             {
                 why = "no opening brace after class header";
                 return false;
             }
-
-            int depth = 0;
-            int startSpan = lineStart;
-            var lexer = new CSharpLexer(source, i);
-            while (lexer.Advance(out char c))
+            int end = AfterDelimited(code, open, '}');
+            if (end > code.Length)
             {
-                if (lexer.InNonCode)
-                    continue;
-                if (c == '{')
-                {
-                    depth++;
-                }
-                else if (c == '}')
-                {
-                    depth--;
-                    if (depth == 0)
-                    {
-                        start = startSpan;
-                        length = (lexer.Position - 1 - startSpan) + 1;
-                        return true;
-                    }
-                    if (depth < 0)
-                    {
-                        why = "brace underflow";
-                        return false;
-                    }
-                }
+                why = "unterminated class block";
+                return false;
             }
-            why = "unterminated class block";
-            return false;
+            int declarationStart = selected.Index;
+            for (int i = declarationStart - 1; i >= 0; i--)
+            {
+                if (char.IsWhiteSpace(code[i]))
+                    continue;
+                if (code[i] != ']')
+                    break;
+                int lastBracket = i;
+                int brackets = 1;
+                while (i > 0 && brackets > 0)
+                {
+                    i--;
+                    if (code[i] == ']')
+                        brackets++;
+                    else if (code[i] == '[')
+                        brackets--;
+                }
+                if (brackets != 0 || Regex.IsMatch(code.Substring(i, lastBracket - i), @"^\[\s*(?:assembly|module)\s*:"))
+                    break;
+                declarationStart = i;
+            }
+            start = WithLineIndent(source, declarationStart);
+            length = end - start;
+            why = null;
+            return true;
+        }
+
+        private static int SkipWhitespace(string code, int i)
+        {
+            while (i < code.Length && char.IsWhiteSpace(code[i]))
+                i++;
+            return i;
         }
 
         private static bool TryComputeMethodSpan(
@@ -3444,360 +3540,103 @@ namespace MCPForUnity.Editor.Tools
         )
         {
             start = length = 0;
-            why = null;
-            int searchStart = classStart;
-            int searchEnd = Math.Min(source.Length, classStart + classLength);
-
-            // 1) Find the method header using a stricter regex (allows optional attributes above)
-            string rtPattern = string.IsNullOrEmpty(returnType) ? @"[^\s]+" : Regex.Escape(returnType).Replace("\\ ", "\\s+");
-            string namePattern = Regex.Escape(methodName);
-            // If a parametersSignature is provided, it may include surrounding parentheses. Strip them so
-            // we can safely embed the signature inside our own parenthesis group without duplicating.
-            string paramsPattern;
-            if (string.IsNullOrEmpty(parametersSignature))
+            string original = source.Substring(classStart, classLength);
+            string code = StructuralCode(original);
+            int open = HeaderEnd(code, 0);
+            if (open >= code.Length || code[open] != '{')
             {
-                paramsPattern = @"[\s\S]*?"; // permissive when not specified
-            }
-            else
-            {
-                string ps = parametersSignature.Trim();
-                if (ps.StartsWith("(") && ps.EndsWith(")") && ps.Length >= 2)
-                {
-                    ps = ps.Substring(1, ps.Length - 2);
-                }
-                // Escape literal text of the signature
-                paramsPattern = Regex.Escape(ps);
-            }
-            string pattern =
-                @"(?m)^[\t ]*(?:\[[^\]]+\][\t ]*)*[\t ]*"
-                + @"(?:(?:public|private|protected|internal|static|virtual|override|sealed|async|extern|unsafe|new|partial|readonly|volatile|event|abstract|ref|in|out)\s+)*"
-                + rtPattern
-                + @"[\t ]+"
-                + namePattern
-                + @"\s*(?:<[^>]+>)?\s*\("
-                + paramsPattern
-                + @"\)";
-
-            string slice = source.Substring(searchStart, searchEnd - searchStart);
-            var headerMatch = Regex.Match(slice, pattern, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
-            if (!headerMatch.Success)
-            {
-                why = $"method '{methodName}' header not found in class";
+                why = "no opening brace after class header";
                 return false;
             }
-            int headerIndex = searchStart + headerMatch.Index;
-
-            // Optional attributes filter: look upward from headerIndex for contiguous attribute lines
-            if (!string.IsNullOrEmpty(attributesContains))
+            const string modifiers = "public|private|protected|internal|static|virtual|override|sealed|async|extern|unsafe|new|partial|readonly|abstract";
+            var header = new Regex(
+                @"\G(?:(?:"
+                    + modifiers
+                    + @")\s+)*(?!(?:"
+                    + modifiers
+                    + @"|class|record|struct|enum|interface|delegate|event)\b)"
+                    + @"(?<return>[\w@(:][\w@.:\s,<>()?*\[\]]*?)\s+@?"
+                    + Regex.Escape(methodName)
+                    + @"\s*(?:<[^(){};]+>)?\s*\(",
+                RegexOptions.CultureInvariant,
+                TimeSpan.FromSeconds(2)
+            );
+            string signature = parametersSignature?.Trim();
+            if (signature != null && signature.StartsWith("(") && signature.EndsWith(")"))
+                signature = signature.Substring(1, signature.Length - 2);
+            for (int member = SkipWhitespace(code, open + 1); member < code.Length && code[member] != '}'; )
             {
-                int attrScanStart = headerIndex;
-                while (attrScanStart > searchStart)
-                {
-                    int prevNl = source.LastIndexOf('\n', attrScanStart - 1);
-                    if (prevNl < 0 || prevNl < searchStart)
-                        break;
-                    string prevLine = source.Substring(prevNl + 1, attrScanStart - (prevNl + 1));
-                    if (prevLine.TrimStart().StartsWith("["))
-                    {
-                        attrScanStart = prevNl;
-                        continue;
-                    }
+                int declaration = member;
+                while (declaration < code.Length && code[declaration] == '[')
+                    declaration = SkipWhitespace(code, AfterDelimited(code, declaration, ']'));
+                int terminator = HeaderEnd(code, declaration);
+                if (terminator == code.Length || code[terminator] == '}')
                     break;
-                }
-                string attrBlock = source.Substring(attrScanStart, headerIndex - attrScanStart);
-                if (attrBlock.IndexOf(attributesContains, StringComparison.Ordinal) < 0)
+                // A member's initializer/expression can contain braced lambdas, object initializers
+                // and switch expressions. Only its outer semicolon ends the member.
+                int end = terminator;
+                if (code[end] == '=')
                 {
-                    why = $"method '{methodName}' found but attributes filter did not match";
+                    do
+                    {
+                        end = HeaderEnd(code, code[end] == '{' ? AfterDelimited(code, end, '}') : end + 1);
+                    } while (end < code.Length && (code[end] == '{' || code[end] == '='));
+                }
+                if (end >= code.Length || code[end] == '}')
+                    break;
+                end = code[end] == '{' ? AfterDelimited(code, end, '}') : end + 1;
+                if (end > code.Length)
+                {
+                    why = "unterminated class member";
                     return false;
                 }
-            }
-
-            // backtrack to the very start of header/attributes to include in span
-            int lineStart = headerIndex;
-            while (lineStart > searchStart && source[lineStart - 1] != '\n' && source[lineStart - 1] != '\r')
-                lineStart--;
-            // If previous lines are attributes, include them
-            int attrStart = lineStart;
-            int probe = lineStart - 1;
-            while (probe > searchStart)
-            {
-                // Skip past line-ending chars so LastIndexOf finds the *previous* newline
-                while (probe > searchStart && (source[probe] == '\n' || source[probe] == '\r'))
-                    probe--;
-                if (probe <= searchStart)
-                    break;
-                int prevNl = source.LastIndexOf('\n', probe);
-                if (prevNl < 0 || prevNl < searchStart)
-                    break;
-                string prev = source.Substring(prevNl + 1, attrStart - (prevNl + 1));
-                if (prev.TrimStart().StartsWith("["))
+                var match = header.Match(code, declaration, terminator - declaration);
+                if (match.Success)
                 {
-                    attrStart = prevNl + 1;
-                    probe = prevNl - 1;
-                }
-                else
-                    break;
-            }
-
-            // 2) Walk from the end of signature to detect body style ('{' or '=> ...;') and compute end
-            // Find the '(' that belongs to the method signature, not attributes
-            int nameTokenIdx = IndexOfTokenWithin(source, methodName, headerIndex, searchEnd);
-            if (nameTokenIdx < 0)
-            {
-                why = $"method '{methodName}' token not found after header";
-                return false;
-            }
-            int sigOpenParen = IndexOfTokenWithin(source, "(", nameTokenIdx, searchEnd);
-            if (sigOpenParen < 0)
-            {
-                why = "method parameter list '(' not found";
-                return false;
-            }
-
-            int i = sigOpenParen;
-            int parenDepth = 0;
-            var parenLexer = new CSharpLexer(source, i, searchEnd);
-            while (parenLexer.Advance(out char pc))
-            {
-                if (parenLexer.InNonCode)
-                    continue;
-                if (pc == '(')
-                    parenDepth++;
-                if (pc == ')')
-                {
-                    parenDepth--;
-                    if (parenDepth == 0)
-                        break;
-                }
-            }
-            i = parenLexer.Position;
-
-            // After params: detect expression-bodied or block-bodied
-            // Skip whitespace/comments
-            for (; i < searchEnd; i++)
-            {
-                char c = source[i];
-                char n = i + 1 < searchEnd ? source[i + 1] : '\0';
-                if (char.IsWhiteSpace(c))
-                    continue;
-                if (c == '/' && n == '/')
-                {
-                    while (i < searchEnd && source[i] != '\n')
-                        i++;
-                    continue;
-                }
-                if (c == '/' && n == '*')
-                {
-                    i += 2;
-                    while (i + 1 < searchEnd && !(source[i] == '*' && source[i + 1] == '/'))
-                        i++;
-                    i++;
-                    continue;
-                }
-                break;
-            }
-
-            // Tolerate generic constraints between params and body: multiple 'where T : ...'
-            for (; ; )
-            {
-                // Skip whitespace/comments before checking for 'where'
-                for (; i < searchEnd; i++)
-                {
-                    char c = source[i];
-                    char n = i + 1 < searchEnd ? source[i + 1] : '\0';
-                    if (char.IsWhiteSpace(c))
-                        continue;
-                    if (c == '/' && n == '/')
+                    int paren = match.Index + match.Length - 1;
+                    int after = AfterDelimited(code, paren, ')');
+                    int next = SkipWhitespace(code, after);
+                    bool hasConstraints = next + 5 < terminator && string.CompareOrdinal(code, next, "where", 0, 5) == 0 && char.IsWhiteSpace(code[next + 5]);
+                    if (
+                        (next == terminator || hasConstraints)
+                        && (code[terminator] != '=' || (terminator + 1 < code.Length && code[terminator + 1] == '>'))
+                        && (string.IsNullOrEmpty(returnType) || NormalizeTypeWhitespace(match.Groups["return"].Value) == NormalizeTypeWhitespace(returnType))
+                        && (string.IsNullOrEmpty(parametersSignature) || original.Substring(paren + 1, after - paren - 2).Trim() == signature.Trim())
+                        && (string.IsNullOrEmpty(attributesContains) || original.Substring(member, declaration - member).Contains(attributesContains))
+                    )
                     {
-                        while (i < searchEnd && source[i] != '\n')
-                            i++;
-                        continue;
-                    }
-                    if (c == '/' && n == '*')
-                    {
-                        i += 2;
-                        while (i + 1 < searchEnd && !(source[i] == '*' && source[i + 1] == '/'))
-                            i++;
-                        i++;
-                        continue;
-                    }
-                    break;
-                }
-
-                // Check word-boundary 'where'
-                bool hasWhere = false;
-                if (i + 5 <= searchEnd)
-                {
-                    hasWhere = source[i] == 'w' && source[i + 1] == 'h' && source[i + 2] == 'e' && source[i + 3] == 'r' && source[i + 4] == 'e';
-                    if (hasWhere)
-                    {
-                        // Left boundary
-                        if (i - 1 >= 0)
+                        if (length != 0)
                         {
-                            char lb = source[i - 1];
-                            if (char.IsLetterOrDigit(lb) || lb == '_')
-                                hasWhere = false;
+                            why = $"method '{methodName}' is ambiguous in the declaring class. Specify a signature or attribute filter.";
+                            return false;
                         }
-                        // Right boundary
-                        if (hasWhere && i + 5 < searchEnd)
-                        {
-                            char rb = source[i + 5];
-                            if (char.IsLetterOrDigit(rb) || rb == '_')
-                                hasWhere = false;
-                        }
+                        int localStart = WithLineIndent(original, member);
+                        start = classStart + localStart;
+                        length = end - localStart;
                     }
                 }
-                if (!hasWhere)
-                    break;
-
-                // Advance past the entire where-constraint clause until we hit '{' or '=>' or ';'
-                i += 5; // past 'where'
-                while (i < searchEnd)
-                {
-                    char c = source[i];
-                    char n = i + 1 < searchEnd ? source[i + 1] : '\0';
-                    if (c == '{' || c == ';' || (c == '=' && n == '>'))
-                        break;
-                    // Skip comments inline
-                    if (c == '/' && n == '/')
-                    {
-                        while (i < searchEnd && source[i] != '\n')
-                            i++;
-                        continue;
-                    }
-                    if (c == '/' && n == '*')
-                    {
-                        i += 2;
-                        while (i + 1 < searchEnd && !(source[i] == '*' && source[i + 1] == '/'))
-                            i++;
-                        i++;
-                        continue;
-                    }
-                    i++;
-                }
+                member = SkipWhitespace(code, end);
             }
-
-            // Re-check for expression-bodied after constraints
-            if (i < searchEnd - 1 && source[i] == '=' && source[i + 1] == '>')
-            {
-                // expression-bodied method: seek to terminating semicolon
-                int j = i;
-                bool done = false;
-                while (j < searchEnd)
-                {
-                    char c = source[j];
-                    if (c == ';')
-                    {
-                        done = true;
-                        break;
-                    }
-                    j++;
-                }
-                if (!done)
-                {
-                    why = "unterminated expression-bodied method";
-                    return false;
-                }
-                start = attrStart;
-                length = (j - attrStart) + 1;
-                return true;
-            }
-
-            if (i >= searchEnd || source[i] != '{')
-            {
-                why = "no opening brace after method signature";
-                return false;
-            }
-
-            int depth = 0;
-            int startSpan = attrStart;
-            var bodyLexer = new CSharpLexer(source, i, searchEnd);
-            while (bodyLexer.Advance(out char bc))
-            {
-                if (bodyLexer.InNonCode)
-                    continue;
-                if (bc == '{')
-                    depth++;
-                else if (bc == '}')
-                {
-                    depth--;
-                    if (depth == 0)
-                    {
-                        start = startSpan;
-                        length = (bodyLexer.Position - 1 - startSpan) + 1;
-                        return true;
-                    }
-                    if (depth < 0)
-                    {
-                        why = "brace underflow in method";
-                        return false;
-                    }
-                }
-            }
-            why = "unterminated method block";
-            return false;
+            why = length > 0 ? null : $"method '{methodName}' header not found in class";
+            return length > 0;
         }
 
-        private static int IndexOfTokenWithin(string s, string token, int start, int end)
-        {
-            int idx = s.IndexOf(token, start, StringComparison.Ordinal);
-            return (idx >= 0 && idx < end) ? idx : -1;
-        }
+        private static string NormalizeTypeWhitespace(string type) => Regex.Replace(type.Trim(), @"\s+", " ");
 
         private static bool TryFindClassInsertionPoint(string source, int classStart, int classLength, string position, out int insertAt, out string why)
         {
-            insertAt = 0;
-            why = null;
-            int searchStart = classStart;
-            int searchEnd = Math.Min(source.Length, classStart + classLength);
-
-            if (position == "start")
+            string code = StructuralCode(source.Substring(classStart, classLength));
+            int open = HeaderEnd(code, 0);
+            if (open >= code.Length || code[open] != '{')
             {
-                // find first '{' after class header, insert just after with a newline
-                int i = IndexOfTokenWithin(source, "{", searchStart, searchEnd);
-                if (i < 0)
-                {
-                    why = "could not find class opening brace";
-                    return false;
-                }
-                insertAt = i + 1;
-                return true;
-            }
-            else // end
-            {
-                // walk to matching closing brace of class and insert just before it
-                int i = IndexOfTokenWithin(source, "{", searchStart, searchEnd);
-                if (i < 0)
-                {
-                    why = "could not find class opening brace";
-                    return false;
-                }
-                int depth = 0;
-                var lexer = new CSharpLexer(source, i, searchEnd);
-                while (lexer.Advance(out char c))
-                {
-                    if (lexer.InNonCode)
-                        continue;
-                    if (c == '{')
-                        depth++;
-                    else if (c == '}')
-                    {
-                        depth--;
-                        if (depth == 0)
-                        {
-                            insertAt = lexer.Position - 1;
-                            return true;
-                        }
-                        if (depth < 0)
-                        {
-                            why = "brace underflow while scanning class";
-                            return false;
-                        }
-                    }
-                }
-                why = "could not find class closing brace";
+                insertAt = 0;
+                why = "could not find class opening brace";
                 return false;
             }
+            int end = AfterDelimited(code, open, '}');
+            insertAt = classStart + (position == "start" ? open + 1 : end - 1);
+            why = end <= code.Length ? null : "could not find class closing brace";
+            return why == null;
         }
 
         /// <summary>
@@ -3869,65 +3708,6 @@ namespace MCPForUnity.Editor.Tools
 
             // Default: prefer last match
             return matches[matches.Count - 1];
-        }
-
-        private static int IndexOfClassToken(string s, string className)
-        {
-            var pattern = "class " + className;
-            int searchFrom = 0;
-            while (searchFrom < s.Length)
-            {
-                int idx = s.IndexOf(pattern, searchFrom, StringComparison.Ordinal);
-                if (idx < 0)
-                    return -1;
-
-                // Word boundary on left: char before "class" must not be letter/digit/_
-                if (idx > 0)
-                {
-                    char left = s[idx - 1];
-                    if (char.IsLetterOrDigit(left) || left == '_')
-                    {
-                        searchFrom = idx + 1;
-                        continue;
-                    }
-                }
-
-                // Word boundary on right: char after className must not be letter/digit/_
-                int afterEnd = idx + pattern.Length;
-                if (afterEnd < s.Length)
-                {
-                    char right = s[afterEnd];
-                    if (char.IsLetterOrDigit(right) || right == '_')
-                    {
-                        searchFrom = idx + 1;
-                        continue;
-                    }
-                }
-
-                // Check that this position is not inside a string or comment
-                var lexer = new CSharpLexer(s, 0, idx + 1);
-                bool inNonCode = false;
-                while (lexer.Advance(out _))
-                {
-                    inNonCode = lexer.InNonCode;
-                }
-                // After advancing to idx+1, check if the last character processed was in non-code
-                if (inNonCode)
-                {
-                    searchFrom = idx + 1;
-                    continue;
-                }
-
-                return idx;
-            }
-            return -1;
-        }
-
-        private static bool AppearsWithinNamespaceHeader(string s, int pos, string ns)
-        {
-            int from = Math.Max(0, pos - 2000);
-            var slice = s.Substring(from, pos - from);
-            return slice.Contains("namespace " + ns);
         }
 
         /// <summary>
@@ -4785,7 +4565,11 @@ namespace MCPForUnity.Editor.Tools
             var codeOnly = code.ToString();
 
             // Step 2: Build containing type name at each position via single pass
-            var typePattern = new Regex(@"\b(?:class|struct|interface|record)\s+(\w+)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+            var typePattern = new Regex(
+                NamespaceDeclaration + @"(?=\{)|\b(?:class|struct|interface|record)\s+(?<type>" + Identifier + ")",
+                RegexOptions.CultureInvariant,
+                TimeSpan.FromSeconds(2)
+            );
             // Map opening-brace position -> fully qualified type name
             var typeBraceMap = new System.Collections.Generic.Dictionary<int, string>();
             {
@@ -4802,7 +4586,10 @@ namespace MCPForUnity.Editor.Tools
                         int bp = codeOnly.IndexOf('{', typeMatches[nextTm].Index + typeMatches[nextTm].Length);
                         if (bp >= 0)
                         {
-                            string tn = typeMatches[nextTm].Groups[1].Value;
+                            var declaration = typeMatches[nextTm];
+                            string tn = declaration.Groups["type"].Success
+                                ? declaration.Groups["type"].Value.TrimStart('@')
+                                : Regex.Replace(declaration.Groups["namespace"].Value, @"[\s@]+", "");
                             string fn = preStack.Count > 0 ? preStack[preStack.Count - 1].name + "." + tn : tn;
                             typeBraceMap[bp] = fn;
                         }

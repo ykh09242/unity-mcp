@@ -182,37 +182,37 @@ public class PlayerHUD : MonoBehaviour
             Assert.AreEqual(')', expected);
         }
 
-        // ── IndexOfClassToken ────────────────────────────────────────────
+        // ── ClassSpan ────────────────────────────────────────────
 
         [Test]
-        public void IndexOfClassToken_FindsClass_NormalCode()
+        public void ClassSpan_FindsClass_NormalCode()
         {
             string code = "public class Foo { }";
-            int idx = CallIndexOfClassToken(code, "Foo");
+            int idx = CallClassSpan(code, "Foo");
             Assert.GreaterOrEqual(idx, 0, "Should find class Foo in normal code");
         }
 
         [Test]
-        public void IndexOfClassToken_SkipsClassInComment()
+        public void ClassSpan_SkipsClassInComment()
         {
             string code = "// class Foo\npublic class Real { }";
-            int idx = CallIndexOfClassToken(code, "Foo");
+            int idx = CallClassSpan(code, "Foo");
             Assert.AreEqual(-1, idx, "Should not find 'class Foo' inside a comment");
         }
 
         [Test]
-        public void IndexOfClassToken_SkipsClassInString()
+        public void ClassSpan_SkipsClassInString()
         {
             string code = "class Real { string s = \"class Foo { }\"; }";
-            int idx = CallIndexOfClassToken(code, "Foo");
+            int idx = CallClassSpan(code, "Foo");
             Assert.AreEqual(-1, idx, "Should not find 'class Foo' inside a string literal");
         }
 
         [Test]
-        public void IndexOfClassToken_FindsSecondClass_WhenFirstInComment()
+        public void ClassSpan_FindsSecondClass_WhenFirstInComment()
         {
             string code = "// class Fake\npublic class Real { }";
-            int idx = CallIndexOfClassToken(code, "Real");
+            int idx = CallClassSpan(code, "Real");
             Assert.GreaterOrEqual(idx, 0, "Should find class Real even when a commented class precedes it");
         }
 
@@ -233,12 +233,11 @@ public class PlayerHUD : MonoBehaviour
             return result;
         }
 
-        private static int CallIndexOfClassToken(string source, string className)
+        private static int CallClassSpan(string source, string className)
         {
-            var method = typeof(ManageScript).GetMethod("IndexOfClassToken", BindingFlags.NonPublic | BindingFlags.Static);
-            Assert.IsNotNull(method, "IndexOfClassToken method should exist");
-
-            return (int)method.Invoke(null, new object[] { source, className });
+            var method = typeof(ManageScript).GetMethod("TryComputeClassSpanBalanced", BindingFlags.NonPublic | BindingFlags.Static);
+            object[] args = { source, className, null, 0, 0, null };
+            return (bool)method.Invoke(null, args) ? (int)args[3] : -1;
         }
     }
 }

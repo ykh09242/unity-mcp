@@ -54,7 +54,7 @@ def _normalize_edit_scalars(edit: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_script_edits(
-    edits: list[dict[str, Any]], name: str, ordered: bool
+    edits: list[dict[str, Any]], name: str, ordered: bool, namespace: str | None = None
 ) -> list[dict[str, Any]] | dict[str, Any]:
     """Canonicalize aliases and strictly decode bounded replacement payloads."""
 
@@ -173,8 +173,11 @@ def normalize_script_edits(
             "replace_method",
             "delete_method",
             "insert_method",
-        ) and not e.get("className"):
-            e["className"] = name
+        ):
+            if not e.get("className"):
+                e["className"] = name
+            if namespace and e.get("namespace") is None:
+                e["namespace"] = namespace
 
         # Map common aliases for text ops
         if op in ("text_replace",):

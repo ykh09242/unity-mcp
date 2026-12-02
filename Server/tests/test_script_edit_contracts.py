@@ -65,6 +65,24 @@ def script_transport(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_method_edits_receive_request_namespace_and_keep_explicit_override(script_transport):
+    _, writer = script_transport
+    edits = [
+        {"delete_method": {"methodName": "Tick"}},
+        {"op": "delete_method", "methodName": "Tick", "namespace": "Acme.Editor"},
+    ]
+    result = await script_edits.script_apply_edits(
+        AsyncMock(), "Foo", "Assets/Scripts", edits, namespace="Acme"
+    )
+    assert result["success"]
+    assert [edit["namespace"] for edit in writer.call_args.args[3]["edits"]] == [
+        "Acme",
+        "Acme.Editor",
+    ]
+    assert "namespace" not in edits[0]["delete_method"]
+
+
+@pytest.mark.asyncio
 async def test_regex_replacement_preserves_declared_replacement(script_transport):
     # Given: the standard replacement field with a capture-group reference.
     _, writer = script_transport

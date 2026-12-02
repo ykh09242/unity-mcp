@@ -1382,7 +1382,7 @@ async def _apply_script_edits(
     name_error = _validate_script_name(name)
     if name_error:
         return _err("bad_name", name_error)
-    edits = normalize_script_edits(edits, name, ordered)
+    edits = normalize_script_edits(edits, name, ordered, namespace)
     if isinstance(edits, dict):
         return edits
     normalized_for_echo = edits

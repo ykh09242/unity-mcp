@@ -298,6 +298,111 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsFalse(request["options"].Value<bool>("preview"));
         }
 
+        [TestCase("replace_method", null)]
+        [TestCase("delete_method", null)]
+        [TestCase("insert_method", "before")]
+        [TestCase("insert_method", "after")]
+        public void MethodEdit_OnlyTargetsDirectDeclaringClass(string mode, string position)
+        {
+            const string prefix =
+                "public class PreviewProbe\n{\n"
+                + "    /*\n    public int Tick() => -1;\n    */\n"
+                + "    const string Text = @\"\n    public int Tick() => -2;\n\";\n"
+                + "    class Inner {\n        public int Tick() => 1;\n    }\n"
+                + "    int Calculate() { int Tick() => 2; return Tick(); }\n";
+            const string outer = "    public int Tick() => 3;";
+            const string changed = "    public int Changed() => 4;";
+            const string suffix = "\n}\n";
+            Write(prefix + outer + suffix);
+            var request = Structural(mode, changed.TrimStart());
+            var edit = request["edits"][0];
+            edit["methodName"] = "Tick";
+            if (position != null)
+            {
+                edit["position"] = position;
+                edit[position + "MethodName"] = "Tick";
+            }
+            string expected =
+                prefix
+                + (
+                    position == "before" ? changed + "\n" + outer
+                    : position == "after" ? outer + "\n" + changed
+                    : mode == "delete_method" ? ""
+                    : changed
+                )
+                + suffix;
+            var preview = Send(request);
+            Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
+            Assert.AreEqual(expected, preview["data"].Value<string>("new_contents"));
+            Assert.AreEqual(prefix + outer + suffix, File.ReadAllText(_path));
+            request["options"]["preview"] = false;
+            var applied = Send(request);
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreEqual(expected, File.ReadAllText(_path));
+        }
+
+        [Test]
+        public void MethodEdit_RefusesAmbiguousOverloadsAndHonorsSignatureAndAttribute()
+        {
+            const string first = "    [System.Obsolete(\"old\")]\n    public int Tick() => 1;";
+            const string second = "    public int Tick(int value) => value;";
+            string source = "public class PreviewProbe\n{\n" + first + "\n" + second + "\n}\n";
+            Write(source);
+            var request = Structural("delete_method");
+            request["edits"][0]["methodName"] = "Tick";
+            request["options"]["preview"] = false;
+            var ambiguous = Send(request);
+            Assert.IsFalse(ambiguous.Value<bool>("success"), ambiguous.ToString());
+            StringAssert.Contains("ambiguous", ambiguous.Value<string>("error"));
+            Assert.AreEqual(source, File.ReadAllText(_path));
+            request["options"]["preview"] = true;
+            request["edits"][0]["parametersSignature"] = "(int value)";
+            var signature = Send(request);
+            Assert.IsTrue(signature.Value<bool>("success"), signature.ToString());
+            Assert.AreEqual(source.Replace(second, ""), signature["data"].Value<string>("new_contents"));
+            ((JObject)request["edits"][0]).Remove("parametersSignature");
+            request["edits"][0]["attributesContains"] = "Obsolete(\"old\")";
+            var attribute = Send(request);
+            Assert.IsTrue(attribute.Value<bool>("success"), attribute.ToString());
+            Assert.AreEqual(source.Replace(first, ""), attribute["data"].Value<string>("new_contents"));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void MethodEdit_UsesExactDeclaringNamespaceRegardlessOfOrder(bool longerFirst)
+        {
+            const string longer = "namespace Acme.Editor { class PreviewProbe {\n    int Tick() => 1;\n} }\n";
+            const string shorter = "namespace Acme { class PreviewProbe {\n    int Tick() => 2;\n} }\n";
+            string source = (longerFirst ? longer + shorter : shorter + longer) + "// namespace Wrong\n";
+            Write(source);
+            var request = Structural("replace_method", "int Tick() => 3;");
+            request["namespace"] = "Acme";
+            request["edits"][0]["methodName"] = "Tick";
+            var result = Send(request);
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(source.Replace("=> 2;", "=> 3;"), result["data"].Value<string>("new_contents"));
+            request["edits"][0]["namespace"] = "Acme.Editor";
+            var overridden = Send(request);
+            Assert.IsTrue(overridden.Value<bool>("success"), overridden.ToString());
+            Assert.AreEqual(source.Replace("=> 1;", "=> 3;"), overridden["data"].Value<string>("new_contents"));
+        }
+
+        [TestCase("namespace Acme.Editor { class Target {} }", "Acme", false)]
+        [TestCase("namespace Acme {} class Target {}", "Acme", false)]
+        [TestCase("// namespace Acme\nclass Target {}", "Acme", false)]
+        [TestCase("class Other { const string Text = \"namespace Acme\"; } class Target {}", "Acme", false)]
+        [TestCase("namespace Acme { namespace Editor { class Target {} } }", "Acme.Editor", true)]
+        [TestCase("namespace Acme.Editor; class Target {}", "Acme.Editor", true)]
+        [TestCase("namespace Acme { partial class Target {} partial class Target {} }", "Acme", false)]
+        public void BalancedClassLocator_RequiresUniqueExactNamespaceOwner(string source, string requestedNamespace, bool found)
+        {
+            var locator = typeof(ManageScript).GetMethod("TryComputeClassSpanBalanced", BindingFlags.NonPublic | BindingFlags.Static);
+            object[] arguments = { source, "Target", requestedNamespace, 0, 0, null };
+            Assert.AreEqual(found, locator.Invoke(null, arguments), arguments[5]?.ToString());
+            if (found)
+                Assert.AreEqual("class Target {}", source.Substring((int)arguments[3], (int)arguments[4]));
+        }
+
         private JObject Structural(string mode, string replacement = null)
         {
             replacement = replacement
