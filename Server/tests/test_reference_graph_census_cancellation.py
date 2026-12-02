@@ -207,8 +207,8 @@ def test_census_candidate_queries_return_only_bounded_pages(tmp_path, monkeypatc
             return getattr(self.connection, name)
 
     @contextmanager
-    def instrument(worker):
-        with write(worker) as connection:
+    def instrument(worker, **options):
+        with write(worker, **options) as connection:
             yield Connection(connection)
 
     monkeypatch.setattr(workspace, "_write", instrument)
