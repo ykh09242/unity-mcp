@@ -4,6 +4,7 @@ import argparse
 import base64
 import configparser
 import csv
+from datetime import datetime, timezone
 from email.parser import BytesParser
 import gzip
 import hashlib
@@ -31,6 +32,8 @@ SERVER = "ykh09242-unity-mcp-server"
 UNPACK_LIMIT = 128 * 1024**2
 MEMBER_LIMIT = 8192
 STAGED_MARKER = "Staged SHA256SUMS.txt digest: "
+# GitHub's published_at for the last existing stable release, ykh09242-v2.7.0.
+LAST_PRE_STAGING_PUBLICATION = datetime(2026, 11, 30, 1, 34, 7, tzinfo=timezone.utc)
 
 
 def download_bytes(url, limit):
@@ -337,16 +340,17 @@ def verify_archive_set(tag, repo, revision, names, read_asset, extra_digest, *, 
     )
     sum_bytes = read_asset("SHA256SUMS.txt", 16 * 1024)
     sums = checksums(sum_bytes)
-    require(
-        len(names) == len(set(names))
-        and "SHA256SUMS.txt" not in sums
-        and set(names) == sums.keys() | {"SHA256SUMS.txt"},
-        "Asset inventory differs from SHA256SUMS",
-    )
+    if extra_digest is not None:
+        require(
+            len(names) == len(set(names))
+            and "SHA256SUMS.txt" not in sums
+            and set(names) == sums.keys() | {"SHA256SUMS.txt"},
+            "Asset inventory differs from SHA256SUMS",
+        )
     upm = f"{PACKAGE}-{package['version']}.tgz"
     wheel = f"{SERVER.replace('-', '_')}-{version}-py3-none-any.whl"
-    archives = {name for name in names if name.endswith((".tgz", ".whl"))}
-    require(archives == {upm, wheel}, "Expected exactly the named UPM and wheel")
+    archives = sorted(name for name in names if name.endswith((".tgz", ".whl")))
+    require(archives == sorted([upm, wheel]), "Expected exactly the named UPM and wheel")
     assets = {}
     for name, limit in [
         ("release-manifest.json", 8 * 1024**2),
@@ -356,8 +360,9 @@ def verify_archive_set(tag, repo, revision, names, read_asset, extra_digest, *, 
         raw = read_asset(name, limit)
         require(sums.get(name) == hashlib.sha256(raw).hexdigest(), f"SHA256SUMS mismatch: {name}")
         assets[name] = raw
-    for name in sums.keys() - assets.keys():
-        require(extra_digest(name) == sums[name], f"SHA256SUMS mismatch: {name}")
+    if extra_digest is not None:
+        for name in sums.keys() - assets.keys():
+            require(extra_digest(name) == sums[name], f"SHA256SUMS mismatch: {name}")
     manifest = load_json(assets["release-manifest.json"])
     require(
         manifest["release_version"] == package["version"]
@@ -437,7 +442,15 @@ def verify_staged_archives(directory, tag, repo, revision):
     return verify_archive_set(tag, repo, revision, list(paths), read_asset, extra_digest)
 
 
-def verify_archives(release, repo, revision, resources, unity_version):
+def staged_digest_for_publication(release):
+    published_at = release["published_at"]
+    require(
+        isinstance(published_at, str)
+        and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", published_at) is not None,
+        "Expected GitHub's UTC publication time",
+    )
+    if datetime.fromisoformat(published_at) <= LAST_PRE_STAGING_PUBLICATION:
+        return None
     matches = re.findall(
         rf"^{re.escape(STAGED_MARKER)}`([0-9a-f]{{64}})`\r?$", release["body"], re.M
     )
@@ -445,13 +458,18 @@ def verify_archives(release, repo, revision, resources, unity_version):
         len(matches) == 1 and release["body"].count(STAGED_MARKER) == 1,
         "Expected one staged digest in release notes",
     )
+    return matches[0]
+
+
+def verify_archives(release, repo, revision, resources, unity_version):
+    staged = staged_digest_for_publication(release)
     rows = {row["name"]: row for row in release["assets"]}
 
     def read_asset(name, limit):
         data = asset_bytes(release, name, limit)
-        if name == "SHA256SUMS.txt":
+        if name == "SHA256SUMS.txt" and staged is not None:
             require(
-                hashlib.sha256(data).hexdigest() == matches[0],
+                hashlib.sha256(data).hexdigest() == staged,
                 "Published SHA256SUMS differs from staged digest",
             )
         return data
@@ -464,15 +482,21 @@ def verify_archives(release, repo, revision, resources, unity_version):
         )
         return row["digest"].removeprefix("sha256:")
 
-    return verify_archive_set(
+    proof = verify_archive_set(
         release["tag_name"],
         repo,
         revision,
         [row["name"] for row in release["assets"]],
         read_asset,
-        extra_digest,
+        extra_digest if staged is not None else None,
         install=(resources, unity_version),
     )
+    proof["staging_verification"] = (
+        "matched prepared digest"
+        if staged is not None
+        else "not recorded before staging requirement"
+    )
+    return proof
 
 
 def main():

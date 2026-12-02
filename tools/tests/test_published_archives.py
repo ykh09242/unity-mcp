@@ -191,13 +191,34 @@ def test_staged_and_published_assets_bind_the_same_sources_and_bytes(tmp_path, m
         }
         for p in stage.iterdir()
     ]
-    release = {"tag_name": tag, "assets": rows, "body": f"{archives.STAGED_MARKER}`{digest}`"}
+    release = {
+        "tag_name": tag,
+        "published_at": "2026-11-30T01:34:08Z",
+        "assets": rows,
+        "body": f"{archives.STAGED_MARKER}`{digest}`",
+    }
     monkeypatch.setattr(archives, "asset_bytes", lambda _, name, limit: (stage / name).read_bytes())
     monkeypatch.setattr(archives, "resolve_tarball", lambda *args: "stubbed in this test")
-    monkeypatch.setattr(archives, "probe_wheel", lambda *args: None)
-    assert (
-        archives.verify_archives(release, repo, revision, None, None)["sha256sums_digest"] == digest
+    wheel_probes = []
+    monkeypatch.setattr(archives, "probe_wheel", lambda wheel, *_: wheel_probes.append(wheel.name))
+    current = archives.verify_archives(release, repo, revision, None, None)
+    assert current["sha256sums_digest"] == digest
+    assert current["staging_verification"] == "matched prepared digest"
+    # The previous post-publication contract permitted supplemental uploads outside the checksum file.
+    historical = dict(
+        release,
+        body="Original release notes",
+        published_at="2026-11-30T01:34:07Z",
+        assets=[*rows, {"name": "supplement.txt"}],
     )
+    legacy = archives.verify_archives(historical, repo, revision, None, None)
+    assert legacy["staging_verification"] == "not recorded before staging requirement"
+    assert legacy["sha256sums_digest"] == digest and legacy["upm_install"] == "stubbed in this test"
+    assert wheel_probes == [next(stage.glob("*.whl")).name] * 2
+    with pytest.raises(EvidenceError, match="one staged digest"):
+        archives.verify_archives(
+            dict(release, body="Original release notes"), repo, revision, None, None
+        )
 
     (stage / "notes.txt").write_bytes(b"changed")
     with pytest.raises(EvidenceError, match="SHA256SUMS mismatch"):
@@ -209,6 +230,14 @@ def test_staged_and_published_assets_bind_the_same_sources_and_bytes(tmp_path, m
     stage_manifest()
     with pytest.raises(EvidenceError, match="manifest differs from Git"):
         preflight()
+    with pytest.raises(EvidenceError, match="manifest differs from Git"):
+        archives.verify_archives(historical, repo, revision, None, None)
     next(stage.glob("*.whl")).unlink()
     with pytest.raises(EvidenceError, match="inventory differs"):
         preflight()
+
+
+@pytest.mark.parametrize("stamp", [None, "", "2026-11-30", "2026-11-30T01:34:07+09:00"])
+def test_publication_cutoff_requires_github_timestamp(stamp):
+    with pytest.raises(EvidenceError, match="UTC publication time"):
+        archives.staged_digest_for_publication({"published_at": stamp, "body": ""})

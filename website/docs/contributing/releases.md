@@ -185,6 +185,13 @@ change. Upload the checked directory's contents. The publication verifier compar
 uploaded checksum file to the digest in the release body, verifies GitHub's asset digests,
 and installs the verified UPM tarball and wheel.
 
+For releases already published through `ykh09242-v2.7.0` (November 30, 2026 at
+01:34:07 UTC), the verifier retains the original checks on uploaded archive bytes,
+source commits and installation. Its receipt records that pre-publication staging
+evidence was unavailable. The boundary uses GitHub's original `published_at` in the
+release event. Every later stable publication requires the prepared digest, including
+a new publication with an older version number.
+
 ### Verify the public UPM source
 
 Exact beta qualification keeps the two Linux Git-mirror imports and also runs one cold
