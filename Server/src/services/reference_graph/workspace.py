@@ -246,22 +246,31 @@ class GraphWorkspace:
             previous = self._state(connection, "analysis_version")
             if previous == version:
                 return
-            if previous in range(7, 16) and previous < version <= 16:
-                # These upgrades preserve published YAML GUID/fileID observations.
-                # Failed YAML scans remain queued. External catalog-key analysis
-                # uses a versioned signature; reparse C# for changed bindings.
-                connection.execute(
-                    "UPDATE graph_assets SET dirty=1 WHERE json_extract(payload,'$.source_format')='csharp'"
-                )
-                owners = connection.execute(
-                    "SELECT 'asset:' || guid FROM graph_assets WHERE json_extract(payload,'$.source_format')='csharp'"
-                )
+            if previous in range(7, 17) and previous < version <= 17:
+                # Known upgrades preserve proven YAML GUID/fileID observations.
+                # Version 17 can also recover BOM text previously classified as binary.
+                affected = "json_extract(graph_assets.payload,'$.source_format')='csharp'"
+                if version == 17:
+                    affected += (
+                        " OR (json_extract(graph_assets.payload,'$.source_format')='unity_yaml'"
+                        " AND EXISTS (SELECT 1 FROM graph_documents d"
+                        " WHERE d.owner='asset:'||graph_assets.guid AND d.format='summary'"
+                        " AND json_extract(d.payload,'$.coverage')='serialized_string_references_unavailable'))"
+                    )
+                connection.execute("UPDATE graph_assets SET dirty=1 WHERE " + affected)
+                owner_query = "SELECT 'asset:' || guid FROM graph_assets WHERE " + affected
             else:
                 connection.execute(
                     "UPDATE graph_assets SET dirty=1 WHERE json_extract(payload,'$.source_format')<>'none'"
                 )
-                owners = connection.execute("SELECT owner FROM graph_documents")
-            self._invalidate(connection, (row[0] for row in owners))
+                owner_query = "SELECT owner FROM graph_documents"
+
+            def selected_owners():
+                # Open the cursor after _invalidate prepares its temporary table.
+                for row in connection.execute(owner_query):
+                    yield row[0]
+
+            self._invalidate(connection, selected_owners())
             self._set(connection, "analysis_version", version)
             self.store._bump(connection)
 

@@ -2988,7 +2988,11 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         (15, 16, False),
         (12, 16, False),
         (6, 16, True),
-        (12, 17, True),
+        (12, 17, False),
+        (16, 17, False),
+        (6, 17, True),
+        (16, 18, True),
+        (17, 18, True),
     ],
 )
 async def test_analysis_version_upgrade_scopes_only_known_migration(
@@ -3019,6 +3023,68 @@ async def test_analysis_version_upgrade_scopes_only_known_migration(
     assert manifest[script]["state"] == "pending"
     assert (manifest[serialized]["state"] == "pending") is dirty_yaml
     workspace.release("migration-test")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [17, 18])
+async def test_v16_upgrade_rereads_binary_yaml_and_scopes_proven_yaml(setup, monkeypatch, version):
+    from dataclasses import replace
+    from services.reference_graph import reconcile
+
+    store, workspace, editor, engine = setup
+    script = editor.add(1, "Assets/Use.cs", "class Use {}")
+    target = editor.add(2, "Assets/Target.asset")
+    body = "%YAML 1.1\n---\nAsset:\n  ref: {fileID: 42, guid: " + target[6:] + ", type: 3}\n"
+    proven = editor.add(3, "Assets/Proven.asset", body)
+    bom = editor.add(4, "Assets/ByteOrderMark.asset", "\ufeff" + body)
+    for owner in (proven, bom):
+        editor.assets[owner[6:]]["source_format"] = "unity_yaml"
+
+    async def collector(action, **params):
+        page = await editor(action, **params)
+        if action == "source" and params["guid"] in (proven[6:], bom[6:]):
+            if legacy and params["guid"] == bom[6:]:
+                return {
+                    "source_format": "binary",
+                    "coverage": "serialized_string_references_unavailable",
+                }
+            page["source_format"] = "unity_yaml"
+        return page
+
+    legacy = True
+    engine._collector = collector
+    parse = reconcile.parse_csharp
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile, "ANALYSIS_VERSION", 16)
+        patch.setattr(
+            reconcile, "parse_csharp", lambda *a, **kw: replace(parse(*a, **kw), version=16)
+        )
+        assert await engine.reconcile()
+    assert workspace.state("analysis_version") == 16
+    before = store.query(proven)["edges"]
+    assert any(edge["target"] == target for edge in before)
+    assert (
+        workspace.diagnostics(bom)["issues"][0]["reason"]
+        == "serialized_string_references_unavailable"
+    )
+
+    legacy = False
+    editor.calls.clear()
+    reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+    engine = Reconciler(reopened, collector, allowed)
+    monkeypatch.setattr(reconcile, "ANALYSIS_VERSION", version)
+    assert await engine.reconcile()
+    expected = {script[6:], bom[6:]}
+    if version == 17:
+        assert reopened.store.query(proven)["edges"] == before
+    else:
+        expected.add(proven[6:])
+    assert {params["guid"] for action, params in editor.calls if action == "source"} == expected
+    assert any(
+        edge["target"] == target and edge["line"] == 4
+        for edge in reopened.store.query(bom)["edges"]
+    )
+    assert not reopened.diagnostics(bom)["issues"]
 
 
 @pytest.mark.asyncio
