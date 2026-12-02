@@ -155,6 +155,7 @@ from transport.command_resume import (
     CommandResumeProtocolError,
     CommandResumeInvocation,
     CommandResumeInterrupted,
+    completed_delivery_error,
     resume_eligible,
 )
 
@@ -197,8 +198,13 @@ def _result_limit_response(
     command_id: str | None = None,
     observed: bool | None = None,
     may_mutate: bool = False,
+    completed_command: str | None = None,
 ) -> dict[str, Any]:
-    response = response_limit_error(reason)
+    response = (
+        completed_delivery_error(completed_command, reason)
+        if completed_command is not None
+        else response_limit_error(reason)
+    )
     data = response["data"]
     data["phase"] = phase
     data["dispatch"] = "dispatched" if command_id is not None else "not_dispatched"
@@ -206,7 +212,7 @@ def _result_limit_response(
         data["command_id"] = command_id
     if observed is not None:
         data["observed"] = observed
-    if command_id is not None and may_mutate:
+    if command_id is not None and may_mutate and completed_command is None:
         data.update(outcome="unknown", retry_safe=False)
         response["hint"] = "inspect_state_before_retry"
         response["error"] = (
@@ -2823,7 +2829,8 @@ class PluginHub(WebSocketEndpoint):
                         clock if isinstance(clock, EditorStateClock) else None
                     )
                 if "rejected_result_observed" in entry:
-                    if budget.dispatched and may_mutate and receipt is not None:
+                    completed = entry.get("completed_result_verified", False)
+                    if budget.dispatched and may_mutate and receipt is not None and not completed:
                         receipt.mark_unknown()
                     return _result_limit_response(
                         result["data"]["reason"],
@@ -2831,6 +2838,7 @@ class PluginHub(WebSocketEndpoint):
                         command_id=budget.command_id if budget.dispatched else None,
                         observed=entry["rejected_result_observed"],
                         may_mutate=may_mutate,
+                        completed_command=command_type if completed else None,
                     )
                 return result
             except NativeNotStarted:
@@ -4230,6 +4238,14 @@ class PluginHub(WebSocketEndpoint):
             # Replace the conservative worker charge with the measured result
             # atomically, after the actual worker has stopped using its graph.
             work.owner.release()
+            # Only this frame's bound, started and completed reply proves execution when
+            # result delivery fails. Earlier ingress refusals never reach this point.
+            if (
+                validated_resume is not None
+                and validated_resume.state == "completed"
+                and entry.get("arbitration") is not None
+            ):
+                entry["completed_result_verified"] = True
             if charge is None:
                 if work.max_retained_bytes < cls.MAX_RESULT_RETAINED_BYTES:
                     _reject_result(entry, "result_capacity", observed=True)

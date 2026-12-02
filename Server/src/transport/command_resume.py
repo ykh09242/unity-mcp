@@ -122,6 +122,24 @@ def resume_eligible(command: str, params: dict[str, JsonValue], *, custom: bool 
     )
 
 
+def completed_delivery_error(command: str, reason: str) -> dict[str, JsonValue]:
+    """Report a delivery failure only after verified started and completed receipts."""
+    return {
+        "success": False,
+        "error": "The command completed, but its result could not be delivered.",
+        "message": "Inspect the target state. Do not repeat the command to obtain its result.",
+        "hint": "inspect_state_before_retry",
+        "code": reason,
+        "data": {
+            "reason": reason,
+            "command": command,
+            "execution": "completed",
+            "native_resume_state": "completed",
+            "retry_safe": False,
+        },
+    }
+
+
 class CommandResumeProtocolError(RuntimeError):
     def __init__(self) -> None:
         super().__init__("invalid_command_resume_response")
@@ -251,21 +269,7 @@ class CommandResumeInvocation:
             and reply.payload.get("status") == "error"
             and reply.payload.get("code") == "result_payload_limit"
         ):
-            return NativeReply(
-                {
-                    "success": False,
-                    "error": "The command completed, but its result exceeded the transport limit.",
-                    "message": "Inspect the target state. Do not repeat the command to obtain its result.",
-                    "hint": "inspect_state_before_retry",
-                    "code": "result_payload_limit",
-                    "data": {
-                        "reason": "result_payload_limit",
-                        "command": command,
-                        "execution": "completed",
-                        "native_resume_state": self.state,
-                    },
-                }
-            )
+            return NativeReply(completed_delivery_error(command, "result_payload_limit"))
         if self.state not in {"unknown", "unavailable"}:
             return reply
         detail = reply.payload.get("error")

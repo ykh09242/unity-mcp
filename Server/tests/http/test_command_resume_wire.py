@@ -158,6 +158,59 @@ def test_completed_result_limit_preserves_execution_on_websocket(wire_client):
     assert "Do not repeat" in response["message"]
 
 
+@pytest.mark.parametrize("verified", [False, True])
+def test_hub_result_capacity_respects_validated_completion(wire_client, monkeypatch, verified):
+    async def save(session_id):
+        with prepared_receipt("owned") as receipt:
+            result = await PluginHub.send_command(session_id, "manage_scene", {"action": "save"})
+            return result, receipt.native_unknown
+
+    with wire_client.websocket_connect("/hub/plugin") as socket:
+        session_id = register(socket)["session_id"]
+        future = wire_client.portal.start_task_soon(save, session_id)
+        command = socket.receive_json()
+        if verified:
+            monkeypatch.setattr(PluginHub, "_has_result_capacity", lambda *_args: False)
+        else:
+            monkeypatch.setattr(PluginHub, "MAX_PENDING_COMMANDS", 0)
+        respond(socket, command, "completed")
+        response, uncertain = future.result(watchdog_timeout())
+    assert not response["success"] and response["data"]["reason"] == "result_capacity"
+    assert response["data"]["command_id"] == command["id"]
+    assert response["data"]["observed"] is verified
+    assert response["data"]["retry_safe"] is False
+    if verified:
+        assert response["data"]["execution"] == "completed" and not uncertain
+        assert response["data"].get("outcome") != "unknown"
+        assert "Do not repeat" in response["message"]
+    else:
+        assert response["data"]["outcome"] == "unknown" and uncertain
+        assert "execution" not in response["data"]
+
+
+def test_observed_result_capacity_without_bound_completion_keeps_unknown(wire_client, monkeypatch):
+    with wire_client.websocket_connect("/hub/plugin") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "register", "project_hash": "owned"})
+        session_id = socket.receive_json()["session_id"]
+        future = wire_client.portal.start_task_soon(
+            partial(PluginHub.send_command, session_id, "manage_scene", {"action": "save"})
+        )
+        command = socket.receive_json()
+        assert "resume" not in command
+        monkeypatch.setattr(PluginHub, "_has_result_capacity", lambda *_args: False)
+        socket.send_json(
+            {
+                "type": "command_result",
+                "id": command["id"],
+                "result": {"success": True, "data": {"execution": "completed"}},
+            }
+        )
+        response = future.result(watchdog_timeout())
+    assert response["data"]["reason"] == "result_capacity" and response["data"]["observed"]
+    assert response["data"]["outcome"] == "unknown" and "execution" not in response["data"]
+
+
 @pytest.mark.parametrize("state", ["queued", "executing"])
 def test_hub_capacity_after_original_dispatch_keeps_outcome_unknown(
     wire_client, monkeypatch, state
