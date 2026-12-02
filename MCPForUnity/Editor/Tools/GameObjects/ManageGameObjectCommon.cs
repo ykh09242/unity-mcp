@@ -133,7 +133,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 findParams["searchInactive"] = true;
             }
             const int candidateLimit = 8;
-            var matches = FindObjectsInternal(targetToken, searchMethod, true, findParams, candidateLimit);
+            var matches = FindObjectsInternal(targetToken, searchMethod, true, findParams, candidateLimit, requireUniqueTarget: true);
             target = matches.Count == 1 ? matches[0] : null;
             if (target != null)
                 return null;
@@ -167,7 +167,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             string searchMethod,
             bool findAll,
             JObject findParams = null,
-            int limit = int.MaxValue
+            int limit = int.MaxValue,
+            bool requireUniqueTarget = false
         )
         {
             List<GameObject> results = new List<GameObject>();
@@ -305,20 +306,14 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         }
                     }
 
-                    // Try path search - in Prefab Stage, GameObject.Find() doesn't work
-                    var allObjectsForPath = GetAllSceneObjects(true);
-                    GameObject objByPath = allObjectsForPath.FirstOrDefault(go =>
-                    {
-                        return GameObjectLookup.MatchesPath(go, searchTerm);
-                    });
-                    if (objByPath != null)
-                    {
-                        results.Add(objByPath);
+                    // Legacy mixed lookups prefer the first path; single edits need all competing paths before choosing a target.
+                    var paths = GetAllSceneObjects(true).Where(go => GameObjectLookup.MatchesPath(go, searchTerm));
+                    AddMatches(results, paths, requireUniqueTarget, limit);
+                    if (results.Count > 0)
                         break;
-                    }
 
                     var allObjectsName = GetAllSceneObjects(true);
-                    AddMatches(results, allObjectsName.Where(go => go.name == searchTerm), findAll);
+                    AddMatches(results, allObjectsName.Where(go => go.name == searchTerm), findAll, limit);
                     break;
 
                 default:

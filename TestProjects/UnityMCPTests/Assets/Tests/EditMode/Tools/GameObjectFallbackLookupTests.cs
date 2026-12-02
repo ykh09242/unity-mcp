@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.GameObjects;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
@@ -146,6 +147,38 @@ namespace MCPForUnityTests.EditMode.Tools
             JToken token = integerToken ? new JValue(id) : new JValue(second.name);
             var results = ManageGameObjectCommon.FindObjectsInternal(token, "by_id_or_name_or_path", true);
             CollectionAssert.AreEqual(new[] { id }, results.Select(go => go.GetInstanceIDCompat()));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BatchMixedMutationRequiresUniquePathAndKeepsExactIdPriority(bool fullPath)
+        {
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_gameobject");
+            CommandRegistry.Initialize();
+            var options = new JObject
+            {
+                ["action"] = "modify",
+                ["target"] = fullPath ? "/" + GameObjectLookup.GetGameObjectPath(first) : first.name,
+                ["search_method"] = "by_id_or_name_or_path",
+                ["position"] = new JArray(1, 2, 3),
+            };
+            var batch = new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_gameobject", ["params"] = options }) };
+            var result = JObject.FromObject(BatchExecute.HandleCommand(batch).GetAwaiter().GetResult());
+            var nested = result.SelectToken("data.results[0].result");
+            Assert.AreEqual("ambiguous_target", (string)nested?["code"], result.ToString());
+            CollectionAssert.AreEquivalent(
+                new[] { first.GetInstanceIDCompat(), second.GetInstanceIDCompat() },
+                nested["data"]["candidates"].Select(item => (int)item["instanceID"])
+            );
+            Assert.AreEqual(Vector3.zero, first.transform.position);
+            Assert.AreEqual(Vector3.zero, second.transform.position);
+
+            first.name = second.GetInstanceIDCompat().ToString();
+            options["target"] = first.name;
+            result = JObject.FromObject(BatchExecute.HandleCommand(batch).GetAwaiter().GetResult());
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(Vector3.zero, first.transform.position);
+            Assert.AreEqual(new Vector3(1, 2, 3), second.transform.position);
         }
 
         [TestCase(false)]
