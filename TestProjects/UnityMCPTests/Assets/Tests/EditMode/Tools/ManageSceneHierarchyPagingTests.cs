@@ -2,7 +2,6 @@ using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Runtime.Helpers;
-using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -79,17 +78,21 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void GetHierarchy_AdditiveParentReportsItsSceneWhileRootPagesReportTheActiveScene()
         {
-            var fixture = new PrefabTestSceneFixture();
+            const string template = "Assets/Tests/EditMode/Tools/UIEditingEmptyScene.unity";
+            string folderName = "HierarchyPages_" + System.Guid.NewGuid().ToString("N");
+            string folder = "Assets/" + folderName;
+            var previous = SceneManager.GetActiveScene();
+            Scene active = default;
             Scene additive = default;
-            string seedPath = null;
-            fixture.PrepareRunnerBootstrap();
+            Assert.IsNotEmpty(AssetDatabase.CreateFolder("Assets", folderName));
             try
             {
-                var active = fixture.Create("HierarchySeed_", System.Guid.NewGuid().ToString("N"));
-                seedPath = "Assets/" + active.name + ".unity";
-                Assert.IsTrue(EditorSceneManager.SaveScene(active, seedPath));
-                additive = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                additive.name = "AdditiveHierarchy";
+                string activePath = folder + "/Active.unity";
+                string additivePath = folder + "/Additive.unity";
+                Assert.IsTrue(AssetDatabase.CopyAsset(template, activePath));
+                Assert.IsTrue(AssetDatabase.CopyAsset(template, additivePath));
+                active = EditorSceneManager.OpenScene(activePath, OpenSceneMode.Additive);
+                additive = EditorSceneManager.OpenScene(additivePath, OpenSceneMode.Additive);
                 if (SceneManager.GetActiveScene() != additive)
                     Assert.IsTrue(SceneManager.SetActiveScene(additive));
                 var parent = new GameObject("AdditiveParent");
@@ -101,6 +104,7 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsTrue(children.Value<bool>("success"), children.ToString());
                 StringAssert.Contains(additive.name, children.Value<string>("message"));
                 Assert.AreEqual(additive.name, children["data"].Value<string>("sceneName"));
+                Assert.AreEqual(additivePath, children["data"].Value<string>("scenePath"));
                 Assert.IsTrue(JToken.DeepEquals(SceneValidation.SceneHandle(additive), children["data"]["scene_handle"]));
                 Assert.AreEqual(child.GetInstanceIDCompat(), children["data"]["items"][0].Value<int>("instanceID"));
 
@@ -112,12 +116,13 @@ namespace MCPForUnityTests.Editor.Tools
             }
             finally
             {
+                if (previous.IsValid() && previous.isLoaded)
+                    SceneManager.SetActiveScene(previous);
                 if (additive.IsValid() && additive.isLoaded)
                     EditorSceneManager.CloseScene(additive, true);
-                fixture.Close();
-                if (seedPath != null)
-                    AssetDatabase.DeleteAsset(seedPath);
-                fixture.RestoreRunnerBootstrap();
+                if (active.IsValid() && active.isLoaded)
+                    EditorSceneManager.CloseScene(active, true);
+                AssetDatabase.DeleteAsset(folder);
             }
         }
 
