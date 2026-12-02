@@ -14,6 +14,7 @@ from cli.utils.play_scenario_analysis_io import AnalysisError
 from .play_scenario_soak_budget_fixtures import _known_evidence
 
 from cli.utils import play_scenario_player_session as sessions
+from cli.utils.play_scenario_artifact_io import REPORT_EXPORT_GUARD, read_completed_reports
 from cli.utils.play_scenario_checkpoint_artifacts import admit_checkpoint_artifacts
 from .test_play_scenario_player import bundle, child
 from .test_play_scenario_player_assurance import verified_bundle
@@ -52,7 +53,9 @@ def test_referenced_checkpoint_is_retained_then_evicted_with_owned_child(tmp_pat
     assert (second / "checkpoint.png").is_file()
 
 
-@pytest.mark.parametrize("mutation", ["unknown", "hash", "traversal", "dimension", "unavailable"])
+@pytest.mark.parametrize(
+    "mutation", ["unknown", "hash", "traversal", "dimension", "unavailable", "guard_contents"]
+)
 def test_invalid_checkpoint_inventory_is_rejected_without_deletion(tmp_path, mutation):
     directory, capture, report = child_artifacts(tmp_path)
     if mutation == "unknown":
@@ -65,6 +68,8 @@ def test_invalid_checkpoint_inventory_is_rejected_without_deletion(tmp_path, mut
         capture["width"] = 3
     elif mutation == "unavailable":
         capture["status"] = "unavailable"
+    elif mutation == "guard_contents":
+        (directory / REPORT_EXPORT_GUARD).write_bytes(b"user evidence")
     (directory / "run.json").write_text(json.dumps(report), encoding="utf-8")
     before = {path.name: path.read_bytes() for path in directory.iterdir()}
     with pytest.raises((ValueError, sessions.PlayerLaunchError)):
@@ -155,6 +160,12 @@ def test_graphical_owned_session_preserves_and_evicts_actual_png_artifacts(
     assert summary["children_started"] == 2
     assert len(list((directory / "runs").iterdir())) == 1
     assert len(list((directory / "runs").glob("*/checkpoint.png"))) == 1
+    first = summary["last_outcomes"][0]
+    last = summary["last_outcomes"][-1]
+    assert not (directory / first["artifact_directory"]).exists()
+    kept = directory / last["artifact_directory"]
+    assert (kept / REPORT_EXPORT_GUARD).read_bytes() == b""
+    assert read_completed_reports(kept)["run.json"] == (kept / "run.json").read_bytes()
     assert all(process.poll() == 0 for process in child[1])
 
 

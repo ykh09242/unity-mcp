@@ -12,9 +12,9 @@ from cli.utils.play_scenario_analysis_io import safe_local_path
 from core.file_lock import file_lock
 
 COMPLETION_MANIFEST = "report.complete.json"
-_EXPORT_GUARD = ".mcp-report-export.guard"
+REPORT_EXPORT_GUARD = ".mcp-report-export.guard"
 _EXPORT_MARKER = ".mcp-report-export.lock"
-_RESERVED_NAMES = {COMPLETION_MANIFEST, _EXPORT_GUARD, _EXPORT_MARKER}
+_RESERVED_NAMES = {COMPLETION_MANIFEST, REPORT_EXPORT_GUARD, _EXPORT_MARKER}
 
 
 def _valid_report_name(name: str) -> bool:
@@ -55,7 +55,9 @@ def _check_publication(directory: Path) -> None:
         return
     # A crashed writer can leave the marker, while the OS releases its guard.
     try:
-        with file_lock(safe_local_path(directory / _EXPORT_GUARD), wait=False, read_only=True):
+        with file_lock(
+            safe_local_path(directory / REPORT_EXPORT_GUARD), wait=False, read_only=True
+        ):
             pass
     except BlockingIOError as error:
         raise OSError("Report publication is in progress") from error
@@ -106,7 +108,7 @@ def publish_reports(
         COMPLETION_MANIFEST: (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8"),
     }
     marker = safe_local_path(directory / _EXPORT_MARKER)
-    guard = safe_local_path(directory / _EXPORT_GUARD)
+    guard = safe_local_path(directory / REPORT_EXPORT_GUARD)
     # Leave the guard in place so all processes lock the same inode. The
     # marker directory keeps older clients out until this transaction ends.
     with file_lock(guard, wait=False):

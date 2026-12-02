@@ -25,7 +25,7 @@ from cli.utils.play_scenario_iterations import (
     zero_iteration_counts,
 )
 from cli.utils.play_scenario_reports import _xml_text, write_player_artifacts
-from cli.utils.play_scenario_artifact_io import COMPLETION_MANIFEST
+from cli.utils.play_scenario_artifact_io import COMPLETION_MANIFEST, REPORT_EXPORT_GUARD
 from cli.utils.play_scenario_checkpoint_artifacts import (
     admit_checkpoint_artifacts,
 )
@@ -41,6 +41,7 @@ OWNED_FILES: Final = frozenset(
         "run.json",
         "junit.xml",
         COMPLETION_MANIFEST,
+        REPORT_EXPORT_GUARD,
         "player.log",
         "progress.json",
         "process.json",
@@ -131,26 +132,29 @@ def _retained_entries(directory: Path) -> tuple[Path, ...]:
         if (directory / "run.json").exists()
         else ()
     )
-    allowed_files = OWNED_FILES | {capture.filename for capture in captures}
+    checkpoint_names = {capture.filename for capture in captures}
+    allowed_files = OWNED_FILES | checkpoint_names
     entries = []
     with os.scandir(directory) as discovered:
         for entry in discovered:
             if len(entries) >= len(allowed_files):
                 raise PlayerLaunchError("Session child contains too many artifacts", directory)
             entries.append(Path(entry.path))
-    if any(
-        entry.name not in allowed_files
-        or entry.is_symlink()
-        or getattr(entry.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        or not entry.is_file()
-        for entry in entries
-    ):
-        raise PlayerLaunchError("Session child contains unexpected or linked artifacts", directory)
-    checkpoint_names = {capture.filename for capture in captures}
-    if (
-        sum(entry.stat().st_size for entry in entries if entry.name not in checkpoint_names)
-        > CHILD_ARTIFACT_LIMIT
-    ):
+    total_bytes = 0
+    for entry in entries:
+        info = entry.lstat()
+        if (
+            entry.name not in allowed_files
+            or not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (entry.name == REPORT_EXPORT_GUARD and (info.st_size or info.st_nlink != 1))
+        ):
+            raise PlayerLaunchError(
+                "Session child contains unexpected or linked artifacts", directory
+            )
+        if entry.name not in checkpoint_names:
+            total_bytes += info.st_size
+    if total_bytes > CHILD_ARTIFACT_LIMIT:
         raise PlayerLaunchError("Session child artifacts exceed their byte bound", directory)
     return tuple(entries)
 
@@ -176,6 +180,8 @@ def _retain(directory: Path, kept: deque[Path], pinned: str | None, limit: int) 
         candidate = next(entry for entry in kept if entry.name != pinned)
         if candidate.resolve().parent != directory.resolve().parent:
             raise PlayerLaunchError("Session eviction target leaves the owned runs directory")
+        # The session owns the whole finalized child directory. Retire its guard
+        # along with its reports when the directory is evicted.
         for entry in _retained_entries(candidate):
             entry.unlink()
         candidate.rmdir()
