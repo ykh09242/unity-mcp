@@ -1,7 +1,7 @@
 {
   "name": "com.ykh09242.unity-mcp",
   "version": "2.7.0",
-  "mcpServerSource": "https://github.com/ykh09242/unity-mcp/archive/57e6c212b44d9110464608fbbbda064e4fad2242.zip#subdirectory=Server",
+  "mcpServerSource": "https://github.com/ykh09242/unity-mcp/archive/04aa3a76aca33f2104c240545120370f875d4090.zip#subdirectory=Server",
   "mcpSkillRevision": "fab6cbcba358d0e2ed0b121be2ce34d89e9dcd5a",
   "displayName": "Unity MCP (ykh09242)",
   "description": "Unity Editor automation via the Model Context Protocol (MCP), maintained by ykh09242. Git-distributed fork of CoplayDev/unity-mcp with a commit-pinned Python server.",
