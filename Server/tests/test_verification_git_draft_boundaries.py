@@ -23,6 +23,7 @@ def test_git_draft_path_boundaries(tmp_path, monkeypatch, count, selection):
     assets.mkdir(parents=True)
     git(project, "init")
     git(project, "config", "core.autocrlf", "false")
+    git(project, "config", "core.longpaths", "true")
     expected = {}
     prefix = "long-name-" * 11 if count >= 1024 else "item-"
     for number in range((count + 1) // 2):
