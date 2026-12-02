@@ -35,6 +35,14 @@ def passing_qualification_results(gate):
     return results
 
 
+def test_qualification_preserves_multiple_pending_receiving_commits():
+    assert workflow("release-qualification.yml")["concurrency"] == {
+        "group": "release-qualification-${{ github.ref }}",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+
+
 @pytest.mark.parametrize(
     "outcome", ["failure", "cancelled", "skipped", "missing", "wrong_sha", "missing_sha"]
 )

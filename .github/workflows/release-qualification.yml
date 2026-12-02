@@ -26,6 +26,7 @@ concurrency:
   group: release-qualification-${{ github.ref }}
   # Native license owners must settle and return seats, even if beta advances.
   cancel-in-progress: false
+  queue: max
 
 jobs:
   identity:
