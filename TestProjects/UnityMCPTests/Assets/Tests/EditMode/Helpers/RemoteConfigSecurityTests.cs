@@ -107,6 +107,7 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.AreEqual(prefix + "/register-tools" + query, HttpEndpointUtility.GetRegisterToolsUrl());
 
             var root = JObject.Parse("{\"mcpServers\":{\"other\":{\"enabled\":false},\"unityMCP\":{\"timeout\":0,\"headers\":{\"X-Custom\":\"keep\"}}}}");
+            root["mcpServers"]["unityMCP"]["url"] = prefix + "/earlier";
             var sibling = root["mcpServers"]["other"];
             ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, new McpClient());
             Assert.AreEqual(prefix + "/mcp" + query, (string)root.SelectToken("mcpServers.unityMCP.url"));

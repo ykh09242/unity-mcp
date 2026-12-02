@@ -16,6 +16,71 @@ namespace MCPForUnityTests.Editor.Helpers
 {
     public class ConfigJsonIntegrityTests : TransportPreferenceTestBase
     {
+        private static ClientConfigurationInputs HttpInputs(string endpoint) =>
+            new ClientConfigurationInputs(
+                true,
+                endpoint,
+                null,
+                null,
+                new Dictionary<string, string> { [AuthConstants.ApiKeyHeader] = "fixture-new" },
+                null,
+                true,
+                null,
+                null,
+                false
+            );
+
+        [TestCase("url", "https://other.invalid/mcp")]
+        [TestCase("serverUrl", "http://first.invalid/mcp")]
+        [TestCase("httpUrl", "https://first.invalid:444/mcp")]
+        [TestCase("url", null)]
+        public void JsonKeepsCustomHeadersBoundToTheirOriginalOrigin(string property, string previous)
+        {
+            var entry = new JObject { ["headers"] = new JObject { ["Authorization"] = "fixture-custom" } };
+            if (previous != null)
+                entry[property] = previous;
+            var root = new JObject { ["mcpServers"] = new JObject { ["unityMCP"] = entry } };
+            var original = root.DeepClone();
+            var error = Assert.Catch<InvalidOperationException>(() =>
+                ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, new McpClient(), HttpInputs("https://first.invalid/mcp"), true)
+            );
+            StringAssert.Contains("manually", error.Message);
+            StringAssert.DoesNotContain("fixture-custom", error.Message);
+            Assert.IsTrue(JToken.DeepEquals(original, root));
+        }
+
+        [TestCase("http_headers = { Authorization = 'fixture-custom' }")]
+        [TestCase("env_http_headers = { Authorization = 'FIXTURE_ENV' }")]
+        [TestCase("bearer_token_env_var = 'FIXTURE_ENV'")]
+        public void CodexKeepsStaticAndEnvironmentAuthenticationBoundToItsOriginalOrigin(string setting)
+        {
+            string document = "[mcp_servers.unityMCP]\nurl = 'https://first.invalid/mcp'\n" + setting;
+            var error = Assert.Catch<InvalidOperationException>(() =>
+                CodexConfigHelper.UpsertCodexServerBlock(document, null, HttpInputs("https://other.invalid/mcp"))
+            );
+            StringAssert.Contains("manually", error.Message);
+            StringAssert.DoesNotContain("fixture", error.Message);
+            string sameOrigin = CodexConfigHelper.UpsertCodexServerBlock(document, null, HttpInputs("https://FIRST.invalid:443/proxy/mcp"));
+            StringAssert.Contains(setting.Contains("fixture-custom") ? "fixture-custom" : "FIXTURE_ENV", sameOrigin);
+        }
+
+        [TestCase("https://FIRST.invalid:443/proxy/mcp", true)]
+        [TestCase("https://other.invalid/proxy/mcp", false)]
+        public void JsonRefreshesManagedHeadersAndRetainsCustomHeadersAtTheSameOrigin(string endpoint, bool withCustomHeader)
+        {
+            var headers = new JObject { ["x-api-key"] = "fixture-old" };
+            if (withCustomHeader)
+                headers["Authorization"] = "fixture-custom";
+            var entry = new JObject { ["url"] = "https://first.invalid/mcp", ["headers"] = headers };
+            var root = new JObject { ["mcpServers"] = new JObject { ["unityMCP"] = entry } };
+            ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, new McpClient(), HttpInputs(endpoint), false);
+            var updated = root["mcpServers"]["unityMCP"];
+            Assert.AreEqual(endpoint, (string)updated["url"]);
+            Assert.AreEqual("fixture-new", (string)updated["headers"][AuthConstants.ApiKeyHeader]);
+            Assert.IsNull(updated["headers"]["x-api-key"]);
+            Assert.AreEqual(withCustomHeader ? "fixture-custom" : null, (string)updated["headers"]["Authorization"]);
+        }
+
         [TestCase("{\"X-API-Key\":\"synthetic-current\"}", true)]
         [TestCase("{\"x-api-key\":\"synthetic-current\"}", true)]
         [TestCase("{\"X-API-Key\":\"synthetic-stale\"}", false)]

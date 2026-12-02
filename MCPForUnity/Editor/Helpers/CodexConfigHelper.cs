@@ -136,6 +136,15 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             var generated = inputs == null ? CreateUnityMcpTable(uvPath) : CreateCapturedTable(inputs);
+            if (
+                useHttpTransport
+                && (
+                    TryGetTable(unityMcp, "http_headers", out var customHeaders) && customHeaders.Keys.Any(key => !IsManagedAuthHeader(key))
+                    || TryGetTable(unityMcp, "env_http_headers", out var envHeaders) && envHeaders.Keys.Any()
+                    || new[] { "bearer_token_env_var", "oauth", "oauth_resource", "auth" }.Any(unityMcp.HasKey)
+                )
+            )
+                HttpEndpointUtility.RequireSameAuthenticationOrigin(GetTomlString(unityMcp, "url"), GetTomlString(generated, "url"));
             if (managedHelper)
                 unityMcp.Delete("http_headers_helper");
             unityMcp.Delete(useHttpTransport ? "command" : "url");
@@ -740,11 +749,7 @@ namespace MCPForUnity.Editor.Helpers
                 throw new FormatException($"Existing Codex configuration '{path}' must be a TOML table.");
         }
 
-        private static bool IsManagedAuthHeader(string key)
-        {
-            return string.Equals(key, AuthConstants.ApiKeyHeader, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(key, AuthConstants.LocalTokenHeader, StringComparison.OrdinalIgnoreCase);
-        }
+        private static bool IsManagedAuthHeader(string key) => ConfigJsonBuilder.IsManagedAuthHeader(key);
 
         private static FormatException IncompatibleTransportSetting(string key, bool useHttpTransport)
         {

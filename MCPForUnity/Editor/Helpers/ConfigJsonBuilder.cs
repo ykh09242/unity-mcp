@@ -113,6 +113,18 @@ namespace MCPForUnity.Editor.Helpers
                 JToken existingHeaders = unity["headers"];
                 ValidateHeaderObject(existingHeaders);
                 inputs ??= McpConfigurationHelper.CaptureStaticHttpInputs();
+                if (
+                    (existingHeaders as JObject)?.Properties().Any(p => !IsManagedAuthHeader(p.Name)) == true
+                    || unity["env_http_headers"] != null
+                    || unity["envHttpHeaders"] != null
+                )
+                {
+                    // A client may have changed URL field names since the entry was written.
+                    // Every recorded endpoint must agree before retaining user-owned headers.
+                    var endpoints = urlPropsToRemove.Append(httpProperty).Select(name => unity[name]).Where(value => value != null);
+                    foreach (var endpoint in endpoints.DefaultIfEmpty())
+                        HttpEndpointUtility.RequireSameAuthenticationOrigin(endpoint?.Type == JTokenType.String ? (string)endpoint : null, inputs.Endpoint);
+                }
 
                 // HTTP mode: Use URL, no command
                 unity[httpProperty] = inputs.Endpoint;
@@ -130,15 +142,7 @@ namespace MCPForUnity.Editor.Helpers
                     unity.Remove("args");
 
                 var headers = existingHeaders as JObject ?? new JObject();
-                foreach (
-                    var property in headers
-                        .Properties()
-                        .Where(property =>
-                            string.Equals(property.Name, AuthConstants.ApiKeyHeader, StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(property.Name, AuthConstants.LocalTokenHeader, StringComparison.OrdinalIgnoreCase)
-                        )
-                        .ToArray()
-                )
+                foreach (var property in headers.Properties().Where(p => IsManagedAuthHeader(p.Name)).ToArray())
                     property.Remove();
                 foreach (var header in inputs.Headers)
                     headers[header.Key] = header.Value;
@@ -217,6 +221,10 @@ namespace MCPForUnity.Editor.Helpers
                 }
             }
         }
+
+        internal static bool IsManagedAuthHeader(string key) =>
+            string.Equals(key, AuthConstants.ApiKeyHeader, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(key, AuthConstants.LocalTokenHeader, StringComparison.OrdinalIgnoreCase);
 
         internal static bool TryValidateAuthHeaders(JToken configuredHeaders, IDictionary<string, string> expectedHeaders, out string reason)
         {

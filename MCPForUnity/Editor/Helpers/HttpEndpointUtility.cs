@@ -143,6 +143,21 @@ namespace MCPForUnity.Editor.Helpers
             return $"{uri.Scheme.ToLowerInvariant()}://{uri.IdnHost.ToLowerInvariant()}:{uri.Port}";
         }
 
+        internal sealed class AuthenticationOriginChangedException : InvalidOperationException
+        {
+            internal const string Guidance = "Review custom HTTP authentication and update the endpoint and its authentication settings manually.";
+
+            internal AuthenticationOriginChangedException()
+                : base(Guidance) { }
+        }
+
+        internal static void RequireSameAuthenticationOrigin(string previous, string proposed)
+        {
+            string origin = GetRemoteOrigin(previous);
+            if (origin == null || origin != GetRemoteOrigin(proposed))
+                throw new AuthenticationOriginChangedException();
+        }
+
         internal static string GetRemoteApiKey(string baseUrl, bool migrate = true)
         {
             string origin = GetRemoteOrigin(baseUrl);

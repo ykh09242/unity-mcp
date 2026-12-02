@@ -474,6 +474,7 @@ namespace MCPForUnity.Editor.Services
         private static string Classify(Exception error) =>
             error is ConfigurationLockedException ? "locked"
             : error is McpConfigurationHelper.ConfigurationAuthenticationUnavailableException ? "local_auth_unavailable"
+            : error is HttpEndpointUtility.AuthenticationOriginChangedException ? "authentication_origin_changed"
             : error is ConfigurationLimitException ? "input_limit"
             : error is ConfigurationPathException ? "unsupported_path"
             : error is McpConfigurationHelper.ConfigurationConflictException ? "stale_file"
