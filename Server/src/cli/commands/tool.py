@@ -178,6 +178,8 @@ def search(
         import json
 
         click.echo(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("success") is False:
+            raise click.exceptions.Exit(2)
     elif config.format == "text":
         from cli.utils.task_search_output import format_task_search
 

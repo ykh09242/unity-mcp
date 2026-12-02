@@ -433,6 +433,33 @@ def test_cli_can_browse_without_sending_the_original(family_args, view):
         assert len(page["families"]) == page["next_offset"] == 20
 
 
+@pytest.mark.parametrize(
+    ("arguments", "exit_code"),
+    [
+        (["--selection", "agent", "--family", "nonexistent_family_42"], 2),
+        (["--selection", "agent", "--family", "manage_scene", "--offset", "10000"], 0),
+        (["zzzxqnonexistenttt"], 0),
+    ],
+)
+def test_cli_tool_search_exit_distinguishes_unknown_family_from_empty_results(arguments, exit_code):
+    import json
+
+    from click.testing import CliRunner
+    from cli.main import cli
+
+    result = CliRunner().invoke(cli, ["--format", "json", "tool", "search", *arguments])
+
+    assert result.exit_code == exit_code, result.output
+    payload = json.loads(result.stdout)
+    if exit_code:
+        assert payload["success"] is False
+        assert "Unknown family" in payload["error"]
+    elif "--family" in arguments:
+        assert payload["operations"] == []
+    else:
+        assert payload["results"] == []
+
+
 @pytest.mark.asyncio
 async def test_manage_tools_ranked_offset_offers_scoped_agent_page():
     from typing import Literal
