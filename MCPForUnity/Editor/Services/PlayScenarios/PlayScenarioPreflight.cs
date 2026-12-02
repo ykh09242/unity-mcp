@@ -50,7 +50,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 Add("definition", -1, "draft", "failed", "Recorded drafts require review and draft=false before execution.");
 
             Scene activeScene = SceneManager.GetActiveScene();
-            string expectedScene = null;
+            string expectedActiveScene = null;
             void CheckStage(string stage, List<PlayScenarioStep> steps)
             {
                 for (int index = 0; index < steps.Count; index++)
@@ -76,8 +76,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     {
                         if (step.Action == "load_scene" || step.Action == "wait_scene" || step.Action == "unload_scene" || step.Action == "set_active_scene")
                         {
-                            expectedScene = step.Scene;
                             UnityPlayScenarioHost.RequireSceneAsset(step.Scene);
+                            expectedActiveScene = ExpectedActiveSceneAfter(step, expectedActiveScene);
                             string detail =
                                 "The permitted scene asset exists. Runtime " + (step.Action == "load_scene" ? "reload" : "readiness") + " is deferred.";
                             Add(stage, index, step.Name, "passed", detail);
@@ -163,7 +163,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                             );
                             continue;
                         }
-                        if (!activeScene.IsValid() || !activeScene.isLoaded || !string.Equals(activeScene.path, expectedScene, StringComparison.Ordinal))
+                        if (!activeScene.IsValid() || !activeScene.isLoaded || !string.Equals(activeScene.path, expectedActiveScene, StringComparison.Ordinal))
                         {
                             Add(stage, index, step.Name, "deferred", "Target inspection is deferred until its expected scene is active; no scene was loaded.");
                             continue;
@@ -213,8 +213,23 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
             CheckStage("setup", definition.SetupSteps);
             CheckStage("main", definition.Steps);
+            // Cleanup can begin after a failure anywhere in setup or main.
+            expectedActiveScene = null;
             CheckStage("cleanup", definition.CleanupSteps);
             return Result();
+        }
+
+        private static string ExpectedActiveSceneAfter(PlayScenarioStep step, string current)
+        {
+            if (
+                (step.Action == "load_scene" && step.LoadMode != "additive")
+                || (step.Action == "wait_scene" && (step.SceneState == null || step.SceneState == "active"))
+                || step.Action == "set_active_scene"
+            )
+                return step.Scene;
+            if ((step.Action == "unload_scene" || step.SceneState == "unloaded") && string.Equals(step.Scene, current, StringComparison.Ordinal))
+                return null;
+            return current;
         }
     }
 }

@@ -757,6 +757,68 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         }
 
         [Test]
+        public void PreflightDefersCleanupTargetsWithoutAnActiveSceneAnchor()
+        {
+            CreateTarget();
+            var definition = PreflightDefinition(ObjectStep());
+            definition.CleanupSteps.Add(ObjectStep());
+
+            JToken checks = UnityPlayScenarioHost.Preflight(definition)["data"]["checks"];
+            Assert.That((string)checks[1]["status"], Is.EqualTo("passed"));
+            Assert.That((string)checks[2]["status"], Is.EqualTo("deferred"));
+        }
+
+        [TestCase("load_scene", "additive", true, false, "passed")]
+        [TestCase("load_scene", "additive", false, false, "deferred")]
+        [TestCase("wait_scene", "loaded", true, false, "passed")]
+        [TestCase("wait_scene", "unloaded", true, false, "passed")]
+        [TestCase("wait_scene", "active", false, false, "passed")]
+        [TestCase("wait_scene", null, false, false, "passed")]
+        [TestCase("unload_scene", null, true, false, "passed")]
+        [TestCase("set_active_scene", null, false, false, "passed")]
+        [TestCase("set_active_scene", null, true, false, "deferred")]
+        [TestCase("set_active_scene", null, false, true, "deferred")]
+        public void PreflightUsesOnlyTheExpectedActiveScene(string action, string mode, bool anchorCurrent, bool explicitTarget, string expectedStatus)
+        {
+            CreateTarget();
+            string folderGuid = AssetDatabase.CreateFolder(_ownedFolder, "Other");
+            string folder = AssetDatabase.GUIDToAssetPath(folderGuid);
+            _otherOwnedScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            Assert.That(SceneManager.SetActiveScene(_otherOwnedScene), Is.True);
+            Transform otherRoot = CreateTarget().transform.parent;
+            new GameObject("Player").transform.SetParent(otherRoot);
+            Assert.That(EditorSceneManager.SaveScene(_otherOwnedScene, folder + "/Owned.unity"), Is.True);
+            Assert.That(_otherOwnedScene.name, Is.EqualTo(_ownedScene.name));
+            Assert.That(SceneManager.SetActiveScene(_ownedScene), Is.True);
+            int sceneCount = SceneManager.sceneCount;
+
+            PlayScenarioStep target = ObjectStep();
+            if (explicitTarget)
+                target.Scene = _otherOwnedScene.path;
+            var definition = PreflightDefinition(target);
+            definition.Steps[0].Scene = anchorCurrent ? _ownedScene.path : _otherOwnedScene.path;
+            definition.Steps.Insert(
+                1,
+                new PlayScenarioStep
+                {
+                    Name = "change or observe scene",
+                    Action = action,
+                    Scene = anchorCurrent ? _otherOwnedScene.path : _ownedScene.path,
+                    LoadMode = action == "load_scene" ? mode : null,
+                    SceneState = action == "wait_scene" ? mode : null,
+                }
+            );
+
+            JToken data = UnityPlayScenarioHost.Preflight(definition)["data"];
+            Assert.That((bool)data["valid"], Is.True);
+            Assert.That((string)data["checks"][2]["status"], Is.EqualTo(expectedStatus));
+            if (explicitTarget)
+                Assert.That((string)data["checks"][2]["detail"], Does.Contain("Exact scene-scoped target"));
+            Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(_ownedScene));
+            Assert.That(SceneManager.sceneCount, Is.EqualTo(sceneCount));
+        }
+
+        [Test]
         public void PreflightRejectsUnsafeScenePathAndDescriptionStaysBounded()
         {
             var definition = PreflightDefinition(ObjectStep());
