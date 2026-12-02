@@ -2436,9 +2436,19 @@ namespace MCPForUnity.Editor.Tools
             if (targetError != null)
                 return targetError;
 
-            var selectionError = ManageGameObjectCommon.ResolveMutationTarget(target, null, out GameObject go);
-            if (selectionError != null)
-                return selectionError;
+            GameObject go;
+            if (AssetPathUtility.NormalizeSeparators(target).StartsWith("Assets/", StringComparison.Ordinal))
+            {
+                go = ObjectResolver.Resolve<GameObject>(new JObject { ["find"] = target });
+                if (go == null)
+                    return new ErrorResponse($"Could not find target GameObject at asset path: {target}");
+            }
+            else
+            {
+                var selectionError = ManageGameObjectCommon.ResolveMutationTarget(target, null, out go);
+                if (selectionError != null)
+                    return selectionError;
+            }
 
             var ui = UIComponentAdapter.Resolve(go, p.Get("component_type"));
             string sourceAsset = ui.SourceAsset != null ? AssetDatabase.GetAssetPath(ui.SourceAsset) : null;

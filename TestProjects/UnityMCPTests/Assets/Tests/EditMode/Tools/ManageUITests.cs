@@ -566,6 +566,44 @@ namespace MCPForUnityTests.Editor.Tools
 
         // ---- Detach UIDocument ----
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void DetachUIDocument_ExplicitPrefabPathNeverSelectsSceneHierarchy(bool exists, bool backslashes)
+        {
+            string leafName = $"Hud_{Guid.NewGuid():N}.prefab";
+            string path = TempRoot + "/" + leafName;
+            var sceneRoot = new GameObject("Assets");
+            var prefabSource = new GameObject("HUD", typeof(UIDocument));
+            try
+            {
+                var node = sceneRoot;
+                foreach (string name in path.Substring("Assets/".Length).Split('/'))
+                {
+                    var child = new GameObject(name);
+                    child.transform.SetParent(node.transform);
+                    node = child;
+                }
+                node.AddComponent<UIDocument>();
+                GameObject asset = exists ? PrefabUtility.SaveAsPrefabAsset(prefabSource, path) : null;
+                if (exists)
+                    Assert.IsNotNull(asset.GetComponent<UIDocument>());
+                var response = ToJObject(
+                    ManageUI.HandleCommand(new JObject { ["action"] = "detach_ui_document", ["target"] = backslashes ? path.Replace('/', '\\') : path })
+                );
+                Assert.IsNotNull(node.GetComponent<UIDocument>(), "A scene object at the reserved asset path must survive.");
+                Assert.AreEqual(exists, response.Value<bool>("success"), response.ToString());
+                if (exists)
+                    Assert.IsNull(asset.GetComponent<UIDocument>());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(prefabSource);
+                UnityEngine.Object.DestroyImmediate(sceneRoot);
+            }
+        }
+
         [Test]
         public void DetachUIDocument_DuplicateNamesRequirePathOrInstanceId()
         {
