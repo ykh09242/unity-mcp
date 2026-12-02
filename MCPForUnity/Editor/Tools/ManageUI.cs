@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Xml;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Tools.GameObjects;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -2435,12 +2436,9 @@ namespace MCPForUnity.Editor.Tools
             if (targetError != null)
                 return targetError;
 
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-            if (go == null)
-            {
-                return new ErrorResponse($"Could not find target GameObject: {target}");
-            }
+            var selectionError = ManageGameObjectCommon.ResolveMutationTarget(target, null, out GameObject go);
+            if (selectionError != null)
+                return selectionError;
 
             var ui = UIComponentAdapter.Resolve(go, p.Get("component_type"));
             string sourceAsset = ui.SourceAsset != null ? AssetDatabase.GetAssetPath(ui.SourceAsset) : null;

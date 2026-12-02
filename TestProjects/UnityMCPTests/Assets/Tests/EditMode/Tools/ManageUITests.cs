@@ -567,6 +567,43 @@ namespace MCPForUnityTests.Editor.Tools
         // ---- Detach UIDocument ----
 
         [Test]
+        public void DetachUIDocument_DuplicateNamesRequirePathOrInstanceId()
+        {
+            var left = new GameObject("LeftHUDRoot");
+            var right = new GameObject("RightHUDRoot");
+            try
+            {
+                var first = new GameObject("HUD", typeof(UIDocument));
+                first.transform.SetParent(left.transform);
+                var second = new GameObject("HUD", typeof(UIDocument));
+                second.transform.SetParent(right.transform);
+                var request = new JObject { ["action"] = "detach_ui_document", ["target"] = "HUD" };
+                var ambiguous = ToJObject(ManageUI.HandleCommand(request));
+                Assert.AreEqual("ambiguous_target", ambiguous.Value<string>("code"), ambiguous.ToString());
+                var candidates = (JArray)ambiguous["data"]["candidates"];
+                CollectionAssert.AreEquivalent(new[] { first.GetInstanceIDCompat(), second.GetInstanceIDCompat() }, candidates.Values<int>("instanceID"));
+                CollectionAssert.AreEquivalent(new[] { "LeftHUDRoot/HUD", "RightHUDRoot/HUD" }, candidates.Values<string>("path"));
+                Assert.IsNotNull(first.GetComponent<UIDocument>());
+                Assert.IsNotNull(second.GetComponent<UIDocument>());
+
+                request["target"] = "LeftHUDRoot/HUD";
+                var byPath = ToJObject(ManageUI.HandleCommand(request));
+                Assert.IsTrue(byPath.Value<bool>("success"), byPath.ToString());
+                Assert.IsNull(first.GetComponent<UIDocument>());
+                Assert.IsNotNull(second.GetComponent<UIDocument>());
+                request["target"] = second.GetInstanceIDCompat().ToString();
+                var byId = ToJObject(ManageUI.HandleCommand(request));
+                Assert.IsTrue(byId.Value<bool>("success"), byId.ToString());
+                Assert.IsNull(second.GetComponent<UIDocument>());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(left);
+                UnityEngine.Object.DestroyImmediate(right);
+            }
+        }
+
+        [Test]
         public void DetachUIDocument_RemovesComponent()
         {
             string uxmlPath = $"{TempRoot}/Detach_{Guid.NewGuid():N}.uxml";
