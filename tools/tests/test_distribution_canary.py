@@ -257,9 +257,15 @@ def test_canary_schedules_supported_platform_floor_and_separate_evidence():
 
 
 @pytest.mark.parametrize(
-    "path", ["MCPForUnity/package.json", "manifest.json", "release-source-inputs.json"]
+    "path",
+    [
+        "MCPForUnity/package.json",
+        "manifest.json",
+        "release-source-inputs.json",
+        "Server/src/core/sqlite_runtime.py",
+    ],
 )
-def test_pin_change_selects_full_selected_distribution_platform_matrix(path):
+def test_distribution_input_selects_full_platform_matrix(path):
     from tests.test_ci_trigger_policy import selected
 
     assert selected("distribution-canary.yml", "pull_request", "beta", path, "synchronize")

@@ -16,6 +16,7 @@ on:
       - MCPForUnity/package.json
       - manifest.json
       - release-source-inputs.json
+      - Server/src/core/sqlite_runtime.py
       - tools/check_server_archive.py
       - tools/server_tree_launcher.py
       - tools/prepare_source_pin_history.py
