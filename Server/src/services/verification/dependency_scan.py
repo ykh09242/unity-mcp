@@ -1,7 +1,9 @@
 """Page-atomic, disk-backed analysis of retained outgoing Reference Graph evidence."""
 
-from contextlib import closing
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager
 from hashlib import sha256
+from itertools import chain
 import json
 from pathlib import Path
 import sqlite3
@@ -22,6 +24,11 @@ from services.verification.git_draft import _Git, _blob_ids
 from services.verification.input_chunks import decode_object
 
 PAGE_BYTES = 4 * 1024**2
+_METADATA_SCHEMA = (
+    "CREATE TABLE scan_metadata (id INTEGER PRIMARY KEY CHECK(id=1), pages INTEGER NOT NULL,"
+    " slot_parser_version INTEGER, closure_source_revision TEXT, reachable_assets INTEGER,"
+    " issues INTEGER)"
+)
 _SCHEMA = (
     "CREATE TABLE scan (id INTEGER PRIMARY KEY CHECK(id=1), commit_id TEXT, root TEXT,"
     " root_node TEXT, scope TEXT, revision INTEGER, query_id TEXT, guard TEXT,"
@@ -29,14 +36,19 @@ _SCHEMA = (
     " pages INTEGER, scanned_edges INTEGER)",
     "CREATE TABLE pages (sequence INTEGER PRIMARY KEY, digest TEXT)",
     "CREATE TABLE assets (node TEXT PRIMARY KEY, path TEXT UNIQUE, source_hash TEXT, meta_hash TEXT)",
-    "CREATE TABLE slots (owner TEXT, field TEXT, target TEXT, file_id TEXT, PRIMARY KEY(owner,field))",
+    "CREATE TABLE slots (owner TEXT, field TEXT, target TEXT, file_id TEXT,"
+    " PRIMARY KEY(owner,field)) WITHOUT ROWID",
     "CREATE TABLE edges (id TEXT PRIMARY KEY, owner TEXT, target TEXT)",
     "CREATE INDEX outgoing ON edges(owner,target)",
     "CREATE INDEX incoming ON edges(target,owner)",
     "CREATE TABLE issues (id TEXT PRIMARY KEY, reason TEXT)",
-    "CREATE TABLE reachable (node TEXT PRIMARY KEY)",
+    "CREATE TABLE reachable (node TEXT PRIMARY KEY) WITHOUT ROWID",
+    _METADATA_SCHEMA,
 )
 _APP_ID = 0x56445331
+_CHECKPOINT_VERSION = 1
+# Bump when serialized_slots changes how bytes are converted to slot rows.
+_SLOT_PARSER_VERSION = 1
 
 
 def checkpoint_path(path):
@@ -66,6 +78,84 @@ def _initialize(db):
     for statement in _SCHEMA:
         db.execute(statement)
     db.execute(f"PRAGMA application_id={_APP_ID}")
+    db.execute(f"PRAGMA user_version={_CHECKPOINT_VERSION}")
+
+
+def _scan_metadata(db, schema, pages):
+    if db.execute(f"PRAGMA {schema}.user_version").fetchone()[0] != _CHECKPOINT_VERSION:
+        return None
+    if not db.execute(
+        f"SELECT 1 FROM {schema}.sqlite_schema WHERE type='table' AND name='scan_metadata'"
+    ).fetchone():
+        return None
+    return db.execute(
+        f"SELECT * FROM {schema}.scan_metadata WHERE id=1 AND pages=?", (pages,)
+    ).fetchone()
+
+
+def slot_parser_version(db: sqlite3.Connection, schema: str = "main") -> int | None:
+    """Return the recognized slot parser version when it covered every page of a complete scan."""
+    row = db.execute(f"SELECT pages FROM {schema}.scan WHERE next_cursor IS NULL").fetchone()
+    metadata = _scan_metadata(db, schema, row[0]) if row else None
+    if metadata and metadata["slot_parser_version"] == _SLOT_PARSER_VERSION:
+        return _SLOT_PARSER_VERSION
+    return None
+
+
+def _count(db, schema, table):
+    return db.execute(f"SELECT count(*) FROM {schema}.{table}").fetchone()[0]
+
+
+def _closure_stats(db, schema):
+    digest = sha256()
+    for path, value in db.execute(
+        f"SELECT path,source_hash FROM {schema}.reachable JOIN {schema}.assets USING(node) "
+        f"UNION ALL SELECT path||'.meta',meta_hash FROM {schema}.reachable "
+        f"JOIN {schema}.assets USING(node) ORDER BY 1"
+    ):
+        digest.update(f"{path}\n{value}\n".encode())
+    return digest.hexdigest(), _count(db, schema, "reachable"), _count(db, schema, "issues")
+
+
+def _final_stats(db, schema, pages):
+    if metadata := _scan_metadata(db, schema, pages):
+        revision = metadata["closure_source_revision"]
+        reachable = metadata["reachable_assets"]
+        issues = metadata["issues"]
+        if (
+            isinstance(revision, str)
+            and len(revision) == 64
+            and all(char in "0123456789abcdef" for char in revision)
+            and type(reachable) is int
+            and reachable > 0
+            and type(issues) is int
+            and issues >= 0
+        ):
+            return revision, reachable, issues
+    return _closure_stats(db, schema)
+
+
+def _record_scan_metadata(db, scan, sequence, cursor):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
+        db.execute("DROP TABLE IF EXISTS scan_metadata")
+        db.execute(_METADATA_SCHEMA)
+        db.execute(f"PRAGMA user_version={_CHECKPOINT_VERSION}")
+    elif version != _CHECKPOINT_VERSION:
+        return
+
+    previous = _scan_metadata(db, "main", scan["pages"]) if scan else None
+    # A missing watermark can also mean a previous release admitted a page into
+    # this checkpoint. From that point the parser provenance is unknown.
+    parser = (
+        _SLOT_PARSER_VERSION
+        if not scan or (previous and previous["slot_parser_version"] == _SLOT_PARSER_VERSION)
+        else None
+    )
+    stats = _closure_stats(db, "main") if cursor is None else (None, None, None)
+    db.execute(
+        "INSERT OR REPLACE INTO scan_metadata VALUES (1,?,?,?,?,?)", (sequence, parser, *stats)
+    )
 
 
 def _asset_hashes(db, project, commit, paths):
@@ -261,6 +351,7 @@ def _append(db, project, commit, root, document, digest):
             "SELECT e.target FROM walk JOIN edges e ON e.owner=walk.node) "
             "INSERT INTO reachable SELECT node FROM walk"
         )
+    _record_scan_metadata(db, scan, sequence, cursor)
 
 
 def scan_summary(db, schema="main"):
@@ -268,19 +359,12 @@ def scan_summary(db, schema="main"):
     if not row:
         raise ValueError("candidate_dependency_scan_empty: supply page 1")
 
-    def count(table):
-        return db.execute(f"SELECT count(*) FROM {schema}.{table}").fetchone()[0]
-
-    revision = None
-    if row["next_cursor"] is None:
-        digest = sha256()
-        for path, value in db.execute(
-            f"SELECT path,source_hash FROM {schema}.reachable JOIN {schema}.assets USING(node) "
-            f"UNION ALL SELECT path||'.meta',meta_hash FROM {schema}.reachable "
-            f"JOIN {schema}.assets USING(node) ORDER BY 1"
-        ):
-            digest.update(f"{path}\n{value}\n".encode())
-        revision = digest.hexdigest()
+    complete = row["next_cursor"] is None
+    revision, reachable, issues = (
+        _final_stats(db, schema, row["pages"])
+        if complete
+        else (None, None, _count(db, schema, "issues"))
+    )
     return {
         "schema_version": 1,
         "kind": "verification_dependency_scan",
@@ -292,11 +376,11 @@ def scan_summary(db, schema="main"):
         "query_id": row["query_id"],
         "pages": row["pages"],
         "scanned_edges": row["scanned_edges"],
-        "reachable_assets": count("reachable") if row["next_cursor"] is None else None,
+        "reachable_assets": reachable,
         "closure_source_revision": revision,
-        "issues": count("issues"),
+        "issues": issues,
         "next_cursor": row["next_cursor"],
-        "state": "complete" if row["next_cursor"] is None else "awaiting_page",
+        "state": "complete" if complete else "awaiting_page",
         "graph_commit_binding": row["graph_commit_binding"],
         "coverage": "partial_static",
         "native_asset_catalog_unfiltered": None
@@ -305,22 +389,51 @@ def scan_summary(db, schema="main"):
     }
 
 
-def scan_pages(project: Path, checkpoint: Path, commit: str, root: str, files):
+def _check_selection(db, commit, root):
+    scan = db.execute("SELECT commit_id, root FROM scan").fetchone()
+    if scan and tuple(scan) != (commit, root):
+        raise ValueError("candidate_dependency_checkpoint_selection_mismatch")
+
+
+def _write_pages(db, project, commit, root, pages):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _initialize(db)
+        _check_selection(db, commit, root)
+    for path in pages:
+        raw = read_bytes(path, PAGE_BYTES)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            _append(db, project, commit, root, decode_object(raw), sha256(raw).hexdigest())
+
+
+@contextmanager
+def scan_snapshot(
+    project: Path, checkpoint: Path, commit: str, root: str, files: Iterable[Path]
+) -> Iterator[sqlite3.Connection]:
+    """Append any supplied pages, then open one read snapshot for summary and inventory."""
     if not COMMIT.fullmatch(commit) or not _asset(root):
         raise ValueError("candidate_dependency_commit_and_asset_required")
     project, checkpoint = safe_local_path(project), checkpoint_path(checkpoint)
-    with closing(sqlite3.connect(checkpoint)) as db:
+    pages = iter(files)
+    first = next(pages, None)
+    read_only = first is None
+    if read_only and not checkpoint.exists():
+        raise ValueError("candidate_dependency_scan_empty: supply page 1")
+    filename = checkpoint.as_uri() + "?mode=ro" if read_only else checkpoint
+    with closing(sqlite3.connect(filename, uri=read_only)) as db:
         _setup(db)
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            _initialize(db)
-            scan = db.execute("SELECT commit_id, root FROM scan").fetchone()
-            if scan and tuple(scan) != (commit, root):
-                raise ValueError("candidate_dependency_checkpoint_selection_mismatch")
-        for path in files:
-            raw = read_bytes(path, PAGE_BYTES)
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                _append(db, project, commit, root, decode_object(raw), sha256(raw).hexdigest())
+        if first is not None:
+            _write_pages(db, project, commit, root, chain((first,), pages))
+            # Hold on to the database that accepted these pages if the path is replaced.
+            db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
+        if db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID:
+            raise ValueError("candidate_dependency_checkpoint_format_mismatch")
+        _check_selection(db, commit, root)
+        yield db
+
+
+def scan_pages(project: Path, checkpoint: Path, commit: str, root: str, files: Iterable[Path]):
+    with scan_snapshot(project, checkpoint, commit, root, files) as db:
         return scan_summary(db)

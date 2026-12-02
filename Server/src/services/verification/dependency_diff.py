@@ -19,35 +19,45 @@ def _open_scan(db, path, schema):
     if db.execute(f"PRAGMA {schema}.application_id").fetchone()[0] != _APP_ID:
         raise ValueError("candidate_dependency_checkpoint_format_mismatch")
     summary = scan_summary(db, schema)
+    _require_complete(summary, schema)
+    return summary
+
+
+def _require_complete(summary, schema):
     if summary["state"] != "complete":
         raise ValueError(
             f"candidate_dependency_scan_incomplete: resume {schema} root {summary['root']} "
             f"at page {summary['pages'] + 1}"
         )
-    return summary
 
 
 def inventory(checkpoint):
     with closing(sqlite3.connect(":memory:", uri=True)) as db:
         _setup(db)
         db.execute("BEGIN")
-        yield _open_scan(db, checkpoint, "selected")
-        for row in db.execute(
-            "SELECT a.* FROM selected.assets a JOIN selected.reachable USING(node) ORDER BY path"
-        ):
-            yield {"kind": "asset", **dict(row)}
-        for row in db.execute(
-            "SELECT e.* FROM selected.edges e JOIN selected.reachable r ON r.node=e.owner "
-            "ORDER BY e.id"
-        ):
-            yield {"kind": "dependency", **dict(row)}
-        for row in db.execute("SELECT * FROM selected.issues ORDER BY id"):
-            yield {"kind": "unresolved", **dict(row)}
-        for row in db.execute(
-            "SELECT id FROM selected.edges e WHERE NOT EXISTS "
-            "(SELECT 1 FROM selected.reachable r WHERE r.node=e.owner) ORDER BY id"
-        ):
-            yield {"kind": "unresolved", **dict(row), "reason": "unreachable_native_owner"}
+        yield from inventory_rows(db, "selected", _open_scan(db, checkpoint, "selected"))
+
+
+def inventory_rows(db, schema, summary):
+    """Stream a complete inventory from the transaction that supplied its summary."""
+    _require_complete(summary, schema)
+    yield summary
+    for row in db.execute(
+        f"SELECT a.* FROM {schema}.assets a JOIN {schema}.reachable USING(node) ORDER BY path"
+    ):
+        yield {"kind": "asset", **dict(row)}
+    for row in db.execute(
+        f"SELECT e.* FROM {schema}.edges e JOIN {schema}.reachable r ON r.node=e.owner "
+        "ORDER BY e.id"
+    ):
+        yield {"kind": "dependency", **dict(row)}
+    for row in db.execute(f"SELECT * FROM {schema}.issues ORDER BY id"):
+        yield {"kind": "unresolved", **dict(row)}
+    for row in db.execute(
+        f"SELECT id FROM {schema}.edges e WHERE NOT EXISTS "
+        f"(SELECT 1 FROM {schema}.reachable r WHERE r.node=e.owner) ORDER BY id"
+    ):
+        yield {"kind": "unresolved", **dict(row), "reason": "unreachable_native_owner"}
 
 
 def _side(db, side, other):

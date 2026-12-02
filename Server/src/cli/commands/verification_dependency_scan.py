@@ -18,13 +18,16 @@ _FILE = click.Path(path_type=Path, dir_okay=False)
 @click.option("--output", type=_FILE, help="New JSONL inventory file, after the final page.")
 def dependency_scan(project, commit, root, checkpoint, graph_page, output):
     """Record graph pages atomically and hash the corresponding committed assets and metadata."""
-    from services.verification.dependency_diff import inventory, publish_rows
-    from services.verification.dependency_scan import scan_pages
+    from services.verification.dependency_diff import inventory_rows, publish_rows
+    from services.verification.dependency_scan import scan_pages, scan_snapshot, scan_summary
 
     try:
-        result = scan_pages(project, checkpoint, commit, root, graph_page)
         if output:
-            result["inventory"] = publish_rows(output, inventory(checkpoint))
+            with scan_snapshot(project, checkpoint, commit, root, graph_page) as db:
+                result = scan_summary(db)
+                result["inventory"] = publish_rows(output, inventory_rows(db, "main", result))
+        else:
+            result = scan_pages(project, checkpoint, commit, root, graph_page)
         click.echo(json.dumps(result, sort_keys=True))
     except (OSError, sqlite3.Error, ValueError) as error:
         raise click.ClickException(str(error)) from None
