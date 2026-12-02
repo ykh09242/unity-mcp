@@ -2258,6 +2258,8 @@ namespace MCPForUnity.Editor.Tools
                         try
                         {
                             string text = value.Value<string>();
+                            if (text == null)
+                                continue;
                             _ = StrictFileUtf8.GetByteCount(text);
                             if (field == "replacementBase64" && !string.IsNullOrEmpty(text))
                                 _ = DecodeBase64(text);
@@ -3591,7 +3593,7 @@ namespace MCPForUnity.Editor.Tools
                     return false;
                 }
                 var match = header.Match(code, declaration, terminator - declaration);
-                if (match.Success)
+                if (match.Success && !Regex.IsMatch(match.Value, @"(?<![\w@])operator\b"))
                 {
                     int paren = match.Index + match.Length - 1;
                     int after = AfterDelimited(code, paren, ')');
@@ -3600,7 +3602,7 @@ namespace MCPForUnity.Editor.Tools
                     if (
                         (next == terminator || hasConstraints)
                         && (code[terminator] != '=' || (terminator + 1 < code.Length && code[terminator + 1] == '>'))
-                        && (string.IsNullOrEmpty(returnType) || NormalizeTypeWhitespace(match.Groups["return"].Value) == NormalizeTypeWhitespace(returnType))
+                        && MatchesReturnType(match.Groups["return"].Value, returnType)
                         && (string.IsNullOrEmpty(parametersSignature) || original.Substring(paren + 1, after - paren - 2).Trim() == signature.Trim())
                         && (string.IsNullOrEmpty(attributesContains) || original.Substring(member, declaration - member).Contains(attributesContains))
                     )
@@ -3621,7 +3623,19 @@ namespace MCPForUnity.Editor.Tools
             return length > 0;
         }
 
-        private static string NormalizeTypeWhitespace(string type) => Regex.Replace(type.Trim(), @"\s+", " ");
+        private static bool MatchesReturnType(string declared, string requested)
+        {
+            if (string.IsNullOrEmpty(requested))
+                return true;
+            declared = Regex.Replace(declared.Trim(), @"\s+", " ");
+            requested = Regex.Replace(requested.Trim(), @"\s+", " ");
+            if (declared == requested)
+                return true;
+            if (!declared.StartsWith("ref ", StringComparison.Ordinal))
+                return false;
+            string referencedType = declared.Substring("ref ".Length);
+            return referencedType == requested || referencedType == "readonly " + requested;
+        }
 
         private static bool TryFindClassInsertionPoint(string source, int classStart, int classLength, string position, out int insertAt, out string why)
         {

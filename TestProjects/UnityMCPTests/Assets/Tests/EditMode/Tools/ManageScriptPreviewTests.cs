@@ -367,6 +367,57 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(source.Replace(first, ""), attribute["data"].Value<string>("new_contents"));
         }
 
+        [TestCase("replace_method", "To")]
+        [TestCase("delete_method", "Other")]
+        [TestCase("delete_method", "true")]
+        public void MethodEdit_RefusesOperatorDeclarationsWithoutWriting(string mode, string requestedName)
+        {
+            const string source =
+                "public class PreviewProbe {\n"
+                + "    public static implicit operator To(PreviewProbe value) => new To();\n"
+                + "    public static explicit operator Other(PreviewProbe value) => new Other();\n"
+                + "    public static bool operator true(PreviewProbe value) => true;\n"
+                + "    public static bool operator false(PreviewProbe value) => false;\n"
+                + "}\npublic class To {} public class Other {}\n";
+            Write(source);
+            var request = Structural(mode, "public void Changed() {}");
+            request["edits"][0]["methodName"] = requestedName;
+            request["options"]["preview"] = false;
+            var response = Send(request);
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("not found", response.Value<string>("error"));
+            Assert.AreEqual(source, File.ReadAllText(_path));
+        }
+
+        [TestCase("position", true)]
+        [TestCase("replacement", false)]
+        [TestCase("methodName", false)]
+        public void MethodEdit_NullStringUsesOptionalOrRequiredFieldRules(string field, bool allowed)
+        {
+            var request = Structural("replace_method");
+            request["edits"][0][field] = new JValue((string)null);
+            var response = Send(request);
+            Assert.AreEqual(allowed, response.Value<bool>("success"), response.ToString());
+            if (!allowed)
+                Assert.AreEqual("invalid_edit", response.Value<string>("code"));
+            Assert.AreEqual(Original, File.ReadAllText(_path));
+        }
+
+        [TestCase("int")]
+        [TestCase("readonly int")]
+        [TestCase("ref readonly int")]
+        public void MethodEdit_PreservesRefReturnTypeFilters(string returnType)
+        {
+            const string anchor = "    public ref readonly int Anchor() => ref field;";
+            string source = "public class PreviewProbe {\n    int field;\n" + anchor + "\n}\n";
+            Write(source);
+            var request = Structural("delete_method");
+            request["edits"][0]["returnType"] = returnType;
+            var preview = Send(request);
+            Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
+            Assert.AreEqual(source.Replace(anchor, ""), preview["data"].Value<string>("new_contents"));
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void MethodEdit_UsesExactDeclaringNamespaceRegardlessOfOrder(bool longerFirst)
