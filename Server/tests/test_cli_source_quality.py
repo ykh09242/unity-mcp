@@ -9,24 +9,41 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_composition_uses_the_actual_sdk_wire_once(monkeypatch):
+    import asyncio
     import anyio
     from fastmcp import Context, FastMCP
     from cli.main import cli
+    from core.config import config
     from tests.test_cli_doctor import live_mcp
+    from transport.plugin_hub import PluginHub
+    from transport.plugin_registry import PluginRegistry
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
 
     monkeypatch.setenv("UNITY_MCP_LOCAL_AUTH_TOKEN", "disposable-composition-token")
     monkeypatch.delenv("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE", raising=False)
     server, calls, trace = FastMCP("composition-wire"), [], []
     target = "Game@2026@aaaa111122223333"
+    other = "Other@bbbb111122223333"
+    registry = PluginRegistry()
+    for instance in (target, other):
+        project, _, suffix = instance.rpartition("@")
+        await registry.register(suffix, project, suffix, "fixture")
+    monkeypatch.setattr(PluginHub, "_registry", registry)
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", other)
+    server.add_middleware(UnityInstanceMiddleware())
 
     @server.tool()
-    def manage_verification(action: str, options: dict, ctx: Context) -> dict:
-        calls.append((action, options, ctx.request_context.meta["unity_instance"]))
+    async def manage_verification(action: str, options: dict, ctx: Context) -> dict:
+        calls.append((action, options, await ctx.get_state("unity_instance")))
         return {"success": True, "data": {"run_id": "a" * 32}}
 
     async with live_mcp(server, trace) as port:
-        result = await anyio.to_thread.run_sync(
-            lambda: CliRunner().invoke(
+
+        def invoke(selected):
+            return CliRunner().invoke(
                 cli,
                 [
                     "--port",
@@ -34,7 +51,7 @@ async def test_composition_uses_the_actual_sdk_wire_once(monkeypatch):
                     "--timeout",
                     "5",
                     "--instance",
-                    target,
+                    selected,
                     "--no-project-context",
                     "--format",
                     "json",
@@ -44,11 +61,14 @@ async def test_composition_uses_the_actual_sdk_wire_once(monkeypatch):
                     json.dumps({"preparation_id": "b" * 32}),
                 ],
             )
-        )
+
+        result = await anyio.to_thread.run_sync(invoke, target)
+        offline = await anyio.to_thread.run_sync(invoke, "Offline@cccc111122223333")
     assert result.exit_code == 0, result.output
+    assert offline.exit_code != 0
     assert json.loads(result.stdout)["data"]["run_id"] == "a" * 32
     assert calls == [("run", {"preparation_id": "b" * 32, "wait_seconds": 0}, target)]
-    assert trace.count("tools/call") == 1
+    assert trace.count("tools/call") == 2
 
 
 @pytest.mark.parametrize(
@@ -158,8 +178,8 @@ async def test_public_dispatch_has_exact_target_and_never_replays_timeout(monkey
         async def __aexit__(self, *_):
             return False
 
-        async def call_tool_mcp(self, name, params, *, meta):
-            sent.append((name, params, meta))
+        async def call_tool_mcp(self, name, params, **kwargs):
+            sent.append((name, params, kwargs))
             raise TimeoutError("secret")
 
     monkeypatch.setattr(composed, "DiagnosticClient", lambda *_: Client())
@@ -173,7 +193,7 @@ async def test_public_dispatch_has_exact_target_and_never_replays_timeout(monkey
         )
     assert "secret" not in str(error.value)
     assert len(sent) == 1
-    assert sent[0][2] == {"unity_instance": "Fixture@aaaa1111"}
+    assert sent[0][1]["unity_instance"] == "Fixture@aaaa1111"
 
 
 @pytest.mark.asyncio

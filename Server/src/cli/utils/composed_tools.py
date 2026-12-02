@@ -80,8 +80,11 @@ async def send_composed_tool(name, action, options, config):
                     )
                     result = await client.call_tool_mcp(
                         name,
-                        {"action": action, "options": options},
-                        meta={"unity_instance": config.unity_instance},
+                        {
+                            "action": action,
+                            "options": options,
+                            "unity_instance": config.unity_instance,
+                        },
                     )
                     response_ms = (
                         (monotonic() - requested) * 1000 if requested is not None else None
