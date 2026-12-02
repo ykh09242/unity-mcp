@@ -696,6 +696,30 @@ def test_ledger_transaction_failure_rolls_back_receipt_and_reservation_together(
     assert _count(root) == 0
 
 
+def _crash_before_recovery_rename(root, scope, destination, filename):
+    code = """
+import os, sys
+from pathlib import Path
+from services.reference_graph import maintenance
+rename = os.rename
+def stop(before, after):
+    if Path(after).name == sys.argv[4]:
+        os._exit(43)
+    rename(before, after)
+os.rename = stop
+maintenance.archive_scope(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), all_servers_stopped=True, apply=True)
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", code, str(root), scope.key, str(destination), filename],
+        env=_environment(),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 43, result.stderr
+
+
 @pytest.mark.parametrize("legacy_pending", [None, "before_manifest", "partial_copy", "removed"])
 def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
     tmp_path, monkeypatch, legacy_pending
@@ -760,6 +784,32 @@ def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
     if legacy_pending == "removed":
         # An orderly I/O failure releases its scratch. A killed process cannot
         # run finally; its persisted scratch identity must be reused every time.
+        def fail_sync(_descriptor):
+            raise OSError("restore write interrupted")
+
+        with monkeypatch.context() as injected:
+            injected.setattr(os, "fsync", fail_sync)
+            with pytest.raises(OSError, match="restore write"):
+                maintenance.archive_scope(
+                    root, scope.key, destination, all_servers_stopped=True, apply=True
+                )
+        assert not list(root.glob(".archive-recovery-*.partial"))
+        recovery_name = f".archive-recovery-{scope.key}.json"
+        _crash_before_recovery_rename(root, scope, destination, recovery_name)
+        (staged,) = root.glob(".archive-recovery-*.partial")
+        complete = staged.read_bytes()
+        staged.write_bytes(complete[:41])
+        _crash_before_recovery_rename(root, scope, destination, recovery_name)
+        assert list(root.glob(".archive-recovery-*.partial")) == [staged]
+        assert staged.read_bytes() == complete
+        staged.write_bytes(b"conflicting owner data")
+        with pytest.raises(ValueError, match="metadata changed"):
+            maintenance.archive_scope(
+                root, scope.key, destination, all_servers_stopped=True, apply=True
+            )
+        assert staged.read_bytes() == b"conflicting owner data"
+        staged.write_bytes(complete)
+
         def fail_promotion(before, after):
             if Path(after) == source:
                 raise PermissionError("restore promotion interrupted")
@@ -780,9 +830,6 @@ def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
                 raise ValueError("restore verification interrupted")
             verify(path, record)
 
-        def fail_sync(_descriptor):
-            raise OSError("restore write interrupted")
-
         for receiver, method, failure in [
             (maintenance, "_verify", fail_verification),
             (os, "fsync", fail_sync),
@@ -794,28 +841,8 @@ def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
                         root, scope.key, destination, all_servers_stopped=True, apply=True
                     )
             assert not list(root.glob(".archive-restore-*.partial"))
-        crash = """
-import os, sys
-from pathlib import Path
-from services.reference_graph import maintenance
-rename = os.rename
-def stop(before, after):
-    if Path(after).name == sys.argv[2] + ".sqlite":
-        os._exit(43)
-    rename(before, after)
-os.rename = stop
-maintenance.archive_scope(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), all_servers_stopped=True, apply=True)
-"""
         for _ in range(2):
-            child = subprocess.run(
-                [sys.executable, "-B", "-c", crash, str(root), scope.key, str(destination)],
-                env=_environment(),
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            assert child.returncode == 43, child.stderr
+            _crash_before_recovery_rename(root, scope, destination, source.name)
             assert len(list(root.glob(".archive-restore-*.partial"))) == 1
             assert (root / maintenance.ARCHIVE_PENDING).exists()
             assert not source.exists()
@@ -825,6 +852,7 @@ maintenance.archive_scope(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), all
         )
     assert not (root / maintenance.ARCHIVE_PENDING).exists()
     assert not list(root.glob(".archive-restore-*.partial"))
+    assert not list(root.glob(".archive-recovery-*.partial"))
     assert source.read_bytes() == original
     assert destination.exists() == bool(legacy_pending)
     with closing(sqlite3.connect(ledger)) as db:

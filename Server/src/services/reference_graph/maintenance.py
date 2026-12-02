@@ -147,21 +147,38 @@ def _sync_directory(path: Path) -> None:
             os.close(descriptor)
 
 
-def _write_new(path: Path, value: dict, *, limit: int = MAX_MANIFEST_BYTES) -> None:
+def _write_new(
+    path: Path, value: dict, *, limit: int = MAX_MANIFEST_BYTES, resume_token: str | None = None
+) -> None:
     data = json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False).encode("utf-8")
     if len(data) > limit:
         raise ValueError("Maintenance manifest exceeds its size limit")
     _exact_file(path)
     if path.exists():
         raise ValueError("Maintenance metadata already exists; preserve it")
-    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".partial")
-    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(descriptor, "wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.rename(temporary, path)
-    _sync_directory(path.parent)
+    temporary = path.with_name(path.name + "." + (resume_token or uuid.uuid4().hex) + ".partial")
+    offset = 0
+    flags = os.O_CREAT | os.O_EXCL
+    if resume_token and _exact_file(temporary):
+        # A crash may have flushed a prefix of this exact recovery note.
+        # Refuse conflicting data before opening the partial for append.
+        with temporary.open("rb") as staged:
+            prefix = staged.read(limit + 1)
+        if not data.startswith(prefix):
+            raise ValueError("Archive recovery metadata changed; preserve its partial file")
+        offset = len(prefix)
+        flags = os.O_APPEND
+    descriptor = os.open(temporary, flags | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data[offset:])
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.rename(temporary, path)
+        _sync_directory(path.parent)
+    finally:
+        if resume_token and _exact_file(temporary):
+            temporary.unlink()
 
 
 def _digest(path: Path) -> dict:
@@ -527,14 +544,22 @@ def _restore_after_full(
     # Retain the original inventory and destination identity after releasing the
     # directory-wide gate. A killed copy reuses only its recorded private scratch.
     if note is None:
+        # This file remains stable until every original is restored. Bind both
+        # staging names to its identity so a crash publishing the note itself
+        # cannot litter the live directory with fresh metadata on each retry.
+        pending = root / ARCHIVE_PENDING
+        info = pending.stat()
+        token = hashlib.sha256(
+            f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{_digest(pending)['sha256']}".encode()
+        ).hexdigest()[:32]
         note = {
             "manifest": manifest,
-            "scratch": uuid.uuid4().hex,
+            "scratch": token,
             "directory": _directory_identity(destination),
         }
         if _exact_file(_scratch(root, note)):
             raise ValueError("Archive recovery scratch path already exists; retry")
-        _write_new(recovery, note, limit=MAX_MANIFEST_BYTES + 256)
+        _write_new(recovery, note, limit=MAX_MANIFEST_BYTES + 256, resume_token=token)
     temporary = _scratch(root, note)
     try:
         for record in manifest["files"]:
