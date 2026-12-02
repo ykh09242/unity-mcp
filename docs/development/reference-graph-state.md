@@ -38,6 +38,15 @@ there is no fixed total asset/edge limit. Query pages support up to 10,000 rows 
 continuation without silently truncating fan-out. A graph revision change requires
 restarting pagination, avoiding a mixture of observations from different revisions.
 
+Status reads cache observation states, asset totals, dirty assets, failed assets,
+visible issues and Addressables coverage independently. SQLite triggers advance
+each affected aggregate's generation in the transaction that changes its inputs.
+For example, a manual declaration advances the graph revision returned to clients
+while preserving all six cached aggregates. Source enablement and owner exclusions
+invalidate both observation visibility and issue visibility. The first writable
+open adds the generation metadata to existing stores. Passive diagnostics can
+still compute the counts directly from a legacy database.
+
 An aborted process rolls back unpublished edges; committed pending work survives
 reopening. Analysis failure retains prior evidence with `stale=true`. Deleted assets
 retain incoming references as dangling evidence instead of erasing the problem.

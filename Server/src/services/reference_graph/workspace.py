@@ -12,7 +12,7 @@ import time
 import threading
 
 from services.reference_graph.analysis import Analysis, Catalog, CatalogLookups
-from services.reference_graph import serialized_documents
+from services.reference_graph import serialized_documents, summary_clocks
 from services.reference_graph import catalog_delta, document_delta, external_changes, reclamation
 from services.reference_graph.external import _excluded, _pattern
 from services.reference_graph.ignore import GitIgnoreRules
@@ -155,6 +155,7 @@ class GraphWorkspace:
                     "INSERT OR IGNORE INTO graph_external_paths SELECT provider,owner,path FROM graph_external"
                 )
                 connection.execute("UPDATE graph_workspace SET version=12")
+            summary_clocks.initialize_workspace(connection)
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS graph_assets_csharp_dirty ON graph_assets(dirty,guid) "
                 "WHERE json_extract(payload,'$.source_format')='csharp'"
@@ -222,7 +223,8 @@ class GraphWorkspace:
                 else "failed"
             )
         connection.execute(
-            "INSERT OR REPLACE INTO graph_addressables VALUES (?,?,?,?)",
+            "INSERT INTO graph_addressables VALUES (?,?,?,?) ON CONFLICT(owner) DO UPDATE SET "
+            "state=excluded.state,version=excluded.version,error=excluded.error",
             ("asset:" + asset["guid"], state, asset.get("addressables_version"), error),
         )
 
@@ -1334,9 +1336,7 @@ class GraphWorkspace:
                     "INSERT OR IGNORE INTO graph_changed_inputs VALUES (?)", ("asset:" + guid,)
                 )
                 self._set(connection, "analysis_dirty", True)
-            # Cleaning changes counts without changing reference evidence or
-            # invalidating graph cursors. Other counted mutations bump the graph
-            # revision; this independent fence commits/rolls back with cleanup.
+            # Prior readers use this legacy fence for edits that keep graph cursors valid.
             if cleaned or recovered:
                 connection.execute(
                     "INSERT INTO graph_state VALUES ('summary_generation','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1"
@@ -1954,26 +1954,26 @@ class GraphWorkspace:
     def counts(self) -> dict:
         identity = []
         with self.store._connect(_identity=identity) as connection:
-            revision = connection.execute("SELECT revision FROM graph_meta").fetchone()[0]
-            generation = self._state(connection, "summary_generation", 0)
-            return self.store._summary(
-                "workspace",
-                revision,
-                identity,
-                lambda: {
-                    "assets": connection.execute("SELECT count(*) FROM graph_assets").fetchone()[0],
-                    "dirty_assets": connection.execute(
-                        "SELECT count(*) FROM graph_assets WHERE dirty=1"
-                    ).fetchone()[0],
-                    "failed_assets": connection.execute(
-                        "SELECT count(*) FROM graph_asset_failures"
-                    ).fetchone()[0],
-                    "unresolved": connection.execute(
-                        "SELECT count(*) FROM graph_issues i JOIN sources s USING(provider) WHERE s.enabled=1 AND NOT EXISTS (SELECT 1 FROM graph_excluded_nodes x WHERE x.id=i.owner)"
-                    ).fetchone()[0],
-                },
-                generation=generation,
-            )
+            fences = self.store._summary_fences(connection, identity)
+
+            def count(name, sql):
+                return self.store._summary(
+                    name, fences, lambda: connection.execute(sql).fetchone()[0]
+                )
+
+            return {
+                "assets": count("assets", "SELECT count(*) FROM graph_assets"),
+                "dirty_assets": count(
+                    "dirty_assets", "SELECT count(*) FROM graph_assets WHERE dirty=1"
+                ),
+                "failed_assets": count(
+                    "failed_assets", "SELECT count(*) FROM graph_asset_failures"
+                ),
+                "unresolved": count(
+                    "unresolved",
+                    "SELECT count(*) FROM graph_issues i JOIN sources s USING(provider) WHERE s.enabled=1 AND NOT EXISTS (SELECT 1 FROM graph_excluded_nodes x WHERE x.id=i.owner)",
+                ),
+            }
 
     def external_inputs(
         self,
@@ -2189,7 +2189,7 @@ class GraphWorkspace:
     def provider_status(self, *, bounded: bool = False) -> dict:
         identity = []
         with self.store._connect(_identity=identity) as connection:
-            revision = connection.execute("SELECT revision FROM graph_meta").fetchone()[0]
+            fences = self.store._summary_fences(connection, identity)
 
             def aggregate():
                 states, versions = {}, set()
@@ -2206,9 +2206,7 @@ class GraphWorkspace:
                     "errors": states.get("failed", 0) + states.get("unsupported", 0),
                 }
 
-            result = {
-                "addressables": self.store._summary("addressables", revision, identity, aggregate)
-            }
+            result = {"addressables": self.store._summary("addressables", fences, aggregate)}
             statement = "SELECT s.provider,s.version,g.value AS payload FROM sources s LEFT JOIN graph_state g ON g.key='external_scan:'||s.provider WHERE s.enabled=1 AND s.provider LIKE 'external:%'"
             rows = bounded_rows(connection, statement) if bounded else connection.execute(statement)
             budget = PageBudget()

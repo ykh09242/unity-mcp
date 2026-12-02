@@ -22,7 +22,7 @@ import time
 import threading
 from copy import deepcopy
 
-from services.reference_graph import response_budget
+from services.reference_graph import response_budget, summary_clocks
 from services.reference_graph.response_budget import GraphResponseTooLarge, PageBudget, bounded_rows
 
 
@@ -434,7 +434,7 @@ class GraphStore:
         # Reopening a current store must not manufacture a header write or need
         # additional capacity merely to query legitimate saved work.
         with self._connect() as connection:
-            current = self._validate_identity(connection)
+            current = self._validate_identity(connection) and summary_clocks.installed(connection)
         if current:
             self._ensure_wal()
             return
@@ -495,6 +495,7 @@ class GraphStore:
                 "CREATE TABLE IF NOT EXISTS graph_cursor_state(id INTEGER PRIMARY KEY CHECK(id=1),reclamation INTEGER NOT NULL)"
             )
             connection.execute("INSERT OR IGNORE INTO graph_cursor_state VALUES (1,0)")
+            summary_clocks.initialize_store(connection)
             connection.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
         self._ensure_wal()
 
@@ -730,15 +731,27 @@ class GraphStore:
         with self._summary_lock:
             self._summaries.clear()
 
-    def _summary(self, name, revision, identity, build, *, generation=0):
-        """Keep one aggregate per name; callers read its fence in their SQL snapshot."""
-        # The revision read has established the SQLite snapshot. A path swap
-        # between the pre-open ownership check and that read must not pair a
-        # new database's revision with an old database's cached aggregates.
+    def _summary_fences(self, connection, identity):
+        # Passive diagnostics can read a prior schema before its first writable
+        # open. Its aggregates are rebuilt inside the same read snapshot.
+        generations = (
+            []
+            if self.read_only and not summary_clocks.installed(connection)
+            else connection.execute(
+                "SELECT name,generation FROM graph_summary_generations"
+            ).fetchall()
+        )
+        # A path swap between the pre-open ownership check and the SQL snapshot
+        # must not combine a new database's clocks with the replaced file's cache.
         current = self.path.lstat()
         if identity != [(current.st_dev, current.st_ino)]:
             raise RevisionConflict("Reference database changed during summary read; retry")
-        key = (tuple(identity), revision, generation)
+        return {name: (identity[0], generation) for name, generation in generations}
+
+    def _summary(self, name, fences, build):
+        key = fences.get(name)
+        if key is None:
+            return build()
         with self._summary_lock:
             cached = self._summaries.get(name)
         if cached is not None and cached[0] == key:
@@ -754,8 +767,7 @@ class GraphStore:
             revision = connection.execute("SELECT revision FROM graph_meta").fetchone()[0]
             counts = self._summary(
                 "observations",
-                revision,
-                identity,
+                self._summary_fences(connection, identity),
                 lambda: dict(
                     connection.execute(
                         "SELECT o.state,count(*) FROM observations o JOIN sources s USING(provider) WHERE s.enabled=1 AND NOT EXISTS (SELECT 1 FROM graph_excluded_nodes x WHERE x.id=o.owner) GROUP BY o.state"

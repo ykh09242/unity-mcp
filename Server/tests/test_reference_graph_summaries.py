@@ -47,6 +47,93 @@ def test_unchanged_summaries_skip_repeated_aggregates(graph, monkeypatch):
         assert not any("count(*)" in sql.lower() for sql in statements)
 
 
+def test_only_changed_inputs_rescan_after_another_writer_commits(graph, monkeypatch):
+    store, workspace, asset = graph
+    other = GraphWorkspace(GraphStore(store.path, store.scope))
+    statements = []
+    connect = store._connect
+
+    @contextmanager
+    def traced(**kwargs):
+        with connect(**kwargs) as db:
+            db.set_trace_callback(statements.append)
+            yield db
+
+    monkeypatch.setattr(store, "_connect", traced)
+
+    def read():
+        statements.clear()
+        status, counts, providers = store.status(), workspace.counts(), workspace.provider_status()
+        aggregates = [sql for sql in statements if "count(*)" in sql.lower()]
+        return status, counts, providers["addressables"], aggregates
+
+    before, original_counts, original_provider, scans = read()
+    assert len(scans) == 6
+    other.store.put_declaration("manual", "a", Edge("c", "uses"), expected_version=0)
+    status, counts, provider, scans = read()
+    assert status == {**before, "revision": before["revision"] + 1}
+    assert (counts, provider, scans) == (original_counts, original_provider, [])
+
+    other.store.observe("other", "code", "1")
+    status, counts, provider, scans = read()
+    assert status["pending"] == 1
+    assert (counts, provider) == (original_counts, original_provider)
+    assert len(scans) == 1 and "FROM observations" in scans[0]
+
+    other.clean_asset("worker", asset["guid"])
+    _, counts, _, scans = read()
+    assert counts["dirty_assets"] == 0
+    assert len(scans) == 1 and "WHERE dirty=1" in scans[0]
+    other.fail_asset("worker", asset, ValueError("unavailable"))
+    status, counts, _, scans = read()
+    assert (status["errors"], counts["unresolved"], counts["failed_assets"]) == (1, 1, 1)
+    assert len(scans) == 3
+    assert all(
+        any(table in sql for sql in scans)
+        for table in ("observations", "graph_issues", "graph_asset_failures")
+    )
+
+    other.record_page("worker", [{**asset, "addressables_version": "2"}], {}, "scan2", force=False)
+    _, _, provider, scans = read()
+    assert provider["versions"] == ["2"]
+    assert len(scans) == 1 and "FROM graph_addressables" in scans[0]
+    other.set_policy({"exclude": ["Assets/**"]}, expected_version=0)
+    status, counts, provider, _ = read()
+    assert (
+        status["ready"],
+        status["errors"],
+        counts["assets"],
+        counts["unresolved"],
+        provider["states"],
+    ) == (0, 0, 0, 0, {})
+
+
+def test_legacy_database_observation_and_writable_clock_migration(graph):
+    store, workspace, _ = graph
+    before = store.status(), workspace.counts(), workspace.provider_status()
+    with store._connect(write=True) as db:
+        triggers = db.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'graph_summary_*'"
+        ).fetchall()
+        for (trigger,) in triggers:
+            db.execute(f"DROP TRIGGER {trigger}")
+        db.execute("DROP TABLE graph_summary_generations")
+
+    passive = GraphWorkspace(GraphStore(store.path, store.scope, read_only=True))
+    assert (passive.store.status(), passive.counts(), passive.provider_status()) == before
+    with passive.store._connect() as db:
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='graph_summary_generations'"
+        ).fetchone()
+
+    migrated = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert (migrated.store.status(), migrated.counts(), migrated.provider_status()) == before
+    migrated.store.observe("new", "code", "1")
+    assert passive.store.status()["pending"] == 1
+    reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert reopened.store.status()["pending"] == 1
+
+
 def test_summary_copies_and_other_writer_invalidation(graph):
     store, workspace, asset = graph
     status = store.status()
