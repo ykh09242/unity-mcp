@@ -535,7 +535,7 @@ namespace MCPForUnity.Editor.Tools
             return int.TryParse(suffix, System.Globalization.NumberStyles.None, culture, out int index) && index > 0 && suffix == index.ToString(culture);
         }
 
-        private static bool CanReuseUniqueMaterial(Material candidate, Color color, Material[] slots, int slot)
+        private static bool CanReuseUniqueMaterial(Material candidate, Color color, List<string> colorProperties, Material[] slots, int slot)
         {
             if (EditorUtility.IsDirty(candidate))
                 return false;
@@ -543,14 +543,10 @@ namespace MCPForUnity.Editor.Tools
                 if (i != slot && slots[i] == candidate)
                     return false;
             using var copy = new MaterialInspectionCopy(candidate);
-            bool found = false;
-            foreach (string property in ColorProperties(copy.Value))
-            {
+            foreach (string property in colorProperties)
                 if (!copy.Value.GetColor(property).Equals(color))
                     return false;
-                found = true;
-            }
-            return found;
+            return true;
         }
 
         private static object CreateUniqueAndAssign(Renderer renderer, GameObject go, Color color, int slot)
@@ -586,9 +582,21 @@ namespace MCPForUnity.Editor.Tools
             Material selected = slot < sharedMats.Length ? sharedMats[slot] : null;
             if (selected != null && IsGeneratedAlternative(AssetDatabase.GetAssetPath(selected), matPath))
                 existing = selected;
+            Shader shader = existing != null ? existing.shader : RenderPipelineUtility.ResolveShader("Standard");
+            if (shader == null)
+                return new ErrorResponse("Could not resolve a suitable shader for the generated material.");
+            var colorProperties = new List<string>(2);
+            foreach (string property in new[] { "_BaseColor", "_Color" })
+            {
+                int index = shader.FindPropertyIndex(property);
+                if (index >= 0 && shader.GetPropertyType(index) == UnityEngine.Rendering.ShaderPropertyType.Color)
+                    colorProperties.Add(property);
+            }
+            if (colorProperties.Count == 0)
+                return new ErrorResponse($"Shader '{shader.name}' requires a declared _BaseColor or _Color color property for create_unique.");
             // Even a single loaded renderer can share its generated asset with an unloaded scene or prefab.
             // Existing generated materials are read-only; a color change forks the material for this slot.
-            bool reuse = existing != null && CanReuseUniqueMaterial(existing, color, sharedMats, slot);
+            bool reuse = existing != null && CanReuseUniqueMaterial(existing, color, colorProperties, sharedMats, slot);
             if (reuse)
                 matPath = AssetDatabase.GetAssetPath(existing);
             else if (existing != null)
@@ -601,17 +609,10 @@ namespace MCPForUnity.Editor.Tools
                 matPath = AssetPathUtility.GetContainedAssetPath(matPath);
                 if (!reuse)
                 {
-                    if (existing != null)
-                        created = new Material(existing);
-                    else
-                    {
-                        Shader shader = RenderPipelineUtility.ResolveShader("Standard");
-                        if (shader == null)
-                            return new ErrorResponse("Could not resolve a suitable shader for the active render pipeline.");
-                        created = new Material(shader);
-                    }
+                    created = existing != null ? new Material(existing) : new Material(shader);
                     existing = created;
-                    SetColorProperties(existing, color);
+                    foreach (string property in colorProperties)
+                        existing.SetColor(property, color);
                     folders.EnsureParentDirectory(matPath);
                     AssetPathUtility.GetFullAssetPath(matPath);
                     AssetDatabase.CreateAsset(existing, matPath);
@@ -634,11 +635,7 @@ namespace MCPForUnity.Editor.Tools
                 folders.Complete();
                 return new SuccessResponse(
                     $"Assigned unique material at {matPath} to {go.name}",
-                    new
-                    {
-                        materialPath = matPath,
-                        verification = RenderingObservation.Material(existing, ColorProperties(existing), renderer, slot, "create_unique"),
-                    }
+                    new { materialPath = matPath, verification = RenderingObservation.Material(existing, colorProperties, renderer, slot, "create_unique") }
                 );
             }
             finally

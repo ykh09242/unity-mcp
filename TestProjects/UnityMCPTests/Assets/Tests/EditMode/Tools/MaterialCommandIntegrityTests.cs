@@ -587,6 +587,35 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void GeneratedMaterialWithoutSupportedColorRejectsRetriesBeforeAssetCreationOrAssignment()
+        {
+            string shaderPath = _root + "/TintOnly.shader";
+            File.WriteAllText(
+                AssetPathUtility.GetFullAssetPath(shaderPath),
+                $"Shader \"Hidden/{Guid.NewGuid():N}\" {{ Properties {{ _Tint (\"Tint\", Color) = (1,1,1,1) }} SubShader {{ Pass {{}} }} }}"
+            );
+            AssetDatabase.ImportAsset(shaderPath, ImportAssetOptions.ForceSynchronousImport);
+            var legacy = Persist(UniquePath());
+            legacy.shader = AssetDatabase.LoadAssetAtPath<Shader>(shaderPath);
+            Assert.IsTrue(legacy.HasProperty("_Tint"));
+            EditorUtility.SetDirty(legacy);
+            AssetDatabase.SaveAssetIfDirty(legacy);
+            string physical = AssetPathUtility.GetFullAssetPath(UniquePath());
+            byte[] original = File.ReadAllBytes(physical);
+            string[] files = Directory.GetFiles(Path.GetDirectoryName(physical));
+            var slots = _renderer.sharedMaterials;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var response = Call(ColorRequest("create_unique", 0));
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains("_BaseColor or _Color", (string)response["error"]);
+                CollectionAssert.AreEqual(slots, _renderer.sharedMaterials);
+                CollectionAssert.AreEquivalent(files, Directory.GetFiles(Path.GetDirectoryName(physical)));
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(physical));
+            }
+        }
+
+        [Test]
         public void DifferentColorForksUnassignedLegacyMaterialWithoutChangingItsBytes()
         {
             var legacy = Persist(UniquePath());

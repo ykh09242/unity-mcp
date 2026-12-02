@@ -24,7 +24,8 @@ material receives the color in memory.
 the selected slot. Repeating the same color reuses its clean generated material.
 A color change creates a new material asset and preserves the previous file, so
 other renderers and saved scenes or prefabs retain their color and asset reference.
-The response includes the assigned `materialPath`.
+The generated material's shader must declare a color property named `_BaseColor`
+or `_Color`. The response includes the assigned `materialPath`.
 
 For `set_material_shader_property`, MCP `value` accepts JSON objects directly as
 well as JSON-encoded object strings. Texture instructions use `{"find":
