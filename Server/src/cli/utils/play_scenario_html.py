@@ -323,6 +323,9 @@ def render_html(
                     _require_finite(source)
                 detail = source.get("report") if isinstance(source, dict) else None
                 body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
+                if isinstance(source.get("report_ref"), str) and detail is None:
+                    body += f"<p>Retained Editor child report: {_text(source['report_ref'])}</p>"
+                    detail = source.get("report_summary")
                 if isinstance(detail, dict):
                     attachments.root = _case_artifact_root(artifact_root, source, detail)
                     rendered = _run(detail, "Execution details", attachments)

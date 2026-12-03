@@ -344,7 +344,10 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                         + child["job_id"]
                         + (child["skip_reason"]?.Type == JTokenType.String ? "; " + child["skip_reason"] : "")
                 );
-                if (child["report"] is JObject detail)
+                if (child["report_ref"]?.Type == JTokenType.String)
+                    add("Retained child report: " + child["report_ref"]);
+                var detail = child["report"] as JObject ?? child["report_summary"] as JObject;
+                if (detail != null)
                 {
                     if (detail["error"]?.Type == JTokenType.String)
                         add("Child error: " + detail["error"]);

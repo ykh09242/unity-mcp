@@ -1007,7 +1007,9 @@ class PlayScenarioCommand(BaseModel):
                 )
             case "status" | "cancel":
                 required, allowed = {"job_id"}, {"job_id"}
-            case "suite_status" | "suite_cancel":
+            case "suite_status":
+                required, allowed = {"suite_id"}, {"suite_id", "job_id"}
+            case "suite_cancel":
                 required, allowed = {"suite_id"}, {"suite_id"}
             case "reports" | "suite_reports":
                 required, allowed = set(), {"name", "page_size", "offset"}

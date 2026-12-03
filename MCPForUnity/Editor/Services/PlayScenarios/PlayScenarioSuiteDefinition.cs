@@ -148,6 +148,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         [JsonProperty("report")]
         public JObject Report;
 
+        [JsonProperty("report_ref", NullValueHandling = NullValueHandling.Ignore)]
+        public string ReportRef;
+
+        [JsonProperty("report_summary", NullValueHandling = NullValueHandling.Ignore)]
+        public JObject ReportSummary;
+
         [JsonProperty("skip_reason")]
         public string SkipReason;
     }

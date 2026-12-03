@@ -379,10 +379,11 @@ def suite_delete(name: str) -> None:
 
 @play_scenario.command("suite-status")
 @click.argument("suite_id")
+@click.option("--job-id", default=None, help="Read the verified report for one retained child.")
 @handle_unity_errors
-def suite_status(suite_id: str) -> None:
-    """Observe a suite once; this command never waits."""
-    _dispatch(action="suite_status", suite_id=suite_id)
+def suite_status(suite_id: str, job_id: str | None) -> None:
+    """Observe a suite or one of its completed children once."""
+    _dispatch(action="suite_status", suite_id=suite_id, job_id=job_id)
 
 
 @play_scenario.command("suite-cancel")

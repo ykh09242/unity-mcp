@@ -127,11 +127,12 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         private sealed class DefaultCaseHost : IPlayScenarioHost
         {
             internal int ObservedTimeout;
+            internal string Detail = "ready";
 
             public PlayScenarioObservation Evaluate(PlayScenarioStep step, bool first)
             {
                 ObservedTimeout = step.TimeoutSeconds;
-                return new PlayScenarioObservation(true, "ready");
+                return new PlayScenarioObservation(true, Detail);
             }
 
             public void Release() { }
@@ -489,6 +490,111 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.That(harness.Runner.State.Report.ReportError, Does.Contain("aggregate limit"));
             Assert.That(harness.Runner.State.Report.Scenarios[0].Report, Is.Null);
             Assert.That(harness.Runner.State.Report.Scenarios[0].JobId, Is.Not.Empty);
+        }
+
+        [Test]
+        public void LargePassingChildrenRemainReadableUnderTheirSuiteAfterRunHistoryRotates()
+        {
+            const int repeats = 32;
+            var suite = new PlayScenarioSuiteDefinition
+            {
+                Name = "large-suite",
+                Scenarios = new List<string> { "first", "second", "third" },
+                FailurePolicy = "continue",
+            };
+            var selected = suite
+                .Scenarios.Select(name =>
+                {
+                    var scenario = Definition(name);
+                    var step = scenario.Steps.Single();
+                    scenario.Steps = Enumerable.Repeat(step, name == "third" ? 1 : 128).ToList();
+                    scenario.CompletionStableMs = 0;
+                    return scenario;
+                })
+                .ToList();
+            var state = PlayScenarioSuiteRunner.Create(suite, selected, repeats, 600, null, 1000);
+            var host = new DefaultCaseHost { Detail = new string('x', 2048) };
+            var runner = new PlayScenarioSuiteRunner(
+                state,
+                (scenario, count, timeout, id, revision) =>
+                {
+                    var run = MCPForUnity.Runtime.PlayScenarios.PlayScenarioReportBudget.CreateRun(scenario, id, count, timeout, 1001, player: false);
+                    var engine = new PlayScenarioEngine(run, host);
+                    engine.EnteredPlayMode();
+                    for (long now = 1001; now < 101001 && engine.Running; now++)
+                        engine.Tick(now, true);
+                    engine.Release();
+                    Assert.That(run.Status, Is.EqualTo("succeeded"));
+                    string path = Path.Combine(root, scenarios.SaveReport(run));
+                    if (scenario.Name != "third")
+                        Assert.That(new FileInfo(path).Length, Is.GreaterThan(8.5 * 1024 * 1024));
+                    return JObject.FromObject(run);
+                },
+                id => JObject.FromObject(scenarios.GetReport(id)),
+                null,
+                () => { },
+                () => false,
+                suites.RetainChild
+            );
+            for (int tick = 0; tick < 6; tick++)
+                runner.Tick(1001 + tick, true);
+            Assert.That(state.Report.Status, Is.EqualTo("succeeded"));
+            Assert.That(state.Report.Scenarios.Select(c => c.Status), Is.All.EqualTo("succeeded"));
+            var linked = state.Report.Scenarios[1];
+            Assert.That(linked.Report, Is.Null);
+            Assert.That(linked.ReportRef, Is.Not.Null);
+            string parentPath = Path.Combine(root, suites.SaveReport(state.Report));
+            Assert.That(new FileInfo(parentPath).Length, Is.LessThan(PlayScenarioDefinition.MaximumReportBytes));
+            var reader = new PlayScenarioSuiteStore(root);
+            var restored = reader.GetReport(state.Report.SuiteId);
+            Assert.That(restored.Scenarios[1].ReportSummary["iteration_results"].Count(), Is.EqualTo(repeats));
+            // Rotate the ordinary history. Only the suite owns the overflow detail afterwards.
+            var small = Definition("rotate");
+            for (int i = 0; i < 20; i++)
+                scenarios.SaveReport(PlayScenarioEngine.Create(small, Guid.NewGuid().ToString("N"), 1, 10, 1000));
+            Assert.Throws<FileNotFoundException>(() => scenarios.GetReport(linked.JobId));
+            JObject detail = reader.ReadChild(restored, linked.JobId);
+            Assert.That(detail["steps"].Count(), Is.EqualTo(128 * repeats));
+            Assert.That((string)detail["steps"][4095]["detail"], Is.EqualTo(host.Detail));
+            Assert.Throws<ArgumentException>(() => reader.ReadChild(restored, Guid.NewGuid().ToString("N")));
+            string childPath = Path.Combine(root, linked.ReportRef);
+            // A different, independently valid child in this location cannot satisfy the read.
+            File.WriteAllText(childPath, restored.Scenarios[2].Report.ToString(Formatting.None));
+            Assert.Throws<ArgumentException>(() => reader.ReadChild(restored, linked.JobId));
+            File.SetLastWriteTimeUtc(parentPath, DateTime.UtcNow.AddDays(-1));
+            for (int i = 0; i < 20; i++)
+                suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report);
+            Assert.That(File.Exists(childPath), Is.False);
+            Assert.That(File.Exists(parentPath), Is.False);
+        }
+
+        [Test]
+        public void InterruptedChildStorageReclaimsOnlyTheUnpublishedSuiteReferences()
+        {
+            (PlayScenarioSuiteReport report, PlayScenarioSuiteChild child) Retain()
+            {
+                var harness = new Harness(Suite("stop"));
+                harness.Runner.Tick(1001, true);
+                harness.Complete("succeeded", null);
+                var child = harness.Runner.Current;
+                child.Status = "succeeded";
+                scenarios.SaveReport(harness.Snapshot.ToObject<PlayScenarioRun>());
+                suites.RetainChild(harness.Runner.State.Report.SuiteId, child, harness.Snapshot);
+                return (harness.Runner.State.Report, child);
+            }
+            var abandoned = Retain();
+            string oldFile = Path.Combine(root, abandoned.child.ReportRef);
+            string unrelated = Path.Combine(Path.GetDirectoryName(oldFile), "other.txt");
+            File.WriteAllText(unrelated, "external");
+            var published = Retain();
+            Assert.That(File.Exists(oldFile), Is.False);
+            Assert.That(File.ReadAllText(unrelated), Is.EqualTo("external"));
+            suites.SaveReport(published.report);
+            var active = Retain();
+            Assert.That(File.Exists(Path.Combine(root, published.child.ReportRef)), Is.True);
+            Assert.That(File.Exists(Path.Combine(root, active.child.ReportRef)), Is.True);
+            File.Delete(Path.Combine(root, active.child.ReportRef));
+            Assert.Throws<FileNotFoundException>(() => suites.SaveReport(active.report));
         }
 
         [Test]

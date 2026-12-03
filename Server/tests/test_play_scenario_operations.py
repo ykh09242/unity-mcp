@@ -33,6 +33,7 @@ SUITE = {
         ("suite_delete", {"name": "smoke"}),
         ("suite_run", {"name": "smoke", "suite_id": JOB_ID, "source_revision": "fixture\\label"}),
         ("suite_status", {"suite_id": JOB_ID}),
+        ("suite_status", {"suite_id": JOB_ID, "job_id": "b" * 32}),
         ("suite_cancel", {"suite_id": JOB_ID}),
         ("suite_reports", {"name": "smoke"}),
     ],
@@ -301,6 +302,7 @@ def test_cli_suite_requires_selected_editor_when_wait_is_requested(suite_wire, t
         ("suite-list", []),
         ("suite-delete", ["smoke"]),
         ("suite-status", [JOB_ID]),
+        ("suite-status", [JOB_ID, "--job-id", "b" * 32]),
         ("suite-cancel", [JOB_ID]),
         ("suite-reports", []),
         ("reports", ["--page-size", "3", "--offset", "2"]),
@@ -317,6 +319,12 @@ def test_cli_suite_action_is_one_request_when_not_explicit_wait(suite_wire, acti
     assert result.exit_code == 0, result.output
     assert len(calls) == 1
     assert calls[0]["params"]["action"] == action.replace("-", "_")
+    if "--job-id" in args:
+        assert calls[0]["params"] == {
+            "action": "suite_status",
+            "suite_id": JOB_ID,
+            "job_id": "b" * 32,
+        }
     if "--page-size" in args:
         assert calls[0]["params"] == {
             "action": action.replace("-", "_"),

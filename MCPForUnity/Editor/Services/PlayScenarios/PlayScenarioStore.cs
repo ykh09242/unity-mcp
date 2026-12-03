@@ -735,6 +735,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return PlayScenarioReproduction.HashSerializedDefinition(legacy) == hash;
         }
 
+        internal static void ValidateFailureEvidence(JObject failure, int repeats)
+        {
+            ValidateShape(failure, typeof(PlayScenarioFailure));
+            ValidateFailure(failure, repeats);
+        }
+
         private static void ValidateFailure(JObject failure, int repeats)
         {
             State(

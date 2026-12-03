@@ -73,7 +73,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                             parameters.Property("suite_id") == null ? null : Id(parameters)
                         );
                     case "suite_status":
-                        Allow(parameters, "action", "suite_id");
+                        Allow(parameters, "action", "suite_id", "job_id");
+                        if (parameters.Property("job_id") != null)
+                        {
+                            string suiteId = Id(parameters);
+                            string jobId = PlayScenarioDefinition.Text(parameters, "job_id", 32);
+                            var parent = _runner?.State.Report.SuiteId == suiteId ? _runner.State.Report : Store.GetReport(suiteId);
+                            return new SuccessResponse("Suite child report.", Store.ReadChild(parent, jobId));
+                        }
                         return Status(Id(parameters));
                     case "suite_cancel":
                         Allow(parameters, "action", "suite_id");
@@ -188,7 +195,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 id => Data(PlayScenarioService.CoordinationStatus(id)),
                 CancelChild,
                 Persist,
-                () => PlayScenarioService.IsBusy
+                () => PlayScenarioService.IsBusy,
+                Store.RetainChild
             );
 
         private static JObject CancelChild(string id)

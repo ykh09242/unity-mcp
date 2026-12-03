@@ -538,6 +538,7 @@ unity-mcp --instance "MyProject@<hash>" --format json play-scenario suite-run sm
   --repeat-count 2 --timeout-seconds 300 --source-revision COMMIT_SHA \
   --output-dir reports/play-scenarios
 unity-mcp --instance "MyProject@<hash>" --format json play-scenario suite-status SUITE_ID
+unity-mcp --instance "MyProject@<hash>" --format json play-scenario suite-status SUITE_ID --job-id CHILD_JOB_ID
 unity-mcp --instance "MyProject@<hash>" --format json play-scenario suite-cancel SUITE_ID
 unity-mcp --format json play-scenario suite-reports --name smoke-suite
 ```
@@ -559,6 +560,12 @@ waits for its bounded cleanup/finalization. Initial Play entry can restore the q
 executing effects are never replayed. The CLI poll interval defaults to 0.5 seconds and its cleanup
 wait defaults to 360 seconds. If observation cannot finish, the exported receipt reports that limit
 instead of inventing a successful terminal result.
+
+When a child would exceed the 16 MiB suite history limit, its entry carries a compact
+`report_summary` and a project-relative `report_ref`. The suite retains this full child JSON
+until the suite's own history entry expires. Read it with `suite_status` and both `suite_id`
+and `job_id`, or archive the referenced file alongside the exported suite for offline use.
+Ordinary child history and screenshot retention have their own limits.
 
 The output directory contains `suite.json` and `junit.xml`, including skipped cases, original failures,
 structured errors, environment information and evidence paths. Exit zero requires a fully successful

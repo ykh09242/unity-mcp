@@ -41,12 +41,13 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         ["status"] = child.Status,
                         ["job_id"] = child.JobId,
                         ["skip_reason"] = child.SkipReason,
+                        ["report_ref"] = child.ReportRef,
                     }
                 );
                 // The coordinator publishes a detached terminal report once. It subsequently
                 // only replaces this reference. Do not parent it into another JObject: Json.NET
                 // would clone the complete history every time just the summary changes.
-                evidence[index] = child.Report;
+                evidence[index] = child.Report ?? child.ReportSummary;
             }
             var data = new JObject
             {
@@ -86,7 +87,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     || (string)previous["status"] != child.Status
                     || (string)previous["job_id"] != child.JobId
                     || (string)previous["skip_reason"] != child.SkipReason
-                    || !ReferenceEquals(snapshot.ChildReports[index], child.Report)
+                    || (string)previous["report_ref"] != child.ReportRef
+                    || !ReferenceEquals(snapshot.ChildReports[index], child.Report ?? child.ReportSummary)
                 )
                     return false;
             }

@@ -60,6 +60,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         private readonly Func<string, JObject> cancel;
         private readonly Action checkpoint;
         private readonly Func<bool> childBusy;
+        private readonly Action<string, PlayScenarioSuiteChild, JObject> retainChild;
         internal bool Running => State.Report.Status == "running";
         internal PlayScenarioSuiteChild Current => State.Cursor < State.Report.Scenarios.Count ? State.Report.Scenarios[State.Cursor] : null;
 
@@ -69,7 +70,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             Func<string, JObject> observe,
             Func<string, JObject> cancel,
             Action checkpoint,
-            Func<bool> childBusy
+            Func<bool> childBusy,
+            Action<string, PlayScenarioSuiteChild, JObject> retainChild = null
         )
         {
             if (state?.Definitions == null || state.Report?.Scenarios == null || state.Definitions.Count != state.Report.Scenarios.Count)
@@ -86,6 +88,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             this.cancel = cancel;
             this.checkpoint = checkpoint;
             this.childBusy = childBusy;
+            this.retainChild = retainChild;
         }
 
         internal static PlayScenarioSuiteState Create(
@@ -232,21 +235,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     checkpoint();
                 }
                 child.Status = status;
-                child.Report = (JObject)snapshot.DeepClone();
                 if (!string.IsNullOrEmpty((string)snapshot["report_error"]) || string.IsNullOrEmpty((string)snapshot["report_path"]))
                 {
                     State.Report.ReportError = Bounded("Child report was not persisted: " + ((string)snapshot["report_error"] ?? child.JobId));
                     State.Report.Error = State.Report.Error ?? State.Report.ReportError;
                     RequestStop("failed", State.Report.ReportError, now);
                 }
-                if (!FitsReportLimit())
-                {
-                    child.Report = null;
-                    State.Report.ReportError =
-                        $"Suite embedded child reports exceed the {PlayScenarioSuiteStore.ReportLimit / (1024 * 1024)} MiB aggregate limit; the child report remains referenced by job_id.";
-                    State.Report.Error = State.Report.Error ?? State.Report.ReportError;
+                if (!KeepChildEvidence(child, snapshot))
                     RequestStop("failed", State.Report.ReportError, now);
-                }
                 if (status != "succeeded")
                 {
                     State.FirstFailureStatus = State.FirstFailureStatus ?? status;
@@ -335,17 +331,37 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return;
             child.Status = status;
             child.SkipReason = null;
-            child.Report = snapshot;
             if (status != "succeeded")
                 State.RequestedStatus = "failed";
             if (snapshot.Value<bool?>("runner_resources_released") == false || !string.IsNullOrEmpty((string)snapshot["report_error"]))
                 State.Report.ReportError = Bounded((string)snapshot["report_error"] ?? "Child runner resources were not released.");
-            if (!FitsReportLimit())
-                child.Report = null; // The child remains identified by its job ID.
+            KeepChildEvidence(child, snapshot);
         }
 
-        private bool FitsReportLimit() =>
-            Encoding.UTF8.GetByteCount(JObject.FromObject(State.Report).ToString(Formatting.None)) <= PlayScenarioSuiteStore.ReportLimit - 65536;
+        private bool KeepChildEvidence(PlayScenarioSuiteChild child, JObject snapshot)
+        {
+            // The service returns a detached snapshot. Leave room for all later summaries,
+            // including escaped failure text, iteration rows and finalization diagnostics.
+            child.Report = snapshot;
+            long limit =
+                PlayScenarioSuiteStore.ReportLimit - 65536L - (State.Report.Scenarios.Count - State.Cursor - 1) * PlayScenarioSuiteStore.ChildSummaryReserve;
+            if (Encoding.UTF8.GetByteCount(JObject.FromObject(State.Report).ToString(Formatting.None)) <= limit)
+                return true;
+            child.Report = null;
+            try
+            {
+                if (retainChild == null)
+                    throw new InvalidOperationException("No suite child report store is available.");
+                retainChild(State.Report.SuiteId, child, snapshot);
+                return true;
+            }
+            catch (Exception error)
+            {
+                State.Report.ReportError = Bounded("Could not retain the child report exceeding the aggregate limit: " + error.Message);
+                State.Report.Error = State.Report.Error ?? State.Report.ReportError;
+                return false;
+            }
+        }
 
         private void Finish(long now, bool shuttingDown = false)
         {
@@ -363,7 +379,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             // Synchronous cancellation can finish a child after this tick sampled its clock.
             long finished = now;
             foreach (PlayScenarioSuiteChild child in State.Report.Scenarios)
-                finished = Math.Max(finished, child.Report?.Value<long?>("finished_unix_ms") ?? now);
+                finished = Math.Max(finished, (child.Report ?? child.ReportSummary)?.Value<long?>("finished_unix_ms") ?? now);
             State.Report.FinishedUnixMs = finished;
             if (!shuttingDown)
                 checkpoint();

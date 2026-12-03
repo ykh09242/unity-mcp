@@ -162,7 +162,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             if (data["scenarios"] is JArray scenarios)
                 foreach (JObject child in scenarios.OfType<JObject>())
                 {
-                    JObject report = reports != null ? reports[count] : child["report"] as JObject;
+                    JObject report = reports != null ? reports[count] : (child["report"] as JObject ?? child["report_summary"] as JObject);
                     if (count == children.Count)
                         children.Add(new SuiteChildRows(history));
                     children[count].Render(child, report);
@@ -203,6 +203,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                     ["status"] = child["status"]?.DeepClone(),
                     ["job_id"] = child["job_id"]?.DeepClone(),
                     ["skip_reason"] = child["skip_reason"]?.DeepClone(),
+                    ["report_ref"] = child["report_ref"]?.DeepClone(),
                 };
                 evidence = report;
                 var rows = new List<string>();
@@ -214,6 +215,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                         + child["job_id"]
                         + (child["skip_reason"]?.Type == JTokenType.String ? "; " + child["skip_reason"] : "")
                 );
+                if (child["report_ref"]?.Type == JTokenType.String)
+                    rows.Add("Retained child report: " + child["report_ref"]);
                 if (report != null)
                 {
                     if (report["error"]?.Type == JTokenType.String)
