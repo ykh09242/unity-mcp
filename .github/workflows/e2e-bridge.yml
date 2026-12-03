@@ -41,6 +41,7 @@ on:
       - "release-source-inputs.json"
       - "MCPForUnity/Editor/**"
       - "MCPForUnity/Runtime/**"
+      - "TestProjects/UnityMCPTests/**"
       - "Server/src/**"
       - "Server/pyproject.toml"
       - "Server/uv.lock"

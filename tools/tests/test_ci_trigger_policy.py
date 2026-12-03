@@ -310,6 +310,19 @@ def test_authored_reference_resource_error_is_rejected(tmp_path, monkeypatch):
         )
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("TestProjects/UnityMCPTests/Assets/Tests/PlayMode/PlayModeBasicTests.cs", True),
+        ("TestProjects/UnityMCPTests/ProjectSettings/ProjectVersion.txt", True),
+        ("Server/tests/e2e/bridge_smoke.py", True),
+        ("docs/FORMATTING.md", False),
+    ],
+)
+def test_bridge_selects_its_project_and_harness_on_prs(path, expected):
+    assert selected("e2e-bridge.yml", "pull_request", "beta", path, "synchronize") is expected
+
+
 def test_executed_pr_bridge_playmode_uses_blocking_harness_policy():
     jobs = workflow("e2e-bridge.yml")["jobs"]
     bridge = jobs["e2e-bridge"]
