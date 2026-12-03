@@ -5,9 +5,12 @@ on:
     branches: [beta]
     paths:
       - .github/workflows/verification-checkout-paths.yml
+      - Server/src/cli/utils/play_scenario_analysis_io.py
       - Server/src/cli/utils/play_scenario_player_payload.py
       - Server/src/services/verification/**
+      - Server/src/unity_mcp_evidence/play_scenario_analysis_io.py
       - Server/tests/test_play_scenario_player_assurance.py
+      - Server/tests/test_verification_checkout_diagnostics.py
       - Server/tests/test_verification_checkout_paths.py
       - Server/pyproject.toml
       - Server/uv.lock
