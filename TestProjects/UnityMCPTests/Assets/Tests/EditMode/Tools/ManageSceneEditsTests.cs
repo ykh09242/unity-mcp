@@ -91,11 +91,16 @@ namespace MCPForUnityTests.Editor.Tools
                 }
             );
 
-        private GameObject CreateColliderInstance(out string path)
+        private void CreateFixtureFolder()
         {
             string name = "McpReceipt_" + Guid.NewGuid().ToString("N");
             AssetDatabase.CreateFolder("Assets", name);
             prefabFolder = "Assets/" + name;
+        }
+
+        private GameObject CreateColliderInstance(out string path)
+        {
+            CreateFixtureFolder();
             path = prefabFolder + "/Collider.prefab";
             var author = new GameObject("Collider", typeof(BoxCollider));
             try
@@ -223,12 +228,16 @@ namespace MCPForUnityTests.Editor.Tools
         public void MixedPreviewDirtiesAndRetainsOnlyChangedFields()
         {
             var unchanged = Create("unchanged");
+            CreateFixtureFolder();
+            Assert.IsTrue(EditorSceneManager.SaveScene(unchanged.scene, prefabFolder + "/" + unchanged.scene.name + ".unity"));
             var otherScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
             try
             {
                 var changed = new GameObject("changed");
                 SceneManager.MoveGameObjectToScene(changed, otherScene);
-                sceneFixture.ClearDirtiness();
+                Assert.IsTrue(EditorSceneManager.SaveScene(otherScene, prefabFolder + "/Changed.unity"));
+                Assert.IsFalse(unchanged.scene.isDirty);
+                Assert.IsFalse(otherScene.isDirty);
                 string token = Token(Preview(Edit(unchanged, "localPosition", new JArray(0, 0, 0)), Edit(changed, "localScale", new JArray(2, 2, 2))));
                 var applied = Apply(token);
                 Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
