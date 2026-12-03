@@ -36,7 +36,7 @@ from services.reference_graph.ignore import GitIgnoreRules
 from services.reference_graph.collection_protocol import CollectionBudget, CollectionLimits
 
 # Version of persisted external evidence, independent of the C# analyzer.
-EXTERNAL_ANALYSIS_VERSION = 2
+EXTERNAL_ANALYSIS_VERSION = 3
 
 _CSV_LIMIT_LOCK = threading.Lock()
 # Match quoted spans without copying or unescaping them. Possessive runs also
@@ -725,13 +725,17 @@ def _values(
             check()
             return float(value)
 
+        def reject_constant(value: str) -> None:
+            check()
+            raise ValueError(f"Invalid JSON constant: {value}")
+
         _admit_json_nodes(text, check, visit)
         document = json.loads(
             text,
             object_pairs_hook=unique_object,
             parse_int=number,
             parse_float=float_number,
-            parse_constant=float_number,
+            parse_constant=reject_constant,
         )
         check()
         pending = [("", iter(((None, document),)))]

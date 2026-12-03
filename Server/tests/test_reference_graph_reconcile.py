@@ -2539,6 +2539,48 @@ async def test_external_decode_failure_does_not_skip_later_files(setup, tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+async def test_nonstandard_json_constant_keeps_only_prior_evidence_stale(setup, tmp_path, constant):
+    store, workspace, editor, engine = setup
+    previous, replacement, sibling = [
+        editor.add(
+            index,
+            f"Assets/Resources/{name}.prefab",
+            keys=[{"scheme": "resources", "value": name}],
+        )
+        for index, name in enumerate(("Old", "New", "NaN"), start=1)
+    ]
+    root = tmp_path / "settings"
+    root.mkdir()
+    document = root / "a.json"
+    document.write_text('{"prefab":"Old"}', encoding="utf-8")
+    provider = "external:settings"
+    workspace.set_source(
+        provider,
+        {
+            "root": str(root),
+            "include": ["*.json"],
+            "mappings": [{"field": "/prefab", "scheme": "resources"}],
+        },
+        expected_version=0,
+    )
+    assert await engine.reconcile()
+    [prior_edge] = store.query(previous, direction="incoming")["edges"]
+    assert not prior_edge["stale"]
+
+    document.write_text(f'{{"prefab":"New","numeric":{constant}}}', encoding="utf-8")
+    (root / "b.json").write_text('{"prefab":"NaN","numeric":1.25e+8}', encoding="utf-8")
+    assert not await engine.reconcile()
+
+    [old_edge] = store.query(previous, direction="incoming")["edges"]
+    assert old_edge["id"] == prior_edge["id"] and old_edge["stale"]
+    assert not store.query(replacement, direction="incoming")["edges"]
+    [sibling_edge] = store.query(sibling, direction="incoming")["edges"]
+    assert sibling_edge["key"] == "NaN" and not sibling_edge["stale"]
+    assert workspace.provider_status()[provider]["failed_files"] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("offset", [0, -1, True, 1.0, "2", 2**63, 257])
 async def test_inventory_rejects_invalid_continuation_before_recording(setup, offset):
     _, workspace, editor, _ = setup
