@@ -111,7 +111,10 @@ namespace MCPForUnityTests.Editor.Helpers
                     }
                 };
                 if (fail)
-                    Assert.Throws<InvalidOperationException>(() => configure());
+                {
+                    var error = Assert.Throws<ClaudeCliMcpConfigurator.ConfigurationFailureException>(() => configure());
+                    Assert.IsTrue(error.CanRetry, "The failed synthetic registration left no previous entry to restore.");
+                }
                 else
                     configure();
                 var result = JObject.Parse(File.ReadAllText(Path.Combine(shimDirectory, "captured.json")));
