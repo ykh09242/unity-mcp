@@ -556,7 +556,7 @@ async def test_stalled_cancel_has_explicit_grace_and_keeps_verified_partial_evid
     expected_sources = set(native_observations()) - {"manage_recording", "get_editor_state"}
     observed = anyio.Event()
     recording_entered = anyio.Event()
-    cancellation_budgets = []
+    cancellation_deadlines = []
 
     async def observe_source(name, ctx, connection, user_id, deadline, observations):
         # Establish the verified prefix before holding the conservative writer;
@@ -577,7 +577,9 @@ async def test_stalled_cancel_has_explicit_grace_and_keeps_verified_partial_evid
     async def stalled(message):
         if message["type"] == "cancel":
             command_hub.sent.append(message)
-            cancellation_budgets.append(anyio.current_effective_deadline() - anyio.current_time())
+            cancellation_deadlines.append(
+                (anyio.current_effective_deadline(), anyio.current_time())
+            )
             if cleanup_exhausted:
                 # A genuinely exhausted outer grace must still discard unverified evidence.
                 scopes[next(iter(read_deadlines)) + cleanup_grace].cancel()
@@ -624,9 +626,10 @@ async def test_stalled_cancel_has_explicit_grace_and_keeps_verified_partial_evid
     assert data["limits"]["query_max_elapsed_seconds"] == pytest.approx(
         query_timeout + cleanup_grace
     )
-    assert len(cancellation_budgets) == 1
-    assert math.isfinite(cancellation_budgets[0])
-    assert cancellation_budgets[0] <= cleanup_grace
+    assert len(cancellation_deadlines) == 1
+    deadline, observed_at = cancellation_deadlines[0]
+    assert math.isfinite(deadline)
+    assert deadline <= observed_at + cleanup_grace
     assert PluginHub._pending == {}
 
 
@@ -688,7 +691,7 @@ async def test_final_revalidation_lock_clears_identity_within_disclosed_maximum(
     revalidation_entered = anyio.Event()
     revalidation_cancelled = anyio.Event()
     revalidation_deadlines = []
-    cancellation_budgets = []
+    cancellation_deadlines = []
     connection_reads = 0
 
     async def observe_source(name, ctx, owner, user_id, deadline, observations):
@@ -723,7 +726,9 @@ async def test_final_revalidation_lock_clears_identity_within_disclosed_maximum(
     async def block_final_identity(message):
         if message["type"] == "cancel":
             await command_hub.registry._lock.acquire()
-            cancellation_budgets.append(anyio.current_effective_deadline() - anyio.current_time())
+            cancellation_deadlines.append(
+                (anyio.current_effective_deadline(), anyio.current_time())
+            )
             await anyio.sleep_forever()
         elif message["name"] == "manage_recording":
             command_hub.sent.append(message)
@@ -772,9 +777,10 @@ async def test_final_revalidation_lock_clears_identity_within_disclosed_maximum(
         query_timeout + cleanup_grace
     )
     assert revalidation_cancelled.is_set()
-    assert len(cancellation_budgets) == 1
-    assert math.isfinite(cancellation_budgets[0])
-    assert cancellation_budgets[0] <= cleanup_grace
+    assert len(cancellation_deadlines) == 1
+    deadline, observed_at = cancellation_deadlines[0]
+    assert math.isfinite(deadline)
+    assert deadline <= observed_at + cleanup_grace
     assert data["connection"]["status"] == "unknown"
     assert data["connection"]["reason"] == "connection_changed_or_deadline"
     assert data["target"]["instance_id"] is None
