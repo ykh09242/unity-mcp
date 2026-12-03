@@ -11,6 +11,7 @@ using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
+using MCPForUnity.Editor.Windows;
 using MCPForUnity.Editor.Windows.Components.Connection;
 using MCPForUnityTests.Editor.Helpers;
 using NUnit.Framework;
@@ -391,6 +392,7 @@ namespace MCPForUnityTests.Editor.Windows
         {
             var section = CreateSection();
             UseHttp("local");
+            Invoke(section, "SyncUrlFieldToScope");
             var field = Get<TextField>(section, "httpUrlField");
             field.SetValueWithoutNotify(HttpEndpointUtility.GetBaseUrl());
             Invoke(section, "PersistHttpUrlFromField");
@@ -400,12 +402,75 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(1, Get<int>(section, "autoStartGeneration"));
         }
 
+        [TestCase("local", "remote", "HTTPRemote", "https://server-a.example", "https://replacement.example")]
+        [TestCase("remote", "local", "HTTPLocal", "http://127.0.0.1:8080", "http://127.0.0.1:9090")]
+        public void EditorPreferencesScopeSave_RebindsOpenConnectionUrlBeforeFocusOut(
+            string originalScope,
+            string newScope,
+            string expectedProtocol,
+            string expectedUrl,
+            string editedUrl
+        )
+        {
+            const string localUrl = "http://127.0.0.1:8080";
+            const string remoteUrl = "https://server-a.example";
+            UseHttp(originalScope);
+            var connection = ScriptableObject.CreateInstance<InputWindow>();
+            var preferences = ScriptableObject.CreateInstance<EditorPrefsWindow>();
+            try
+            {
+                connection.ShowUtility();
+                var section = CreateSection(connection.rootVisualElement);
+                var dropdown = Get<EnumField>(section, "transportDropdown");
+                var urlField = Get<TextField>(section, "httpUrlField");
+                var nextField = new TextField();
+                connection.rootVisualElement.Add(dropdown);
+                connection.rootVisualElement.Add(urlField);
+                connection.rootVisualElement.Add(nextField);
+
+                // Exercise the Preferences window's normal save and cache invalidation.
+                preferences.CreateGUI();
+                urlField.Focus();
+                urlField.value = originalScope == "local" ? "http://127.0.0.1:6060" : "https://discarded.example";
+                var item = new EditorPrefItem
+                {
+                    Key = EditorPrefKeys.HttpTransportScope,
+                    Value = originalScope,
+                    Type = EditorPrefType.String,
+                    IsKnown = true,
+                };
+                typeof(EditorPrefsWindow).GetMethod("SavePref", InstanceFlags).Invoke(preferences, new object[] { item, newScope, item.Type });
+
+                Assert.AreEqual(expectedProtocol, dropdown.value.ToString());
+                Assert.AreEqual(expectedUrl, urlField.value);
+                using (var focusOut = FocusOutEvent.GetPooled())
+                {
+                    focusOut.target = urlField;
+                    urlField.SendEvent(focusOut);
+                }
+                Assert.AreEqual(localUrl, HttpEndpointUtility.GetLocalBaseUrl());
+                Assert.AreEqual(remoteUrl, HttpEndpointUtility.GetRemoteBaseUrl());
+
+                urlField.Focus();
+                urlField.value = editedUrl;
+                nextField.Focus();
+                Assert.AreEqual(newScope == "local" ? editedUrl : localUrl, HttpEndpointUtility.GetLocalBaseUrl());
+                Assert.AreEqual(newScope == "remote" ? editedUrl : remoteUrl, HttpEndpointUtility.GetRemoteBaseUrl());
+            }
+            finally
+            {
+                connection.Close();
+                UnityEngine.Object.DestroyImmediate(preferences);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ApplyingHttpDestination_RetiresOldSessionBeforeDisplayingNewSettings(bool scopeChange)
         {
             var section = CreateSection();
             UseHttp("local");
+            Invoke(section, "SyncUrlFieldToScope");
             var dropdown = Get<EnumField>(section, "transportDropdown");
             Type protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
             dropdown.SetValueWithoutNotify((Enum)Enum.Parse(protocol, "HTTPLocal"));
@@ -701,10 +766,11 @@ namespace MCPForUnityTests.Editor.Windows
             }
         }
 
-        private static McpConnectionSection CreateSection()
+        private static McpConnectionSection CreateSection(VisualElement root = null)
         {
             // Bypass initialization and provide controls/services without creating a real window.
             var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(typeof(McpConnectionSection));
+            Set(section, "<Root>k__BackingField", root);
             var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
             var dropdown = new EnumField();
             dropdown.Init((Enum)Enum.Parse(protocol, "Stdio"));
@@ -717,6 +783,11 @@ namespace MCPForUnityTests.Editor.Windows
             Set(section, "connectionToggleButton", new Button());
             Set(section, "getApiKeyButton", new Button());
             Set(section, "bindLegacyApiKeyButton", new Button());
+            if (root != null)
+            {
+                dropdown.SetValueWithoutNotify((Enum)Enum.Parse(protocol, HttpEndpointUtility.IsRemoteScope() ? "HTTPRemote" : "HTTPLocal"));
+                Invoke(section, "SyncUrlFieldToScope");
+            }
             Invoke(section, "RegisterCallbacks");
             return section;
         }

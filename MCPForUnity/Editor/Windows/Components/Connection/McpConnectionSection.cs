@@ -43,6 +43,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private Button copyHttpServerCommandButton;
         private Label httpServerCommandHint;
         private TextField httpUrlField;
+        private TransportProtocol displayedHttpUrlProtocol;
+        private string displayedHttpUrl;
+        private bool changingTransport;
         private Button startHttpServerButton;
         private Label localServerStatus;
         private Button showLaunchLog;
@@ -197,7 +200,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     }
                 }
 
-                transportDropdown.value = scope == "remote" ? TransportProtocol.HTTPRemote : TransportProtocol.HTTPLocal;
+                transportDropdown.value = GetConfiguredProtocol();
             }
 
             // Set tooltips
@@ -208,7 +211,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             if (connectionToggleButton != null)
                 connectionToggleButton.tooltip = "Start or end the MCP session between Unity and the server.";
 
-            httpUrlField.value = HttpEndpointUtility.GetBaseUrl();
+            SyncUrlFieldToScope();
 
             // Initialize API key field
             if (apiKeyField != null)
@@ -239,11 +242,19 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             transportDropdown.RegisterValueChangedCallback(evt =>
             {
-                autoStartGeneration++;
-                ResetLocalProbe();
                 var selected = (TransportProtocol)evt.newValue;
                 bool useHttp = selected != TransportProtocol.Stdio;
-                EditorConfigurationCache.Instance.SetUseHttpTransport(useHttp);
+                changingTransport = true;
+                try
+                {
+                    EditorConfigurationCache.Instance.SetUseHttpTransport(useHttp);
+                    if (useHttp)
+                        EditorConfigurationCache.Instance.SetHttpTransportScope(selected == TransportProtocol.HTTPRemote ? "remote" : "local");
+                }
+                finally
+                {
+                    changingTransport = false;
+                }
 
                 // Clear any stale resume flags when user manually changes transport
                 try
@@ -254,24 +265,27 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 HttpBridgeReloadHandler.CancelPendingResume();
                 HttpAutoStartHandler.CancelPendingReconnect();
 
-                if (useHttp)
-                {
-                    string scope = selected == TransportProtocol.HTTPRemote ? "remote" : "local";
-                    EditorConfigurationCache.Instance.SetHttpTransportScope(scope);
-                }
-
-                // Swap the displayed URL to match the newly selected scope
-                SyncUrlFieldToScope();
-                UpdateHttpFieldVisibility();
-                RefreshHttpUi();
-                UpdateConnectionStatus();
-                OnManualConfigUpdateRequested?.Invoke();
-                OnTransportChanged?.Invoke();
+                SynchronizeConnectionSettings();
                 McpLog.Info($"Transport changed to: {evt.newValue}");
 
                 // Shared configuration notifications retire the previous connection,
                 // including Local/Remote scope changes and callers outside this window.
             });
+
+            Root?.RegisterCallback<AttachToPanelEvent>(evt =>
+            {
+                if (evt.target != Root)
+                    return;
+                EditorConfigurationCache.Instance.OnConfigurationChanged += OnConnectionPreferenceChanged;
+                SynchronizeConnectionSettings();
+            });
+            Root?.RegisterCallback<DetachFromPanelEvent>(evt =>
+            {
+                if (evt.target == Root)
+                    EditorConfigurationCache.Instance.OnConfigurationChanged -= OnConnectionPreferenceChanged;
+            });
+            if (Root?.panel != null)
+                EditorConfigurationCache.Instance.OnConfigurationChanged += OnConnectionPreferenceChanged;
 
             // Don't normalize/overwrite the URL on every keystroke (it fights the user and can duplicate schemes).
             // Instead, persist + normalize on focus-out / Enter, then update UI once.
@@ -342,26 +356,61 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
         private void PersistHttpUrlFromField()
         {
-            if (httpUrlField == null)
-            {
+            if (httpUrlField == null || SynchronizeConnectionSettings() || displayedHttpUrlProtocol == TransportProtocol.Stdio)
                 return;
+
+            string draft = httpUrlField.value;
+            if (string.Equals(draft, displayedHttpUrl, StringComparison.Ordinal))
+                return;
+
+            if (displayedHttpUrlProtocol == TransportProtocol.HTTPRemote)
+                HttpEndpointUtility.SaveRemoteBaseUrl(draft);
+            else
+                HttpEndpointUtility.SaveLocalBaseUrl(draft);
+            SynchronizeConnectionSettings();
+            httpUrlField.SetValueWithoutNotify(displayedHttpUrl);
+        }
+
+        private static TransportProtocol GetConfiguredProtocol() =>
+            !EditorConfigurationCache.Instance.UseHttpTransport ? TransportProtocol.Stdio
+            : HttpEndpointUtility.IsRemoteScope() ? TransportProtocol.HTTPRemote
+            : TransportProtocol.HTTPLocal;
+
+        private void OnConnectionPreferenceChanged(string key)
+        {
+            if (
+                !changingTransport
+                && (
+                    key == nameof(EditorConfigurationCache.UseHttpTransport)
+                    || key == nameof(EditorConfigurationCache.HttpTransportScope)
+                    || key == nameof(EditorConfigurationCache.HttpBaseUrl)
+                    || key == nameof(EditorConfigurationCache.HttpRemoteBaseUrl)
+                )
+            )
+                SynchronizeConnectionSettings();
+        }
+
+        private bool SynchronizeConnectionSettings()
+        {
+            var protocol = GetConfiguredProtocol();
+            bool transportChanged = displayedHttpUrlProtocol != protocol;
+            if (!transportChanged && string.Equals(displayedHttpUrl, HttpEndpointUtility.GetBaseUrl(), StringComparison.Ordinal))
+            {
+                transportDropdown.SetValueWithoutNotify(protocol);
+                return false;
             }
 
-            string previousUrl = HttpEndpointUtility.GetBaseUrl();
-            HttpEndpointUtility.SaveBaseUrl(httpUrlField.text);
-            // Update displayed value to normalized form without re-triggering callbacks/caret jumps.
-            httpUrlField.SetValueWithoutNotify(HttpEndpointUtility.GetBaseUrl());
-            if (!string.Equals(previousUrl, HttpEndpointUtility.GetBaseUrl(), StringComparison.Ordinal))
-            {
-                autoStartGeneration++;
-                ResetLocalProbe();
-                cachedLoginUrl = null;
-                cachedLoginBaseUrl = null;
-            }
-            RefreshApiKeyUi();
-            OnManualConfigUpdateRequested?.Invoke();
+            autoStartGeneration++;
+            ResetLocalProbe();
+            transportDropdown.SetValueWithoutNotify(protocol);
+            SyncUrlFieldToScope();
+            UpdateHttpFieldVisibility();
             RefreshHttpUi();
             UpdateConnectionStatus();
+            OnManualConfigUpdateRequested?.Invoke();
+            if (transportChanged)
+                OnTransportChanged?.Invoke();
+            return true;
         }
 
         // Consecutive failed reachability polls (0.75s cadence) required before an active
@@ -652,7 +701,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         {
             if (httpUrlField == null)
                 return;
-            httpUrlField.SetValueWithoutNotify(HttpEndpointUtility.GetBaseUrl());
+            displayedHttpUrlProtocol = GetConfiguredProtocol();
+            displayedHttpUrl = HttpEndpointUtility.GetBaseUrl();
+            httpUrlField.SetValueWithoutNotify(displayedHttpUrl);
             cachedLoginUrl = null;
             cachedLoginBaseUrl = null;
         }
