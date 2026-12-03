@@ -81,6 +81,78 @@ def test_resources_and_templates_present_independent_public_read_contracts():
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+@pytest.mark.parametrize("change", ["required", "effect"])
+async def test_family_continuation_revalidates_visible_operation_contract(mode, change):
+    from typing import Literal
+
+    from fastmcp import Client, FastMCP
+    from fastmcp.server.middleware import Middleware
+    from mcp.types import ToolAnnotations
+    from services.tools import register_all_tools
+
+    server = FastMCP("family-contract-revision")
+    register_all_tools(server)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def sample_meter(action: Literal["inspect", "read"], key: str):
+        """Read a named meter."""
+        pytest.fail("Catalog browsing invoked the tool")
+
+    revised = False
+
+    class ContractRevision(Middleware):
+        async def on_list_tools(self, context, call_next):
+            tools = await call_next(context)
+            if not revised:
+                return tools
+            result = []
+            for item in tools:
+                if item.name == "sample_meter":
+                    if change == "required":
+                        schema = item.parameters
+                        properties = dict(schema["properties"])
+                        properties["revised_key"] = properties.pop("key")
+                        item = item.model_copy(
+                            update={
+                                "parameters": {
+                                    **schema,
+                                    "properties": properties,
+                                    "required": ["action", "revised_key"],
+                                }
+                            }
+                        )
+                    else:
+                        item = item.model_copy(
+                            update={"annotations": ToolAnnotations(readOnlyHint=False)}
+                        )
+                result.append(item)
+            return result
+
+    server.add_middleware(ContractRevision())
+    arguments = {
+        "selection": "agent",
+        "family": "sample_meter",
+        "route_surfaces": "tools",
+        "host_tool_names": ["sample_meter"],
+        "limit": 1,
+    }
+    async with Client(server, mode=mode, cache=False) as client:
+        first = (await client.call_tool("search_unity_tools", arguments)).structured_content
+        continuation = first["next_call"]["arguments"]
+        stable = (await client.call_tool("search_unity_tools", continuation)).structured_content
+        assert (
+            stable["offset"] == 1 and stable["catalog_fingerprint"] == first["catalog_fingerprint"]
+        )
+        revised = True
+        stale = (await client.call_tool("search_unity_tools", continuation)).structured_content
+        assert stale["error_code"] == "catalog_changed"
+        restart = stale["restart_call"]
+        fresh = (await client.call_tool(restart["tool"], restart["arguments"])).structured_content
+        assert fresh["catalog_fingerprint"] != first["catalog_fingerprint"]
+
+
 def test_visible_forwarders_share_a_family_with_hidden_owner_and_keep_distinct_wire_contracts(
     monkeypatch,
 ):

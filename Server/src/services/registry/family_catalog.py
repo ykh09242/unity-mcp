@@ -122,10 +122,17 @@ def browse_families(
     )
     advertised = True if visible_names is not None else None
     # Rebuild from visible bindings on every call so a continuation cannot retain revoked access.
-    inventory = [
-        (directory[key], [(entry["name"], action) for entry, action in tools.get(key, ())])
-        for key in sorted(directory)
-    ]
+    # Action cards expose operation-specific effects and evidence. The full input
+    # schema also covers constraints omitted from compact cards. Include it once per tool.
+    schemas = {}
+    families = []
+    for key in sorted(directory):
+        cards = []
+        for entry, action in tools.get(key, ()):
+            schemas[entry["name"]] = entry.get("input_schema")
+            cards.append(action_card(entry, action))
+        families.append((directory[key], cards if cards else reads[key]))
+    inventory = (families, schemas)
     encoded = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("ascii")
     fingerprint = hashlib.sha256(encoded).hexdigest()
     response = {
