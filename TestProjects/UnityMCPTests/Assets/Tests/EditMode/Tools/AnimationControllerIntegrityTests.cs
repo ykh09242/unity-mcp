@@ -160,6 +160,67 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.AreEqual("P", conditions[0].parameter);
         }
 
+        [TestCase("From", "less_than")]
+        [TestCase("AnyState", "less_than")]
+        [TestCase("From", "")]
+        public void UnsupportedExplicitConditionModePreservesController(string from, string mode)
+        {
+            RejectWithoutMutation(
+                "add_transition",
+                new JObject
+                {
+                    ["from_state"] = from,
+                    ["to_state"] = "To",
+                    ["conditions"] = new JArray(
+                        new JObject { ["parameter"] = "First", ["mode"] = "less" },
+                        JValue.CreateNull(),
+                        new JObject { ["parameter"] = "Later", ["mode"] = mode }
+                    ),
+                },
+                "conditions[2].mode"
+            );
+        }
+
+        [Test]
+        public void SupportedConditionModesAndPlaceholdersPersist()
+        {
+            var modes = new (string Input, AnimatorConditionMode Saved)[]
+            {
+                ("GrEaTeR", AnimatorConditionMode.Greater),
+                ("less", AnimatorConditionMode.Less),
+                ("equals", AnimatorConditionMode.Equals),
+                ("notequal", AnimatorConditionMode.NotEqual),
+                ("not_equal", AnimatorConditionMode.NotEqual),
+                ("if", AnimatorConditionMode.If),
+                ("true", AnimatorConditionMode.If),
+                ("ifnot", AnimatorConditionMode.IfNot),
+                ("if_not", AnimatorConditionMode.IfNot),
+                ("false", AnimatorConditionMode.IfNot),
+                (null, AnimatorConditionMode.Greater),
+            };
+            var input = new JArray(new JObject { ["parameter"] = "Omitted" }, JValue.CreateNull(), new JObject { ["mode"] = "unused" });
+            foreach (var (mode, _) in modes)
+                input.Add(new JObject { ["parameter"] = "P", ["mode"] = mode });
+
+            JObject response = Send(
+                "add_transition",
+                new JObject
+                {
+                    ["from_state"] = "From",
+                    ["to_state"] = "To",
+                    ["conditions"] = input,
+                }
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(modes.Length + 1, response["data"].Value<int>("conditionCount"));
+
+            AssetDatabase.ImportAsset(_path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            var reloaded = AssetDatabase.LoadAssetAtPath<AnimatorController>(_path);
+            var conditions = reloaded.layers[0].stateMachine.states.Single(s => s.state.name == "From").state.transitions.Single().conditions;
+            CollectionAssert.AreEqual(new[] { AnimatorConditionMode.Greater }.Concat(modes.Select(mode => mode.Saved)), conditions.Select(c => c.mode));
+            Assert.AreEqual("Omitted", conditions[0].parameter);
+        }
+
         [Test]
         [Combinatorial]
         public void NonStringControllerPathRejectsBeforeMissingRequiredEditName(

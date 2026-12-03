@@ -213,39 +213,22 @@ namespace MCPForUnity.Editor.Tools.Animation
                         continue;
 
                     ValidateText(condObj["parameter"], "parameter");
-                    ValidateText(condObj["mode"], "mode");
-                    string modeStr = condObj["mode"]?.ToString()?.ToLowerInvariant() ?? "greater";
-                    float threshold = condObj["threshold"]?.ReadScalar<float?>() ?? 0f;
-
-                    AnimatorConditionMode mode;
-                    switch (modeStr)
+                    var modeToken = condObj["mode"];
+                    ValidateText(modeToken, "mode");
+                    string modeName = modeToken == null || modeToken.Type == JTokenType.Null ? "greater" : modeToken.ToString();
+                    var mode = modeName.ToLowerInvariant() switch
                     {
-                        case "greater":
-                            mode = AnimatorConditionMode.Greater;
-                            break;
-                        case "less":
-                            mode = AnimatorConditionMode.Less;
-                            break;
-                        case "equals":
-                            mode = AnimatorConditionMode.Equals;
-                            break;
-                        case "notequal":
-                        case "not_equal":
-                            mode = AnimatorConditionMode.NotEqual;
-                            break;
-                        case "if":
-                        case "true":
-                            mode = AnimatorConditionMode.If;
-                            break;
-                        case "ifnot":
-                        case "if_not":
-                        case "false":
-                            mode = AnimatorConditionMode.IfNot;
-                            break;
-                        default:
-                            mode = AnimatorConditionMode.Greater;
-                            break;
-                    }
+                        "greater" => AnimatorConditionMode.Greater,
+                        "less" => AnimatorConditionMode.Less,
+                        "equals" => AnimatorConditionMode.Equals,
+                        "notequal" or "not_equal" => AnimatorConditionMode.NotEqual,
+                        "if" or "true" => AnimatorConditionMode.If,
+                        "ifnot" or "if_not" or "false" => AnimatorConditionMode.IfNot,
+                        _ => throw new ArgumentException(
+                            $"'{modeToken.Path}' contains an unsupported condition mode '{modeName}'. Use greater, less, equals, notequal, if or ifnot."
+                        ),
+                    };
+                    float threshold = condObj["threshold"]?.ReadScalar<float?>() ?? 0f;
 
                     conditions.Add(
                         new AnimatorCondition
