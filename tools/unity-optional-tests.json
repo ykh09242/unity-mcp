@@ -150,9 +150,11 @@
       "filter": "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests",
       "requiredTests": [
         "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.PersistentAddedEffectBelongsToTheProfileAsset",
-        "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.DuplicateRequestedEffectsRejectBeforeProfileOrSceneMutation",
+        "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.InvalidRequestedEffectsRejectBeforeProfileOrSceneMutation",
+        "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.ValidatedEffectsPersistTheirRequestedValues",
+        "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.EffectRemovalRequiresAnUnambiguousVolume",
         "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.ExistingProfileIsBorrowedWithFalseAndZeroProperties",
-        "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.EmbeddedProfileDefaultsAndUnsupportedEffectsRemainAccepted"
+        "MCPForUnityTests.Editor.Tools.VolumeProfileIntegrityTests.EmptyEmbeddedProfileUsesVolumeDefaults"
       ]
     },
     {

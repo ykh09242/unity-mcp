@@ -45,7 +45,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 }
             }
 
-            object profile = null;
+            UnityEngine.Object profile = null;
             if (!string.IsNullOrEmpty(profilePath))
             {
                 var existing = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(profilePath);
@@ -62,35 +62,26 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return new ErrorResponse($"A file already exists at '{profilePath}' and could not be loaded as a VolumeProfile.");
             }
 
-            var effectsToken = p.GetRaw("effects") as JArray;
-            var initialEffects = new List<(JObject definition, Type type, string name)>();
-            var effectTypes = new HashSet<Type>();
-            if (profile != null && GetProperty(profile, "components") is System.Collections.IList existingEffects)
-                foreach (var existingEffect in existingEffects)
-                    if (existingEffect != null)
-                        effectTypes.Add(existingEffect.GetType());
-            if (effectsToken != null)
-            {
-                foreach (var effectDefinition in effectsToken)
-                {
-                    if (effectDefinition is not JObject definition)
-                        continue;
-                    string effectName = ParamCoercion.CoerceString(definition["type"], null);
-                    var type = GraphicsHelpers.ResolveVolumeComponentType(effectName);
-                    if (type == null)
-                        continue;
-                    if (!effectTypes.Add(type))
-                        return new ErrorResponse($"VolumeProfile already contains effect '{effectName}' or the request lists it more than once.");
-                    initialEffects.Add((definition, type, effectName));
-                }
-            }
+            var effects = p.GetRaw("effects");
+            if (effects != null && effects.Type != JTokenType.Null && effects is not JArray)
+                return new ErrorResponse("'effects' must be an array of effect definitions.");
 
             using var folders = new AssetFolderScope();
-            var go = new GameObject(name);
+            GameObject go = null;
             UnityEngine.Object allocatedProfile = null;
+            UnityEngine.Object stagedProfile = null;
+            var addedEffects = new List<string>();
             bool completed = false;
             try
             {
+                if (effects is JArray definitions && definitions.Count > 0)
+                {
+                    stagedProfile = ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType);
+                    var error = PrepareInitialEffects(stagedProfile, profile, definitions, addedEffects);
+                    if (error != null)
+                        return error;
+                }
+                go = new GameObject(name);
                 Undo.RegisterCreatedObjectUndo(go, $"Create Volume '{name}'");
 
                 // Add Volume component via reflection
@@ -103,16 +94,14 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 SetProperty(volumeComp, "weight", weight);
                 SetProperty(volumeComp, "priority", priority);
 
-                // Create or load VolumeProfile
-                if (!string.IsNullOrEmpty(profilePath))
+                if (profile == null)
                 {
-                    // Load existing or create new profile asset
+                    allocatedProfile = ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType);
+                    profile = allocatedProfile;
                     if (profile == null)
+                        return new ErrorResponse("Could not create VolumeProfile.");
+                    if (!string.IsNullOrEmpty(profilePath))
                     {
-                        allocatedProfile = ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType);
-                        profile = allocatedProfile;
-                        if (profile == null)
-                            return new ErrorResponse("Could not create VolumeProfile.");
                         folders.EnsureParentDirectory(profilePath);
                         AssetPathUtility.GetFullAssetPath(profilePath);
                         AssetDatabase.CreateAsset(allocatedProfile, profilePath);
@@ -120,57 +109,22 @@ namespace MCPForUnity.Editor.Tools.Graphics
                             return new ErrorResponse($"Failed to create VolumeProfile asset at '{profilePath}'.");
                     }
                 }
-                else
-                {
-                    // Create embedded profile (not saved as asset)
-                    allocatedProfile = ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType);
-                    profile = allocatedProfile;
-                    if (profile == null)
-                        return new ErrorResponse("Could not create VolumeProfile.");
-                }
 
                 var profileOwnershipError = GraphicsMutationGuard.Validate(profile);
                 if (profileOwnershipError != null)
                     return profileOwnershipError;
-
-                // Assign profile (sharedProfile is a public field, handled by SetProperty's field fallback)
                 SetProperty(volumeComp, "sharedProfile", profile);
 
-                // Add initial effects if provided
-                var addedEffects = new List<string>();
-                if (effectsToken != null)
+                if (stagedProfile != null)
                 {
-                    var addMethod = GraphicsHelpers.VolumeProfileType.GetMethod("Add", new[] { typeof(Type), typeof(bool) });
-                    foreach (var effect in initialEffects)
+                    var destination = (System.Collections.IList)GetProperty(profile, "components");
+                    foreach (UnityEngine.Object effect in (System.Collections.IList)GetProperty(stagedProfile, "components"))
                     {
-                        if (addMethod != null)
-                        {
-                            var component = addMethod.Invoke(profile, new object[] { effect.type, true });
-                            if (component != null)
-                            {
-                                // Set parameters — support both nested {"parameters": {...}} and flat fields
-                                var paramObj = effect.definition["parameters"] as JObject;
-                                if (paramObj != null)
-                                {
-                                    foreach (var pp in paramObj.Properties())
-                                        SetVolumeParameter(component, pp.Name, pp.Value);
-                                }
-                                else
-                                {
-                                    foreach (var prop in effect.definition.Properties())
-                                    {
-                                        if (prop.Name == "type")
-                                            continue;
-                                        SetVolumeParameter(component, prop.Name, prop.Value);
-                                    }
-                                }
-                                PersistAddedEffect(profile, component);
-                                addedEffects.Add(effect.name);
-                            }
-                        }
+                        destination.Add(effect);
+                        PersistAddedEffect(profile, effect);
                     }
-                    if (profile is UnityEngine.Object profileObj)
-                        EditorUtility.SetDirty(profileObj);
+                    SetProperty(profile, "isDirty", true);
+                    EditorUtility.SetDirty(profile);
                 }
 
                 GraphicsHelpers.MarkDirty(volumeComp);
@@ -196,13 +150,70 @@ namespace MCPForUnity.Editor.Tools.Graphics
             }
             finally
             {
+                if (stagedProfile != null)
+                {
+                    var prepared = (System.Collections.IList)GetProperty(stagedProfile, "components");
+                    if (completed)
+                        prepared.Clear(); // The destination profile now owns these effects.
+                    else if (go != null && profile != null && GetProperty(profile, "components") is System.Collections.IList destination)
+                    {
+                        foreach (UnityEngine.Object effect in prepared)
+                        {
+                            destination.Remove(effect);
+                            if (effect != null && AssetDatabase.Contains(effect) && AssetDatabase.GetAssetPath(effect) == profilePath)
+                                AssetDatabase.RemoveObjectFromAsset(effect);
+                        }
+                    }
+                    DestroyTransientProfile(stagedProfile);
+                }
                 if (!completed)
                 {
                     if (go != null)
                         UnityEngine.Object.DestroyImmediate(go);
+                    if (allocatedProfile != null && !string.IsNullOrEmpty(profilePath) && AssetDatabase.LoadMainAssetAtPath(profilePath) == allocatedProfile)
+                        AssetDatabase.DeleteAsset(profilePath);
                     DestroyTransientProfile(allocatedProfile);
                 }
             }
+        }
+
+        private static ErrorResponse PrepareInitialEffects(UnityEngine.Object staging, UnityEngine.Object destination, JArray definitions, List<string> names)
+        {
+            var types = new HashSet<Type>();
+            if (GetProperty(destination, "components") is System.Collections.IList existing)
+                foreach (var effect in existing)
+                    if (effect != null)
+                        types.Add(effect.GetType());
+            var add = GraphicsHelpers.VolumeProfileType.GetMethod("Add", new[] { typeof(Type), typeof(bool) });
+            if (add == null)
+                return new ErrorResponse("Could not find VolumeProfile.Add method.");
+            foreach (var entry in definitions)
+            {
+                if (entry is not JObject definition || definition["type"]?.Type != JTokenType.String)
+                    return new ErrorResponse($"'{entry.Path}' requires an effect definition with a string 'type'.");
+                string name = (string)definition["type"];
+                var type = GraphicsHelpers.ResolveVolumeComponentType(name);
+                if (type == null)
+                    return new ErrorResponse($"Effect type '{name}' not found.");
+                if (!types.Add(type))
+                    return new ErrorResponse($"VolumeProfile already contains effect '{name}' or the request lists it more than once.");
+
+                var fields = definition.Properties().Where(property => property.Name != "type");
+                if (definition["parameters"] != null)
+                {
+                    if (definition["parameters"] is not JObject nested || fields.Any(property => property.Name != "parameters"))
+                        return new ErrorResponse($"Effect '{name}' requires either flat parameter fields or a 'parameters' object.");
+                    fields = nested.Properties();
+                }
+                var component = add.Invoke(staging, new object[] { type, true });
+                if (component == null)
+                    return new ErrorResponse($"Failed to create effect '{name}'.");
+                foreach (var field in fields)
+                    if (!SetVolumeParameter(component, field.Name, field.Value))
+                        return new ErrorResponse($"Invalid parameter '{field.Name}' on effect '{name}'.");
+                names.Add(name);
+            }
+            return null;
         }
 
         // === volume_add_effect ===
@@ -616,7 +627,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (GetProperty(profile, "components") is System.Collections.IList components)
             {
                 foreach (var component in components)
-                    if (component is UnityEngine.Object obj && !AssetDatabase.Contains(obj))
+                    if (component is UnityEngine.Object obj && obj != null && !AssetDatabase.Contains(obj))
                         UnityEngine.Object.DestroyImmediate(obj);
             }
             UnityEngine.Object.DestroyImmediate(profile);
@@ -791,7 +802,11 @@ namespace MCPForUnity.Editor.Tools.Graphics
         private static object ConvertToParameterType(JToken value, Type targetType)
         {
             if (value == null || value.Type == JTokenType.Null)
+            {
+                if (targetType.IsValueType && Nullable.GetUnderlyingType(targetType) == null)
+                    throw new ArgumentException($"Cannot assign null to {targetType.Name}.");
                 return null;
+            }
 
             // Handle Color
             if (targetType == typeof(Color))

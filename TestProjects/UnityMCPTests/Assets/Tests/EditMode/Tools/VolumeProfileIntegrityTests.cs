@@ -191,20 +191,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void EmbeddedProfileDefaultsAndUnsupportedEffectsRemainAccepted()
+        public void EmptyEmbeddedProfileUsesVolumeDefaults()
         {
-            var response = Send(
-                "volume_create",
-                new JObject
-                {
-                    ["name"] = UniqueName(),
-                    ["effects"] = new JArray
-                    {
-                        new JObject { ["type"] = "__MissingVolumeEffect_" + Guid.NewGuid().ToString("N") },
-                        new JObject(),
-                    },
-                }
-            );
+            var response = Send("volume_create", new JObject { ["name"] = UniqueName(), ["effects"] = new JArray() });
             Component volume = ReturnedVolume(response);
             var profile = (UnityEngine.Object)Member(volume, "sharedProfile");
             Assert.IsNotNull(profile);
@@ -307,11 +296,50 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase(false)]
         [TestCase(true)]
-        public void DuplicateRequestedEffectsRejectBeforeProfileOrSceneMutation(bool existingProfile)
+        public void ValidatedEffectsPersistTheirRequestedValues(bool existingProfile)
         {
-            Type effect = GraphicsHelpers.GetAvailableEffectTypes().FirstOrDefault();
+            if (GraphicsHelpers.ResolveVolumeComponentType("Bloom") == null)
+                Assert.Ignore("Bloom is not installed.");
+            string path = assetRoot + "/Configured.asset";
+            if (existingProfile)
+                NewProfile(path);
+            var effect = new JObject { ["type"] = "Bloom" };
+            if (existingProfile)
+                effect["parameters"] = new JObject { ["intensity"] = 4 };
+            else
+                effect["intensity"] = 4;
+            var response = Send(
+                "volume_create",
+                new JObject
+                {
+                    ["name"] = UniqueName(),
+                    ["profile_path"] = path,
+                    ["effects"] = new JArray(effect),
+                }
+            );
+            var profile = (UnityEngine.Object)Member(ReturnedVolume(response), "sharedProfile");
+            AssetDatabase.SaveAssetIfDirty(profile);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            var bloom = (UnityEngine.Object)Components(AssetDatabase.LoadMainAssetAtPath(path))[0];
+            Assert.AreEqual(path, AssetDatabase.GetAssetPath(bloom));
+            var intensity = Member(bloom, "intensity");
+            Assert.AreEqual(4f, Member(intensity, "value"));
+            Assert.AreEqual(true, Member(intensity, "overrideState"));
+        }
+
+        [TestCase(false, "duplicate")]
+        [TestCase(true, "duplicate")]
+        [TestCase(false, "unknown")]
+        [TestCase(true, "unknown")]
+        [TestCase(false, "intensitty")]
+        [TestCase(true, "intensitty")]
+        [TestCase(false, "conversion")]
+        [TestCase(true, "conversion")]
+        public void InvalidRequestedEffectsRejectBeforeProfileOrSceneMutation(bool existingProfile, string invalid)
+        {
+            Type effect = GraphicsHelpers.ResolveVolumeComponentType("Bloom");
             if (effect == null)
-                Assert.Ignore("No concrete Volume effect is installed.");
+                Assert.Ignore("Bloom is not installed.");
             string path = assetRoot + "/Nested/Duplicate.asset";
             UnityEngine.Object profile = null;
             byte[] bytes = null;
@@ -326,17 +354,36 @@ namespace MCPForUnityTests.Editor.Tools
                 guid = AssetDatabase.AssetPathToGUID(path);
             }
             int profileCount = UnityEngine.Resources.FindObjectsOfTypeAll(GraphicsHelpers.VolumeProfileType).Length;
+            var effects = new JArray
+            {
+                new JObject { ["type"] = effect.Name, ["intensity"] = 1 },
+            };
+            switch (invalid)
+            {
+                case "duplicate":
+                    effects.Add(new JObject { ["type"] = effect.Name });
+                    break;
+                case "unknown":
+                    effects.Add(new JObject { ["type"] = "__McpUnknownEffect" });
+                    break;
+                case "intensitty":
+                    effects[0]["intensitty"] = 4;
+                    break;
+                default:
+                    effects[0] = new JObject
+                    {
+                        ["type"] = effect.Name,
+                        ["parameters"] = new JObject { ["intensity"] = "invalid" },
+                    };
+                    break;
+            }
             var response = Send(
                 "volume_create",
                 new JObject
                 {
                     ["name"] = UniqueName(),
                     ["profile_path"] = path,
-                    ["effects"] = new JArray
-                    {
-                        new JObject { ["type"] = effect.Name },
-                        new JObject { ["type"] = effect.Name },
-                    },
+                    ["effects"] = effects,
                 }
             );
             Assert.IsFalse(response.Value<bool>("success"), response.ToString());
