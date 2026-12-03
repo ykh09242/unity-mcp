@@ -557,7 +557,19 @@ namespace MCPForUnityTests.Editor.Windows
             for (int failure = 1; failure <= 3; failure++)
             {
                 Assert.AreEqual(failure + 1, probes.Count);
+                var sample = Get<Task<LocalHttpServerState>>(section, "localProbe");
+                Assert.IsNotNull(sample);
+                // Advancing the endpoint's task can queue the outer probe continuation.
+                // Keep the poll cadence under fixture control while waiting for that sample.
+                Set(section, "lastLocalServerRunningPollTime", double.PositiveInfinity);
                 probes[failure].SetResult((false, null));
+                yield return Complete(sample);
+                Assert.AreEqual(LocalHttpServerState.Unavailable, sample.Result);
+                double idleDeadline = EditorApplication.timeSinceStartup + 3;
+                while ((EditorApplication.isCompiling || EditorApplication.isUpdating) && EditorApplication.timeSinceStartup < idleDeadline)
+                    yield return null;
+                Assert.IsFalse(EditorApplication.isCompiling || EditorApplication.isUpdating, "The Editor must be idle to count an outage sample.");
+
                 section.UpdateConnectionStatus();
                 if (failure < 3)
                 {
