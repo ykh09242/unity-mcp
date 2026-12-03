@@ -53,6 +53,44 @@ def native_status(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("availability", ["evicted", "missing", "corrupt", "available"])
+async def test_wait_recovers_the_same_test_summary_when_its_failure_page_is_unavailable(
+    native_status, availability
+):
+    counts = {"total": 1, "passed": 1}
+    native_status.side_effect = [
+        {
+            "status": "success",
+            "result": {
+                "success": False,
+                "error": "Test result page is unavailable or the cursor is invalid.",
+            },
+        },
+        envelope("test", "succeeded", result={"summary": counts}, result_availability=availability),
+    ]
+
+    result = await wait_module.wait_for_operation(AsyncMock(), "test", JOB_ID, 1)
+
+    assert result["data"]["terminal"] is True
+    assert result["data"]["summary"] == {
+        "counts": counts,
+        "result_availability": availability,
+        "result_page_available": False,
+    }
+    assert [call.args for call in native_status.await_args_list] == [
+        (
+            "session",
+            "get_test_job",
+            {"job_id": JOB_ID, "includeFailedTests": True, "page_size": 10},
+        ),
+        ("session", "get_test_job", {"job_id": JOB_ID}),
+    ]
+    assert all(
+        call.kwargs == {"_expected_generation": "one"} for call in native_status.await_args_list
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind,active,terminal",
     [

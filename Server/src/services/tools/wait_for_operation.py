@@ -129,6 +129,22 @@ async def fetch_status(target: ObservationTarget, kind: JobKind, job_id: str):
     return await fetch_observation(target, command, params)
 
 
+async def observe_status(target: ObservationTarget, kind: JobKind, job_id: str) -> dict:
+    response = project_observation(kind, job_id, await fetch_status(target, kind, job_id))
+    if (
+        kind == "test"
+        and response.get("success") is False
+        and response.get("error") == "Test result page is unavailable or the cursor is invalid."
+    ):
+        # The wait selected the first failure page itself. Losing that optional
+        # page does not invalidate the job's separately retained final summary.
+        native = await fetch_observation(target, _COMMANDS[kind], {"job_id": job_id})
+        response = project_observation(kind, job_id, native)
+        if response.get("success") and response["data"]["terminal"]:
+            response["data"]["summary"]["result_page_available"] = False
+    return response
+
+
 async def fetch_observation(target: ObservationTarget, command: str, params: dict):
     """Send one declared read against the captured authenticated generation."""
     if target.session_id is not None:
@@ -294,6 +310,7 @@ def terminal_summary(data: dict, kind: JobKind | None = None) -> dict:
         "modules_failed",
         "modules_interrupted",
         "results_available",
+        "result_availability",
         "observation_truncated",
         "clean",
     ):
@@ -370,12 +387,11 @@ async def wait_for_operation(
             if wait_timeout > 0 and remaining <= 0:
                 break
             try:
-                native = await lifetime.fetch(
-                    fetch_status(target, kind, job_id), remaining if wait_timeout else None
+                response = await lifetime.fetch(
+                    observe_status(target, kind, job_id), remaining if wait_timeout else None
                 )
             except TimeoutError:
                 break
-            response = project_observation(kind, job_id, native)
             if (
                 not response.get("success")
                 or not wait_timeout
