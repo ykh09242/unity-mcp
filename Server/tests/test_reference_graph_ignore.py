@@ -3,7 +3,7 @@
 import pytest
 
 from services.reference_graph.ignore import GitIgnoreRules
-from services.reference_graph.external import ExternalSource
+from services.reference_graph.external import ExternalSource, analyze_document
 from services.reference_graph.runtime import RuntimeObservations
 from services.reference_graph.store import Edge, RevisionConflict
 from tests.test_reference_graph_reconcile import setup
@@ -402,7 +402,7 @@ def test_inventory_admission_compiles_and_reads_policy_per_batch_not_per_path(se
 
 
 @pytest.mark.asyncio
-async def test_ignored_guid_targets_are_suppressed_without_hiding_allowed_alias_candidates(setup):
+async def test_excluded_collision_stays_ambiguous_and_allowed_guid_evidence_survives(setup):
     # Given an ignored and allowed asset sharing the same resource key.
     store, workspace, editor, engine = setup
     ignored = editor.add(
@@ -423,14 +423,20 @@ async def test_ignored_guid_targets_are_suppressed_without_hiding_allowed_alias_
     async def collect(action, **values):
         result = await native(action, **values)
         if action == "dependencies" and values["guid"] == dependency[6:]:
-            result["targets"] = [ignored[6:]]
+            result["targets"] = [ignored[6:], allowed[6:]]
         return result
 
     engine._collector = collect
-    # When collecting GUID dependencies and resolving an ambiguous alias, then only allowed evidence survives.
     assert await engine.reconcile()
-    assert {edge["target"] for edge in store.query(caller)["edges"]} == {allowed}
-    assert not store.query(dependency)["edges"]
+    assert not store.query(caller)["edges"]
+    issues = workspace.diagnostics(caller)["issues"]
+    assert [issue["reason"] for issue in issues] == ["ambiguous_key"]
+    assert ignored[6:] not in repr(issues) and "Private.prefab" not in repr(issues)
+    assert {edge["target"] for edge in store.query(dependency)["edges"]} == {allowed}
+    candidates = analyze_document("data.json", '{"key":"Shared"}', workspace.key_admission(), [])
+    assert [(edge.target, edge.kind) for edge in candidates.edges] == [
+        (allowed, "external_key_candidate")
+    ]
     with store._connect() as db:
         assert not db.execute("SELECT 1 FROM edges WHERE target=?", (ignored,)).fetchone()
 
