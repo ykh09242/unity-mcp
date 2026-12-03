@@ -31,10 +31,13 @@ from yaml.events import (
     SequenceStartEvent,
 )
 
-from services.reference_graph.compilation import (
+from services.reference_graph.compilation import source_for_build
+from services.reference_graph.csharp_lexing import (
     CSHARP_NEWLINE,
     CSHARP_NEWLINE_CHARS,
-    source_for_build,
+    DELIMITER_RUN,
+    STRING_PREFIX,
+    scan_string,
 )
 from services.reference_graph.store import Edge, _hash
 
@@ -93,8 +96,6 @@ LOADERS = {
 }
 _LOADER_METHODS = frozenset(name.rpartition(".")[2] for name in LOADERS)
 _IDENT = re.compile(r"@?[^\W\d]\w*", re.UNICODE)
-_STRING_PREFIX = re.compile(r'(?:\$+@?|@\$?)?("{3,}|"|\')')
-_DELIMITER_RUN = re.compile(r'\{+|\}+|"+|\$+')
 _GUID = re.compile(r"^[0-9a-fA-F]{32}$")
 _LAMBDA_PREFIXES = {"return", "async", "static", "=", "=>", "(", "[", "{", ",", "?", ":", "??"}
 _TYPE_ARGUMENT_SUFFIXES = frozenset("()[]{}.,;:?>=!&|^") | {"?.", "::"}
@@ -177,21 +178,6 @@ def _string_value(value: str, check: Callable[[], None] = lambda: None) -> str |
         return None
 
 
-@dataclass(slots=True)
-class _StringFrame:
-    marker: str
-    verbatim: bool
-    dollars: int
-    depth: int | None = None  # None in literal text, zero at the top of a hole.
-    format_text: bool = False
-
-    @classmethod
-    def open(cls, prefix: re.Match) -> tuple[_StringFrame, int]:
-        verbatim = "@" in prefix[0]
-        marker = '"' if verbatim else prefix[1]
-        return cls(marker, verbatim, prefix[0].count("$")), prefix.start(1) + len(marker)
-
-
 def _count_newlines(source: str, start: int, end: int, check: Callable[[], None]) -> int:
     count = 0
     for _ in CSHARP_NEWLINE.finditer(source, start, end):
@@ -203,75 +189,11 @@ def _count_newlines(source: str, start: int, end: int, check: Callable[[], None]
 def _read_string(
     source: str, prefix: re.Match, line: int, check: Callable[[], None]
 ) -> tuple[Token, int]:
-    outer, content = _StringFrame.open(prefix)
-    stack, offset, end, hole = [outer], content, -1, None
-    while stack and offset < len(source):
-        check()
-        frame, char = stack[-1], source[offset]
-        if frame.depth is None:
-            if char == frame.marker[0]:
-                if frame.verbatim and source.startswith('""', offset):
-                    offset += 2
-                    continue
-                if len(frame.marker) > 1:
-                    run = _DELIMITER_RUN.match(source, offset).end()
-                    if run - offset < len(frame.marker):
-                        offset = run
-                        continue
-                end = offset
-                offset += len(frame.marker)
-                stack.pop()
-                continue
-            if char == "{" and frame.dollars:
-                run = _DELIMITER_RUN.match(source, offset).end()
-                count = run - offset
-                opens_hole = count % 2 == 1 if len(frame.marker) == 1 else count >= frame.dollars
-                if opens_hole:
-                    if hole is None:
-                        hole = offset
-                    frame.depth = 0
-                offset = run
-                continue
-            if char == "\\" and len(frame.marker) == 1 and not frame.verbatim:
-                offset += 1
-        elif char == "}" and frame.depth == 0:
-            run = _DELIMITER_RUN.match(source, offset).end()
-            if run - offset >= frame.dollars:
-                offset += frame.dollars
-                frame.depth, frame.format_text = None, False
-            else:
-                offset = run
-            continue
-        elif not frame.format_text:
-            if source.startswith("//", offset):
-                newline = CSHARP_NEWLINE.search(source, offset + 2)
-                offset = newline.end() if newline else len(source)
-                continue
-            if source.startswith("/*", offset):
-                stop = source.find("*/", offset + 2)
-                offset = len(source) if stop < 0 else stop + 2
-                continue
-            nested = _STRING_PREFIX.match(source, offset) if char in "$@\"'" else None
-            if nested:
-                literal, offset = _StringFrame.open(nested)
-                stack.append(literal)
-                continue
-            if char == "$":
-                offset = _DELIMITER_RUN.match(source, offset).end()
-                continue
-            if char in "([{":
-                frame.depth += 1
-            elif char in ")]}" and frame.depth:
-                frame.depth -= 1
-            elif source.startswith("::", offset):
-                offset += 2
-                continue
-            elif char == ":" and frame.depth == 0:
-                frame.format_text = True
-        offset += 1
+    literal = scan_string(source, prefix, check)
+    outer, hole, offset = literal.outer, literal.hole, literal.after
     value = None
-    if not stack and not outer.dollars and outer.marker != "'":
-        raw = source[content:end]
+    if literal.end is not None and not outer.dollars and outer.marker != "'":
+        raw = source[literal.content : literal.end]
         if len(outer.marker) > 1:
             # Multiline raw strings have indentation semantics.
             value = raw if CSHARP_NEWLINE.search(raw) is None else None
@@ -307,7 +229,7 @@ def _tokens(source: str, check: Callable[[], None] = lambda: None) -> list[Token
             offset = len(source) if end < 0 else end + 2
             line += _count_newlines(source, start, offset, check)
             continue
-        prefix = _STRING_PREFIX.match(source, offset) if char in "$@\"'" else None
+        prefix = STRING_PREFIX.match(source, offset) if char in "$@\"'" else None
         if prefix:
             token, offset = _read_string(source, prefix, line, check)
             result.append(token)
@@ -315,7 +237,7 @@ def _tokens(source: str, check: Callable[[], None] = lambda: None) -> list[Token
             continue
         if char == "$":
             # A run without a string delimiter is invalid. Consume it once.
-            offset = _DELIMITER_RUN.match(source, offset).end()
+            offset = DELIMITER_RUN.match(source, offset).end()
             result.append(Token("$", line))
             continue
         match = _IDENT.match(source, offset)

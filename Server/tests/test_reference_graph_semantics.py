@@ -432,6 +432,33 @@ Resources.Load("three");
     ) == {"two"}
 
 
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ('$@"{string.Concat(@"nested', 'text")}"'),
+        ('$$"""{{string.Concat(@"nested', 'text")}}"""'),
+    ],
+)
+def test_nested_multiline_literals_hide_directives_without_losing_later_calls(opening, closing):
+    source = f"""using UnityEngine;
+class Use {{
+    void Run() {{
+        var text = {opening}
+#if OFF
+{closing};
+#if OFF
+        Resources.Load("one");
+#endif
+        Resources.Load("two");
+    }}
+}}"""
+    result = AnalysisIndex([facts("caller", source)], catalog()).analyze("caller")
+    assert [(edge.key, edge.line) for edge in result.edges] == [("two", 10)]
+    assert [(issue["reason"], issue["line"]) for issue in result.unresolved] == [
+        ("interpolation_expression_not_analyzed", 4)
+    ]
+
+
 def test_named_default_arguments_and_using_static_propagate_across_wrappers():
     loader = facts(
         "loader",

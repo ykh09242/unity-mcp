@@ -5,12 +5,17 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator
 
+from services.reference_graph.csharp_lexing import (
+    CSHARP_NEWLINE,
+    CSHARP_NEWLINE_CHARS,
+    DELIMITER_RUN,
+    STRING_PREFIX,
+    scan_string,
+)
+
 _WORD = re.compile(r"[^\W\d]\w*", re.UNICODE)
 _CONDITION = re.compile(r"\s*(&&|\|\||==|!=|[!()]|[^\W\d]\w*)", re.UNICODE)
 _PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "!": 4}
-_STRING_PREFIX = re.compile(r'(?:\$+@?|@\$?)?("{3,}|"|\')')
-CSHARP_NEWLINE_CHARS = "\r\n\u0085\u2028\u2029"
-CSHARP_NEWLINE = re.compile(rf"\r\n|[{CSHARP_NEWLINE_CHARS}]")
 
 
 class ConditionalScanError(ValueError):
@@ -85,48 +90,21 @@ def condition(text: str, defines: set[str], *, check: Callable[[], None] = lambd
         raise ConditionalScanError("Invalid conditional expression") from error
 
 
-def _lexical_state(line: str, state: str, check: Callable[[], None] = lambda: None) -> str:
-    """Only active source can start a multi-line literal or comment."""
-    offset = 0
-    while offset < len(line):
+def _scan_active_line(source: str, offset: int, end: int, check: Callable[[], None]) -> int:
+    while offset < end:
         check()
-        if state == "/*":
-            end = line.find("*/", offset)
-            if end < 0:
-                return state
-            offset, state = end + 2, ""
-        elif state.startswith('"""'):
-            end = line.find(state, offset)
-            if end < 0:
-                return state
-            offset, state = end + len(state), ""
-        elif state in {'"', "'", '@"'}:
-            quote = state[-1]
-            if line[offset] == quote:
-                if state == '@"' and line.startswith('""', offset):
-                    offset += 2
-                    continue
-                state = ""
-            elif line[offset] == "\\" and state != '@"':
-                offset += 1
-            offset += 1
-        elif line.startswith("//", offset):
-            return ""
-        elif line.startswith("/*", offset):
-            state, offset = "/*", offset + 2
-        elif line[offset] in "$@\"'" and (match := _STRING_PREFIX.match(line, offset)):
-            marker = match[1]
-            if "@" in match[0]:
-                # Verbatim strings start with one quote even when their first
-                # character is an escaped quote (two more quote characters).
-                state = '@"'
-                offset += len(match[0]) - len(marker) + 1
-            else:
-                state = marker
-                offset += len(match[0])
+        if source.startswith("//", offset):
+            return end
+        elif source.startswith("/*", offset):
+            close = source.find("*/", offset + 2)
+            offset = len(source) if close < 0 else close + 2
+        elif source[offset] in "$@\"'" and (prefix := STRING_PREFIX.match(source, offset)):
+            offset = scan_string(source, prefix, check).after
+        elif source[offset] == "$":
+            offset = DELIMITER_RUN.match(source, offset).end()
         else:
             offset += 1
-    return state
+    return offset
 
 
 def _source_lines(source: str) -> Iterator[str]:
@@ -211,10 +189,15 @@ def source_for_build(
             else (),
         )
     defines, stack, output = set(supplied) if known else set(), [], []
-    active, state, conditional = True, "", False
+    active, conditional = True, False
+    offset, line_end = 0, 0
     for number, line in enumerate(_source_lines(source), 1):
         check()
-        directive = re.match(r"\s*#\s*(\w+)\b(.*)", line) if not state or not active else None
+        line_start = line_end
+        line_end += len(line)
+        # A literal or block comment in active code can span later lines.
+        # Inactive text cannot open either before the next directive.
+        directive = re.match(r"\s*#\s*(\w+)\b(.*)", line) if offset <= line_start else None
         if directive:
             kind, text = directive[1], directive[2].strip()
             conditional |= kind in {"if", "elif", "else", "endif"}
@@ -248,7 +231,7 @@ def source_for_build(
             output.append(_blank_line(line, check))
         elif active:
             output.append(line)
-            state = _lexical_state(line, state, check)
+            offset = _scan_active_line(source, max(offset, line_start), line_end, check)
         else:
             output.append(_blank_line(line, check))
     if known and stack:
