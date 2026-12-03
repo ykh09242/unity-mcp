@@ -113,36 +113,63 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static JValue SceneHandle(Scene scene) => UnityJsonSerializer.SceneHandle(scene);
 
-        private static string SaveSelector(JObject parameters, string nativeName, string publicName)
+        internal enum SelectionPurpose
         {
-            JToken native = parameters?[nativeName];
-            JToken alias = parameters?[publicName];
-            if (native != null && alias != null && !JToken.DeepEquals(native, alias))
-                throw new ArgumentException($"Conflicting values for {publicName}.");
-            JToken selector = native ?? alias;
-            if (selector == null)
-                return null;
-            if (selector.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)selector))
-                throw new ArgumentException($"{publicName} must be a nonempty string.");
-            return (string)selector;
+            Validate,
+            Save,
+            Lifecycle,
         }
 
-        internal static Scene ResolveScene(JObject parameters, bool forSave = false)
+        private static JToken Selector(JObject parameters, bool allowEmpty, params string[] keys)
         {
-            JToken handle = parameters?["scene_handle"];
-            string path = forSave ? SaveSelector(parameters, "scenePath", "scene_path") : null;
-            string name = forSave ? SaveSelector(parameters, "sceneName", "scene_name") : null;
+            JToken value = null;
+            foreach (string key in keys)
+            {
+                JToken token = key == null ? null : parameters?[key];
+                if (token == null || (allowEmpty && (token.Type == JTokenType.Null || (token.Type == JTokenType.String && (string)token == ""))))
+                    continue;
+                if (value != null && !JToken.DeepEquals(value, token))
+                    throw new ArgumentException($"Conflicting values for {keys[0]}.");
+                value = token;
+            }
+            return value;
+        }
+
+        private static string TextSelector(JToken token, string name)
+        {
+            if (token == null)
+                return null;
+            if (token.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)token))
+                throw new ArgumentException($"{name} must be a nonempty string.");
+            return (string)token;
+        }
+
+        internal static Scene ResolveScene(JObject parameters, SelectionPurpose purpose = SelectionPurpose.Validate)
+        {
+            bool lifecycle = purpose == SelectionPurpose.Lifecycle;
+            bool save = purpose == SelectionPurpose.Save;
+            // The short name and path identify the destination for Save As, never its source.
+            string path = TextSelector(Selector(parameters, lifecycle, "scene_path", "scenePath", save ? null : "path"), "scene_path");
+            string name = TextSelector(Selector(parameters, lifecycle, "scene_name", "sceneName", save ? null : "name"), "scene_name");
+            JToken handle = Selector(parameters, false, "scene_handle", "sceneHandle");
+            if (parameters?["buildIndex"] != null || parameters?["build_index"] != null)
+                throw new ArgumentException("build_index is only supported when loading a scene.");
             if (handle == null && path == null && name == null)
+            {
+                if (lifecycle)
+                    throw new ArgumentException("Provide a scene name, path or handle.");
                 return SceneManager.GetActiveScene();
+            }
             if (handle != null && handle.Type != JTokenType.Integer)
                 throw new ArgumentException("scene_handle must be an integer.");
             if (SceneManager.sceneCount > 256)
                 throw new ArgumentException("Scene selection supports at most 256 scenes.");
-            Scene? match = null;
+            var matches = new List<Scene>();
             for (int index = 0; index < SceneManager.sceneCount; index++)
             {
                 Scene candidate = SceneManager.GetSceneAt(index);
-                if (!candidate.IsValid() || !candidate.isLoaded)
+                // Lifecycle actions can also remove a retained, unloaded scene.
+                if (!candidate.IsValid() || (!lifecycle && !candidate.isLoaded))
                     continue;
                 if (
                     (handle != null && SceneHandle(candidate).ToString() != handle.ToString())
@@ -150,11 +177,16 @@ namespace MCPForUnity.Editor.Helpers
                     || (name != null && name != candidate.name)
                 )
                     continue;
-                if (match.HasValue)
-                    throw new ArgumentException("The scene selector is ambiguous. Use the scene_handle from get_loaded_scenes.");
-                match = candidate;
+                matches.Add(candidate);
             }
-            return match ?? throw new ArgumentException("The supplied scene selectors do not identify the same loaded scene.");
+            if (matches.Count == 1)
+                return matches[0];
+            if (matches.Count > 1)
+            {
+                var paths = matches.Select(scene => string.IsNullOrEmpty(scene.path) ? "<unsaved scene>" : scene.path);
+                throw new ArgumentException($"The scene selector is ambiguous. Provide an exact scene path or handle. Matches: {string.Join(", ", paths)}");
+            }
+            throw new ArgumentException("The supplied scene selectors do not identify the same scene.");
         }
 
         private static int Integer(JToken token, int fallback, int maximum, string name)

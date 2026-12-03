@@ -284,6 +284,55 @@ namespace MCPForUnity.Tests.EditMode.Tools
         }
 
         [Test]
+        public void Validate_RepairsOnlyTheSelectedAdditiveSceneAndRejectsConflictingSelectors()
+        {
+            var activeBroken = CreateMissingScriptFixture(out string prefabPath);
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, assetFolder + "/" + scene.name + ".unity"));
+            Scene other = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(other, assetFolder + "/Other.unity"));
+                GameObject otherBroken = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath), other);
+                PrefabUtility.UnpackPrefabInstance(otherBroken, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                otherBroken.name = "OtherMissingScript";
+                SceneManager.SetActiveScene(scene);
+                var request = new JObject
+                {
+                    ["autoRepair"] = true,
+                    ["maxMilliseconds"] = 1000,
+                    ["scenePath"] = other.path,
+                    ["sceneName"] = other.name,
+                    ["scene_handle"] = SceneValidation.SceneHandle(scene),
+                };
+                void Reject()
+                {
+                    var response = Validate(request);
+                    Assert.AreEqual("invalid_scene_validation", (string)response["code"], response.ToString());
+                    Assert.AreEqual(1, GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(activeBroken));
+                    Assert.AreEqual(1, GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(otherBroken));
+                }
+
+                Reject();
+                request["scene_handle"] = SceneValidation.SceneHandle(other);
+                request["sceneName"] = scene.name;
+                Reject();
+                request.Remove("scene_handle");
+                request.Remove("sceneName");
+                var repaired = Validate(request);
+                Assert.IsTrue(repaired.Value<bool>("success"), repaired.ToString());
+                Assert.AreEqual(1, (int)repaired["data"]["repaired"]);
+                Assert.IsTrue(JToken.DeepEquals(SceneValidation.SceneHandle(other), repaired["data"]["scene_handle"]));
+                Assert.AreEqual(0, GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(otherBroken));
+                Assert.AreEqual(1, GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(activeBroken));
+                Assert.AreEqual(scene, SceneManager.GetActiveScene());
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(other, true);
+            }
+        }
+
+        [Test]
         public void Validate_RealMissingScript_RepairsOnlyAfterCompleteObservation()
         {
             GameObject broken = CreateMissingScriptFixture(out string path);

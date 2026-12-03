@@ -668,6 +668,26 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("set_active_scene")]
         [TestCase("close_scene")]
         [TestCase("move_to_scene")]
+        public void ConflictingSceneSelectors_DoNotMutateEitherScene(string action)
+        {
+            var go = new GameObject("Source");
+            Scene[] before = LoadedScenes();
+            JObject request = Select(action);
+            request["target"] = go.GetInstanceIDCompat();
+            request["sceneName"] = "OtherName";
+            Assert.IsFalse(Call(request).Value<bool>("success"));
+            request["sceneName"] = sceneName;
+            request["scene_handle"] = MCPForUnity.Editor.Helpers.SceneValidation.SceneHandle(first);
+            Assert.IsFalse(Call(request).Value<bool>("success"));
+            CollectionAssert.AreEqual(before, LoadedScenes());
+            Assert.AreEqual(first, SceneManager.GetActiveScene());
+            Assert.AreEqual(first, go.scene);
+            Assert.IsTrue(first.isLoaded && second.isLoaded);
+        }
+
+        [TestCase("set_active_scene")]
+        [TestCase("close_scene")]
+        [TestCase("move_to_scene")]
         public void MissingExplicitPath_DoesNotFallBackToMatchingName(string action)
         {
             var go = new GameObject("Owned_" + Guid.NewGuid().ToString("N"));

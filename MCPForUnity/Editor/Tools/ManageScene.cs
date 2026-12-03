@@ -122,8 +122,6 @@ namespace MCPForUnity.Editor.Tools
             public bool? includeTransform { get; set; }
 
             // Multi-scene editing
-            public string sceneName { get; set; }
-            public string scenePath { get; set; }
             public JToken target { get; set; } // GO reference for move_to_scene
             public bool? removeScene { get; set; } // for close_scene
             public bool? additive { get; set; } // for load additive mode
@@ -207,40 +205,12 @@ namespace MCPForUnity.Editor.Tools
                 includeTransform = ParamCoercion.CoerceBoolNullable(p["includeTransform"] ?? p["include_transform"]),
 
                 // Multi-scene editing
-                sceneName = (p["sceneName"] ?? p["scene_name"])?.ToString(),
-                scenePath = (p["scenePath"] ?? p["scene_path"])?.ToString(),
                 target = p["target"],
                 removeScene = ParamCoercion.CoerceBoolNullable(p["removeScene"] ?? p["remove_scene"]),
                 additive = ParamCoercion.CoerceBoolNullable(p["additive"]),
                 template = (p["template"])?.ToString()?.ToLowerInvariant(),
                 autoRepair = ParamCoercion.CoerceBoolNullable(p["autoRepair"] ?? p["auto_repair"]),
             };
-        }
-
-        private static Scene? FindLoadedScene(SceneCommand cmd, out ErrorResponse ambiguity)
-        {
-            ambiguity = null;
-            string sceneName = cmd.sceneName ?? cmd.name;
-            var matches = new List<Scene>();
-            for (int i = 0; i < SceneManager.sceneCount; i++)
-            {
-                var scene = SceneManager.GetSceneAt(i);
-                if (!string.IsNullOrEmpty(cmd.scenePath))
-                {
-                    if (scene.path == cmd.scenePath)
-                        return scene;
-                }
-                else if (!string.IsNullOrEmpty(sceneName) && scene.name == sceneName)
-                    matches.Add(scene);
-            }
-            if (matches.Count == 1)
-                return matches[0];
-            if (matches.Count > 1)
-            {
-                var paths = matches.Select(scene => string.IsNullOrEmpty(scene.path) ? "<unsaved scene>" : scene.path);
-                ambiguity = new ErrorResponse($"Scene name '{sceneName}' is ambiguous. Provide an exact scenePath. Matches: {string.Join(", ", paths)}");
-            }
-            return null;
         }
 
         /// <summary>
@@ -293,20 +263,24 @@ namespace MCPForUnity.Editor.Tools
             string name = string.IsNullOrEmpty(cmd.name) ? null : cmd.name;
             string path = string.IsNullOrEmpty(cmd.path) ? null : cmd.path; // Relative to Assets/
             int? buildIndex = cmd.buildIndex;
-            Scene saveSource = default;
+            Scene selectedScene = default;
             // bool loadAdditive = @params["loadAdditive"]?.ToObject<bool>() ?? false; // Example for future extension
 
-            if (action == "save")
+            if (action == "save" || action == "close_scene" || action == "set_active_scene" || action == "move_to_scene")
             {
                 if (
-                    @params["path"] is JToken destination
+                    action == "save"
+                    && @params["path"] is JToken destination
                     && destination.Type != JTokenType.Null
                     && (destination.Type != JTokenType.String || string.IsNullOrWhiteSpace(path))
                 )
                     return new ErrorResponse("A supplied save path must be a nonempty string.");
                 try
                 {
-                    saveSource = SceneValidation.ResolveScene(@params, forSave: true);
+                    selectedScene = SceneValidation.ResolveScene(
+                        @params,
+                        action == "save" ? SceneValidation.SelectionPurpose.Save : SceneValidation.SelectionPurpose.Lifecycle
+                    );
                 }
                 catch (ArgumentException e)
                 {
@@ -458,7 +432,7 @@ namespace MCPForUnity.Editor.Tools
                     else
                         return new ErrorResponse("Either 'name'/'path' or 'buildIndex' must be provided for 'load' action.");
                 case ActionKind.Save:
-                    return SaveScene(saveSource, fullPath, relativePath, cmd.allowOverwrite ?? false, @params);
+                    return SaveScene(selectedScene, fullPath, relativePath, cmd.allowOverwrite ?? false, @params);
                 case ActionKind.GetHierarchy:
                     try
                     {
@@ -494,13 +468,13 @@ namespace MCPForUnity.Editor.Tools
 
                 // Multi-scene editing
                 case ActionKind.CloseScene:
-                    return CloseScene(cmd);
+                    return CloseScene(cmd, selectedScene);
                 case ActionKind.SetActiveScene:
-                    return SetActiveScene(cmd);
+                    return SetActiveScene(selectedScene);
                 case ActionKind.GetLoadedScenes:
                     return GetLoadedScenes();
                 case ActionKind.MoveToScene:
-                    return MoveToScene(cmd);
+                    return MoveToScene(cmd, selectedScene);
                 case ActionKind.ModifyBuildSettings:
                     return new ErrorResponse(
                         "Build settings management has moved to manage_build (action='scenes'). "
@@ -2195,22 +2169,18 @@ namespace MCPForUnity.Editor.Tools
             return new SuccessResponse(response.Message, data);
         }
 
-        private static object CloseScene(SceneCommand cmd)
+        private static object CloseScene(SceneCommand cmd, Scene scene)
         {
-            var scene = FindLoadedScene(cmd, out var ambiguity);
-            if (!scene.HasValue)
-                return ambiguity ?? new ErrorResponse("Scene not found among loaded scenes. Provide 'sceneName' or 'scenePath'.");
-
-            if (scene.Value.isLoaded && CountLoadedScenes() <= 1)
+            if (scene.isLoaded && CountLoadedScenes() <= 1)
                 return new ErrorResponse("Cannot close the last loaded scene.");
 
-            if (scene.Value.isDirty)
-                return new ErrorResponse($"Scene '{scene.Value.name}' has unsaved changes. Save first or data will be lost.");
+            if (scene.isDirty)
+                return new ErrorResponse($"Scene '{scene.name}' has unsaved changes. Save first or data will be lost.");
 
-            string capturedName = scene.Value.name;
-            string capturedPath = scene.Value.path;
+            string capturedName = scene.name;
+            string capturedPath = scene.path;
             bool remove = cmd.removeScene ?? false;
-            bool closed = EditorSceneManager.CloseScene(scene.Value, remove);
+            bool closed = EditorSceneManager.CloseScene(scene, remove);
             string verb = remove ? "Removed" : "Unloaded";
             if (!closed)
                 return new ErrorResponse($"Failed to {verb.ToLowerInvariant()} scene '{capturedName}'.");
@@ -2226,19 +2196,16 @@ namespace MCPForUnity.Editor.Tools
             );
         }
 
-        private static object SetActiveScene(SceneCommand cmd)
+        private static object SetActiveScene(Scene scene)
         {
-            var scene = FindLoadedScene(cmd, out var ambiguity);
-            if (!scene.HasValue)
-                return ambiguity ?? new ErrorResponse("Scene not found among loaded scenes. Provide 'sceneName' or 'scenePath'.");
-            if (!scene.Value.isLoaded)
-                return new ErrorResponse($"Scene '{scene.Value.name}' is not loaded. Open it first.");
+            if (!scene.isLoaded)
+                return new ErrorResponse($"Scene '{scene.name}' is not loaded. Open it first.");
 
-            string capturedName = scene.Value.name;
-            bool success = SceneManager.SetActiveScene(scene.Value);
+            string capturedName = scene.name;
+            bool success = SceneManager.SetActiveScene(scene);
             if (!success)
                 return new ErrorResponse($"Failed to set '{capturedName}' as the active scene.");
-            return new SuccessResponse($"Set '{capturedName}' as the active scene.", new { sceneName = capturedName, scenePath = scene.Value.path });
+            return new SuccessResponse($"Set '{capturedName}' as the active scene.", new { sceneName = capturedName, scenePath = scene.path });
         }
 
         private static object GetLoadedScenes()
@@ -2269,7 +2236,7 @@ namespace MCPForUnity.Editor.Tools
             return new SuccessResponse($"{loadedSceneCount} scene(s) loaded.", new { scenes });
         }
 
-        private static object MoveToScene(SceneCommand cmd)
+        private static object MoveToScene(SceneCommand cmd, Scene targetScene)
         {
             if (cmd.target == null || cmd.target.Type == JTokenType.Null || string.IsNullOrEmpty(cmd.target.ToString()))
                 return new ErrorResponse("'target' (GameObject name/path/instanceID) is required for move_to_scene.");
@@ -2284,24 +2251,21 @@ namespace MCPForUnity.Editor.Tools
             if (go.transform.parent != null)
                 return new ErrorResponse($"'{go.name}' is not a root GameObject. Only root objects can be moved between scenes.");
 
-            var targetScene = FindLoadedScene(cmd, out var ambiguity);
-            if (!targetScene.HasValue)
-                return ambiguity ?? new ErrorResponse("Target scene not found. Provide 'sceneName' or 'scenePath'.");
-            if (!targetScene.Value.isLoaded)
-                return new ErrorResponse($"Target scene '{targetScene.Value.name}' is not loaded.");
+            if (!targetScene.isLoaded)
+                return new ErrorResponse($"Target scene '{targetScene.name}' is not loaded.");
 
             var sourceScene = go.scene;
             int instanceId = go.GetInstanceIDCompat();
             if (Application.isPlaying)
-                SceneManager.MoveGameObjectToScene(go, targetScene.Value);
+                SceneManager.MoveGameObjectToScene(go, targetScene);
             else
-                Undo.MoveGameObjectToScene(go, targetScene.Value, $"Move '{go.name}' to scene '{targetScene.Value.name}'");
+                Undo.MoveGameObjectToScene(go, targetScene, $"Move '{go.name}' to scene '{targetScene.name}'");
             return new SuccessResponse(
-                $"Moved '{go.name}' to scene '{targetScene.Value.name}'.",
+                $"Moved '{go.name}' to scene '{targetScene.name}'.",
                 new
                 {
-                    sceneName = targetScene.Value.name,
-                    scenePath = targetScene.Value.path,
+                    sceneName = targetScene.name,
+                    scenePath = targetScene.path,
                     instanceID = instanceId,
                     sourceSceneName = sourceScene.name,
                     sourceScenePath = sourceScene.path,
