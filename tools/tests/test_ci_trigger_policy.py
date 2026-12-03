@@ -1,7 +1,10 @@
 """Work branches validate through PRs; beta retains integration validation routes."""
 
 from fnmatch import fnmatchcase
+import os
 from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 import yaml
@@ -321,6 +324,59 @@ def test_authored_reference_resource_error_is_rejected(tmp_path, monkeypatch):
 )
 def test_bridge_selects_its_project_and_harness_on_prs(path, expected):
     assert selected("e2e-bridge.yml", "pull_request", "beta", path, "synchronize") is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("MCPForUnity/Editor/Tools/검증.cs", "true"),
+        ("MCPForUnity/Runtime/Physics Check.cs", "true"),
+        ("docs/검증.md", "false"),
+    ],
+)
+def test_optional_module_selector_reads_git_path_records(tmp_path, name, expected):
+    bash = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else shutil.which("bash")
+    if not bash or not Path(bash).is_file():
+        pytest.skip("bash unavailable")
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "--quiet")
+    git("config", "core.quotePath", "true")
+    boundaries = Path("tools/optional-module-paths.txt")
+    (tmp_path / boundaries).parent.mkdir()
+    (tmp_path / boundaries).write_text(
+        (ROOT / boundaries).read_text(encoding="utf-8"), encoding="utf-8", newline="\n"
+    )
+    git("add", "--", boundaries.as_posix())
+    git("commit", "--quiet", "-m", "baseline")
+    changed = tmp_path / name
+    changed.parent.mkdir(parents=True)
+    changed.write_text("fixture", encoding="utf-8")
+    git("add", "--", name)
+    git("commit", "--quiet", "-m", "candidate")
+    output = tmp_path / "output"
+    steps = workflow("compile-check.yml")["jobs"]["matrix"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "optional")
+    subprocess.run(
+        [bash, "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "EVENT_NAME": "pull_request",
+            "RUNNER_TEMP": tmp_path.as_posix(),
+            "GITHUB_OUTPUT": output.as_posix(),
+        },
+        check=True,
+        capture_output=True,
+    )
+    assert output.read_text(encoding="utf-8").strip() == f"enabled={expected}"
 
 
 def test_executed_pr_bridge_playmode_uses_blocking_harness_policy():

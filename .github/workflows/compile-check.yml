@@ -146,12 +146,17 @@ jobs:
           enabled=true
           if [ "$EVENT_NAME" = pull_request ]; then
             enabled=false
-            changed=$(git diff --name-only HEAD^ HEAD)
-            while IFS= read -r boundary; do
-              while IFS= read -r path; do
-                if [[ "$path" == $boundary ]]; then enabled=true; fi
-              done <<< "$changed"
-            done < tools/optional-module-paths.txt
+            mapfile -t boundaries < tools/optional-module-paths.txt
+            changed="$RUNNER_TEMP/optional-module-changes"
+            git diff --name-only --no-renames -z HEAD^ HEAD -- > "$changed"
+            while IFS= read -r -d '' path; do
+              for boundary in "${boundaries[@]}"; do
+                if [[ "$path" == $boundary ]]; then
+                  enabled=true
+                  break 2
+                fi
+              done
+            done < "$changed"
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
 
