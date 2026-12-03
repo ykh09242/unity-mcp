@@ -711,14 +711,13 @@ namespace MCPForUnity.Editor.Tools
                 JToken toRemove = null;
                 foreach (var reg in registries)
                 {
-                    bool nameMatch = !string.IsNullOrEmpty(name) && string.Equals(reg["name"]?.ToString(), name, StringComparison.OrdinalIgnoreCase);
-                    bool urlMatch = !string.IsNullOrEmpty(url) && string.Equals(reg["url"]?.ToString(), url, StringComparison.OrdinalIgnoreCase);
-
-                    if (nameMatch || urlMatch)
-                    {
-                        toRemove = reg;
-                        break;
-                    }
+                    bool nameMatch = name != null && string.Equals(reg["name"]?.ToString(), name, StringComparison.OrdinalIgnoreCase);
+                    bool urlMatch = url != null && string.Equals(reg["url"]?.ToString(), url, StringComparison.OrdinalIgnoreCase);
+                    if (!nameMatch && !urlMatch)
+                        continue;
+                    if (toRemove != null || (name != null && !nameMatch) || (url != null && !urlMatch))
+                        return new ErrorResponse("The supplied registry selectors must identify the same unique registry.");
+                    toRemove = reg;
                 }
 
                 if (toRemove == null)

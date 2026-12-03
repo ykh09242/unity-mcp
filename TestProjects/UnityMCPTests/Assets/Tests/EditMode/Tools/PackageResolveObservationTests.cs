@@ -311,6 +311,58 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("Alpha", "https://beta.test", false, false)]
+        [TestCase("Alpha", "https://beta.test", true, false)]
+        [TestCase("Alpha", null, false, true)]
+        [TestCase(null, "https://alpha.test", true, true)]
+        [TestCase("Alpha", "https://alpha.test", false, true)]
+        [TestCase("Alpha", null, false, false, "Alpha")]
+        [TestCase(null, "https://alpha.test", true, false, "Beta", "https://alpha.test")]
+        public void RegistryRemovalRequiresOneConsistentRow(
+            string name,
+            string url,
+            bool reverse,
+            bool succeeds,
+            string secondName = "Beta",
+            string secondUrl = "https://beta.test"
+        )
+        {
+            string root = Path.Combine(Path.GetTempPath(), "McpRegistrySelectors_" + Guid.NewGuid().ToString("N"));
+            string packages = Path.Combine(root, "Packages");
+            string path = Path.Combine(packages, "manifest.json");
+            Directory.CreateDirectory(packages);
+            try
+            {
+                var alpha = new JObject { ["name"] = "Alpha", ["url"] = "https://alpha.test" };
+                var beta = new JObject { ["name"] = secondName, ["url"] = secondUrl };
+                string original = new JObject { ["scopedRegistries"] = reverse ? new JArray(beta, alpha) : new JArray(alpha, beta) }.ToString();
+                File.WriteAllText(path, original);
+                Set(typeof(ManagePackages), "_registryDataPathForTests", (Func<string>)(() => Path.Combine(root, "Assets")));
+                var result = JObject.FromObject(
+                    ManagePackages.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "remove_registry",
+                            ["name"] = name,
+                            ["url"] = url,
+                        }
+                    )
+                );
+                Assert.AreEqual(succeeds, result.Value<bool>("success"), result.ToString());
+                Assert.AreEqual(succeeds ? 1 : 0, invocations);
+                if (succeeds)
+                    Assert.IsTrue(JToken.DeepEquals(new JArray(beta), JObject.Parse(File.ReadAllText(path))["scopedRegistries"]));
+                else
+                    Assert.AreEqual(original, File.ReadAllText(path));
+            }
+            finally
+            {
+                File.Delete(path);
+                Directory.Delete(packages);
+                Directory.Delete(root);
+            }
+        }
+
         [TestCase("registering")]
         [TestCase("registered")]
         public void GlobalEventNeverCompletesResolve(string phase)
