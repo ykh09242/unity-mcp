@@ -17,7 +17,15 @@ import httpx
 @pytest.mark.parametrize(
     "failure", ["read_timeout", "lost_editor_reply", "rejected", "connect_timeout"]
 )
-def test_query_recovery_only_reports_id_for_uncertain_dispatch(failure):
+@pytest.mark.parametrize(
+    "args,id_key",
+    [
+        (["search", "fixture"], "query_id"),
+        (["add", "com.fixture.tool"], "mutation_id"),
+        (["resolve"], "mutation_id"),
+    ],
+)
+def test_job_recovery_only_reports_id_for_uncertain_dispatch(failure, args, id_key):
     config = CLIConfig(format="json")
 
     def send(*args):
@@ -33,12 +41,16 @@ def test_query_recovery_only_reports_id_for_uncertain_dispatch(failure):
         patch("cli.utils.connection.get_config", return_value=config),
         patch("cli.commands.packages.run_command", side_effect=send) as command,
     ):
-        result = CliRunner().invoke(packages, ["search", "fixture"])
+        result = CliRunner().invoke(packages, args)
     assert result.exit_code == 1
     response = json.loads(result.output)
     job_id = response.get("data", {}).get("job_id")
     if failure in {"read_timeout", "lost_editor_reply"}:
-        assert job_id == command.call_args.args[1]["query_id"]
+        assert job_id == command.call_args.args[1][id_key]
+        assert response["data"]["next_action"] == {
+            "tool": "manage_packages",
+            "arguments": {"action": "status", "job_id": job_id},
+        }
         assert job_id in response["message"]
     else:
         assert job_id is None
@@ -65,7 +77,15 @@ def test_result_capacity_identifies_only_dispatched_cli_query(args, dispatched):
     response = json.loads(result.output)
     if dispatched:
         assert response["error"] == receipt["error"]
-        assert response["data"] == {**receipt["data"], "job_id": send.call_args.args[1]["query_id"]}
+        job_id = send.call_args.args[1]["query_id"]
+        assert response["data"] == {
+            **receipt["data"],
+            "job_id": job_id,
+            "next_action": {
+                "tool": "manage_packages",
+                "arguments": {"action": "status", "job_id": job_id},
+            },
+        }
     else:
         assert response == receipt
 

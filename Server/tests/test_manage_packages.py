@@ -101,7 +101,16 @@ class TestActionLists:
 class TestManagePackagesToolValidation:
     """Test action validation in the manage_packages tool function."""
 
-    def test_lost_query_replies_keep_distinct_ids_and_status_targets(self):
+    @pytest.mark.parametrize(
+        "actions,id_key",
+        [
+            (("list_packages", "search_packages"), "query_id"),
+            (("add_package", "add_package"), "mutation_id"),
+            (("remove_package", "embed_package"), "mutation_id"),
+            (("resolve_packages", "resolve_packages"), "mutation_id"),
+        ],
+    )
+    def test_lost_job_replies_keep_distinct_ids_and_status_targets(self, actions, id_key):
         from services.tools.manage_packages import manage_packages
 
         receipts = {}
@@ -109,26 +118,32 @@ class TestManagePackagesToolValidation:
         async def send(_ctx, params):
             if params["action"] == "status":
                 return {"success": True, "data": receipts[params["job_id"]]}
-            receipts[params["query_id"]] = {
+            receipts[params[id_key]] = {
                 "operation": params["action"],
-                "query": params.get("query"),
+                "package": params.get("package"),
             }
             return {"success": False, "data": {"reason": "outcome_unknown"}}
 
         async def observe():
             ctx = MagicMock()
             first, second = await asyncio.gather(
-                manage_packages(ctx, action="list_packages"),
-                manage_packages(ctx, action="search_packages", query="fixture"),
+                manage_packages(ctx, action=actions[0], package="com.fixture.first"),
+                manage_packages(
+                    ctx, action=actions[1], package="com.fixture.second", query="fixture"
+                ),
             )
             ids = [reply["data"]["job_id"] for reply in (first, second)]
             assert ids[0] != ids[1]
-            statuses = [await manage_packages(ctx, action="status", job_id=id_) for id_ in ids]
-            assert [s["data"]["operation"] for s in statuses] == [
-                "list_packages",
-                "search_packages",
+            followups = [reply["data"]["next_action"] for reply in (first, second)]
+            assert all(followup["tool"] == "manage_packages" for followup in followups)
+            statuses = [
+                await manage_packages(ctx, **followup["arguments"]) for followup in followups
             ]
-            assert statuses[1]["data"]["query"] == "fixture"
+            assert [s["data"]["operation"] for s in statuses] == list(actions)
+            assert [s["data"]["package"] for s in statuses] == [
+                "com.fixture.first",
+                "com.fixture.second",
+            ]
             assert len(receipts) == 2
 
         with patch("services.tools.manage_packages._send_packages_command", side_effect=send):
@@ -150,10 +165,15 @@ class TestManagePackagesToolValidation:
         ) as send:
             result = asyncio.run(manage_packages(MagicMock(), action=action, query="fixture"))
         if dispatched:
+            job_id = send.call_args.args[1]["query_id"]
             assert result["error"] == response["error"]
             assert result["data"] == {
                 **response["data"],
-                "job_id": send.call_args.args[1]["query_id"],
+                "job_id": job_id,
+                "next_action": {
+                    "tool": "manage_packages",
+                    "arguments": {"action": "status", "job_id": job_id},
+                },
             }
             if response.get("message"):
                 assert response["message"] in result["message"]
@@ -475,4 +495,7 @@ def test_resolve_unknown_completion_is_forwarded_without_followup(action):
         result = asyncio.run(manage_packages(MagicMock(), action=action, job_id="resolve-owned"))
     assert result is receipt
     send.assert_awaited_once()
-    assert send.await_args.args[1] == {"action": action, "job_id": "resolve-owned"}
+    sent = dict(send.await_args.args[1])
+    if action == "resolve_packages":
+        assert sent.pop("mutation_id").startswith("package-")
+    assert sent == {"action": action, "job_id": "resolve-owned"}

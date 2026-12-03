@@ -155,6 +155,24 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
+                if (action is "add_package" or "remove_package" or "embed_package" or "resolve_packages" && p.GetRaw("mutation_id") != null)
+                {
+                    var rawId = p.GetRaw("mutation_id");
+                    if (rawId.Type != JTokenType.String || !Regex.IsMatch((string)rawId, @"\Apackage-[0-9a-f]{32}\z"))
+                        return new ErrorResponse("Invalid package mutation_id.");
+                    string id = (string)rawId;
+                    var existing = PackageJobManager.GetJob(id);
+                    if (existing != null)
+                    {
+                        string operation = action.Substring(0, action.IndexOf('_'));
+                        string package = operation == "resolve" ? null : p.Get("package");
+                        string normalized = PackageRecoveryIdentity.Parse(package).Normalized ?? package;
+                        bool force = operation == "remove" && p.GetBool("force");
+                        if (existing.Operation != operation || existing.Package != normalized || existing.Force != force)
+                            return new ErrorResponse("The package mutation_id belongs to a different request.", new { reason = "job_id_conflict" });
+                        return GetStatus(new ToolParams(new JObject { ["job_id"] = id }));
+                    }
+                }
                 if (action is "list_packages" or "search_packages" && p.GetRaw("query_id") != null)
                 {
                     var rawId = p.GetRaw("query_id");
@@ -207,7 +225,7 @@ namespace MCPForUnity.Editor.Tools
                     case "embed_package":
                         return EmbedPackage(p);
                     case "resolve_packages":
-                        return ResolvePackages();
+                        return ResolvePackages(p.Get("mutation_id"));
                     case "ping":
                         return Ping();
                     default:
@@ -235,7 +253,7 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
-                if (!TryStartMutation("add", package, out string jobId, out object error))
+                if (!TryStartMutation("add", package, p.Get("mutation_id"), false, out string jobId, out object error))
                     return error;
 
                 string message = $"Package installation started for '{package}'. Use status action to check progress.";
@@ -267,7 +285,7 @@ namespace MCPForUnity.Editor.Tools
             if (!packageResult.IsSuccess)
                 return new ErrorResponse(packageResult.ErrorMessage);
 
-            string package = packageResult.Value;
+            string package = PackageRecoveryIdentity.Parse(packageResult.Value).Normalized ?? packageResult.Value;
             bool force = p.GetBool("force");
 
             // Check for dependents before removing
@@ -289,7 +307,7 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
-                if (!TryStartMutation("remove", package, out string jobId, out object error))
+                if (!TryStartMutation("remove", package, p.Get("mutation_id"), force, out string jobId, out object error))
                     return error;
 
                 return new PendingResponse(
@@ -781,17 +799,18 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
-                if (!TryStartMutation("embed", packageResult.Value, out string jobId, out object error))
+                string package = PackageRecoveryIdentity.Parse(packageResult.Value).Normalized ?? packageResult.Value;
+                if (!TryStartMutation("embed", package, p.Get("mutation_id"), false, out string jobId, out object error))
                     return error;
 
                 return new PendingResponse(
-                    $"Embedding package '{packageResult.Value}'. Use status action to check progress.",
+                    $"Embedding package '{package}'. Use status action to check progress.",
                     pollIntervalSeconds: 3.0,
                     data: new
                     {
                         job_id = jobId,
                         operation = "embed",
-                        package_ = packageResult.Value,
+                        package_ = package,
                     }
                 );
             }
@@ -802,13 +821,13 @@ namespace MCPForUnity.Editor.Tools
         }
 
         // === resolve_packages ===
-        private static object ResolvePackages()
+        private static object ResolvePackages(string id = null)
         {
             if (MutationRecoveryRequired || QueryRecoveryRequired)
                 return new ErrorResponse("Package request completion is unknown.", new { reason = "recovery_required" });
             if (activeResolveId != null || ResolveHasPendingRequests())
                 return new ErrorResponse("Another owned package Client request has not retired.", new { reason = "known_client_operation_pending" });
-            if (!PackageJobManager.TryStartResolveJob(ResolveClock(), out var job))
+            if (!PackageJobManager.TryStartResolveJob(ResolveClock(), out var job, id))
                 return new ErrorResponse(
                     "Could not store resolve intent in this Editor session; Resolve was not invoked.",
                     new { reason = "persistence_failed" }
@@ -1017,9 +1036,9 @@ namespace MCPForUnity.Editor.Tools
             return manifest;
         }
 
-        private static bool TryStartMutation(string operation, string package, out string id, out object error)
+        private static bool TryStartMutation(string operation, string package, string requestedId, bool force, out string id, out object error)
         {
-            id = PackageJobManager.StartJob(operation, package);
+            id = PackageJobManager.StartJob(operation, package, requestedId, force);
             if (id == null)
             {
                 error = new ErrorResponse("Cannot retain the package mutation receipt; no native request was started.", new { reason = "persistence_failed" });

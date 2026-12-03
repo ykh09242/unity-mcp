@@ -100,6 +100,34 @@ namespace MCPForUnityTests.Editor.Tools
         private static JObject Evidence(JObject response) => (JObject)response["data"]["resolve"];
 
         [Test]
+        public void ReplayedResolveIdentityObservesItsOwnReceiptAfterAnotherCallerAndReload()
+        {
+            const string firstId = "package-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            const string secondId = "package-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            JObject Start(string id) => JObject.FromObject(ManagePackages.HandleCommand(new JObject { ["action"] = "resolve_packages", ["mutation_id"] = id }));
+            Assert.AreEqual(firstId, (string)Start(firstId)["data"]["job_id"]);
+            clock++;
+            Assert.AreEqual(secondId, (string)Start(secondId)["data"]["job_id"]);
+            jobs.Clear();
+            typeof(PackageJobManager).GetMethod("TryRestoreFromSessionState", Hidden).Invoke(null, null);
+            Assert.AreEqual(firstId, (string)Start(firstId)["data"]["job_id"]);
+            Assert.AreEqual(firstId, (string)Call("status", firstId)["data"]["job_id"]);
+            Assert.AreEqual(2, invocations);
+            var conflict = JObject.FromObject(
+                ManagePackages.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "add_package",
+                        ["package"] = "com.fixture.tool",
+                        ["mutation_id"] = firstId,
+                    }
+                )
+            );
+            Assert.AreEqual("job_id_conflict", (string)conflict["data"]["reason"]);
+            Assert.AreEqual(2, jobs.Count);
+        }
+
+        [Test]
         public void StatusObservedInsideResolvePreservesItsLiveIntentAndRejectsAnotherTrigger()
         {
             JObject live = null;

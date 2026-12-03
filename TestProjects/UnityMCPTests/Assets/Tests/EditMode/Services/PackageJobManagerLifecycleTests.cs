@@ -55,6 +55,7 @@ namespace MCPForUnityTests.Editor.Services
                 ["action"] = action,
                 ["package"] = "com.fixture.tool",
                 ["force"] = true,
+                ["mutation_id"] = "package-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             };
             int invocations = 0;
             bool fenced = false;
@@ -81,10 +82,24 @@ namespace MCPForUnityTests.Editor.Services
                 JObject response = JObject.FromObject(ManagePackages.HandleCommand(parameters));
                 Assert.IsTrue(fenced);
                 Assert.AreEqual("unknown", (string)response["data"]["status"]);
+                Assert.AreEqual((string)parameters["mutation_id"], (string)response["data"]["job_id"]);
                 Assert.AreEqual("native_request_unobserved", (string)response["data"]["recovery"]["reason"]);
                 var status = JObject.FromObject(ManagePackages.HandleCommand(new JObject { ["action"] = "status", ["job_id"] = response["data"]["job_id"] }));
                 Assert.AreEqual("unknown", (string)status["data"]["status"]);
                 Assert.IsTrue(ManagePackages.MutationRecoveryRequired);
+                parameters["package"] = "COM.fixture.tool";
+                var replay = JObject.FromObject(ManagePackages.HandleCommand(parameters));
+                Assert.AreEqual((string)parameters["mutation_id"], (string)replay["data"]["job_id"]);
+                if (action == "remove_package")
+                {
+                    parameters["force"] = false;
+                    var conflict = JObject.FromObject(ManagePackages.HandleCommand(parameters));
+                    Assert.AreEqual("job_id_conflict", (string)conflict["data"]["reason"]);
+                }
+                parameters["package"] = "com.fixture.other";
+                var mismatch = JObject.FromObject(ManagePackages.HandleCommand(parameters));
+                Assert.AreEqual("job_id_conflict", (string)mismatch["data"]["reason"]);
+                parameters["mutation_id"] = "package-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
                 JObject blocked = JObject.FromObject(ManagePackages.HandleCommand(parameters));
                 Assert.AreEqual("recovery_required", (string)blocked["data"]["reason"]);
                 Assert.AreEqual(1, invocations);

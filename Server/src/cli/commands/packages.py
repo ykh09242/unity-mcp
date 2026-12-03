@@ -17,7 +17,7 @@ from cli.utils.connection import (
     handle_unity_errors,
 )
 from cli.utils.project_context import exact_hash
-from models.package_query import new_query_id, recover_query_response
+from models.package_query import attach_package_job_id, recover_package_response
 
 
 @click.group()
@@ -52,16 +52,16 @@ def _format_package_result(
     )
 
 
-def _run_query(params: dict, config: CLIConfig) -> dict:
-    query_id = new_query_id()
+def _run_job(params: dict, config: CLIConfig) -> dict:
+    job_id = attach_package_job_id(params)
     try:
-        return run_command("manage_packages", {**params, "query_id": query_id}, config)
+        return run_command("manage_packages", params, config)
     except UnityCommandError as error:
-        response = recover_query_response(error.response, query_id)
+        response = recover_package_response(error.response, job_id)
         if response is error.response:
             raise
     except UnityConnectionError as error:
-        # Only a failed write/read after connecting could have lost an admitted query.
+        # A failed write/read after connecting could have lost an admitted job.
         if not isinstance(
             error.__cause__ or error.__context__,
             (
@@ -75,13 +75,13 @@ def _run_query(params: dict, config: CLIConfig) -> dict:
             ),
         ):
             raise
-        response = recover_query_response(
+        response = recover_package_response(
             {
                 "success": False,
-                "error": "Package query reply unavailable.",
+                "error": "Package job reply unavailable.",
                 "data": {"reason": "outcome_unknown"},
             },
-            query_id,
+            job_id,
         )
     raise UnityCommandError(response)
 
@@ -132,7 +132,7 @@ def add_package(package: str):
         unity-mcp packages add https://github.com/user/repo.git
     """
     config = get_config()
-    result = run_command("manage_packages", {"action": "add_package", "package": package}, config)
+    result = _run_job({"action": "add_package", "package": package}, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
         job_id = (result.get("data") or {}).get("job_id")
@@ -161,7 +161,7 @@ def remove_package(package: str, force: bool):
     params: dict[str, Any] = {"action": "remove_package", "package": package}
     if force:
         params["force"] = True
-    result = run_command("manage_packages", params, config)
+    result = _run_job(params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
         job_id = (result.get("data") or {}).get("job_id")
@@ -182,7 +182,7 @@ def list_packages():
         unity-mcp packages list
     """
     config = get_config()
-    result = _run_query({"action": "list_packages"}, config)
+    result = _run_job({"action": "list_packages"}, config)
     _show_query_result(result, config, detailed_lists=True)
 
 
@@ -198,7 +198,7 @@ def search_packages(query: str):
         unity-mcp packages search xr
     """
     config = get_config()
-    result = _run_query({"action": "search_packages", "query": query}, config)
+    result = _run_job({"action": "search_packages", "query": query}, config)
     _show_query_result(result, config)
 
 
@@ -249,7 +249,7 @@ def embed_package(package: str):
         unity-mcp packages embed com.unity.timeline
     """
     config = get_config()
-    result = run_command("manage_packages", {"action": "embed_package", "package": package}, config)
+    result = _run_job({"action": "embed_package", "package": package}, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
         job_id = (result.get("data") or {}).get("job_id")
@@ -270,7 +270,7 @@ def resolve():
         unity-mcp packages resolve
     """
     config = get_config()
-    result = run_command("manage_packages", {"action": "resolve_packages"}, config)
+    result = _run_job({"action": "resolve_packages"}, config)
     click.echo(format_output(result, config.format))
     if config.format != "json":
         if result.get("success"):

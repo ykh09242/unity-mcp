@@ -97,6 +97,10 @@ for args, expected in cases:
             query_id = sent[0]['params']['query_id']
             check(bool(re.fullmatch(r'query-[0-9a-f]{32}', query_id)), 'CLI query identity')
             wire_expected = {**expected, 'query_id': query_id}
+        elif expected['action'] in ('add_package', 'remove_package', 'embed_package', 'resolve_packages'):
+            mutation_id = sent[0]['params']['mutation_id']
+            check(bool(re.fullmatch(r'package-[0-9a-f]{32}', mutation_id)), 'CLI mutation identity')
+            wire_expected = {**expected, 'mutation_id': mutation_id}
         check(result.exit_code == (1 if failed else 0), 'native diagnostic exit ' + repr(args))
         check(sent == [{'type': 'manage_packages', 'params': wire_expected, 'unity_instance': 'Project@fixture'}],
               'literal CLI values/defaults ' + repr(args))
@@ -285,6 +289,10 @@ async def main():
                         query_id = sent[0][2]['query_id']
                         check(len(query_id) == 38 and query_id.startswith('query-'), 'SDK query identity')
                         wire_expected = {**expected, 'query_id': query_id}
+                    elif expected['action'] in ('add_package', 'remove_package', 'embed_package', 'resolve_packages'):
+                        mutation_id = sent[0][2]['mutation_id']
+                        check(len(mutation_id) == 40 and mutation_id.startswith('package-'), 'SDK mutation identity')
+                        wire_expected = {**expected, 'mutation_id': mutation_id}
                     check(sent == [('Project@fixture', 'manage_packages', wire_expected)], 'literal SDK values/defaults')
                     check(result.structured_content == response, 'opaque native result fidelity')
             for phase in ('running', 'succeeded', 'failed'):

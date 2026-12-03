@@ -26,6 +26,7 @@ namespace MCPForUnity.Editor.Services
         public PackageJobStatus Status { get; set; }
         public string Operation { get; set; }
         public string Package { get; set; }
+        public bool Force { get; set; }
         public long StartedUnixMs { get; set; }
         public long? FinishedUnixMs { get; set; }
         public long LastUpdateUnixMs { get; set; }
@@ -159,6 +160,9 @@ namespace MCPForUnity.Editor.Services
             public string status { get; set; }
             public string operation { get; set; }
             public string package_ { get; set; }
+
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+            public bool force { get; set; }
             public long started_unix_ms { get; set; }
             public long? finished_unix_ms { get; set; }
             public long last_update_unix_ms { get; set; }
@@ -220,6 +224,7 @@ namespace MCPForUnity.Editor.Services
                             Status = ParseStatus(pj.status),
                             Operation = pj.operation,
                             Package = PackageSourceSecurity.ForStorage(pj.package_),
+                            Force = pj.force,
                             StartedUnixMs = pj.started_unix_ms,
                             FinishedUnixMs = pj.finished_unix_ms,
                             LastUpdateUnixMs = pj.last_update_unix_ms,
@@ -381,6 +386,7 @@ namespace MCPForUnity.Editor.Services
                             status = j.Status.ToString().ToLowerInvariant(),
                             operation = j.Operation,
                             package_ = PackageSourceSecurity.ForStorage(j.Package),
+                            force = j.Force,
                             started_unix_ms = j.StartedUnixMs,
                             finished_unix_ms = j.FinishedUnixMs,
                             last_update_unix_ms = j.LastUpdateUnixMs,
@@ -476,11 +482,11 @@ namespace MCPForUnity.Editor.Services
             PersistToSessionState();
         }
 
-        internal static bool TryStartResolveJob(long now, out PackageJob job)
+        internal static bool TryStartResolveJob(long now, out PackageJob job, string id = null)
         {
             job = new PackageJob
             {
-                JobId = Guid.NewGuid().ToString("N"),
+                JobId = id ?? Guid.NewGuid().ToString("N"),
                 Operation = "resolve",
                 Status = PackageJobStatus.Running,
                 StartedUnixMs = now,
@@ -497,6 +503,8 @@ namespace MCPForUnity.Editor.Services
         {
             lock (LockObj)
             {
+                if (Jobs.ContainsKey(job.JobId))
+                    return false;
                 var previous = new Dictionary<string, PackageJob>(Jobs);
                 Jobs.Add(job.JobId, job);
                 if (TryPersistToSessionState(verify: true))
@@ -517,9 +525,9 @@ namespace MCPForUnity.Editor.Services
             PersistToSessionState();
         }
 
-        public static string StartJob(string operation, string package)
+        public static string StartJob(string operation, string package, string id = null, bool force = false)
         {
-            string jobId = Guid.NewGuid().ToString("N");
+            string jobId = id ?? Guid.NewGuid().ToString("N");
             long started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             var job = new PackageJob
@@ -528,6 +536,7 @@ namespace MCPForUnity.Editor.Services
                 Status = PackageJobStatus.Running,
                 Operation = operation,
                 Package = PackageSourceSecurity.ForStorage(package),
+                Force = force,
                 StartedUnixMs = started,
                 FinishedUnixMs = null,
                 LastUpdateUnixMs = started,
