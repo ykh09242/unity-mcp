@@ -35,11 +35,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 || checkpointBytes + png.Length > PlayScenarioScreenshotOptions.MaximumRunPngBytes
             )
                 throw new IOException("Checkpoint PNG exceeds the 320-MiB image or 8-GiB session artifact budget.");
-            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(png, 0, png.Length);
-                stream.Flush(true);
-            }
+            WriteNew(path, stream => stream.Write(png, 0, png.Length));
             checkpointBytes += png.Length;
             return filename;
         }
@@ -102,8 +98,13 @@ namespace MCPForUnity.Runtime.PlayScenarios
 
         public static void WriteNew(string path, string json, int limit)
         {
-            path = CheckedAbsolute(path);
             byte[] bytes = Encode(json, limit);
+            WriteNew(path, stream => stream.Write(bytes, 0, bytes.Length));
+        }
+
+        internal static void WriteNew(string path, Action<FileStream> write)
+        {
+            path = CheckedAbsolute(path);
             string temporary = CheckedAbsolute(path + ".tmp");
             if (File.Exists(path) || File.Exists(temporary))
                 throw new IOException("Player output already exists; use a fresh run directory.");
@@ -113,7 +114,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     created = true;
-                    stream.Write(bytes, 0, bytes.Length);
+                    write(stream);
                     stream.Flush(true);
                 }
                 File.Move(temporary, path);

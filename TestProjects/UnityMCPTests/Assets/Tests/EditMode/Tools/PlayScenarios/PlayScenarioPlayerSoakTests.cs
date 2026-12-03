@@ -122,6 +122,37 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             Assert.That(File.ReadAllText(unrelated), Is.EqualTo("unrelated"));
         }
 
+        [Test]
+        public void PartialCheckpointWriteAndPublishCollisionPreserveOnlyExternalEvidence()
+        {
+            const string filename = "checkpoint-1-1-main-0-capture.png";
+            string path = Path.Combine(directory, filename);
+            Assert.Throws<IOException>(() => PlayScenarioPlayerFiles.WriteNew(path, stream =>
+                {
+                    stream.WriteByte(1);
+                    throw new IOException("Interrupted after writing a partial image.");
+                }));
+            Assert.That(File.Exists(path), Is.False);
+            Assert.That(File.Exists(path + ".tmp"), Is.False);
+
+            Assert.Throws<IOException>(() => PlayScenarioPlayerFiles.WriteNew(path, stream =>
+                {
+                    stream.WriteByte(2);
+                    File.WriteAllText(path, "external owner");
+                }));
+            Assert.That(File.Exists(path + ".tmp"), Is.False);
+            long bytes = 0;
+            using var journal = Journal();
+            PlayScenarioRun run = Execute(1, new Host());
+            run.Steps[0].Screenshot = new PlayScenarioScreenshotResult { Name = "capture" };
+            Assert.Throws<IOException>(() => journal.SaveCheckpoint(run.Steps[0], new byte[] { 3 }, ref bytes));
+            Assert.That(bytes, Is.Zero);
+            journal.Append(run, Report(run));
+            var next = Execute(2, new Host());
+            journal.Append(next, Report(next));
+            Assert.That(File.ReadAllText(path), Is.EqualTo("external owner"));
+        }
+
         [TestCase(null)]
         [TestCase("fixture-build-revision")]
         public void NullableBuildRevisionSurvivesPersistedJournalRoundTrip(string revision)
