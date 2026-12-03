@@ -93,7 +93,7 @@ def png(path, color=(0, 0, 0, 255), size=(2, 2)):
     return path
 
 
-def checkpoint_report(image, step_index, iteration):
+def checkpoint_report(image, step_index=0, iteration=1):
     value = report(states=("passed",) * iteration)
     value["steps"] = [
         {
