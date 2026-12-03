@@ -79,16 +79,30 @@ def list_tools(advertised: bool) -> None:
 
     config = get_config()
     result = anyio.run(list_advertised_tools, config)
-    if config.format != "text":
+    if config.format == "json":
         click.echo(format_output(result, config.format))
         return
     click.echo(f"Advertised tools ({result['total']}):")
+    if config.format == "table":
+        click.echo(f"Scope: {result['scope']}")
+        if instance := result["requested_instance"]:
+            click.echo(f"Requested instance: {instance}")
+        click.echo(f"Protocol: {result['observed_protocol']}")
+        click.echo(f"Consistency: {result['consistency']}")
     if result["consistency"] == "unverified_multi_page":
         click.echo(
             "Page consistency could not be verified because change notifications were unavailable."
         )
-    for entry in result["tools"]:
-        click.echo(f"  {entry['name']}")
+    names = [entry["name"] for entry in result["tools"]]
+    if config.format == "table":
+        click.echo()
+        click.echo("Name")
+        click.echo("-" * max(map(len, ["Name", *names])))
+        for name in names:
+            click.echo(name)
+    else:
+        for name in names:
+            click.echo(f"  {name}")
 
 
 def _validate_query(_ctx, _param, value):

@@ -28,7 +28,9 @@ def local_auth(monkeypatch):
         ("opaque:page/2", False, False, "json"),
         ("", False, True, "json"),
         ("", False, True, "text"),
+        ("", False, True, "table"),
         ("opaque:page/2", True, False, "json"),
+        ("opaque:page/2", True, False, "table"),
     ],
 )
 async def test_advertised_list_returns_every_page_or_no_partial_inventory(
@@ -63,7 +65,11 @@ async def test_advertised_list_returns_every_page_or_no_partial_inventory(
                     "name": "custom_fixture",
                     "description": "Only on the second SDK page",
                     "inputSchema": {"type": "object", "required": ["selector"]},
-                }
+                },
+                {
+                    "name": "third_fixture_with_a_name_that_exceeds_the_default_table_cell_width",
+                    "inputSchema": {"type": "object"},
+                },
             ],
         }
         if repeat_cursor:
@@ -97,9 +103,23 @@ async def test_advertised_list_returns_every_page_or_no_partial_inventory(
     assert result.exit_code == int(repeat_cursor), result.output
     assert pages == [(None, target), (supplemental, target)]
     assert "tools/call" not in trace
-    if output_format == "text":
+    names = [
+        "managed_fixture",
+        "custom_fixture",
+        "third_fixture_with_a_name_that_exceeds_the_default_table_cell_width",
+    ]
+    if output_format != "json":
+        if repeat_cursor:
+            assert "inventory limits" in result.stdout
+            assert all(name not in result.stdout for name in names)
+            return
+        assert "Advertised tools (3)" in result.stdout
         assert "Page consistency could not be verified" in result.stdout
-        assert "managed_fixture" in result.stdout and "custom_fixture" in result.stdout
+        lines = [line.strip() for line in result.stdout.splitlines()]
+        assert [line for line in lines if line in names] == names
+        if output_format == "table":
+            assert "selected_project" in result.stdout
+            assert target in result.stdout
         return
     payload = json.loads(result.stdout)
     if repeat_cursor:
@@ -108,10 +128,10 @@ async def test_advertised_list_returns_every_page_or_no_partial_inventory(
     else:
         assert payload["scope"] == "selected_project"
         assert payload["requested_instance"] == target
-        assert payload["total"] == 2
+        assert payload["total"] == 3
         if legacy:
             assert payload["consistency"] == "unverified_multi_page"
-        assert [row["name"] for row in payload["tools"]] == ["managed_fixture", "custom_fixture"]
+        assert [row["name"] for row in payload["tools"]] == names
         assert payload["tools"][1]["inputSchema"]["required"] == ["selector"]
 
 
