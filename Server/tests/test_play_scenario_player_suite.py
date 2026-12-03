@@ -288,10 +288,24 @@ def test_ctrl_c_requests_owned_child_cleanup_and_never_launches_remaining_childr
 
 @pytest.mark.parametrize("waiting_child", ["first", "third"])
 def test_whole_suite_deadline_preserves_the_native_child_report(
-    suite_bundle, owned_children, waiting_child
+    suite_bundle, owned_children, waiting_child, monkeypatch
 ):
     build, output, _manifest = suite_bundle
-    owned_children[0][waiting_child] = "wait_cancel"
+    modes, processes = owned_children
+    modes[waiting_child] = "wait_cancel"
+    index = 0 if waiting_child == "first" else 2
+    suite_budget = 60
+    real_time = player.time
+
+    def child_clock():
+        # Advance past the suite deadline after the intended process starts, independent of host load.
+        return real_time.monotonic() + (suite_budget if len(processes) > index else 0)
+
+    monkeypatch.setattr(
+        player,
+        "time",
+        SimpleNamespace(monotonic=child_clock, sleep=real_time.sleep, time=real_time.time),
+    )
     result = CliRunner().invoke(
         cli,
         [
@@ -303,14 +317,13 @@ def test_whole_suite_deadline_preserves_the_native_child_report(
             "--output-dir",
             str(output),
             "--max-runtime-seconds",
-            "2",
+            str(suite_budget),
         ],
     )
     assert result.exit_code == 1, result.output
     (directory,) = output.iterdir()
     report = json.loads((directory / "suite.json").read_text())
     assert report["status"] == "timed_out"
-    index = 0 if waiting_child == "first" else 2
     entries = report["scenarios"]
     assert [entry["status"] for entry in entries] == (
         ["succeeded"] * index + ["cancelled"] + ["skipped"] * (2 - index)
