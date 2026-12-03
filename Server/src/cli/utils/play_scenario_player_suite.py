@@ -90,7 +90,7 @@ class PlayerSuiteBundle(PlayerPayload):
         if len(set(names)) != len(names) or self.executable != EXECUTABLES[self.build_target]:
             raise PlayerLaunchError("Player suite child names or executable are invalid")
         scenes: set[str] = set()
-        payload = {field: getattr(self, field) for field in PlayerPayload.model_fields}
+        payload = {field: getattr(self, field) for field in PlayerPayload.model_fields.keys()}
         for child in self.children:
             # The parent has already validated the shared payload. Validate each unique
             # definition once, then attach that same verified v2 identity to every child.
