@@ -184,6 +184,29 @@ partial class Use {
         }
 
 
+def test_delegate_invocations_shadow_static_import_only_within_their_scope():
+    caller = facts(
+        "caller",
+        """using static UnityEngine.Resources;
+class Use {
+    void Parameter(System.Action<string> Load) {
+        Load("one");
+        UnityEngine.Resources.Load("two");
+    }
+    void Local() {
+        { System.Action<string> Load = _ => {}; Load("one"); }
+        Load("three");
+    }
+}""",
+    )
+    result = AnalysisIndex([Facts.from_dict(asdict(caller))], catalog()).analyze("caller")
+    assert [(edge.line, edge.key) for edge in result.edges] == [(5, "two"), (9, "three")]
+    assert {(issue["line"], issue["reason"]) for issue in result.unresolved} == {
+        (4, "unresolved_receiver"),
+        (8, "unresolved_receiver"),
+    }
+
+
 @pytest.mark.parametrize("braced", [False, True])
 @pytest.mark.parametrize(
     ("declaration", "expression", "key"),

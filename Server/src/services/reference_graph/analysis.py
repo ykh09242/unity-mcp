@@ -40,7 +40,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 22
+ANALYSIS_VERSION = 23
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -935,8 +935,11 @@ def parse_csharp(
             ):
                 if (
                     i >= 2
-                    and tokens[i - 1].kind == "id"
-                    and tokens[i - 2].text in ("{", ";", "}")
+                    and (
+                        tokens[i - 1].kind == "id"
+                        and tokens[i - 2].text in ("{", ";", "}", ".", "::")
+                        or tokens[i - 1].text == ">"
+                    )
                     and tokens[i + 1].text in ("=", ";")
                 ):
                     # A plain variable masks a field or constant only in its block.
@@ -1116,8 +1119,7 @@ def parse_csharp(
             tokens[start].lambda_parameter
             or start > 0
             and tokens[start - 1].text in (".", "?.")
-            or "." in name
-            and (receiver in locals_ or receiver in parameters or binding(receiver) is not None)
+            or (receiver in locals_ or receiver in parameters or binding(receiver) is not None)
             and tokens[start].text != "global",
             import_scopes[i],
             tuple(argument_names),
