@@ -743,7 +743,7 @@ def parse_csharp(
     indexer_parameters, accessor_bodies = {}, []
     parameter_positions = set()
     local_functions = defaultdict(dict)
-    type_arguments = _type_argument_openings(tokens, pairs, check)
+    type_arguments = _type_argument_openings(tokens, pairs, check) if "<" in source else {}
     for closing, opening in type_arguments.items():
         check()
         for position in (opening, closing):
@@ -1156,46 +1156,83 @@ def parse_csharp(
 def _type_argument_openings(
     tokens: list[Token], pairs: dict[int, int], check: Callable[[], None]
 ) -> dict[int, int]:
-    """Match type argument lists once; a comparison before '(' has no list to consume."""
-    openings, matches = [], {}
-    closing_run = []
-    for i, token in enumerate(tokens):
+    """Recognize complete type lists before applying expression disambiguation."""
+    # Parse suffixes right to left so nested and qualified types reuse their
+    # already-known ends. Trying each '<' independently rescans deep generics.
+    types, suffixes, argument_lists, candidates = {}, {}, {}, {}
+    size = len(tokens)
+    for i in range(size - 1, -1, -1):
         check()
+        token = tokens[i]
+        end = i + 1
         if token.text == "<":
-            openings.append(i)
-        elif not openings:
+            if end in argument_lists:
+                candidates[i] = argument_lists[end]
             continue
-        elif token.text == ">":
-            start = openings.pop()
-            following = tokens[i + 1].text if i + 1 < len(tokens) else ""
-            if following == ">" and openings:
-                # Consecutive closers may be a shift between separate comparison
-                # arguments. Commit the inner pairs only if the outer list closes.
-                closing_run.append((i, start))
-                continue
-            accepted = following != ">" and following in _TYPE_ARGUMENT_SUFFIXES
-            if i + 1 < len(tokens) and tokens[i + 1].kind == "id":
-                # A generic type pattern may precede a designation. Otherwise
-                # 'a < b, c > d' has a real expression boundary at the comma.
-                head = start - 1
-                while head >= 2 and tokens[head - 1].text in (".", "::"):
+        if token.text in ("?", "*", "["):
+            if token.text == "[":
+                while end < size and tokens[end].text == ",":
                     check()
-                    head -= 2
-                accepted = head > 0 and tokens[head - 1].text in _TYPE_PATTERN_PREFIXES
-            if accepted:
-                matches.update(closing_run)
-                matches[i] = start
-            closing_run.clear()
-            if following == "(":
-                openings.clear()  # An invocation cannot occur inside a type argument.
-        elif token.text in (")", "]"):
-            while openings and openings[-1] > pairs.get(i, -1):
-                openings.pop()
-        elif token.text == "(":
-            if tokens[i - 1].text not in ("<", ",", "("):  # A tuple type may start here.
-                openings.clear()
-        elif token.kind != "id" and token.text not in (".", "::", ",", "?", "*", "["):
-            openings.clear()
+                    end += 1
+                if end == size or tokens[end].text != "]":
+                    continue
+                end += 1
+            suffixes[i] = suffixes.get(end, end)
+            continue
+        if token.kind == "id":
+            if end in candidates:
+                end = candidates[end] + 1
+            if end < size and tokens[end].text in (".", "::"):
+                if end + 1 not in types:
+                    continue
+                end = types[end + 1]
+        elif token.text == "(" and i in pairs:
+            # A tuple type has at least two elements, each with an optional name.
+            close = pairs[i]
+            elements = 0
+            while end in types and end < close:
+                check()
+                end = types[end]
+                elements += 1
+                if end < close and tokens[end].kind == "id":
+                    end += 1
+                if end >= close or tokens[end].text != ",":
+                    break
+                end += 1
+                if end == close:
+                    break
+            if elements < 2 or end != close or tokens[close - 1].text == ",":
+                continue
+            end += 1
+        else:
+            continue
+        end = types[i] = suffixes.get(end, end)
+        if end < size and tokens[end].text == ">":
+            argument_lists[i] = end
+        elif end < size and tokens[end].text == "," and end + 1 in argument_lists:
+            argument_lists[i] = argument_lists[end + 1]
+
+    matches = {}
+    for start in reversed(candidates):  # Outer lists first for consecutive '>' tokens.
+        check()
+        close = candidates[start]
+        if start == 0 or tokens[start - 1].kind != "id" or close + 1 >= size:
+            continue
+        following = tokens[close + 1]
+        if following.text == ">":
+            accepted = close + 1 in matches
+        elif following.kind == "id":
+            # A generic type pattern can precede a designation. Ordinary
+            # 'a < b, c > d' has a real argument boundary at the comma.
+            head = start - 1
+            while head >= 2 and tokens[head - 1].text in (".", "::"):
+                check()
+                head -= 2
+            accepted = head > 0 and tokens[head - 1].text in _TYPE_PATTERN_PREFIXES
+        else:
+            accepted = following.text in _TYPE_ARGUMENT_SUFFIXES
+        if accepted:
+            matches[close] = start
     return matches
 
 
