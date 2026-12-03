@@ -871,12 +871,26 @@ async def test_hosted_rule_import_requires_both_grants_on_rest_and_mcp(hosted_gr
             assert store.rules_state() == original
         else:
             assert response.status_code == 200
-            assert response.json()["data"]["version"] == option["expected_version"] + 1
+            # Creating "new" publishes version 1. Reimporting "existing" preserves version 1.
+            assert response.json()["data"]["version"] == 1
             assert [cmd["params"]["action"] for cmd in graph.hub.sent] == ["status"]
             updated = {**option, "expected_version": response.json()["data"]["version"]}
-            assert (await graph.invoke("import_config", updated))["data"]["version"] == updated[
-                "expected_version"
-            ] + 1
+            before_retry = store.rules_state()
+            assert (await graph.invoke("import_config", updated))["data"]["version"] == 1
+            assert store.rules_state() == before_retry
+
+    changed = {
+        **options,
+        "expected_version": 1,
+        "config": {"call": "Custom.Load", "scheme": "path"},
+    }
+    if restricted:
+        with pytest.raises(OperationPermissionError):
+            await graph.invoke("import_config", changed, key)
+        assert store.rules_state() == original
+    else:
+        assert (await graph.invoke("import_config", changed))["data"]["version"] == 2
+        assert store.rules_state()["revision"] == original["revision"] + 1
 
 
 @pytest.mark.asyncio
