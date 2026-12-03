@@ -184,6 +184,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 {
                     ["name"] = "large-player",
                     ["completion_stable_ms"] = 0,
+                    ["setup_steps"] = Json()["setup_steps"],
                     ["steps"] = steps,
                 }
             );
@@ -206,7 +207,10 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 PlayScenarioDefinition.MaximumReportBytes
             );
             JObject report = JObject.Parse(PlayScenarioPlayerFiles.Read(path, PlayScenarioDefinition.MaximumReportBytes));
-            var ledger = (JArray)report["steps"];
+            var rows = (JArray)report["steps"];
+            Assert.That(rows.Count, Is.EqualTo((stepCount + 1) * repeats));
+            Assert.That(rows.Where(row => (string)row["stage"] == "setup").Select(row => (int)row["iteration"]), Is.EqualTo(Enumerable.Range(1, repeats)));
+            var ledger = rows.Where(row => (string)row["stage"] == "main").ToList();
             Assert.That(ledger.Count, Is.EqualTo(stepCount * repeats));
             Assert.That(
                 ledger
@@ -223,7 +227,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                     .All(valid => valid),
                 Is.True
             );
-            Assert.That(ledger.Count(row => row["detail"].Type == JTokenType.Null), Is.EqualTo((int)report["omitted_passed_step_details"]));
+            Assert.That(rows.Count(row => row["detail"].Type == JTokenType.Null), Is.EqualTo((int)report["omitted_passed_step_details"]));
             var iterations = (JArray)report["iteration_results"];
             Assert.That(iterations.Count, Is.EqualTo(repeats));
             Assert.That(iterations.Count(row => (string)row["status"] == "passed"), Is.EqualTo(failLastStep ? repeats - 1 : repeats));
@@ -231,7 +235,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             {
                 Assert.That((string)report["failure"]["code"], Is.EqualTo("state_provider_error"));
                 StringAssert.Contains("provider read failed", (string)report["failure"]["message"]);
-                StringAssert.Contains("provider read failed", (string)ledger.Last["detail"]);
+                StringAssert.Contains("provider read failed", (string)ledger.Last()["detail"]);
             }
         }
 
