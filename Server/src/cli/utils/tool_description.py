@@ -20,14 +20,19 @@ from cli.utils.doctor_connection import (
     ProjectGuardError,
     read_guarded_project,
 )
+from cli.utils.tool_inventory import (
+    _MAX_COMPONENTS,
+    _MAX_PAGES,
+    IncompleteToolInventory,
+    collect_stable_tools,
+    public_tool_fields,
+)
 from models.capabilities import ProjectCapabilitiesResponse
 from models.tool_description import ToolAvailability, ToolDescriptionReceipt
 from models.tool_diagnostics import ToolDiagnosticsResponse
 
 _READ_TIMEOUT_SECONDS = 15.0
 _CLEANUP_GRACE_SECONDS = 1.0
-_MAX_PAGES = 8
-_MAX_COMPONENTS = 512
 _MESSAGE_BYTES = 1_048_576
 _TOTAL_BYTES = 4_194_304
 _SCHEMA_BYTES = 262_144
@@ -122,48 +127,22 @@ def _evidence(reason="source_unavailable", *, observed=False):
 
 
 async def _listing(client, name, meta, deadline, state):
-    cursor, seen = None, set()
-    total = 0
-    fallback = False
-    for _ in range(_MAX_PAGES):
-        _remaining(deadline)
-        page = await client.list_tools_mcp(cursor=cursor, meta=meta)
-        total += len(page.tools)
-        if total > _MAX_COMPONENTS:
-            break
-        for tool in page.tools:
-            fallback |= tool.name == "execute_custom_tool"
-            if tool.name != name:
-                continue
-            state["advertised"] = True
-            raw = tool.model_dump(by_alias=True, exclude_none=True)
-            _checked_json(
-                {key: raw.get(key) for key in ("inputSchema", "outputSchema")}, _SCHEMA_BYTES
-            )
-            _checked_json(raw)
-            safe = {
-                key: value
-                for key, value in raw.items()
-                if key
-                in {"name", "title", "description", "inputSchema", "outputSchema", "annotations"}
-            }
-            if state["tool"] is not None and state["tool"] != safe:
-                state["tool"], state["advertised"] = None, None
-                break
-            state["tool"] = safe
-        else:
-            cursor = page.next_cursor
-            if cursor is None:
-                state["listing_complete"] = True
-                state["advertised"] = state["advertised"] is True
-                state["fallback_advertised"] = fallback
-                return
-            if isinstance(cursor, str) and 0 < len(cursor) <= 1024 and cursor not in seen:
-                seen.add(cursor)
-                continue
-        break
-    state["fallback_advertised"] = True if fallback else None
-    state["failure"] = "listing_incomplete"
+    try:
+        listing, consistency = await collect_stable_tools(client, meta, deadline)
+    except IncompleteToolInventory:
+        state["failure"] = "listing_incomplete"
+        state["evidence"]["tools_list"] = _evidence("listing_incomplete")
+        return
+    if (tool := listing.get(name)) is not None:
+        raw = tool.model_dump(by_alias=True, exclude_none=True)
+        _checked_json({key: raw.get(key) for key in ("inputSchema", "outputSchema")}, _SCHEMA_BYTES)
+        state["tool"] = public_tool_fields(_checked_json(raw))
+    state["advertised"] = tool is not None
+    state["fallback_advertised"] = "execute_custom_tool" in listing
+    state["listing_complete"] = True
+    state["evidence"]["tools_list"] = _evidence(
+        consistency, observed=consistency != "unverified_multi_page"
+    )
 
 
 async def _resource_uris(client, meta, deadline):
@@ -511,6 +490,7 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
         state["listing_complete"] = False
         for key in _RESOURCES:
             state["evidence"][key] = _evidence("selection_unverified")
+        state["evidence"]["tools_list"] = _evidence("selection_unverified")
     if guarded:
         state["evidence"]["project_guard"] = (
             _evidence("observed", observed=True)

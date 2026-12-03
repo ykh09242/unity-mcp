@@ -2,6 +2,7 @@
 
 from tests.timing import watchdog_timeout
 
+from contextlib import nullcontext
 import copy
 import json
 from typing import Literal
@@ -14,7 +15,15 @@ import pytest
 TARGET = "Fixture@aaaa1111"
 
 
-class SdkConnection:
+class UnmonitoredInventory:
+    tool_inventory_epoch = 0
+    legacy_tool_inventory_stamp = None
+
+    def watch_modern_tool_inventory(self):
+        return nullcontext(False)
+
+
+class SdkConnection(UnmonitoredInventory):
     """Adapt public in-memory SDK operations to the same no-cache helper surface."""
 
     def __init__(self, server, protocol, trace):
@@ -466,7 +475,7 @@ async def test_real_http_sdk_lifetime_preserves_auth_selection_and_schema(
     )
 
 
-class ScriptedConnection:
+class ScriptedConnection(UnmonitoredInventory):
     """No-network faults retain the actual SDK's public result shapes."""
 
     protocol_version = "2026-07-28"

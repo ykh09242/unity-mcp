@@ -176,14 +176,25 @@ async def test_advertised_list_requires_project_proof_before_listing(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("modern,churn", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "modern,churn,command,mutation",
+    [
+        (False, False, ["list", "--advertised"], "insert"),
+        (True, False, ["list", "--advertised"], "insert"),
+        (True, True, ["list", "--advertised"], "insert"),
+        (False, False, ["describe", "beta"], "remove"),
+        (True, False, ["schema", "beta"], "remove"),
+        (False, False, ["schema", "alpha"], "insert"),
+        (True, False, ["describe", "alpha"], "insert"),
+    ],
+)
 async def test_advertised_list_restarts_when_the_sdk_observes_a_catalog_change(
-    monkeypatch, modern, churn
+    monkeypatch, modern, churn, command, mutation
 ):
     from cli.main import cli
-    from cli.utils import advertised_tools
+    from cli.utils import advertised_tools, tool_description
 
-    # Given a paged server that inserts a tool before the first page during a read.
+    # Given a paged server that changes its first page during a scan.
     monkeypatch.setattr(settings, "enable_subscriptions_listen", modern)
     server = FastMCP("changing advertised tools")
     server.tool(name="beta")(lambda: "visible")
@@ -205,6 +216,7 @@ async def test_advertised_list_restarts_when_the_sdk_observes_a_catalog_change(
                 event_loop.call_soon_threadsafe(sdk_observed.set)
 
     monkeypatch.setattr(advertised_tools, "DiagnosticClient", ObservedClient)
+    monkeypatch.setattr(tool_description, "DiagnosticClient", ObservedClient)
     notification = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
 
     async def page(request, _headers):
@@ -213,7 +225,10 @@ async def test_advertised_list_restarts_when_the_sdk_observes_a_catalog_change(
         changed = cursor is not None and (churn or change_count == 0)
         if changed:
             change_count += 1
-            catalog.insert(0, "alpha" if change_count == 1 else f"added_{change_count}")
+            if mutation == "remove":
+                catalog.remove("beta")
+            else:
+                catalog.insert(0, "alpha" if change_count == 1 else f"added_{change_count}")
         listed = catalog[:1] if cursor is None else catalog[1:]
         result = {
             "resultType": "complete",
@@ -254,14 +269,21 @@ async def test_advertised_list_restarts_when_the_sdk_observes_a_catalog_change(
                 "--format",
                 "json",
                 "tool",
-                "list",
-                "--advertised",
+                *command,
             ],
         )
 
-    # Then a fresh scan sees the insertion, and sustained churn never yields a partial list.
-    assert result.exit_code == int(churn), result.output
+    # Then the CLI uses a fresh inventory and never reports a removed tool as callable.
+    assert result.exit_code == (3 if mutation == "remove" else int(churn)), result.output
     payload = json.loads(result.stdout)
+    if command[0] != "list":
+        assert change_count == 1
+        assert payload["advertised"] is (mutation == "insert")
+        if mutation == "remove":
+            assert payload["tool"] is None and payload["schema_source"] == "unavailable"
+        else:
+            assert payload["tool"]["name"] == "alpha"
+        return
     if churn:
         assert change_count == 3
         assert payload["code"] == "advertised_listing_incomplete"
