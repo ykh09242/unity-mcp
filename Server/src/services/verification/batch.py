@@ -1,5 +1,8 @@
 """Admit the script selection and coalesce its confirmed native writes."""
 
+import ntpath
+import posixpath
+
 from models.script_quality import MAX_SELECTED_SCRIPTS
 from services.verification.edits import complete_edit
 
@@ -15,16 +18,13 @@ def _write_action(command):
     return None
 
 
-def _script_selector(params, index):
+def _script_selector(params, index, dirname):
     name, path = params.get("name"), params.get("path")
     if not isinstance(name, str) or path is not None and not isinstance(path, str):
         return index
     path = path or ""
     if path.lower().endswith(".cs"):
-        # The peer's Path.GetDirectoryName is platform-dependent for backslashes.
-        if "\\" in path:
-            return (name, path)
-        path = path.rpartition("/")[0]
+        path = dirname(path)
     directory = path.strip().replace("\\", "/").rstrip("/") or "Scripts"
     if directory.lower() == "assets":
         directory = ""
@@ -33,25 +33,43 @@ def _script_selector(params, index):
     return (name, directory)
 
 
-def require_script_verification_capacity(commands):
-    selectors = {
-        _script_selector(command["params"], index)
-        for index, command in enumerate(commands)
-        if _write_action(command)
-    }
-    folded = {
-        (key[0].casefold(), key[1].casefold()) if isinstance(key, tuple) else key
-        for key in selectors
-    }
-    if len(folded) != len(selectors):
-        raise ValueError(
-            "Script targets for one verification cannot differ only in case. "
-            "Use the exact asset spelling or verify these targets in separate batches."
-        )
+def _check_script_selectors(selectors):
     if len(selectors) > MAX_SELECTED_SCRIPTS:
         raise ValueError(
             f"verification='scripts' supports at most {MAX_SELECTED_SCRIPTS} distinct script "
             "targets per batch. Split the commands before submitting them."
+        )
+    spellings = {}
+    for selector in selectors:
+        if not isinstance(selector, tuple):
+            continue
+        name, directory = selector
+        aliases = [directory]
+        if ntpath.isabs(directory) or posixpath.isabs(directory):
+            # A successful absolute target lives under the selected Editor's Assets
+            # folder. A project-relative spelling can appear in the same request.
+            parts = directory.split("/")
+            aliases.extend(
+                "/".join(parts[index + 1 :])
+                for index, part in enumerate(parts)
+                if part.lower() == "assets"
+            )
+        for alias in aliases:
+            key = (name.casefold(), alias.casefold())
+            if spellings.setdefault(key, (name, alias)) != (name, alias):
+                raise ValueError(
+                    "Script targets for one verification cannot differ only in case. "
+                    "Use the exact asset spelling or verify these targets in separate batches."
+                )
+
+
+def require_script_verification_capacity(commands):
+    writes = [(index, cmd["params"]) for index, cmd in enumerate(commands) if _write_action(cmd)]
+    # Unity's Path.GetDirectoryName follows the peer's OS. Both interpretations
+    # must be admissible because this check precedes any Editor contact.
+    for dirname in (posixpath.dirname, ntpath.dirname):
+        _check_script_selectors(
+            {_script_selector(params, index, dirname) for index, params in writes}
         )
 
 

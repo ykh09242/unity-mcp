@@ -76,6 +76,9 @@ async def test_script_verification_capacity_precedes_writes(
     [
         (("Runner", "Scripts"), ("Runner", "Assets/scripts")),
         (("Runner", "Scripts"), ("runner", "Scripts")),
+        (("Runner", "Assets/Scripts/Runner.cs"), ("runner", r"Assets\Scripts\runner.cs")),
+        (("Runner", "Scripts"), ("runner", r"Other\runner.cs")),
+        (("Runner", "Scripts"), ("Runner", "C:/Project/Assets/scripts/Runner.cs")),
     ],
 )
 async def test_case_ambiguous_script_verification_precedes_writes(
