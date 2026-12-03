@@ -11,6 +11,7 @@ namespace MCPForUnity.Editor.Setup
     {
         private readonly CancellationToken _cancellation;
         private readonly Func<double> _clock;
+        internal CancellationToken Cancellation => _cancellation;
         internal double RemainingSeconds { get; private set; }
         internal static double DefaultSeconds => OperationTimeouts.EnvironmentSeconds("UNITY_MCP_SKILL_SYNC_EDITOR_WAIT_TIMEOUT", 300);
 

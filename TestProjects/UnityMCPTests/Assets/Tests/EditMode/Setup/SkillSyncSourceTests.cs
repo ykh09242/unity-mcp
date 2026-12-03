@@ -78,6 +78,99 @@ namespace MCPForUnityTests.Editor.Setup
 
         private static object Latest(string branch = "beta") => Call(SourceType, "Latest", Repository, branch);
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CancellingBranchLookupStopsBeforeCommitOrTree(bool duringBody)
+        {
+            using var cancellation = new CancellationTokenSource();
+            using var entered = new ManualResetEventSlim();
+            using var handler = new BlockingHandler(entered, duringBody);
+            using var client = new HttpClient(handler);
+            var source = Latest();
+            var lookup = Task.Run(() =>
+                Assert.Catch<OperationCanceledException>(() => Call(typeof(SkillSyncService), "FetchSourceSnapshot", client, source, null, cancellation.Token))
+            );
+            try
+            {
+                Assert.IsTrue(entered.Wait(5000));
+                cancellation.Cancel();
+                Assert.IsTrue(lookup.Wait(5000));
+                Assert.AreEqual(1, handler.Requests);
+            }
+            finally
+            {
+                cancellation.Cancel();
+            }
+        }
+
+        private sealed class BlockingHandler : HttpMessageHandler
+        {
+            private readonly ManualResetEventSlim entered;
+            private readonly bool duringBody;
+            internal int Requests;
+
+            internal BlockingHandler(ManualResetEventSlim entered, bool duringBody)
+            {
+                this.entered = entered;
+                this.duringBody = duringBody;
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref Requests);
+                if (duringBody)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BlockingBody(entered)) };
+                entered.Set();
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                throw new InvalidOperationException();
+            }
+        }
+
+        private sealed class BlockingBody : MemoryStream
+        {
+            private readonly ManualResetEventSlim entered;
+            private bool readFirstByte;
+
+            internal BlockingBody(ManualResetEventSlim entered) => this.entered = entered;
+
+            public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                if (!readFirstByte)
+                {
+                    readFirstByte = true;
+                    buffer[offset] = 1;
+                    return 1;
+                }
+                entered.Set();
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                return 0;
+            }
+        }
+
+        [Test]
+        public void CancellationDuringMetadataCommitRollsBackInstalledFile()
+        {
+            using var cancellation = new CancellationTokenSource();
+            var preview = Preview(Latest(), A);
+            SkillSyncService.BeforeFileOperation = (operation, _) =>
+            {
+                if (operation == "metadata")
+                    cancellation.Cancel();
+            };
+            var result = SkillSyncService.ApplyPreview(
+                preview,
+                () => Snapshot(A),
+                (_, _) => Encoding.UTF8.GetBytes("skill"),
+                null,
+                cancellation: cancellation.Token
+            );
+            Assert.IsTrue(cancellation.IsCancellationRequested);
+            Assert.IsFalse(result.Success);
+            Assert.IsTrue(result.RolledBack, result.Error);
+            Assert.IsFalse(File.Exists(Path.Combine(_install, "SKILL.md")));
+            CollectionAssert.IsEmpty(Directory.GetDirectories(_root, ".unity-mcp-sync-*"));
+        }
+
         private static string Property(object source, string name) => (string)SourceType.GetProperty(name).GetValue(source);
 
         private static Func<T> TypedReader<T>(Func<object> read) => () => (T)read();
@@ -336,7 +429,7 @@ namespace MCPForUnityTests.Editor.Setup
         }
 
         private static SkillSyncService.RemoteSnapshot Fetch(HttpClient client, object source) =>
-            (SkillSyncService.RemoteSnapshot)Call(typeof(SkillSyncService), "FetchSourceSnapshot", client, source, null);
+            (SkillSyncService.RemoteSnapshot)Call(typeof(SkillSyncService), "FetchSourceSnapshot", client, source, null, CancellationToken.None);
 
         [Test]
         public void PinnedSnapshotIgnoresMovingBranchAndVerifiesExactCommitAndTree()

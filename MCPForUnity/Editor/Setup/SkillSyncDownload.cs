@@ -24,6 +24,7 @@ namespace MCPForUnity.Editor.Setup
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
             var token = timeout.Token;
+            token.ThrowIfCancellationRequested();
             using var response = client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).GetAwaiter().GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException($"Skill sync request failed (HTTP {(int)response.StatusCode}).");

@@ -34,12 +34,7 @@ namespace MCPForUnityTests.Editor.Setup
             MethodInfo method = Service.GetMethod("DownloadString", Internal);
             Type clientType = method.GetParameters()[0].ParameterType;
             using var client = (System.Net.Http.HttpClient)Activator.CreateInstance(clientType, handler);
-            return (string)Invoke(
-                method,
-                method.GetParameters().Length == 2
-                    ? new object[] { client, "https://fixture.invalid/tree" }
-                    : new object[] { client, "https://fixture.invalid/tree", limit }
-            );
+            return (string)Invoke(method, client, "https://fixture.invalid/tree", limit, CancellationToken.None);
         }
 
         [TestCase(null)]

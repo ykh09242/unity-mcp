@@ -162,7 +162,7 @@ namespace MCPForUnity.Editor.Setup
                     ListFiles(installPath); // Reject linked roots before any remote request.
                     using var client = CreateGitHubClient();
                     budget.ThrowIfCancellationRequested();
-                    var snapshot = FetchSourceSnapshot(client, source, log);
+                    var snapshot = FetchSourceSnapshot(client, source, log, cancellationToken);
                     budget.ThrowIfCancellationRequested();
                     preview = CreateSourcePreview(source, installPath, snapshot);
                     budget.ThrowIfCancellationRequested();
@@ -206,12 +206,17 @@ namespace MCPForUnity.Editor.Setup
                         () =>
                         {
                             budget.ThrowIfCancellationRequested();
-                            return FetchSourceSnapshot(client, preview.Source, log);
+                            return FetchSourceSnapshot(client, preview.Source, log, cancellationToken);
                         },
                         (path, limit) =>
                         {
                             budget.ThrowIfCancellationRequested();
-                            return DownloadBytes(client, BuildRawFileUrl(repository, preview.CommitSha, CombineRemotePath(SkillSubdir, path)), limit);
+                            return SkillSyncDownload.ReadBytes(
+                                client,
+                                BuildRawFileUrl(repository, preview.CommitSha, CombineRemotePath(SkillSubdir, path)),
+                                limit,
+                                cancellationToken
+                            );
                         },
                         log,
                         budget
@@ -293,26 +298,34 @@ namespace MCPForUnity.Editor.Setup
             Func<string, long, byte[]> download,
             Action<string> log,
             SkillSyncWaitBudget budget
-        ) => ApplyPreview(preview, fetchSnapshot, download, log, () =>
-            {
-                budget?.ThrowIfCancellationRequested();
-                if (preview?.Source?.IsPackagePinned == true)
+        ) =>
+            ApplyPreview(
+                preview,
+                fetchSnapshot,
+                download,
+                log,
+                () =>
                 {
-                    SkillSyncSource current;
-                    try
+                    budget?.ThrowIfCancellationRequested();
+                    if (preview?.Source?.IsPackagePinned == true)
                     {
-                        current = readInstalled();
+                        SkillSyncSource current;
+                        try
+                        {
+                            current = readInstalled();
+                        }
+                        catch (Exception error)
+                        {
+                            throw new InvalidOperationException(
+                                "The installed package selection could not be re-read. Preview again before applying. " + error.Message,
+                                error
+                            );
+                        }
+                        preview.Source.RequireCurrentSelection(current);
                     }
-                    catch (Exception error)
-                    {
-                        throw new InvalidOperationException(
-                            "The installed package selection could not be re-read. Preview again before applying. " + error.Message,
-                            error
-                        );
-                    }
-                    preview.Source.RequireCurrentSelection(current);
-                }
-            });
+                },
+                budget?.Cancellation ?? default
+            );
 
         private static SkillSyncSource ReadInstalledWithBudget(SkillSyncWaitBudget budget) =>
             budget.Read(() =>
@@ -326,7 +339,8 @@ namespace MCPForUnity.Editor.Setup
             Func<RemoteSnapshot> fetchSnapshot,
             Func<string, long, byte[]> download,
             Action<string> log,
-            Action validateSelection = null
+            Action validateSelection = null,
+            CancellationToken cancellation = default
         )
         {
             lock (ApplyGate)
@@ -349,7 +363,8 @@ namespace MCPForUnity.Editor.Setup
                             validateSelection?.Invoke();
                             ValidateRemotePreview(preview, fetchSnapshot());
                         },
-                        validateSelection
+                        validateSelection,
+                        cancellation
                     );
                     return new SyncResult
                     {
@@ -495,11 +510,16 @@ namespace MCPForUnity.Editor.Setup
             return true;
         }
 
-        internal static RemoteSnapshot FetchSourceSnapshot(HttpClient client, SkillSyncSource source, Action<string> log)
+        internal static RemoteSnapshot FetchSourceSnapshot(
+            HttpClient client,
+            SkillSyncSource source,
+            Action<string> log,
+            CancellationToken cancellation = default
+        )
         {
             if (source == null || !TryParseGitHubRepository(source.RepoUrl, out var repoInfo))
                 throw new InvalidOperationException("A valid skill source is required.");
-            string commitSha = source.Revision ?? FetchBranchHeadCommitSha(client, repoInfo, source.Branch, log);
+            string commitSha = source.Revision ?? FetchBranchHeadCommitSha(client, repoInfo, source.Branch, log, cancellation);
             if (!SkillSyncSource.IsCommit(commitSha))
                 throw new InvalidOperationException("GitHub did not return a full skill commit identity.");
             commitSha = commitSha.ToLowerInvariant();
@@ -507,9 +527,9 @@ namespace MCPForUnity.Editor.Setup
             JObject commit;
             try
             {
-                commit = JObject.Parse(DownloadString(client, commitUrl, SkillSyncDownload.MaxBranchBytes));
+                commit = JObject.Parse(DownloadString(client, commitUrl, SkillSyncDownload.MaxBranchBytes, cancellation));
             }
-            catch (Exception error)
+            catch (Exception error) when (!(error is OperationCanceledException))
             {
                 throw new InvalidOperationException($"Skill commit {commitSha} is unavailable or invalid for {source.Description}: {error.Message}", error);
             }
@@ -518,7 +538,7 @@ namespace MCPForUnity.Editor.Setup
                 throw new InvalidOperationException("GitHub returned a different or invalid skill commit/tree identity.");
             var treeApiUrl = BuildTreeApiUrl(repoInfo, treeSha);
             log?.Invoke($"Fetching remote directory tree at commit {ShortCommit(commitSha)}...");
-            var json = DownloadString(client, treeApiUrl);
+            var json = DownloadString(client, treeApiUrl, SkillSyncDownload.MaxTreeBytes, cancellation);
             SkillSyncDownload.ValidateTreeJson(json);
             var treeResponse = JsonUtility.FromJson<GitHubTreeResponse>(json);
             if (treeResponse == null || treeResponse.tree == null || treeResponse.sha != treeSha)
@@ -585,11 +605,17 @@ namespace MCPForUnity.Editor.Setup
             return new RemoteSnapshot(commitSha, normalizedSubdir, remoteFiles);
         }
 
-        private static string FetchBranchHeadCommitSha(HttpClient client, GitHubRepoInfo repoInfo, string branch, Action<string> log)
+        private static string FetchBranchHeadCommitSha(
+            HttpClient client,
+            GitHubRepoInfo repoInfo,
+            string branch,
+            Action<string> log,
+            CancellationToken cancellation
+        )
         {
             var branchApiUrl = BuildBranchApiUrl(repoInfo, branch);
             log?.Invoke($"Fetching branch head commit...");
-            var branchJson = DownloadString(client, branchApiUrl, SkillSyncDownload.MaxBranchBytes);
+            var branchJson = DownloadString(client, branchApiUrl, SkillSyncDownload.MaxBranchBytes, cancellation);
             var branchResponse = JsonUtility.FromJson<GitHubBranchResponse>(branchJson);
             var commitSha = branchResponse?.commit?.sha?.Trim();
             if (string.IsNullOrWhiteSpace(commitSha))
@@ -627,17 +653,12 @@ namespace MCPForUnity.Editor.Setup
             return client;
         }
 
-        internal static string DownloadString(HttpClient client, string url, int maxBytes = SkillSyncDownload.MaxTreeBytes)
+        internal static string DownloadString(HttpClient client, string url, int maxBytes, CancellationToken cancellation)
         {
-            byte[] bytes = SkillSyncDownload.ReadBytes(client, url, maxBytes);
+            byte[] bytes = SkillSyncDownload.ReadBytes(client, url, maxBytes, cancellation);
             using var stream = new MemoryStream(bytes, false);
             using var reader = new StreamReader(stream, Encoding.UTF8, true);
             return reader.ReadToEnd();
-        }
-
-        private static byte[] DownloadBytes(HttpClient client, string url, long maxBytes)
-        {
-            return SkillSyncDownload.ReadBytes(client, url, maxBytes);
         }
 
         internal static string NormalizeRemotePath(string path)
@@ -924,7 +945,8 @@ namespace MCPForUnity.Editor.Setup
             Func<string, long, byte[]> download,
             Action<string> log,
             Action revalidateRemote,
-            Action validateSelection = null
+            Action validateSelection = null,
+            CancellationToken cancellation = default
         )
         {
             pathComparison = StringComparison.OrdinalIgnoreCase;
@@ -979,6 +1001,7 @@ namespace MCPForUnity.Editor.Setup
                 foreach (var file in writes)
                 {
                     BeforeFileOperation?.Invoke("stage", file.Key);
+                    cancellation.ThrowIfCancellationRequested();
                     string stagePath = ResolvePathUnderRoot(transactionRoot, "new-" + index++, pathComparison);
                     using (var stream = new FileStream(stagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
@@ -1012,6 +1035,7 @@ namespace MCPForUnity.Editor.Setup
                         throw new IOException("Skill sync metadata changed during apply.");
                     Install(file.Key);
                 }
+                cancellation.ThrowIfCancellationRequested();
                 committed = true;
             }
             catch (Exception error)
@@ -1097,6 +1121,7 @@ namespace MCPForUnity.Editor.Setup
             void Backup(string path, string expectedHash)
             {
                 BeforeFileOperation?.Invoke("backup", path);
+                cancellation.ThrowIfCancellationRequested();
                 validateSelection?.Invoke();
                 string current = ResolvePathUnderRoot(targetRoot, path, pathComparison);
                 if (!File.Exists(current) || ComputeGitBlobSha1(current) != expectedHash)
@@ -1109,6 +1134,7 @@ namespace MCPForUnity.Editor.Setup
             void Install(string path)
             {
                 BeforeFileOperation?.Invoke("install", path);
+                cancellation.ThrowIfCancellationRequested();
                 validateSelection?.Invoke();
                 string destination = ResolvePathUnderRoot(targetRoot, path, pathComparison);
                 RemoveEmptyDestinationDirectories(
