@@ -124,6 +124,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             return presentTypes;
         }
 
+        private const int CandidateLimit = 8;
+
         internal static ErrorResponse ResolveMutationTarget(JToken targetToken, string searchMethod, out GameObject target, JObject findParams = null)
         {
             bool exactId = (string.IsNullOrEmpty(searchMethod) || searchMethod == "by_id") && int.TryParse(targetToken?.ToString(), out _);
@@ -132,18 +134,43 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 findParams = findParams == null ? new JObject() : (JObject)findParams.DeepClone();
                 findParams["searchInactive"] = true;
             }
-            const int candidateLimit = 8;
-            var matches = FindObjectsInternal(targetToken, searchMethod, true, findParams, candidateLimit, requireUniqueTarget: true);
+            var matches = FindObjectsInternal(targetToken, searchMethod, true, findParams, CandidateLimit, requireUniqueTarget: true);
+            if (matches.Count == 0)
+            {
+                target = null;
+                return new ErrorResponse($"Target GameObject ('{targetToken}') not found using method '{searchMethod ?? "default"}'.");
+            }
+            return SelectMutationMatch(targetToken, "target", matches, out target);
+        }
+
+        internal static ErrorResponse ResolveSecondaryTarget(JToken selector, string field, out GameObject target, bool preferNumericName = false)
+        {
+            // The look-at numeric-name compatibility search falls back to its usual ID lookup only on a miss.
+            if (preferNumericName && selector?.Type == JTokenType.String && int.TryParse(selector.ToString(), out _))
+            {
+                var named = FindObjectsInternal(selector, "by_name", true, limit: CandidateLimit);
+                if (named.Count != 0)
+                    return SelectMutationMatch(selector, field, named, out target);
+            }
+            var matches = FindObjectsInternal(selector, "by_id_or_name_or_path", true, limit: CandidateLimit, requireUniqueTarget: true);
+            return SelectMutationMatch(selector, field, matches, out target);
+        }
+
+        private static ErrorResponse SelectMutationMatch(JToken selector, string field, List<GameObject> matches, out GameObject target)
+        {
             target = matches.Count == 1 ? matches[0] : null;
             if (target != null)
                 return null;
             if (matches.Count == 0)
-                return new ErrorResponse($"Target GameObject ('{targetToken}') not found using method '{searchMethod ?? "default"}'.");
+                return new ErrorResponse($"GameObject '{selector}' for '{field}' not found.");
             return new ErrorResponse(
                 "ambiguous_target",
                 new
                 {
-                    message = "Multiple GameObjects match the target. Retry with search_method='by_id' and the intended instance ID.",
+                    parameter = field,
+                    message = field == "target"
+                        ? "Multiple GameObjects match the target. Retry with search_method='by_id' and the intended instance ID."
+                        : $"Multiple GameObjects match '{field}'. Retry with the intended instance ID for that parameter.",
                     candidates = matches.Select(go => new { instanceID = go.GetInstanceIDCompat(), path = GameObjectLookup.GetGameObjectPath(go) }).ToArray(),
                 }
             );

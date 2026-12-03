@@ -53,8 +53,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             throw new ArgumentException("'space' must be 'local' or 'world'.");
         }
 
-        internal static GameObjectTransformOptions Read(JObject parameters, GameObject target = null)
+        internal static ErrorResponse Read(JObject parameters, out GameObjectTransformOptions options, GameObject target = null)
         {
+            options = null;
             bool world = ReadWorld(parameters);
             if (world && parameters["scale"] != null && parameters["scale"].Type != JTokenType.Null)
                 throw new ArgumentException("World scale is unsupported; scale is local only.");
@@ -66,9 +67,13 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 throw new ArgumentException("'detach' conflicts with a nonempty parent.");
             if (detach && target == null)
                 throw new ArgumentException("'detach' is only supported by modify.");
-            GameObject parent = hasParent ? ManageGameObjectCommon.FindObjectInternal(parentToken, "by_id_or_name_or_path") : null;
-            if (hasParent && parent == null)
-                throw new ArgumentException($"Parent ('{parentToken}') not found.");
+            GameObject parent = null;
+            if (hasParent)
+            {
+                var error = ManageGameObjectCommon.ResolveSecondaryTarget(parentToken, "parent", out parent);
+                if (error != null)
+                    return error;
+            }
             if (target != null && parent != null && parent.transform.IsChildOf(target.transform))
                 throw new ArgumentException("Parent would create a hierarchy loop.");
 
@@ -94,7 +99,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     throw new ArgumentException($"'sibling_index' must be between 0 and {maximum} for the destination.");
                 sibling = index;
             }
-            return new GameObjectTransformOptions(world, parentSpecified, parent, preserveWorld, sibling);
+            options = new GameObjectTransformOptions(world, parentSpecified, parent, preserveWorld, sibling);
+            return null;
         }
 
         internal bool Apply(Transform transform, Vector3? position, Vector3? rotation, Vector3? scale)

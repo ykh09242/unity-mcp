@@ -42,17 +42,14 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     && lookAtToken.Type != JTokenType.Date
                 )
                     return new ErrorResponse("'look_at_target' must be a position [x,y,z] or a GameObject name/path/ID.");
-                // A numeric string explicitly selected by name retains its legacy name precedence.
-                GameObject lookAtGo =
-                    searchMethod == "by_name" && lookAtToken.Type == JTokenType.String && int.TryParse(lookAtToken.ToString(), out _)
-                        ? ManageGameObjectCommon.FindObjectInternal(lookAtToken, "by_name")
-                        : null;
-                if (lookAtGo == null)
-                    lookAtGo = ManageGameObjectCommon.FindObjectInternal(lookAtToken, "by_id_or_name_or_path");
-                if (lookAtGo == null)
-                {
-                    return new ErrorResponse($"look_at_target '{lookAtToken}' could not be resolved as a position [x,y,z] or found as a GameObject.");
-                }
+                var referenceError = ManageGameObjectCommon.ResolveSecondaryTarget(
+                    lookAtToken,
+                    "look_at_target",
+                    out GameObject lookAtGo,
+                    preferNumericName: searchMethod == "by_name"
+                );
+                if (referenceError != null)
+                    return referenceError;
                 lookAtPos = lookAtGo.transform.position;
             }
 

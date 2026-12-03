@@ -83,7 +83,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 position = ManageGameObjectCommon.ReadOptionalVector3(@params, "position");
                 rotation = ManageGameObjectCommon.ReadOptionalVector3(@params, "rotation");
                 scale = ManageGameObjectCommon.ReadOptionalVector3(@params, "scale");
-                transformOptions = GameObjectTransformOptions.Read(@params);
+                var transformError = GameObjectTransformOptions.Read(@params, out transformOptions);
+                if (transformError != null)
+                    return transformError;
                 ManageGameObjectCommon.ValidateComponentParameters(@params, validateRemovals: false);
             }
             catch (ArgumentException e)

@@ -46,7 +46,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 rotation = ManageGameObjectCommon.ReadOptionalVector3(@params, "rotation");
                 scale = ManageGameObjectCommon.ReadOptionalVector3(@params, "scale");
                 isStatic = @params["isStatic"]?.ReadScalar<bool?>();
-                transformOptions = GameObjectTransformOptions.Read(@params, targetGo);
+                var transformError = GameObjectTransformOptions.Read(@params, out transformOptions, targetGo);
+                if (transformError != null)
+                    return transformError;
                 var plannedTypes = ManageGameObjectCommon.ValidateComponentParameters(@params, validateRemovals: true, componentSource: targetGo);
                 var propertyError = GameObjectComponentHelpers.ValidateModifyPropertyTargets(targetGo, @params["componentProperties"] as JObject, plannedTypes);
                 if (propertyError != null)

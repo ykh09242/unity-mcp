@@ -6,6 +6,7 @@ using MCPForUnity.Editor.Tools.GameObjects;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -78,6 +79,83 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.AreEqual(duplicate ? 3 : 2, root.transform.childCount);
             Assert.AreEqual(Vector3.zero, first.transform.position);
             Assert.AreEqual(duplicate ? Vector3.zero : new Vector3(3, 4, 5), second.transform.position);
+        }
+
+        [TestCase("create", "parent")]
+        [TestCase("modify", "parent")]
+        [TestCase("duplicate", "parent")]
+        [TestCase("move_relative", "reference_object")]
+        [TestCase("look_at", "look_at_target")]
+        public void SecondarySelectorReturnsBothChoicesBeforeUndoAndAcceptsExactId(string action, string field)
+        {
+            var left = new GameObject("Left");
+            var right = new GameObject("Right");
+            var subject = new GameObject("Subject");
+            left.transform.SetParent(root.transform);
+            right.transform.SetParent(root.transform);
+            subject.transform.SetParent(root.transform);
+            first.transform.SetParent(left.transform);
+            second.transform.SetParent(right.transform);
+            first.name = second.name = "Socket";
+            first.transform.position = Vector3.left * 5;
+            second.transform.position = Vector3.right * 5;
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["target"] = subject.GetInstanceIDCompat(),
+                ["searchMethod"] = "by_id",
+                [field] = "Socket",
+            };
+            if (action == "create")
+                request["name"] = "NewChild";
+            if (action == "move_relative")
+                request["offset"] = new JArray(0, 0, 0);
+            int group = Undo.GetCurrentGroup();
+            int roots = ownedScene.rootCount;
+            int descendants = root.GetComponentsInChildren<Transform>(true).Length;
+            var previousSelection = Selection.objects;
+            var previousActive = Selection.activeObject;
+            try
+            {
+                var rejected = JObject.FromObject(ManageGameObject.HandleCommand(request));
+                Assert.AreEqual("ambiguous_target", (string)rejected["code"], rejected.ToString());
+                Assert.AreEqual(field, (string)rejected["data"]["parameter"]);
+                var candidates = (JArray)rejected["data"]["candidates"];
+                CollectionAssert.AreEquivalent(
+                    new[] { first.GetInstanceIDCompat(), second.GetInstanceIDCompat() },
+                    candidates.Select(row => (int)row["instanceID"])
+                );
+                CollectionAssert.AreEquivalent(
+                    new[] { GameObjectLookup.GetGameObjectPath(first), GameObjectLookup.GetGameObjectPath(second) },
+                    candidates.Select(row => (string)row["path"])
+                );
+                Assert.AreEqual(group, Undo.GetCurrentGroup());
+                Assert.AreEqual(roots, ownedScene.rootCount);
+                Assert.AreEqual(descendants, root.GetComponentsInChildren<Transform>(true).Length);
+                Assert.AreEqual(root.transform, subject.transform.parent);
+                Assert.AreEqual(Vector3.zero, subject.transform.position);
+                Assert.AreEqual(Quaternion.identity, subject.transform.rotation);
+
+                request[field] = second.GetInstanceIDCompat();
+                var retried = JObject.FromObject(ManageGameObject.HandleCommand(request));
+                Assert.IsTrue(retried.Value<bool>("success"), retried.ToString());
+                Assert.AreEqual(0, first.transform.childCount);
+                if (action == "move_relative")
+                    Assert.AreEqual(second.transform.position, subject.transform.position);
+                else if (action == "look_at")
+                    Assert.That(Vector3.Dot(subject.transform.forward, Vector3.right), Is.GreaterThan(0.99999f));
+                else
+                {
+                    Assert.AreEqual(1, second.transform.childCount);
+                    if (action == "modify")
+                        Assert.AreSame(subject.transform, second.transform.GetChild(0));
+                }
+            }
+            finally
+            {
+                Selection.objects = previousSelection;
+                Selection.activeObject = previousActive;
+            }
         }
 
         [TestCase("look_at")]

@@ -22,11 +22,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 return new ErrorResponse("'reference_object' parameter is required for 'move_relative' action.");
             }
 
-            GameObject referenceGo = ManageGameObjectCommon.FindObjectInternal(referenceToken, "by_id_or_name_or_path");
-            if (referenceGo == null)
-            {
-                return new ErrorResponse($"Reference object '{referenceToken}' not found.");
-            }
+            var referenceError = ManageGameObjectCommon.ResolveSecondaryTarget(referenceToken, "reference_object", out GameObject referenceGo);
+            if (referenceError != null)
+                return referenceError;
 
             string direction = @params["direction"]?.ToString()?.ToLowerInvariant();
             float distance = @params["distance"]?.ReadScalar<float?>() ?? 1f;

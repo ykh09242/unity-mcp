@@ -43,9 +43,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 && !(parentToken.Type == JTokenType.String && string.IsNullOrEmpty(parentToken.ToString()))
             )
             {
-                newParent = ManageGameObjectCommon.FindObjectInternal(parentToken, "by_id_or_name_or_path");
-                if (newParent == null)
-                    return new ErrorResponse($"Parent GameObject '{parentToken}' not found.");
+                var parentError = ManageGameObjectCommon.ResolveSecondaryTarget(parentToken, "parent", out newParent);
+                if (parentError != null)
+                    return parentError;
             }
 
             Transform duplicateParent =
