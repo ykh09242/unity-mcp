@@ -9,6 +9,7 @@ from models import MCPResponse
 from models.response_lifetime import ResponsePollLifetime
 from models.response_limits import response_limit_error
 from services.tools.shared_tool_reads import SharedReadCapacityError
+from transport.command_budget import http_request_budget
 from transport.command_timeout import stdio_request_deadline
 from transport.legacy.unity_connection import get_authenticated_stdio_generation
 
@@ -109,11 +110,25 @@ async def wait_for_test_job(
     )
 
     deadline = test_job_wait_deadline.get()
+    request = http_request_budget.get()
     if deadline is None:
-        deadline = asyncio.get_event_loop().time() + wait_timeout
+        started = request.started_at if request is not None else asyncio.get_event_loop().time()
+        deadline = started + wait_timeout
     poll_interval = 2.0  # Poll Unity every 2 seconds
     response = None
     last_error = None
+
+    def next_poll_delay():
+        remaining = deadline - asyncio.get_event_loop().time()
+        if (
+            remaining <= poll_interval
+            and request is not None
+            and request.budget.expires_at == deadline
+        ):
+            # No further status read fits before the shared HTTP deadline.
+            # Sleeping to that instant would cancel delivery of the last observation.
+            return 0.0
+        return max(0.0, min(poll_interval, remaining))
 
     async def generation():
         remaining = deadline - asyncio.get_event_loop().time()
@@ -250,10 +265,10 @@ async def wait_for_test_job(
                 if str(error) == "outcome_unknown":
                     last_error["error"] = "The test job status reply was lost."
                     return expired()
-                remaining = deadline - asyncio.get_event_loop().time()
-                if remaining <= 0:
+                delay = next_poll_delay()
+                if delay <= 0:
                     return expired()
-                await asyncio.sleep(min(poll_interval, remaining))
+                await asyncio.sleep(delay)
                 continue
             except SharedReadCapacityError:
                 return MCPResponse(**response_limit_error("result_capacity"))
@@ -303,11 +318,7 @@ async def wait_for_test_job(
             if status in TERMINAL_TEST_STATUSES and not native_test_cleanup_pending(data):
                 return test_job_response(response)
 
-            # Check timeout
-            remaining = deadline - asyncio.get_event_loop().time()
-            if remaining <= 0:
-                # Timeout reached, return current status
-                return test_job_response(response)
-
-            # Wait before next poll (but don't exceed remaining time)
-            await asyncio.sleep(min(poll_interval, remaining))
+            delay = next_poll_delay()
+            if delay <= 0:
+                return expired()
+            await asyncio.sleep(delay)

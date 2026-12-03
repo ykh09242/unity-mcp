@@ -87,6 +87,50 @@ async def completed_wait(client, runtime, params):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_pending", [False, True])
+@pytest.mark.parametrize("task", [False, True])
+async def test_explicit_wait_expiry_delivers_last_status(
+    command_hub, tmp_path, monkeypatch, cleanup_pending, task
+):
+    from transport.models import CommandResultMessage
+    from transport.plugin_hub import PluginHub
+
+    target = "Fixture@99a6a4da94b65b84"
+    await command_hub.registry.register("session", "Fixture", target.split("@")[1], "6000")
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.5)
+    status = {"job_id": "existing", "status": "succeeded" if cleanup_pending else "running"}
+    if cleanup_pending:
+        status["native_control"] = {"released": False, "final_witness": False}
+
+    async def answer(message):
+        command_hub.sent.append(message["name"])
+        await command_hub.endpoint._handle_command_result(
+            command_hub.websocket,
+            CommandResultMessage(id=message["id"], result={"success": True, "data": status}),
+        )
+
+    command_hub.websocket.send_json = answer
+    async with bound_http(tmp_path, monkeypatch) as (client, runtime):
+        params = {
+            "name": "get_test_job",
+            "arguments": {"job_id": "existing", "wait_timeout": 1, "unity_instance": target},
+        }
+        outcome = (
+            await completed_wait(client, runtime, params)
+            if task
+            else await bound_call(client, "tools/call", params)
+        )
+    result = outcome["result"]
+    assert result["isError"] is False
+    payload = result["structuredContent"]["result"]
+    assert payload["success"] and payload["data"]["status"] == status["status"]
+    if cleanup_pending:
+        assert payload["data"]["native_cleanup_pending"] is True
+        assert payload["hint"] == "wait_for_native_cleanup"
+    assert command_hub.sent == ["get_test_job"]
+
+
+@pytest.mark.asyncio
 async def test_explicit_wait_task_captures_full_poll_budget(command_hub, tmp_path, monkeypatch):
     from services.tools.test_job_wait import test_job_wait_deadline
     from transport.command_budget import http_request_budget

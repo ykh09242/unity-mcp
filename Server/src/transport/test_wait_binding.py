@@ -175,7 +175,8 @@ def install_test_job_tasks(
         wait_timeout = params.arguments.get("wait_timeout", 30)
         inner = test_job_wait_deadline.get() if params.name == "get_test_job" else None
         if inner is None:
-            inner = loop.time() + wait_timeout
+            started = snapshot.started_at if params.name == "get_test_job" else loop.time()
+            inner = started + wait_timeout
         instance = await context.get_state("unity_instance")
         session_id = await context.get_state("unity_session_id")
         user_id = await context.get_state("user_id") if remote_hosted else None
