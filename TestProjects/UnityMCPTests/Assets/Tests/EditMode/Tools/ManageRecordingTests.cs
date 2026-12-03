@@ -63,12 +63,12 @@ namespace MCPForUnityTests.EditMode.Tools
                 Directory.Delete(_root, true);
         }
 
-        private FakeEncoder Start(RecordingOptions options = null, string folder = null)
+        private FakeEncoder Start(RecordingOptions options = null, string folder = null, string id = "fixture", double now = 100)
         {
             options = options ?? new RecordingOptions("game_view", 32, 32, 10, 2);
             string output = RecordingOptions.ResolveOutputPath(_root, folder, "fixture.mp4", "fixture");
             FakeEncoder encoder = null;
-            _job = new RecordingJob("fixture", options, _root, output, 100, (path, config) => encoder = new FakeEncoder(path));
+            _job = new RecordingJob(id, options, _root, output, now, (path, config) => encoder = new FakeEncoder(path));
             return encoder;
         }
 
@@ -168,6 +168,46 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.That(capabilities.Value<bool>("game_view_requires_rendered_frames"), Is.True);
             Assert.That(capabilities.Value<double>("frame_timeout_seconds"), Is.EqualTo(5));
             Assert.That(UnityEditor.EditorWindow.focusedWindow, Is.SameAs(focused));
+        }
+
+        [Test]
+        public void RepeatedStartResolvesActiveAndRetainedJobsWithoutAllocatingAnotherEncoder()
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var active = typeof(ManageRecording).GetField("_active", flags);
+            var previous = (RecordingJob)active.GetValue(null);
+            if (previous?.IsActive == true)
+                Assert.Ignore("An active recording owns the capture hooks.");
+            var history = (List<JObject>)typeof(ManageRecording).GetField("History", flags).GetValue(null);
+            string id = Guid.NewGuid().ToString("N");
+            double now = UnityEditor.EditorApplication.timeSinceStartup;
+            var encoder = Start(new RecordingOptions("scene_view", 32, 32, 1, 60), id: id, now: now);
+            _job.AddFrame(null, 32, 32, now);
+            var request = new JObject { ["action"] = "start", ["job_id"] = id };
+            try
+            {
+                active.SetValue(null, _job);
+                var replay = JObject.FromObject(ManageRecording.HandleCommand(request));
+                Assert.That(replay.Value<bool>("success"), Is.True, replay.ToString());
+                Assert.That((string)replay["data"]["status"], Is.EqualTo("recording"));
+                Assert.That((int)replay["data"]["frames_recorded"], Is.EqualTo(1));
+                Assert.That(active.GetValue(null), Is.SameAs(_job));
+
+                _job.Finish("completed", "duration_reached", now + 60);
+                history.Add(_job.Snapshot(now + 60));
+                active.SetValue(null, previous);
+                replay = JObject.FromObject(ManageRecording.HandleCommand(request));
+                Assert.That(replay.Value<bool>("success"), Is.True, replay.ToString());
+                Assert.That((string)replay["data"]["status"], Is.EqualTo("completed"));
+                Assert.That((string)replay["data"]["job_id"], Is.EqualTo(id));
+                Assert.That(active.GetValue(null), Is.SameAs(previous));
+                Assert.That(encoder.Disposals, Is.EqualTo(1));
+            }
+            finally
+            {
+                history.RemoveAll(entry => entry.Value<string>("job_id") == id);
+                active.SetValue(null, previous);
+            }
         }
 
         [Test]

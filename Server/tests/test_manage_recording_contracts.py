@@ -2,6 +2,7 @@
 
 import importlib
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import anyio
 import pytest
@@ -112,10 +113,46 @@ def test_recording_registered_schema_and_routed_jobs(monkeypatch, mode):
             for index, payload in enumerate(payloads):
                 result = await client.call_tool("manage_recording", payload)
                 assert result.data == responses[index]
+                if payload["action"] == "start":
+                    generated = calls[index][2]["job_id"]
+                    assert UUID(hex=generated).hex == generated
+                    payload = {**payload, "job_id": generated}
                 assert calls[index] == ("Project@recording-fixture", "manage_recording", payload)
             assert len(calls) == 4  # start returns immediately and does not transparently poll.
 
     anyio.run(exercise)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+@pytest.mark.parametrize("supplied", [None, "b" * 32])
+async def test_lost_start_reply_preserves_the_submitted_recording_id(monkeypatch, mode, supplied):
+    module = importlib.import_module("services.tools.manage_recording")
+    send = AsyncMock(
+        return_value={"success": False, "data": {"reason": "outcome_unknown", "cause": "timeout"}}
+    )
+    monkeypatch.setattr(
+        module, "get_unity_instance_from_context", AsyncMock(return_value="Project@recording")
+    )
+    monkeypatch.setattr(module, "send_with_unity_instance", send)
+    app = FastMCP("recover-recording")
+    app.tool(module.manage_recording)
+    async with Client(app, mode=mode) as client:
+        request = {"action": "start", **({"job_id": supplied} if supplied else {})}
+        lost = await client.call_tool("manage_recording", request)
+        job_id = lost.data["data"]["job_id"]
+        assert UUID(hex=job_id).hex == job_id == send.await_args.args[-1]["job_id"]
+        assert supplied is None or supplied == job_id
+        assert lost.data["success"] is False
+        assert lost.data["data"]["cause"] == "timeout"
+        send.assert_awaited_once()
+        for status, action in (("recording", "status"), ("completed", "start")):
+            send.return_value = {"success": True, "data": {"job_id": job_id, "status": status}}
+            observed = await client.call_tool(
+                "manage_recording", {"action": action, "job_id": job_id}
+            )
+            assert send.await_args.args[-1]["job_id"] == job_id
+            assert observed.data == send.return_value
 
 
 def test_recording_rejects_invalid_request_before_transport(monkeypatch):
@@ -149,6 +186,8 @@ def test_recording_rejects_invalid_request_before_transport(monkeypatch):
                 result = await client.call_tool("manage_recording", payload, raise_on_error=False)
                 assert result.is_error, payload
             contract_invalid = [
+                {"action": "start", "job_id": " "},
+                {"action": "start", "job_id": "../unsafe"},
                 {"action": "start", "width": 641},
                 {"action": "start", "output_folder": "Captures/Recordings/../Recordings"},
                 {"action": "start", "file_name": "../fixture.mp4"},

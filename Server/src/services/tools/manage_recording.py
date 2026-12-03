@@ -1,8 +1,10 @@
 """Bounded, explicitly polled Editor video recording jobs."""
 
 import math
+import re
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal, assert_never
+from uuid import uuid4
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
@@ -36,7 +38,11 @@ MAX_PIXEL_FRAMES: Final = 20_000_000_000_000
 async def manage_recording(
     ctx: Context,
     action: Annotated[Literal["capabilities", "start", "status", "stop"], "Recording operation."],
-    job_id: Annotated[str | None, "Required for status/stop; returned by start."] = None,
+    job_id: Annotated[
+        str | None,
+        "Optional 32 lowercase hexadecimal characters for an idempotent start in this Editor session. "
+        "Generated if omitted. Use the returned ID for status/stop.",
+    ] = None,
     capture_source: Annotated[Literal["game_view", "scene_view"], "View to capture."] = "game_view",
     duration_seconds: Annotated[
         float, Field(ge=0.1, le=3600, allow_inf_nan=False), "Maximum wall-clock recording duration."
@@ -68,6 +74,11 @@ async def manage_recording(
     params: dict[str, Any] = {"action": action}
     match action:
         case "start":
+            if job_id is not None and not re.fullmatch("[0-9a-f]{32}", job_id):
+                return {
+                    "success": False,
+                    "error": "A start job_id must be 32 lowercase hexadecimal characters.",
+                }
             if width % 2 or height % 2:
                 return {"success": False, "error": "Recording width/height must be even integers."}
             if width * height * math.ceil(duration_seconds * fps) > MAX_PIXEL_FRAMES:
@@ -94,6 +105,7 @@ async def manage_recording(
                     "error": "file_name must be a plain filename without paths or reserved characters (up to 128 characters).",
                 }
             params.update(
+                job_id=job_id if job_id is not None else uuid4().hex,
                 capture_source=capture_source,
                 duration_seconds=duration_seconds,
                 fps=fps,
@@ -122,6 +134,16 @@ async def manage_recording(
         params,
     )
     if action == "start" and isinstance(response, dict) and response.get("success") is False:
+        detail = response.get("data")
+        if isinstance(detail, dict) and detail.get("reason") == "outcome_unknown":
+            return {
+                **response,
+                "message": (
+                    "Check recording status with this job_id on the same Editor. Older Editor packages "
+                    "assign their own ID and may not recognize the submitted ID after a lost reply."
+                ),
+                "data": {**detail, "job_id": params["job_id"]},
+            }
         # A rejected start can carry the already-active recording's snapshot.
         return response
     return await complete_job(ctx, observation_target, "recording", response, wait_timeout)

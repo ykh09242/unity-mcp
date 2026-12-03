@@ -21,6 +21,7 @@ namespace MCPForUnity.Editor.Tools
     public static class ManageRecording
     {
         private const string HistoryKey = "MCPForUnity.Recording.History";
+        private const string ExpiredIdPrefix = "MCPForUnity.Recording.Expired.";
         private const int HistoryLimit = 8;
         private const double FrameTimeoutSeconds = 5;
         private static readonly List<JObject> History = new List<JObject>();
@@ -86,6 +87,7 @@ namespace MCPForUnity.Editor.Tools
                     : Application.isBatchMode ? "Recording requires an interactive Editor with a rendered view."
                     : null,
                 ["format"] = "mp4",
+                ["supports_start_job_id"] = true,
                 ["encoder"] = "UnityEditor.Media.MediaEncoder",
                 ["codec_support"] = "Encoder creation is checked at start; native codec availability depends on the Editor and operating system.",
                 ["capture_sources"] = OptionalUnityModules.ScreenCapture ? new JArray("game_view", "scene_view") : new JArray("scene_view"),
@@ -113,6 +115,19 @@ namespace MCPForUnity.Editor.Tools
 
         private static object Start(ToolParams p)
         {
+            string id = p.Get("job_id");
+            if (p.GetRaw("job_id") != null)
+            {
+                if (!Guid.TryParseExact(id, "N", out var guid) || id != guid.ToString("N"))
+                    return new ErrorResponse("A start job_id must be 32 lowercase hexadecimal characters.");
+                var previous = FindJob(id, false);
+                if (previous != null)
+                    return previous;
+                if (SessionState.GetBool(ExpiredIdPrefix + id, false))
+                    return new ErrorResponse("The recording's retained result has expired. Use a new job_id for a new recording.");
+            }
+            else
+                id = Guid.NewGuid().ToString("N");
             if (_active != null && _active.IsActive)
                 return new ErrorResponse(
                     "A recording is already active. Stop it by job_id before starting another.",
@@ -140,7 +155,6 @@ namespace MCPForUnity.Editor.Tools
             var sceneView = options.Source == "scene_view" ? SceneView.lastActiveSceneView : null;
             if (options.Source == "scene_view" && (sceneView == null || sceneView.camera == null))
                 return new ErrorResponse("Open a visible Scene View before starting scene_view recording.");
-            string id = Guid.NewGuid().ToString("N");
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string outputPath = RecordingOptions.ResolveOutputPath(projectRoot, p.Get("output_folder"), p.Get("file_name"), id);
             double now = EditorApplication.timeSinceStartup;
@@ -190,6 +204,12 @@ namespace MCPForUnity.Editor.Tools
         {
             if (string.IsNullOrWhiteSpace(id))
                 return new ErrorResponse("job_id is required for recording status/stop.");
+            return FindJob(id, stop)
+                ?? new ErrorResponse("Unknown or expired recording job_id (the latest eight terminal jobs are retained in this Editor session).");
+        }
+
+        private static object FindJob(string id, bool stop)
+        {
             if (_active != null && _active.Id == id)
             {
                 if (stop)
@@ -200,9 +220,7 @@ namespace MCPForUnity.Editor.Tools
                 return new SuccessResponse("Recording " + _active.Status + ".", _active.Snapshot(EditorApplication.timeSinceStartup));
             }
             var summary = History.Find(entry => entry.Value<string>("job_id") == id);
-            return summary == null
-                ? (object)new ErrorResponse("Unknown or expired recording job_id (the latest eight terminal jobs are retained in this Editor session).")
-                : new SuccessResponse("Recording " + summary.Value<string>("status") + ".", summary.DeepClone());
+            return summary == null ? null : new SuccessResponse("Recording " + summary.Value<string>("status") + ".", summary.DeepClone());
         }
 
         private static void Tick()
@@ -412,7 +430,11 @@ namespace MCPForUnity.Editor.Tools
             History.RemoveAll(entry => entry.Value<string>("job_id") == job.Id);
             History.Add(job.Snapshot(EditorApplication.timeSinceStartup));
             if (History.Count > HistoryLimit)
+            {
+                // Keep a session-only tombstone so replay cannot allocate a new encoder after result eviction.
+                SessionState.SetBool(ExpiredIdPrefix + History[0].Value<string>("job_id"), true);
                 History.RemoveAt(0);
+            }
             SessionState.SetString(HistoryKey, new JArray(History).ToString(Formatting.None));
             _rememberedJobId = job.Id;
         }
