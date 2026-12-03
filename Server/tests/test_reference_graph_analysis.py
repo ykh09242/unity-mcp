@@ -617,6 +617,25 @@ def test_explicit_wrapper_rule_and_invalid_argument_index():
     assert result.edges[0].evidence.startswith("rule:")
 
 
+@pytest.mark.parametrize(
+    "prefix, argument",
+    [
+        ("count < 3", 1),
+        ("(count > 3)", 1),
+        ("a < b, c > d", 2),
+        ("Types.Match<Map<int, string>, List<int>>()", 1),
+        ("count < Types.Limit<Map<int, string>, int>(), ready", 2),
+    ],
+)
+def test_expression_arguments_distinguish_comparisons_and_generic_lists(prefix, argument):
+    source = f'class Use {{ void Go() {{ Loader.Fetch({prefix}, "UI/Menu"); }} }}'
+    facts = parse_csharp("script", "Assets/Use.cs", source)
+    call = next(call for call in facts.calls if call.name == "Loader.Fetch")
+    assert len(call.arguments) == argument + 1
+    rule = {"call": "Loader.Fetch", "argument": argument, "scheme": "resources"}
+    assert {edge.key for edge in analyze(source, rules=[rule]).edges} == {"UI/Menu"}
+
+
 def test_changed_missing_symbol_can_become_a_wrapper():
     caller = parse_csharp(
         "caller", "Assets/Caller.cs", 'class Use { void Go() { Loader.Get("UI/Menu"); } }'

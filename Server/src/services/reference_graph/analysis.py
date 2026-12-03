@@ -44,7 +44,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 19
+ANALYSIS_VERSION = 20
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -351,15 +351,21 @@ def _pairs(tokens: list[Token], check: Callable[[], None] = lambda: None) -> dic
 
 
 def _split(
-    tokens: list[Token], separator: str, check: Callable[[], None] = lambda: None
+    tokens: list[Token],
+    separator: str,
+    check: Callable[[], None] = lambda: None,
+    *,
+    expression: bool = False,
 ) -> list[list[Token]]:
     result, start, depth = [], 0, 0
     for i, token in enumerate(tokens):
         check()
-        if token.text in ("(", "[", "{", "<"):
+        if token.text in ("(", "[", "{"):
             depth += 1
-        elif token.text in (")", "]", "}", ">"):
+        elif token.text in (")", "]", "}"):
             depth -= 1
+        elif token.text in ("<", ">") and (not expression or token.kind == "type_delimiter"):
+            depth += 1 if token.text == "<" else -1
         elif token.text == separator and depth == 0:
             result.append(tokens[start:i])
             start = i + 1
@@ -384,7 +390,7 @@ def _expression(
         depth += 1
         if depth >= 128:
             return UNKNOWN
-    parts = _split(tokens, "+", check)
+    parts = _split(tokens, "+", check, expression=True)
     if len(parts) > 1:
         return _compose(
             _expression(part, scope, parameters, locals_, import_scope, check, depth + 1, binding)
@@ -742,6 +748,10 @@ def parse_csharp(
     parameter_positions = set()
     local_functions = defaultdict(dict)
     type_arguments = _type_argument_openings(tokens, pairs, check)
+    for closing, opening in type_arguments.items():
+        check()
+        for position in (opening, closing):
+            tokens[position] = Token(tokens[position].text, tokens[position].line, "type_delimiter")
     lambda_headers = (
         _mark_lambda_parameters(tokens, pairs, type_arguments, check) if "=>" in source else set()
     )
@@ -1075,7 +1085,7 @@ def parse_csharp(
         binding = partial(lexical_binding, i)
         receiver = name.partition(".")[0]
         argument_parts, argument_names = [], []
-        for part in _split(tokens[i + 1 : end], ",", check):
+        for part in _split(tokens[i + 1 : end], ",", check, expression=True):
             named = len(part) >= 2 and part[0].kind == "id" and part[1].text == ":"
             argument_names.append(part[0].text if named else "")
             argument_parts.append(part[2:] if named else part)
