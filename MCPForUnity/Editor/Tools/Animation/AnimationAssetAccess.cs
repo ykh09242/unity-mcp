@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Tools.Animation
 {
     internal static class AnimationAssetAccess
     {
+        internal const int MaxSourceBytes = 16777216;
+        internal const int MaxStateCharacters = 2097152;
+
         internal static void Stable()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
@@ -115,10 +118,28 @@ namespace MCPForUnity.Editor.Tools.Animation
         internal static byte[] ReadRevisionSource(string path)
         {
             using var file = File.OpenRead(AssetPathUtility.GetFullAssetPath(path));
-            if (file.Length > 16777216)
-                throw new ArgumentException("Round-trip source exceeds 16 MiB.");
+            CheckSourceSize(file.Length);
             using var reader = new BinaryReader(file);
             return reader.ReadBytes((int)file.Length);
+        }
+
+        internal static void CheckSourceSize(long length)
+        {
+            if (length > MaxSourceBytes)
+                throw new ArgumentException("Round-trip source exceeds 16 MiB.");
+        }
+
+        internal static int CheckClipRevisionSize(string path, string id, AnimationClip candidate)
+        {
+            // GUID + ':' + base64(SHA256) + newline + file ID + ':' + serialized clip.
+            return CheckStateSize(AssetDatabase.AssetPathToGUID(path).Length + 1 + 44 + 1 + id.Length + 1 + EditorJsonUtility.ToJson(candidate).Length);
+        }
+
+        private static int CheckStateSize(int length)
+        {
+            if (length > MaxStateCharacters)
+                throw new ArgumentException("Round-trip serialized state exceeds 2 MiB.");
+            return length;
         }
 
         internal static string Revision(string path, Object[] assets, byte[] source = null)
@@ -131,8 +152,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 foreach (Object asset in assets.OrderBy(Id, StringComparer.Ordinal))
                 {
                     state.Append('\n').Append(Id(asset)).Append(':').Append(EditorJsonUtility.ToJson(asset));
-                    if (state.Length > 2097152)
-                        throw new ArgumentException("Round-trip serialized state exceeds 2 MiB.");
+                    CheckStateSize(state.Length);
                 }
                 return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(state.ToString())));
             }

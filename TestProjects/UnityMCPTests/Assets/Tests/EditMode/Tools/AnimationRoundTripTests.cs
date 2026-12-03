@@ -288,8 +288,9 @@ namespace MCPForUnityTests.Editor.Tools
             AssertLimitFailurePreservesCurve("serialized state exceeds 2 MiB");
         }
 
-        [Test]
-        public void ReplacingCurveAcrossSavedFileLimitRestoresItsOriginalBytes()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReplacingCurveAcrossSavedFileLimitRestoresItsOriginalBytes(bool pendingSelectedEdit)
         {
             const int limit = 16777216;
             var padding = ScriptableObject.CreateInstance<VerificationAsset>();
@@ -302,11 +303,18 @@ namespace MCPForUnityTests.Editor.Tools
             EditorUtility.SetDirty(padding);
             AssetDatabase.SaveAssetIfDirty(padding);
             Assert.That(new FileInfo(clipPath).Length, Is.InRange((long)limit - 1024, (long)limit));
-            AssertLimitFailurePreservesCurve("source exceeds 16 MiB");
+            AssertLimitFailurePreservesCurve("source exceeds 16 MiB", pendingSelectedEdit);
         }
 
-        private void AssertLimitFailurePreservesCurve(string expectedError)
+        private void AssertLimitFailurePreservesCurve(string expectedError, bool pendingSelectedEdit = false)
         {
+            string[] existingStages = Directory.GetDirectories("Assets", "__McpCurve_*");
+            string diskRevision = Curves().Value<string>("revision");
+            if (pendingSelectedEdit)
+            {
+                clip.frameRate += 1;
+                EditorUtility.SetDirty(clip);
+            }
             var before = Curves();
             string id = before["curves"].Single(row => row.Value<string>("property") == x.propertyName).Value<string>("binding_id");
             string digest;
@@ -321,11 +329,20 @@ namespace MCPForUnityTests.Editor.Tools
             using (var hash = System.Security.Cryptography.SHA256.Create())
             using (var input = File.OpenRead(clipPath))
                 Assert.AreEqual(digest, Convert.ToBase64String(hash.ComputeHash(input)));
-            Assert.IsFalse(EditorUtility.IsDirty(clip));
+            Assert.AreEqual(pendingSelectedEdit, EditorUtility.IsDirty(clip));
+            Assert.AreEqual(before.Value<string>("revision"), Curves().Value<string>("revision"));
+            // Discard only the fixture's simulated, user-owned pending change.
+            if (pendingSelectedEdit)
+                EditorUtility.ClearDirty(clip);
+            UnityEngine.Resources.UnloadAsset(clip);
             AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceUpdate);
             clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
             CollectionAssert.AreEqual(new[] { 1f, 2f }, AnimationUtility.GetEditorCurve(clip, x).keys.Select(k => k.value).ToArray());
-            Assert.AreEqual(before.Value<string>("revision"), Curves().Value<string>("revision"));
+            Assert.AreEqual(diskRevision, Curves().Value<string>("revision"));
+            // This smaller replacement still fits in the same near-limit file.
+            Data(Replace(id, diskRevision, new JArray(new JObject { ["time"] = 0, ["value"] = 7 })));
+            Assert.AreEqual(7, AnimationUtility.GetEditorCurve(clip, x)[0].value);
+            CollectionAssert.AreEquivalent(existingStages, Directory.GetDirectories("Assets", "__McpCurve_*"));
         }
 
         [Test]

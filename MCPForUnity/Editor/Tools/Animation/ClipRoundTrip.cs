@@ -109,6 +109,12 @@ namespace MCPForUnity.Editor.Tools.Animation
             string fullPath = AssetPathUtility.GetFullAssetPath(path);
             string originalDigest = AtomicAssetFile.Digest(source);
             bool wasDirty = EditorUtility.IsDirty(clip);
+            if (ValidateCandidate(clip, path, source, selected, objects, curve))
+            {
+                // Import callbacks can run while checking the staged file.
+                AnimationAssetAccess.RequireWritableClip(path, clip);
+                AnimationAssetAccess.Expected(request, AnimationAssetAccess.Revision(path, assets));
+            }
             string savedDigest = null;
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
@@ -117,10 +123,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             try
             {
                 Undo.RegisterCompleteObjectUndo(clip, name);
-                if (selected.Objects)
-                    AnimationUtility.SetObjectReferenceCurve(clip, selected.Value, objects);
-                else
-                    AnimationUtility.SetEditorCurve(clip, selected.Value, curve);
+                SetCurve(clip, selected, objects, curve);
                 EditorUtility.SetDirty(clip);
                 // Unity's serialized object limit is knowable before persistence. Its on-disk
                 // size also depends on sibling subassets and the project's serialization mode.
@@ -178,6 +181,112 @@ namespace MCPForUnity.Editor.Tools.Animation
             finally
             {
                 Undo.IncrementCurrentGroup();
+            }
+        }
+
+        private static void SetCurve(AnimationClip clip, Binding binding, ObjectReferenceKeyframe[] objects, AnimationCurve curve)
+        {
+            if (binding.Objects)
+                AnimationUtility.SetObjectReferenceCurve(clip, binding.Value, objects);
+            else
+                AnimationUtility.SetEditorCurve(clip, binding.Value, curve);
+        }
+
+        private static bool ValidateCandidate(
+            AnimationClip clip,
+            string path,
+            byte[] source,
+            Binding binding,
+            ObjectReferenceKeyframe[] objects,
+            AnimationCurve curve
+        )
+        {
+            string id = AnimationAssetAccess.Id(clip);
+            var candidate = new AnimationClip();
+            try
+            {
+                EditorUtility.CopySerialized(clip, candidate);
+                SetCurve(candidate, binding, objects, curve);
+                int stateSize = AnimationAssetAccess.CheckClipRevisionSize(path, id, candidate);
+                // Close to either limit, let Unity serialize the complete file, including its
+                // sibling subassets and generated binding data, without touching the live clip.
+                if (source.Length >= AnimationAssetAccess.MaxSourceBytes / 2 || stateSize >= AnimationAssetAccess.MaxStateCharacters / 2)
+                {
+                    CheckSavedCandidate(path, id, candidate, source);
+                    return true;
+                }
+                return false;
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(candidate);
+            }
+        }
+
+        private static void CheckSavedCandidate(string path, string id, AnimationClip candidate, byte[] source)
+        {
+            using var folders = new AssetFolderScope();
+            string stage = "Assets/__McpCurve_" + Guid.NewGuid().ToString("N") + "/" + System.IO.Path.GetFileName(path);
+            folders.EnsureParentDirectory(stage);
+            if (AssetPathUtility.IsAssetDestinationOccupied(stage))
+                throw new ArgumentException("The curve staging path is already occupied.");
+            string full = AssetPathUtility.GetFullAssetPath(stage);
+            string guid = null;
+            bool created = false;
+            try
+            {
+                // CopyAsset can flush pending changes on the source as a side effect.
+                AtomicAssetFile.Create(full, source);
+                created = true;
+                AssetDatabase.ImportAsset(stage, ImportAssetOptions.ForceSynchronousImport);
+                guid = AssetDatabase.AssetPathToGUID(stage, AssetPathToGUIDOptions.OnlyExistingAssets);
+                if (string.IsNullOrEmpty(guid))
+                    throw new ArgumentException("Could not stage the complete clip file for size validation.");
+                var copies = AssetDatabase.LoadAllAssetsAtPath(stage).Where(asset => asset != null).ToDictionary(AnimationAssetAccess.Id);
+                if (!copies.TryGetValue(id, out var selected) || !(selected is AnimationClip stagedClip))
+                    throw new ArgumentException("Could not identify the selected clip in its staged file.");
+                EditorUtility.CopySerialized(candidate, stagedClip);
+                // References to siblings must stay local when Unity measures the staged file.
+                using (var serialized = new SerializedObject(stagedClip))
+                using (var field = serialized.GetIterator())
+                {
+                    while (field.Next(true))
+                    {
+                        if (field.propertyType != SerializedPropertyType.ObjectReference)
+                            continue;
+                        var target = field.objectReferenceValue;
+                        if (target != null && AssetDatabase.GetAssetPath(target) == path)
+                            field.objectReferenceValue = copies[AnimationAssetAccess.Id(target)];
+                    }
+                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                }
+                EditorUtility.SetDirty(stagedClip);
+                AssetDatabase.SaveAssetIfDirty(stagedClip);
+                AnimationAssetAccess.CheckSourceSize(new System.IO.FileInfo(AssetPathUtility.GetFullAssetPath(stage)).Length);
+                AnimationAssetAccess.CheckClipRevisionSize(path, id, stagedClip);
+            }
+            finally
+            {
+                if (created)
+                {
+                    string current = AssetDatabase.AssetPathToGUID(stage, AssetPathToGUIDOptions.OnlyExistingAssets);
+                    if (
+                        !string.IsNullOrEmpty(current)
+                        && (current == guid || guid == null && AtomicAssetFile.DigestFile(full) == AtomicAssetFile.Digest(source))
+                    )
+                    {
+                        if (!AssetDatabase.DeleteAsset(stage))
+                            throw new InvalidOperationException($"Could not remove the temporary clip size check at '{stage}'.");
+                    }
+                    else if (
+                        string.IsNullOrEmpty(current)
+                        && !System.IO.File.Exists(full + ".meta")
+                        && AtomicAssetFile.DigestFile(full) == AtomicAssetFile.Digest(source)
+                    )
+                        System.IO.File.Delete(full);
+                    else
+                        throw new InvalidOperationException($"Staging identity changed. Inspect '{stage}' before retrying.");
+                }
             }
         }
 
