@@ -35,6 +35,7 @@ Inspect and edit existing TerrainData with bounded region/index requests. get_in
 | `expected_revision` | `str \| None` | — | Required for writes. Copy data.revision from the read of the same channel, rectangle and detail layer, ordered tree indices, or layer slot. |
 | `allow_shared_data` | `bool` | — |  |
 | `allow_boundary` | `bool` | — |  |
+| `layer_local_id` | `str \| None` | — | Copy the replacement TerrainLayer's data.values.local_id from get_layer as a decimal string. Required when layer_path and layer_guid match multiple TerrainLayers. |
 | `unity_instance` | `str \| int \| None` | — | Target Unity instance for this call: Name@hash or hash prefix; an integer selects only that exact port over stdio and is rejected over HTTP. Read mcpforunity://instances for available targets. Omit to use the legacy active selection or the sole available instance. |
 
 ## Returns

@@ -1732,7 +1732,7 @@ Find GameObjects by search criteria. Examples: unity-mcp gameobject find "Player
 | --limit / -l | integer | optional | nargs=1 | 50 | — | Maximum results to return. |
 | --scene-scope | choice: legacy, active, all_loaded, exact | optional | nargs=1 | "legacy" | — | Scene selection; scoped modes use opaque continuation cursors. |
 | --scene-path | text | optional | nargs=1 | — | — | Exact loaded Assets/ or Packages/ scene path with --scene-scope exact. |
-| --include-handle | boolean | optional | nargs=1, flag | — | — | Project session handles for the returned IDs. |
+| --include-handle | boolean | optional | nargs=1, flag | — | — | Project session handles for up to 64 returned IDs. |
 | --cursor / -c | text | optional | nargs=1 | — | — | Legacy numeric offset or scoped opaque 32-hex continuation token. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -3197,11 +3197,12 @@ Save a bounded native suite definition from UTF-8 JSON or stdin.
 
 ## `unity-mcp play-scenario suite-status`
 
-Observe a suite once; this command never waits.
+Observe a suite or one of its completed children once.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | suite_id | text | required | nargs=1 | — | — |  |
+| --job-id | text | optional | nargs=1 | — | — | Read the verified report for one retained child. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp play-scenario trial-replay`

@@ -7863,6 +7863,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -7941,6 +7944,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -8013,6 +8019,9 @@
                 "then": {
                   "properties": {
                     "address": {
+                      "type": "null"
+                    },
+                    "asset_path": {
                       "type": "null"
                     },
                     "entry_guid": {
@@ -8089,6 +8098,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -8161,6 +8173,9 @@
                 "then": {
                   "properties": {
                     "address": {
+                      "type": "null"
+                    },
+                    "asset_path": {
                       "type": "null"
                     },
                     "entry_guid": {
@@ -8237,6 +8252,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -8311,6 +8329,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -8379,6 +8400,17 @@
                 "type": "string"
               },
               "address": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "asset_path": {
                 "anyOf": [
                   {
                     "type": "string"
@@ -12632,7 +12664,7 @@
               "cursor": {
                 "anyOf": [
                   {
-                    "maximum": 2048,
+                    "maximum": 8388608,
                     "minimum": 0,
                     "type": "integer"
                   },
@@ -12999,6 +13031,7 @@
                   "list_tables",
                   "inspect",
                   "set_string_entry",
+                  "preview_asset_entry",
                   "set_asset_entry",
                   "set_fallbacks"
                 ],
@@ -13056,6 +13089,18 @@
                     },
                     "maxItems": 32,
                     "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "group_guid": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{32}$",
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -13147,6 +13192,31 @@
                     "maxItems": 256,
                     "minItems": 1,
                     "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "settings_path": {
+                "anyOf": [
+                  {
+                    "maxLength": 512,
+                    "minLength": 8,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "subasset_local_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^-?[1-9][0-9]{0,18}$",
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -23373,6 +23443,17 @@
                 "default": null
               },
               "layer_guid": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "layer_local_id": {
                 "anyOf": [
                   {
                     "type": "string"
@@ -40430,6 +40511,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -40508,6 +40592,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -40580,6 +40667,9 @@
                 "then": {
                   "properties": {
                     "address": {
+                      "type": "null"
+                    },
+                    "asset_path": {
                       "type": "null"
                     },
                     "entry_guid": {
@@ -40656,6 +40746,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -40728,6 +40821,9 @@
                 "then": {
                   "properties": {
                     "address": {
+                      "type": "null"
+                    },
+                    "asset_path": {
                       "type": "null"
                     },
                     "entry_guid": {
@@ -40804,6 +40900,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -40878,6 +40977,9 @@
                     "address": {
                       "type": "null"
                     },
+                    "asset_path": {
+                      "type": "null"
+                    },
                     "entry_guid": {
                       "type": "null"
                     },
@@ -40946,6 +41048,17 @@
                 "type": "string"
               },
               "address": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "asset_path": {
                 "anyOf": [
                   {
                     "type": "string"
@@ -45199,7 +45312,7 @@
               "cursor": {
                 "anyOf": [
                   {
-                    "maximum": 2048,
+                    "maximum": 8388608,
                     "minimum": 0,
                     "type": "integer"
                   },
@@ -45566,6 +45679,7 @@
                   "list_tables",
                   "inspect",
                   "set_string_entry",
+                  "preview_asset_entry",
                   "set_asset_entry",
                   "set_fallbacks"
                 ],
@@ -45623,6 +45737,18 @@
                     },
                     "maxItems": 32,
                     "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "group_guid": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{32}$",
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -45714,6 +45840,31 @@
                     "maxItems": 256,
                     "minItems": 1,
                     "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "settings_path": {
+                "anyOf": [
+                  {
+                    "maxLength": 512,
+                    "minLength": 8,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "subasset_local_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^-?[1-9][0-9]{0,18}$",
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -55940,6 +56091,17 @@
                 "default": null
               },
               "layer_guid": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "layer_local_id": {
                 "anyOf": [
                   {
                     "type": "string"

@@ -140,7 +140,7 @@ Read the original loaded GameObject and bounded metadata from a v2 session handl
 
 **URI:** `mcpforunity://scene/gameobject/{instance_id}/children{?page_size,cursor}`
 
-Read bounded direct child IDs in sibling order plus object metadata. page_size defaults to 50 (1-500). Reuse childrenNextCursor with identical target/page_size within 30 seconds. Stable sources page exactly; live-index cursors perform bounded observed-change checks, so restart after any hierarchy edit. Cursors expire on reload or eviction.
+Read bounded direct child IDs in sibling order plus object metadata. page_size defaults to 50 (1-500). Reuse childrenNextCursor with identical target/page_size. Each cursor is valid for up to 300 seconds and can be invalidated earlier by reload, eviction or an observed hierarchy change. Stable sources page exactly. Live-index cursors perform bounded observed-change checks, so restart after any hierarchy edit.
 
 **Parameters:**
 
@@ -243,7 +243,7 @@ URI: mcpforunity://prefab-api
 
 **URI:** `mcpforunity://prefab/{encoded_path}/hierarchy{?page_size,cursor,max_depth}`
 
-Get one bounded prefab hierarchy page with components and nesting information. page_size defaults to 50 (1-500); max_depth defaults to 64 (0-128), root=0. Follow next_cursor with identical path/page_size/max_depth within 30 seconds. total may be null; inspect truncated and depth_limited. Cursors expire on source changes, reload or eviction.
+Get one bounded prefab hierarchy page with components and nesting information. page_size defaults to 50 (1-500); max_depth defaults to 64 (0-128), root=0. Follow next_cursor with identical path/page_size/max_depth. Each cursor is valid for up to 300 seconds and can be invalidated earlier by source changes, reload or eviction. total may be null; inspect truncated and depth_limited.
 
 URI: mcpforunity://prefab/{encoded_path}/hierarchy{?page_size,cursor,max_depth}
 
