@@ -53,6 +53,17 @@ def test_cli_single_case_requires_snapshot_before_submission(editor_module, monk
     }
 
 
+@pytest.mark.parametrize(
+    "field", ["case_id", "caseId", "scene_save_policy", "sceneSavePolicy", "snapshot"]
+)
+def test_raw_cli_rejects_unguarded_top_level_test_options(field):
+    from cli.utils.connection import require_valid_test_selectors
+    from cli.utils.input_errors import CLIInputError
+
+    with pytest.raises(CLIInputError, match="fields of mode"):
+        require_valid_test_selectors({"mode": "EditMode", field: "value"})
+
+
 @pytest.mark.parametrize("command", [["tests"], ["poll-test", "job-1"]])
 def test_cli_wait_polls_until_job_finishes(editor_module, monkeypatch, command):
     now = [0.0]

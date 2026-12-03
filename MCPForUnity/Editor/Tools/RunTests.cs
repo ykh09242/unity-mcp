@@ -42,7 +42,13 @@ namespace MCPForUnity.Editor.Tools
                 // An older Editor rejects this structured mode before it can ignore
                 // a requested preservation policy and start a legacy run.
                 var options = @params?["mode"] as JObject;
-                if (@params?["scene_save_policy"] != null || @params?["case_id"] != null || @params?["snapshot"] != null)
+                if (
+                    @params?["scene_save_policy"] != null
+                    || @params?["sceneSavePolicy"] != null
+                    || @params?["case_id"] != null
+                    || @params?["caseId"] != null
+                    || @params?["snapshot"] != null
+                )
                     return StartError("Native test options must be fields of mode with its name, or use the run_tests tool.");
                 string modeStr = options == null ? @params?["mode"]?.ToString() : (string)options["name"];
                 if (options == null && string.IsNullOrWhiteSpace(modeStr))

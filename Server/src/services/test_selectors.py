@@ -92,7 +92,7 @@ def validate_test_selectors(params: dict) -> str | None:
     """Match ToolParams' camel-case precedence and one level of legacy array wrapping."""
     if is_test_cleanup(params):
         return None
-    if {"case_id", "snapshot", "scene_save_policy"} & params.keys():
+    if {"case_id", "caseId", "snapshot", "scene_save_policy", "sceneSavePolicy"} & params.keys():
         return (
             "Native test options must be fields of mode with its name, or use the run_tests tool."
         )

@@ -113,6 +113,36 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(currentSession, SessionState.GetString("MCPForUnity.CurrentTestJobIdV1", ""));
         }
 
+        [TestCase("scene_save_policy")]
+        [TestCase("sceneSavePolicy")]
+        [TestCase("case_id")]
+        [TestCase("caseId")]
+        [TestCase("snapshot")]
+        public void MisplacedExplicitOptionsCannotStartALegacyRun(string field)
+        {
+            var parameters = new JObject
+            {
+                ["mode"] = "EditMode",
+                [field] = "x",
+                ["source_token"] = new string('a', 64),
+            };
+            var response = JObject.FromObject(MCPForUnity.Editor.Tools.RunTests.HandleCommand(parameters).GetAwaiter().GetResult());
+            Assert.AreEqual(false, (bool?)response["data"]["test_job_created"]);
+            Assert.AreEqual(0, service.Calls);
+        }
+
+        [Test]
+        public void LegacyModeParserRejectsStructuredSingleCaseBeforeJobCreation()
+        {
+            var options = new JObject
+            {
+                ["name"] = "EditMode",
+                ["case_id"] = "id:a",
+                ["snapshot"] = new string('a', 32),
+            };
+            Assert.IsFalse(MCPForUnity.Editor.Resources.Tests.ModeParser.TryParse(options.ToString(), out _, out _));
+        }
+
         private static IEnumerable<TestCaseData> ValidSelectors()
         {
             foreach (string key in SelectorKeys)
