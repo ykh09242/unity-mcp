@@ -60,3 +60,43 @@ def test_move_to_help_and_text_error(monkeypatch):
     assert error.exit_code == 1
     assert error.stdout == ""
     assert "nonzero signed 32-bit integer" in error.stderr
+
+
+@pytest.mark.parametrize(
+    "command, action, target, extra",
+    [
+        ("close", "close_scene", [], {"removeScene": True}),
+        ("set-active", "set_active_scene", [], {}),
+        ("move-to", "move_to_scene", ["--by-id", "--", "-123"], {"target": -123}),
+    ],
+)
+def test_loaded_scene_commands_dispatch_the_explicit_path(
+    monkeypatch, command, action, target, extra
+):
+    path = "Assets/World B/Hub.unity"
+    calls = []
+    monkeypatch.setattr(
+        scene,
+        "run_command",
+        lambda tool, params, config: calls.append((tool, params)) or {"success": True},
+    )
+    options = ["--remove"] if command == "close" else []
+    result = CliRunner().invoke(
+        cli,
+        ["--format", "json", "scene", command, "--scene-path", path, *options, *target],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == [("manage_scene", {"action": action, "scenePath": path, **extra})]
+
+
+@pytest.mark.parametrize(
+    "selector", [[], ["--scene-path", ""], ["--scene-path", "Assets/A/Hub.unity", "Hub"]]
+)
+def test_scene_path_or_name_is_required_without_ambiguous_cli_selectors(monkeypatch, selector):
+    monkeypatch.setattr(scene, "run_command", lambda *args: pytest.fail("must not dispatch"))
+
+    result = CliRunner().invoke(cli, ["scene", "close", *selector])
+
+    assert result.exit_code == 2
+    assert "Provide either SCENE_NAME or --scene-path" in result.stderr

@@ -243,68 +243,90 @@ def open_additive(scene_path: str):
         print_success(f"Opened additively: {scene_path}")
 
 
+def _loaded_scene_selector(scene_name: str | None, scene_path: str | None) -> tuple[str, str]:
+    if (scene_name is None) != (scene_path is None):
+        if scene_path is not None and scene_path.strip():
+            return "scenePath", scene_path
+        if scene_name is not None and scene_name.strip():
+            return "sceneName", scene_name
+    raise click.UsageError("Provide either SCENE_NAME or --scene-path with a non-empty value.")
+
+
+_scene_path_option = click.option(
+    "--scene-path", help="Select a loaded scene by its exact asset path."
+)
+
+
 @scene.command("close")
-@click.argument("scene_name")
+@click.argument("scene_name", required=False)
+@_scene_path_option
 @click.option("--remove", is_flag=True, help="Fully remove scene instead of just unloading.")
 @handle_unity_errors
-def close(scene_name: str, remove: bool):
+def close(scene_name: str | None, scene_path: str | None, remove: bool):
     """Close/unload a loaded scene.
 
     \b
     Examples:
         unity-mcp scene close "Level2"
-        unity-mcp scene close "Level2" --remove
+        unity-mcp scene close --scene-path "Assets/Scenes/Level2.unity" --remove
     """
+    key, selection = _loaded_scene_selector(scene_name, scene_path)
     config = get_config()
     params: dict[str, Any] = {
         "action": "close_scene",
-        "sceneName": scene_name,
+        key: selection,
     }
     if remove:
         params["removeScene"] = True
     result = run_command("manage_scene", params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
-        print_success(f"Closed scene: {scene_name}")
+        print_success(f"Closed scene: {selection}")
 
 
 @scene.command("set-active")
-@click.argument("scene_name")
+@click.argument("scene_name", required=False)
+@_scene_path_option
 @handle_unity_errors
-def set_active(scene_name: str):
+def set_active(scene_name: str | None, scene_path: str | None):
     """Set a loaded scene as the active scene.
 
     \b
     Examples:
         unity-mcp scene set-active "Level2"
+        unity-mcp scene set-active --scene-path "Assets/Scenes/Level2.unity"
     """
+    key, selection = _loaded_scene_selector(scene_name, scene_path)
     config = get_config()
     result = run_command(
         "manage_scene",
         {
             "action": "set_active_scene",
-            "sceneName": scene_name,
+            key: selection,
         },
         config,
     )
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
-        print_success(f"Set active: {scene_name}")
+        print_success(f"Set active: {selection}")
 
 
 @scene.command("move-to")
 @click.argument("target")
-@click.argument("scene_name")
+@click.argument("scene_name", required=False)
+@_scene_path_option
 @click.option("--by-id", is_flag=True, help="Treat target as a signed 32-bit instance ID.")
 @handle_unity_errors
-def move_to(target: str, scene_name: str, by_id: bool):
+def move_to(target: str, scene_name: str | None, scene_path: str | None, by_id: bool):
     """Move a root GameObject to another loaded scene.
 
     \b
     Examples:
         unity-mcp scene move-to "Player" "Level2"
+        unity-mcp scene move-to "Player" --scene-path "Assets/Scenes/Level2.unity"
         unity-mcp scene move-to --by-id -- -123 "Level2"
     """
+    key, selection = _loaded_scene_selector(scene_name, scene_path)
     config = get_config()
     resolved_target: str | int = target
     if by_id:
@@ -321,13 +343,13 @@ def move_to(target: str, scene_name: str, by_id: bool):
         {
             "action": "move_to_scene",
             "target": resolved_target,
-            "sceneName": scene_name,
+            key: selection,
         },
         config,
     )
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
-        print_success(f"Moved '{target}' to scene '{scene_name}'")
+        print_success(f"Moved '{target}' to scene '{selection}'")
 
 
 # ── Scene validation ─────────────────────────────────────────────────

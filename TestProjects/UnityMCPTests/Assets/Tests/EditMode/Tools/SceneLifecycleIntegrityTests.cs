@@ -239,13 +239,13 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
-        private JObject Select(string action) =>
-            new JObject
-            {
-                ["action"] = action,
-                ["sceneName"] = sceneName,
-                ["scenePath"] = secondPath,
-            };
+        private JObject Select(string action, bool includeName = true)
+        {
+            var request = new JObject { ["action"] = action, ["scenePath"] = secondPath };
+            if (includeName)
+                request["sceneName"] = sceneName;
+            return request;
+        }
 
         [Test]
         public void SaveFailurePreservesPreexistingOutputDirectoryAndContent()
@@ -340,18 +340,20 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(File.Exists(SystemPath(assetRoot + "/Rejected.unity")));
         }
 
-        [Test]
-        public void CombinedSelector_ActivatesExactLaterPath()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ExactPath_ActivatesLaterSceneWithSameName(bool includeName)
         {
-            Success(Call(Select("set_active_scene")));
+            Success(Call(Select("set_active_scene", includeName)));
             Assert.AreEqual(second, SceneManager.GetActiveScene());
             Assert.IsTrue(first.isLoaded);
         }
 
-        [Test]
-        public void CombinedSelector_ClosesExactLaterPath()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ExactPath_ClosesLaterSceneWithSameName(bool includeName)
         {
-            JObject request = Select("close_scene");
+            JObject request = Select("close_scene", includeName);
             request["removeScene"] = true;
             Success(Call(request));
             Assert.IsTrue(first.IsValid() && first.isLoaded);
@@ -601,12 +603,13 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(first, child.scene);
         }
 
-        [Test]
-        public void CombinedSelector_MovesOwnedRootToExactLaterPath()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ExactPath_MovesOwnedRootToLaterSceneWithSameName(bool includeName)
         {
             var go = new GameObject("Owned_" + Guid.NewGuid().ToString("N"));
             Assert.AreEqual(first, go.scene);
-            JObject request = Select("move_to_scene");
+            JObject request = Select("move_to_scene", includeName);
             request["target"] = go.GetInstanceIDCompat();
             Success(Call(request));
             Assert.AreEqual(second, go.scene);
