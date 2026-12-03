@@ -97,6 +97,16 @@ namespace MCPForUnityTests.Editor.Tools
             string firstPath = _root + "/Source.mat";
             AssetDatabase.CreateAsset(otherMaterial, otherPath);
             otherRenderer.sharedMaterial = otherMaterial;
+            var firstRenderer = _go.GetComponent<Renderer>();
+            string firstGuid = AssetDatabase.AssetPathToGUID(firstPath);
+            string otherGuid = AssetDatabase.AssetPathToGUID(otherPath);
+            Assert.AreNotEqual(firstGuid, otherGuid);
+            void AssertSlot(Renderer renderer, string path, string guid)
+            {
+                string actual = AssetDatabase.GetAssetPath(renderer.sharedMaterial);
+                Assert.AreEqual(path, actual);
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(actual));
+            }
             byte[] firstBytes = File.ReadAllBytes(AbsolutePath(firstPath));
             byte[] otherBytes = File.ReadAllBytes(AbsolutePath(otherPath));
             string property = MaterialOps.GetMainColorPropertyName(_material);
@@ -123,10 +133,12 @@ namespace MCPForUnityTests.Editor.Tools
                 new[] { _go.GetInstanceIDCompat(), other.GetInstanceIDCompat() },
                 refused["data"]["candidates"].Select(candidate => candidate.Value<int>("instanceID"))
             );
-            Assert.AreSame(_material, _go.GetComponent<Renderer>().sharedMaterial);
-            Assert.AreSame(otherMaterial, otherRenderer.sharedMaterial);
-            Assert.AreEqual(otherColor, otherMaterial.GetColor(property));
-            Assert.AreNotEqual(queue, otherMaterial.renderQueue);
+            AssertSlot(firstRenderer, firstPath, firstGuid);
+            AssertSlot(otherRenderer, otherPath, otherGuid);
+            Assert.AreEqual(firstColor, firstRenderer.sharedMaterial.GetColor(property));
+            Assert.AreEqual(otherColor, otherRenderer.sharedMaterial.GetColor(property));
+            Assert.AreNotEqual(queue, otherRenderer.sharedMaterial.renderQueue);
+            CollectionAssert.AreEqual(firstBytes, File.ReadAllBytes(AbsolutePath(firstPath)));
             CollectionAssert.AreEqual(otherBytes, File.ReadAllBytes(AbsolutePath(otherPath)));
 
             request["target"] = other.GetInstanceIDCompat().ToString();
@@ -134,18 +146,24 @@ namespace MCPForUnityTests.Editor.Tools
             var applied = JObject.FromObject(ManageMaterial.HandleCommand(request));
 
             Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
-            Assert.AreSame(_material, _go.GetComponent<Renderer>().sharedMaterial);
-            Assert.AreEqual(firstColor, _material.GetColor(property));
+            AssertSlot(firstRenderer, firstPath, firstGuid);
+            Assert.AreEqual(firstColor, firstRenderer.sharedMaterial.GetColor(property));
             CollectionAssert.AreEqual(firstBytes, File.ReadAllBytes(AbsolutePath(firstPath)));
             if (action == "set_renderer_color")
             {
-                Assert.AreEqual(Color.red, otherMaterial.GetColor(property));
+                AssertSlot(otherRenderer, otherPath, otherGuid);
+                Assert.AreEqual(Color.red, otherRenderer.sharedMaterial.GetColor(property));
                 CollectionAssert.AreNotEqual(otherBytes, File.ReadAllBytes(AbsolutePath(otherPath)));
+                AssetDatabase.ImportAsset(otherPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                Assert.AreEqual(Color.red, AssetDatabase.LoadAssetAtPath<Material>(otherPath).GetColor(property));
             }
             else if (action == "assign_material_to_renderer")
-                Assert.AreSame(_material, otherRenderer.sharedMaterial);
+                AssertSlot(otherRenderer, firstPath, firstGuid);
             else
-                Assert.AreEqual(queue, otherMaterial.renderQueue);
+            {
+                AssertSlot(otherRenderer, otherPath, otherGuid);
+                Assert.AreEqual(queue, otherRenderer.sharedMaterial.renderQueue);
+            }
         }
 
         [TestCase("instance", 2)]
