@@ -333,10 +333,18 @@ async def manage_build(
 
     coerced_development = coerce_bool(development, default=None)
     coerced_activate = coerce_bool(activate, default=None)
-    parsed_scenes = parse_json_payload(scenes) if scenes else None
-    # Support comma-separated scene paths as an alternative to JSON array
+    parsed_scenes = parse_json_payload(scenes)
     if isinstance(parsed_scenes, str):
+        if parsed_scenes.lstrip().startswith(("[", "{")):
+            return {"success": False, "message": "scenes must contain a valid JSON array."}
         parsed_scenes = [s.strip() for s in parsed_scenes.split(",") if s.strip()]
+        if not parsed_scenes:
+            return {"success": False, "message": "scenes must contain paths or an explicit []."}
+    elif scenes is not None and not isinstance(parsed_scenes, list):
+        return {
+            "success": False,
+            "message": "scenes must contain an array or comma-separated paths.",
+        }
     parsed_options = parse_json_payload(options) if options is not None else None
     if action_lower in {"build", "batch", "plan", "build_from_plan"} and options is not None:
         if not _valid_build_options(parsed_options):

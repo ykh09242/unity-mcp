@@ -12,6 +12,43 @@ namespace MCPForUnityTests.EditMode.Tools
 {
     public class BuildCommandContractTests
     {
+        [Test]
+        public void SceneReplacementValidatesEveryPathBeforeChangingContentsOrFlags()
+        {
+            const string fixture = "Assets/Tests/EditMode/Tools/UIEditingEmptyScene.unity";
+            var previous = EditorBuildSettings.scenes;
+            try
+            {
+                Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<SceneAsset>(fixture));
+                var registered = new EditorBuildSettingsScene(fixture, false);
+                EditorBuildSettings.scenes = new[] { registered };
+                var replacements = new JToken[]
+                {
+                    new JValue(", ,"),
+                    new JValue("[\"Assets/Missing.unity\""),
+                    new JValue(fixture + ",Assets/Missing.unity"),
+                    new JArray(fixture, new JObject { ["path"] = "Assets/Missing.unity", ["enabled"] = false }),
+                };
+                foreach (var replacement in replacements)
+                {
+                    var response = JObject.FromObject(ManageBuild.HandleCommand(new JObject { ["action"] = "scenes", ["scenes"] = replacement }));
+                    Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                    var retained = EditorBuildSettings.scenes;
+                    Assert.AreEqual(1, retained.Length);
+                    Assert.AreEqual(fixture, retained[0].path);
+                    Assert.AreEqual(registered.guid, retained[0].guid);
+                    Assert.IsFalse(retained[0].enabled);
+                }
+                var cleared = JObject.FromObject(ManageBuild.HandleCommand(new JObject { ["action"] = "scenes", ["scenes"] = new JArray() }));
+                Assert.IsTrue(cleared.Value<bool>("success"), cleared.ToString());
+                Assert.IsEmpty(EditorBuildSettings.scenes);
+            }
+            finally
+            {
+                EditorBuildSettings.scenes = previous;
+            }
+        }
+
         [TestCase(BuildTarget.StandaloneWindows)]
         [TestCase(BuildTarget.StandaloneWindows64)]
         [TestCase(BuildTarget.StandaloneOSX)]

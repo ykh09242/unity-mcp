@@ -173,6 +173,21 @@ def test_scenes_write(mock_unity):
     assert params["scenes"] == [{"path": "Assets/Scenes/Main.unity", "enabled": True}]
 
 
+@pytest.mark.parametrize(
+    "scenes", ["", " , , ", '["Assets/Scenes/Main.unity"', "[invalid]", "null"]
+)
+def test_invalid_scenes_cannot_clear_settings(mock_unity, scenes):
+    result = asyncio.run(manage_build(SimpleNamespace(), action="scenes", scenes=scenes))
+    assert not result["success"]
+    assert not mock_unity
+
+
+@pytest.mark.parametrize("scenes", ["[]", []])
+def test_explicit_empty_list_clears_scenes(mock_unity, scenes):
+    asyncio.run(manage_build(SimpleNamespace(), action="scenes", scenes=scenes))
+    assert mock_unity["params"]["scenes"] == []
+
+
 # ── profiles action ────────────────────────────────────────────────
 
 

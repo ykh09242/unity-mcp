@@ -538,12 +538,7 @@ namespace MCPForUnity.Editor.Tools
                     var paths = scenesStr.Split(',').Select(s => s.Trim()).Where(s => !string.IsNullOrEmpty(s)).ToArray();
                     if (paths.Length == 0)
                         return new ErrorResponse("'scenes' string contained no valid paths.");
-                    var fromStr = paths.Select(sp => new EditorBuildSettingsScene(sp, true)).ToArray();
-                    EditorBuildSettings.scenes = fromStr;
-                    return new SuccessResponse(
-                        $"Updated build scenes ({fromStr.Length}).",
-                        new { scenes = fromStr.Select(s => new { path = s.path, enabled = s.enabled }).ToArray() }
-                    );
+                    scenesRaw = new JArray(paths);
                 }
             }
 
@@ -559,7 +554,8 @@ namespace MCPForUnity.Editor.Tools
                 var pathToken = row == null ? item : row["path"];
                 if (pathToken?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)pathToken))
                     return new ErrorResponse("Each scene must have a nonempty string path.");
-                string path = (string)pathToken;
+                string path = ((string)pathToken).Replace('\\', '/');
+                BuildRunner.ValidateScenePaths(new[] { path });
                 bool enabled = row?["enabled"]?.ReadScalar<bool?>() ?? true;
                 newScenes.Add(new EditorBuildSettingsScene(path, enabled));
             }
