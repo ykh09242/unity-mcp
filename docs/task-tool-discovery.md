@@ -20,7 +20,10 @@ on the same connection. Its paged `operation_choices` contain exact calls for
 that tool's public actions or uniquely selectable input values. Follow `next_call`
 for more choices. If none fits the outcome, browse the related families. Read
 `operation.input_fields` for selected field types, nesting and declared usage.
-`input_variants` describes alternative input shapes when present. Names in
+`input_variants` describes alternative input shapes when present, including selectors
+for loading and choosing a scene. Variants with the same parent `schema_path`
+belong to one `anyOf` or `oneOf` group. Use the listed required fields and the
+constraints in that branch to fill the prepare draft. Names in
 `other_tool_parameters` have no confirmed membership in the selected operation.
 The full tool schema remains available for constraints and referenced definitions. Concrete
 resources have a complete `read_call`. When the tool

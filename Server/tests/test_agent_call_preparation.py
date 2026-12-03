@@ -587,6 +587,60 @@ async def test_describe_and_prepare_share_the_selected_operations_inputs(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_scene_selector_variants_are_discoverable_and_prepare_successfully(server, mode):
+    selectors = {
+        "load": {"name": "Map", "path": "Assets/Map.unity", "build_index": 0},
+        "close_scene": {"scene_name": "Map", "scene_path": "Assets/Map.unity", "name": "Map"},
+        "set_active_scene": {"scene_name": "Map", "scene_path": "Assets/Map.unity", "name": "Map"},
+    }
+    async with Client(server, mode=mode) as client:
+        browse = {
+            "selection": "agent",
+            "route_surfaces": "tools",
+            "limit": 20,
+            "host_tool_names": ["scene_lifecycle", "manage_tools"],
+        }
+        directory = (await client.call_tool("search_unity_tools", browse)).structured_content
+        family = next(row for row in directory["families"] if "scene_lifecycle" in row["tools"])
+        page = (
+            await client.call_tool("search_unity_tools", {**browse, "family": family["family"]})
+        ).structured_content
+        cards = {row["action"]: row for row in page["operations"]}
+        for operation, choices in selectors.items():
+            discovery = cards[operation]
+            describe = discovery["describe_call"]
+            card = (
+                await client.call_tool(describe["tool"], describe["arguments"])
+            ).structured_content["operation"]
+            assert card["input_variants"] == discovery["input_variants"]
+            assert choices.keys() <= card["input_fields"].keys()
+            assert choices.keys().isdisjoint(card.get("other_tool_parameters", []))
+            assert {
+                field
+                for variant in discovery["input_variants"]
+                for field in variant["required_parameters"]
+            } == choices.keys()
+
+            prepare = card["prepare_call"]
+            for argument, ready in [
+                ({}, False),
+                *[({key: value}, True) for key, value in choices.items()],
+            ]:
+                draft = {**prepare["arguments"]["arguments"], **argument}
+                check = (
+                    await client.call_tool(
+                        prepare["tool"],
+                        {**prepare["arguments"], "arguments": draft},
+                        raise_on_error=False,
+                    )
+                ).structured_content
+                assert check["ready"] is ready
+                if ready:
+                    assert check["prepared_call"] == {"tool": "scene_lifecycle", "arguments": draft}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["manage_tools", "search_unity_tools"])
 async def test_directory_continuations_recheck_current_public_bindings(server, monkeypatch, name):
     from importlib import import_module

@@ -945,12 +945,12 @@ def action_maturity(name: str) -> dict[str, ToolMaturity]:
     }
 
 
-def _wire_variants(schema):
+def _wire_variants(schema, *, path="#", definitions=None):
     """Read direct alternatives and local definition references without external resolution."""
-    definitions = schema.get("$defs", {})
+    if definitions is None:
+        definitions = schema.get("$defs", {})
     key = "oneOf" if schema.get("oneOf") else "anyOf"
     for index, variant in enumerate(schema.get(key, ())):
-        path = f"#/{key}/{index}"
         seen = set()
         while isinstance(variant, dict) and set(variant) == {"$ref"}:
             ref = variant["$ref"]
@@ -962,7 +962,58 @@ def _wire_variants(schema):
             continue
         body = variant if isinstance(variant, dict) else {}
         selectors = advertised_actions({**body, "$defs": definitions})
-        yield path, body, selectors
+        yield f"{path}/{key}/{index}", body, selectors
+
+
+def _conditional_wire_variants(schema, action):
+    """Read alternatives inside constraints selected solely by the bound action."""
+    if action is None:
+        return
+    definitions = schema.get("$defs", {})
+
+    def visit(node, path, matched=False):
+        if matched:
+            yield from _wire_variants(node, path=path, definitions=definitions)
+        for index, member in enumerate(node.get("allOf", ())):
+            if isinstance(member, dict):
+                yield from visit(member, f"{path}/allOf/{index}", matched)
+        condition = node.get("if")
+        consequence = node.get("then")
+        if not isinstance(condition, dict) or not isinstance(consequence, dict):
+            return
+        properties = condition.get("properties", {})
+        if (
+            set(condition) <= {"properties", "required"}
+            and set(condition.get("required", ())) <= {"action"}
+            and set(properties) == {"action"}
+            and isinstance(selector := properties["action"], dict)
+            and (
+                (set(selector) == {"const"} and action == selector["const"])
+                or (set(selector) == {"enum"} and action in selector["enum"])
+            )
+        ):
+            yield from visit(consequence, f"{path}/then", True)
+
+    yield from visit(schema, "#")
+
+
+def _input_variants(variants):
+    return [
+        {
+            "schema_path": path,
+            "required_parameters": [
+                name for name in variant.get("required", ()) if name != "action"
+            ],
+            "parameters": [name for name in variant.get("properties", {}) if name != "action"],
+        }
+        for path, variant in variants
+    ]
+
+
+_VARIANT_GUIDANCE = (
+    "Fill the required fields from at least one variant per anyOf group or exactly one per oneOf group. "
+    "The parent of each schema_path identifies its group in the full tool input schema."
+)
 
 
 def declared_actions(entry: CatalogEntry) -> list[str]:
@@ -1324,6 +1375,16 @@ def action_card(entry: CatalogEntry, action: str | None) -> dict:
         ]
         if optional:
             card["optional_parameters"] = optional
+        variants = [
+            (path, variant)
+            for path, variant, selectors in _conditional_wire_variants(
+                entry.get("input_schema", {}), action
+            )
+            if selectors is None or action in selectors
+        ]
+        if variants:
+            card["input_variants"] = _input_variants(variants)
+            card["input_contract"] = _VARIANT_GUIDANCE
     return card
 
 
@@ -1705,20 +1766,14 @@ def _describe_inputs(card, schema, function):
     selected = set(card["required_parameters"]) | set(card.get("optional_parameters", ()))
     variants = [
         (path, variant)
-        for path, variant, selectors in _wire_variants(schema)
+        for path, variant, selectors in (
+            *_wire_variants(schema),
+            *_conditional_wire_variants(schema, action),
+        )
         if action is None or selectors is None or action in selectors
     ]
     if variants:
-        card["input_variants"] = [
-            {
-                "schema_path": path,
-                "required_parameters": [
-                    name for name in variant.get("required", ()) if name != "action"
-                ],
-                "parameters": [name for name in variant.get("properties", {}) if name != "action"],
-            }
-            for path, variant in variants
-        ]
+        card["input_variants"] = _input_variants(variants)
         for _, variant in variants:
             selected.update(variant.get("required", ()))
             selected.update(variant.get("properties", {}))
@@ -1760,6 +1815,8 @@ def _describe_inputs(card, schema, function):
         "which also contains conditional requirements. Other tool parameters have no confirmed role "
         "on this operation."
     )
+    if variants:
+        card["input_contract"] += " " + _VARIANT_GUIDANCE
 
 
 def describe_action(
