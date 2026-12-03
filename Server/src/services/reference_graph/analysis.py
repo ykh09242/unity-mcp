@@ -1598,12 +1598,16 @@ class Catalog:
         self._unavailable = set()
         self._members = {}
         self._lock = threading.RLock()
-        self.resource_keys = []
-        self._ordered_targets = {}
-        self._changed_buckets = set()
+        self._changed_buckets = None
         for asset in assets:
             self._add(asset)
-        self._refresh_buckets()
+        self._ordered_targets = {
+            key: sorted(targets)
+            for key, targets in self.keys.items()
+            if key[0] == "resources" or len(targets) > 1
+        }
+        self.resource_keys = sorted(value for scheme, value in self.keys if scheme == "resources")
+        self._changed_buckets = defaultdict(set)
 
     @property
     def addressables_unavailable(self):
@@ -1647,8 +1651,8 @@ class Catalog:
         for key in keys:
             bucket = self.keys[key]
             bucket.add(target)
-            if key[0] == "resources" or len(bucket) > 1:
-                self._changed_buckets.add(key)
+            if self._changed_buckets is not None and (key[0] == "resources" or len(bucket) > 1):
+                self._changed_buckets[key].add(target)
 
     def _remove(self, guid: str):
         guid = guid.lower()
@@ -1661,6 +1665,7 @@ class Catalog:
         self._remove_keys(guid, keys, excluded)
 
     def _remove_keys(self, guid: str, keys: Iterable[tuple[str, str]], excluded: bool) -> None:
+        target = "asset:" + guid
         for key in keys:
             if excluded:
                 self._blocked_counts[key] -= 1
@@ -1670,8 +1675,8 @@ class Catalog:
             else:
                 bucket = self.keys[key]
                 if key[0] == "resources" or len(bucket) > 1:
-                    self._changed_buckets.add(key)
-                bucket.discard("asset:" + guid)
+                    self._changed_buckets[key].add(target)
+                bucket.discard(target)
                 if not bucket:
                     del self.keys[key]
 
@@ -1707,11 +1712,27 @@ class Catalog:
                 # Preserve the applied prefix even if an input producer fails.
                 self._refresh_buckets()
 
+    @staticmethod
+    def _update_order(values: list[str], changed: set[str], present: set[str]) -> list[str]:
+        # Sparse changes use binary search. A larger batch merges once, so
+        # repeated insertions near the front do not shift the list for each key.
+        if len(changed) <= 8:
+            for value in changed:
+                index = bisect_left(values, value)
+                exists = index < len(values) and values[index] == value
+                if value in present:
+                    if not exists:
+                        values.insert(index, value)
+                elif exists:
+                    values.pop(index)
+            return values
+        return list(merge((value for value in values if value not in changed), sorted(present)))
+
     def _refresh_buckets(self) -> None:
         # Ordering changes only when a key bucket appears/disappears, once
         # per delta batch. Metadata and collision-only changes do no list work.
         added, deleted = set(), set()
-        for key in self._changed_buckets:
+        for key, changed in self._changed_buckets.items():
             targets = self.keys.get(key)
             if key[0] == "resources":
                 if targets and key not in self._ordered_targets:
@@ -1719,13 +1740,16 @@ class Catalog:
                 elif not targets and key in self._ordered_targets:
                     deleted.add(key[1])
             if targets and (key[0] == "resources" or len(targets) > 1):
-                self._ordered_targets[key] = tuple(sorted(targets))
+                old = self._ordered_targets.get(key)
+                self._ordered_targets[key] = (
+                    sorted(targets)
+                    if old is None
+                    else self._update_order(old, changed, targets & changed)
+                )
             else:
                 self._ordered_targets.pop(key, None)
         if added or deleted:
-            self.resource_keys = list(
-                merge((key for key in self.resource_keys if key not in deleted), sorted(added))
-            )
+            self.resource_keys = self._update_order(self.resource_keys, added | deleted, added)
         self._changed_buckets.clear()
 
     def _resource_descendants(self, key, prefix, visit):

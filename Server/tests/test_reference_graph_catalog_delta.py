@@ -5,7 +5,7 @@ import json
 import pytest
 
 from services.reference_graph.analysis import Catalog
-from services.reference_graph import analysis_cache, catalog_delta
+from services.reference_graph import analysis, analysis_cache, catalog_delta
 from services.reference_graph.store import GraphScope, GraphStore
 from services.reference_graph.workspace import GraphWorkspace
 
@@ -34,6 +34,43 @@ class CountedResourceKeys(list):
     def __getitem__(self, index):
         self.visits += 1
         return super().__getitem__(index)
+
+
+def test_single_resource_add_and_remove_do_not_sort_existing_members(monkeypatch):
+    def asset(index):
+        return {
+            "guid": f"{index:032x}",
+            "path": f"Assets/{index}.prefab",
+            "keys": [{"scheme": "resources", "value": f"item/{index:05d}"}],
+        }
+
+    catalog = Catalog(asset(index) for index in range(0, 4000, 2))
+    ordered_keys = CountedResourceKeys(catalog.resource_keys)
+    catalog.resource_keys = ordered_keys
+
+    def changed_only(values):
+        values = list(values)
+        assert len(values) <= 1
+        return sorted(values)
+
+    monkeypatch.setattr(analysis, "sorted", changed_only, raising=False)
+    added = asset(2001)
+    catalog.update([added])
+    assert ordered_keys.visits < 20
+    targets = [
+        t for t, _, _ in catalog.iter_resolved_detail("resources", "", "all", target_order=True)
+    ]
+    assert len(targets) == 2001
+    assert targets == sorted(targets)
+    assert targets[1001] == "asset:" + added["guid"]
+    ordered_keys.visits = 0
+    catalog.update([], removed=[added["guid"]])
+    assert ordered_keys.visits < 20
+    targets = [
+        t for t, _, _ in catalog.iter_resolved_detail("resources", "", "all", target_order=True)
+    ]
+    assert len(targets) == 2000
+    assert "asset:" + added["guid"] not in targets
 
 
 @pytest.mark.parametrize("size", [10000, 100000])
