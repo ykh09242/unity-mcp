@@ -817,6 +817,41 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void EmptyTranslationsRoundTripSmartFlagsAndDifferFromAbsentEntries()
+        {
+            var request = new JObject
+            {
+                ["table_path"] = PathOf(frTable),
+                ["key_id"] = "101",
+                ["value"] = "",
+                ["is_smart"] = true,
+            };
+            foreach (bool? flag in new bool?[] { true, null, false })
+            {
+                request["expected_revision"] = Revision(frTable);
+                if (flag.HasValue)
+                    request["is_smart"] = flag.Value;
+                else
+                    request.Remove("is_smart");
+                JObject result = Send("set_string_entry", request);
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                foreach (var data in new[] { Inspect(frTable), Page(frTable, 3)["data"] })
+                {
+                    var keys = data["tables"][0]["keys"];
+                    var empty = keys.Single(k => (string)k["key_id"] == "101");
+                    var absent = keys.Single(k => (string)k["key_id"] == "102");
+                    Assert.IsTrue((bool)empty["exists"]);
+                    Assert.AreEqual("", (string)empty["value"]);
+                    Assert.AreEqual(flag ?? true, (bool)empty["is_smart"]);
+                    Assert.IsFalse((bool)absent["exists"]);
+                    Assert.IsNull(absent["is_smart"]);
+                    Assert.IsTrue(data["findings"].Any(f => (string)f["key_id"] == "101" && (string)f["code"] == "empty_translation"));
+                    Assert.IsTrue(data["findings"].Any(f => (string)f["key_id"] == "102" && (string)f["code"] == "missing_translation"));
+                }
+            }
+        }
+
+        [Test]
         public void DuplicateSharedKeyNamesAreDiagnosed()
         {
             Call(shared, "AddKey", new[] { typeof(string), typeof(long) }, "Greeting", 104L);

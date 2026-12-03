@@ -609,15 +609,16 @@ namespace MCPForUnity.Editor.Tools.Localization
             {
                 ["key_id"] = IdText(id),
                 ["key"] = name,
+                ["exists"] = entry != null,
                 ["value"] = value == null ? JValue.CreateNull() : new JValue(value),
             };
-            if (entry == null || string.IsNullOrEmpty(value))
-                finding("missing_translation");
-            else if (isString)
+            if (string.IsNullOrEmpty(value))
+                finding(isString && value == "" ? "empty_translation" : "missing_translation");
+            if (isString && entry != null)
             {
                 bool smart = HasSmartStrings && (bool)Get(entry, "IsSmart");
                 keyRow["is_smart"] = smart;
-                if (smart)
+                if (smart && !string.IsNullOrEmpty(value))
                 {
                     try
                     {
@@ -633,7 +634,7 @@ namespace MCPForUnity.Editor.Tools.Localization
                     }
                 }
             }
-            else
+            else if (!isString && !string.IsNullOrEmpty(value))
             {
                 string guid = AssetGuid(entry);
                 string target = AssetDatabase.GUIDToAssetPath(guid);
