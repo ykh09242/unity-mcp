@@ -373,3 +373,34 @@ def test_streamed_suite_rejects_invalid_rows_without_creating_html(tmp_path, mon
     with pytest.raises(HtmlReportError):
         export_html(path, output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_html_export_rejects_mismatched_retained_child_identity(tmp_path, large):
+    from cli.utils.play_scenario_html import INPUT_LIMIT
+    from cli.utils.play_scenario_suite_json import encode_suite
+
+    suite_id, job_id, definition_hash = "a" * 32, "b" * 32, "d" * 64
+    case = {
+        "name": "child",
+        "status": "succeeded",
+        "job_id": job_id,
+        "definition_hash": definition_hash,
+        "report_ref": f"Library/MCPForUnity/PlayScenarioSuiteRuns/{suite_id}/{job_id}.json",
+        "report_summary": {
+            "job_id": "c" * 32,
+            "scenario": {"name": "child"},
+            "status": "succeeded",
+            "reproduction": {"definition_hash": definition_hash},
+        },
+    }
+    cases = [case]
+    if large:
+        cases.insert(0, {"name": "padding", "status": "succeeded", "padding": "x" * INPUT_LIMIT})
+    source = tmp_path / "suite.json"
+    source.write_bytes(encode_suite({"suite_id": suite_id, "scenarios": cases}))
+    assert (source.stat().st_size > INPUT_LIMIT) == large
+    output = tmp_path / "report.html"
+    with pytest.raises(HtmlReportError, match="does not match"):
+        export_html(source, output)
+    assert not output.exists()

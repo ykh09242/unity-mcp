@@ -321,6 +321,7 @@ def render_html(
                 case = SuiteCase.model_validate(source)
                 if streamed_cases is not None:
                     _require_finite(source)
+                    case.verify_retained_identity(suite.suite_id)
                 detail = source.get("report") if isinstance(source, dict) else None
                 body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
                 if isinstance(source.get("report_ref"), str) and detail is None:

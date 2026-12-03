@@ -71,6 +71,25 @@ class SuiteCase(BaseModel):
     report_summary: RetainedSummary | None = None
     skip_reason: str | None = None
 
+    def verify_retained_identity(self, suite_id: str) -> None:
+        """Bind a streamed or embedded summary to the native parent and child."""
+        summary = self.report_summary
+        if self.report_ref is None and summary is None:
+            return
+        if (
+            self.report is not None
+            or summary is None
+            or not re.fullmatch(r"[a-f0-9]{32}", suite_id)
+            or not re.fullmatch(r"[a-f0-9]{32}", self.job_id or "")
+            or self.report_ref != f"Library/MCPForUnity/PlayScenarioSuiteRuns/{suite_id}/{self.job_id}.json"
+            or self.definition_hash is None
+            or summary.job_id != self.job_id
+            or summary.status != self.status
+            or summary.scenario.get("name") != self.name
+            or summary.reproduction.get("definition_hash") != self.definition_hash
+        ):
+            raise ValueError("Suite retained child evidence does not match its entry")
+
 
 class SuiteReport(BaseModel):
     """Minimal native suite report boundary used by CI export."""
@@ -94,23 +113,7 @@ class SuiteReport(BaseModel):
     @model_validator(mode="after")
     def validate_retained_children(self) -> Self:
         for entry in self.scenarios:
-            summary = entry.report_summary
-            if entry.report_ref is None and summary is None:
-                continue
-            if (
-                entry.report is not None
-                or summary is None
-                or not re.fullmatch(r"[a-f0-9]{32}", self.suite_id)
-                or not re.fullmatch(r"[a-f0-9]{32}", entry.job_id or "")
-                or entry.report_ref
-                != f"Library/MCPForUnity/PlayScenarioSuiteRuns/{self.suite_id}/{entry.job_id}.json"
-                or entry.definition_hash is None
-                or summary.job_id != entry.job_id
-                or summary.status != entry.status
-                or summary.scenario.get("name") != entry.name
-                or summary.reproduction.get("definition_hash") != entry.definition_hash
-            ):
-                raise ValueError("Suite retained child evidence does not match its entry")
+            entry.verify_retained_identity(self.suite_id)
         return self
 
 
