@@ -1057,22 +1057,23 @@ def action_guidance(
                 observation=observation,
             )
         return None
-    observation = None
+    action_observations = metadata.get(ACTION_OBSERVATIONS_META)
+    observation = action_observations.get(action) if isinstance(action_observations, dict) else None
     shared = None
-    if entry.get("wire_only"):
-        action_observations = metadata.get(ACTION_OBSERVATIONS_META)
-        if isinstance(action_observations, dict):
-            observation = action_observations.get(action)
-    else:
+    if not entry.get("wire_only"):
         guidance = TOOL_GUIDANCE.get(entry["name"])
         if guidance and action in guidance.actions:
-            return guidance.actions[action]
+            reviewed = guidance.actions[action]
+            if observation and observation != reviewed.observation:
+                return replace(reviewed, observation=observation)
+            return reviewed
         contract = ACTION_CONTRACTS.get(entry["name"], {}).get(action)
         if contract:
             return ActionGuidance(
                 contract.purpose,
                 effects=READ_ONLY_EFFECTS if contract.read_only else CapabilityEffects(),
                 intent="observe" if contract.read_only else "edit",
+                observation=observation,
             )
         owner = operation_owner(entry["name"], action)
         source = TOOL_GUIDANCE.get(owner) if inherit and owner != entry["name"] else None

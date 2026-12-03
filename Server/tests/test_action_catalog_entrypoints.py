@@ -472,9 +472,14 @@ def test_catalog_permission_is_read_only():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
-async def test_advertised_observation_matches_across_catalog_and_search(server, mode):
+@pytest.mark.parametrize("registered", [False, True], ids=["sdk", "registry"])
+async def test_advertised_observation_matches_across_catalog_and_search(
+    server, mode, registered, monkeypatch
+):
     from mcp.types import ToolAnnotations
+    from services.registry import tool_registry
     from services.registry.action_catalog import ACTION_OBSERVATIONS_META
+    from services.tools import register_all_tools
 
     observation = {
         "source": "editor_live",
@@ -482,13 +487,21 @@ async def test_advertised_observation_matches_across_catalog_and_search(server, 
         "wire_paths": {"active_scene.name": "name"},
     }
 
-    @server.tool(
-        title="Live scene probe",
-        annotations=ToolAnnotations(readOnlyHint=True),
-        meta={ACTION_OBSERVATIONS_META: {"sample": observation}},
-    )
     def scene_probe(action: Literal["sample"]):
         return {"name": "TestScene"}
+
+    metadata = {
+        "title": "Live scene probe",
+        "annotations": ToolAnnotations(readOnlyHint=True),
+        "meta": {ACTION_OBSERVATIONS_META: {"sample": observation}},
+    }
+    if registered:
+        monkeypatch.setattr(tool_registry, "_tool_registry", tool_registry.get_registered_tools())
+        tool_registry.mcp_for_unity_tool(unity_target=None, **metadata)(scene_probe)
+        server = FastMCP("registered-observation")
+        register_all_tools(server, project_scoped_tools=False)
+    else:
+        server.tool(**metadata)(scene_probe)
 
     async with Client(server, mode=mode, cache=False) as client:
         public = next(t for t in await client.list_tools() if t.name == "scene_probe")
