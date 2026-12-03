@@ -186,3 +186,23 @@ def test_seeded_player_requires_observed_native_settings(verified_bundle, child)
         run_player(options)
     request = json.loads((invalid.value.directory / "request.json").read_bytes())
     assert request["replay_seed"] == -9 and request["start_delay_frames"] == 2
+
+
+def test_seeded_player_preserves_verified_cancellation_during_delay(verified_bundle, child):
+    build, output, _ = verified_bundle
+    options = PlayerRunOptions(
+        build,
+        output,
+        replay_seed=0,
+        start_delay_frames=120,
+        cancel_requested=lambda: bool(child[1]),
+    )
+    child[0][0] = "seeded-early-cancel"
+    outcome = run_player(options)
+    assert outcome.report["status"] == "cancelled" and outcome.exit_code == 1
+    assert outcome.report["reproduction"]["start_delay_frames"] == 7
+    assert outcome.diagnostics["cleanup_state"] == "native_finalized"
+    child[0][0] = "executed-early-cancel"
+    child[1].clear()
+    with pytest.raises(PlayerLaunchError, match="player_report_invalid"):
+        run_player(options)

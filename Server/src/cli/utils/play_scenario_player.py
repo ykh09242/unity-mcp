@@ -225,6 +225,56 @@ class PlayerFinalReport(BaseModel):
         return normalize_native_definition(value)
 
 
+def _validate_replay_settings(
+    report: PlayerFinalReport, raw: dict[str, JsonValue], seed: int, delay: int
+) -> None:
+    reproduction = report.reproduction
+    requested = {"requested_replay_seed": seed, "requested_start_delay_frames": delay}
+    if "replay_seed_applied" in reproduction or requested.keys() & reproduction.keys():
+        if (
+            any(
+                type(reproduction.get(key)) is not int or reproduction[key] != value
+                for key, value in requested.items()
+            )
+            or type(reproduction.get("replay_seed_applied")) is not bool
+        ):
+            raise PlayerLaunchError("Player replay request identity mismatch")
+        if reproduction["replay_seed_applied"] is False:
+            observed_delay = reproduction.get("start_delay_frames")
+            steps = raw.get("steps")
+            planned_steps = (
+                len(report.scenario.setup_steps)
+                + len(report.scenario.steps)
+                + len(report.scenario.cleanup_steps)
+            ) * report.repeat_count
+            ledger = raw.get("iteration_results")
+            if (
+                report.status == "cancelled"
+                and report.exit_code == 1
+                and "replay_seed" not in reproduction
+                and type(observed_delay) is int
+                and 0 <= observed_delay <= delay
+                and isinstance(ledger, list)
+                and all(isinstance(row, dict) and row.get("status") == "skipped" for row in ledger)
+                and isinstance(steps, list)
+                and len(steps) == planned_steps
+                and all(
+                    isinstance(step, dict)
+                    and step.get("status") == "skipped"
+                    and step.get("started_unix_ms") is None
+                    for step in steps
+                )
+            ):
+                return
+            raise PlayerLaunchError("Player report lacks evidence of cancellation before replay")
+    # Older Players record only the applied values.
+    if any(
+        type(reproduction.get(key)) is not int or reproduction[key] != value
+        for key, value in (("replay_seed", seed), ("start_delay_frames", delay))
+    ):
+        raise PlayerLaunchError("Player did not apply the requested replay seed and frame delay")
+
+
 @dataclass(slots=True)
 class PlayerDispatch:
     """One caller's observation of the local worker and the OS process boundary."""
@@ -756,16 +806,8 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
             raise PlayerLaunchError(
                 "Player final report does not match the owned request or process exit"
             )
-        if options.replay_seed is not None and any(
-            type(report.reproduction.get(key)) is not int or report.reproduction[key] != value
-            for key, value in (
-                ("replay_seed", options.replay_seed),
-                ("start_delay_frames", options.start_delay_frames),
-            )
-        ):
-            raise PlayerLaunchError(
-                "Player did not apply the requested replay seed and frame delay"
-            )
+        if options.replay_seed is not None:
+            _validate_replay_settings(report, raw, options.replay_seed, options.start_delay_frames)
         if payload is not None and (
             report.player_schema_version != 2
             or report.reproduction.get("build_id") != payload.build_id

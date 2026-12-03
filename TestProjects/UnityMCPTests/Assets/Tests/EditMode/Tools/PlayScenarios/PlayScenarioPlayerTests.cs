@@ -137,6 +137,18 @@ namespace MCPForUnityTests
             var parsed = PlayScenarioPlayerRequest.Parse(request.ToString());
             Assert.AreEqual(int.MinValue, parsed.ReplaySeed);
             Assert.AreEqual(120, parsed.StartDelayFrames);
+            var early = new JObject();
+            parsed.AddReproduction(early, null, false, 7);
+            Assert.AreEqual(int.MinValue, (int)early["reproduction"]["requested_replay_seed"]);
+            Assert.AreEqual(120, (int)early["reproduction"]["requested_start_delay_frames"]);
+            Assert.IsFalse((bool)early["reproduction"]["replay_seed_applied"]);
+            Assert.AreEqual(7, (int)early["reproduction"]["start_delay_frames"]);
+            Assert.IsNull(early["reproduction"]["replay_seed"]);
+            var started = new JObject();
+            parsed.AddReproduction(started, null, true, 120);
+            Assert.IsTrue((bool)started["reproduction"]["replay_seed_applied"]);
+            Assert.AreEqual(int.MinValue, (int)started["reproduction"]["replay_seed"]);
+            Assert.AreEqual(120, (int)started["reproduction"]["start_delay_frames"]);
             request["repeat_count"] = 2;
             Assert.Throws<ArgumentException>(() => PlayScenarioPlayerRequest.Parse(request.ToString()));
             request["repeat_count"] = 1;

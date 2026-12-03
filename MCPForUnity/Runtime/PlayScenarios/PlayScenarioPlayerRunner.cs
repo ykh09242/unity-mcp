@@ -407,12 +407,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 run,
                 JsonSerializer.Create(new JsonSerializerSettings { NullValueHandling = NullValueHandling.Include, TypeNameHandling = TypeNameHandling.None })
             );
-            request.AddReproduction(report, bundle);
-            if (replaySeedApplied)
-            {
-                report["reproduction"]["replay_seed"] = request.ReplaySeed.Value;
-                report["reproduction"]["start_delay_frames"] = delayedFrames;
-            }
+            request.AddReproduction(report, bundle, replaySeedApplied, delayedFrames);
             report["progress_error"] = progressError;
             report["finalization_state"] = "completed";
             report["exit_code"] = exitCode;

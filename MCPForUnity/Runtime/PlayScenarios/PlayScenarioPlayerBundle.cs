@@ -376,7 +376,9 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 throw new ArgumentException("Player request does not match the frozen scenario and build identity.");
         }
 
-        public void AddReproduction(JObject report, PlayScenarioPlayerBundle bundle)
+        public void AddReproduction(JObject report, PlayScenarioPlayerBundle bundle) => AddReproduction(report, bundle, false, 0);
+
+        internal void AddReproduction(JObject report, PlayScenarioPlayerBundle bundle, bool replaySeedApplied, int delayedFrames)
         {
             if (!(report["reproduction"] is JObject reproduction))
             {
@@ -390,6 +392,15 @@ namespace MCPForUnity.Runtime.PlayScenarios
             reproduction["build_source_revision"] = buildRevision == null ? JValue.CreateNull() : new JValue(buildRevision);
             reproduction["payload_hash"] = payloadHash == null ? JValue.CreateNull() : new JValue(payloadHash);
             reproduction["payload_verification"] = SchemaVersion == 2 ? "launcher_admission" : "unverified_legacy";
+            if (ReplaySeed.HasValue)
+            {
+                reproduction["requested_replay_seed"] = ReplaySeed.Value;
+                reproduction["requested_start_delay_frames"] = StartDelayFrames;
+                reproduction["replay_seed_applied"] = replaySeedApplied;
+                reproduction["start_delay_frames"] = delayedFrames;
+                if (replaySeedApplied)
+                    reproduction["replay_seed"] = ReplaySeed.Value;
+            }
             report["player_schema_version"] = SchemaVersion;
             if (bundle?.SuiteName != null)
                 report["player_suite"] = new JObject
