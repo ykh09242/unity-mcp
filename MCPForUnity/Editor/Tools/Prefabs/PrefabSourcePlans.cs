@@ -163,38 +163,40 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             using var isolated = new IsolatedContents(plan.Path);
             GameObject contents = isolated.Root;
             cancellationToken.ThrowIfCancellationRequested();
-            var propertyPaths = plan
-                .Fields.Properties()
-                .Select(field =>
-                    field.Name switch
-                    {
-                        "setActive" => "m_IsActive",
-                        "position" => "m_LocalPosition",
-                        "rotation" => "m_LocalRotation",
-                        "scale" => "m_LocalScale",
-                        _ => throw new InvalidOperationException("Unsupported stored prefab field."),
-                    }
-                )
-                .ToArray();
-            var before = ReadProperties(contents, propertyPaths);
-            foreach (JProperty field in plan.Fields.Properties())
-                switch (field.Name)
+            var before = new JObject();
+            foreach (JObject field in plan.Impact)
+            {
+                if (PropertyUndoReceipts.SameField(field["before"], field["after"]))
+                    continue;
+                string name = (string)field["property"];
+                string propertyPath = name switch
+                {
+                    "setActive" => "m_IsActive",
+                    "position" => "m_LocalPosition",
+                    "rotation" => "m_LocalRotation",
+                    "scale" => "m_LocalScale",
+                    _ => throw new InvalidOperationException("Unsupported stored prefab field."),
+                };
+                JToken original = ReadProperty(contents, propertyPath);
+                JToken desired = field["after"];
+                switch (name)
                 {
                     case "setActive":
-                        contents.SetActive(field.Value.Value<bool>());
+                        contents.SetActive(desired.Value<bool>());
                         break;
                     case "position":
-                        contents.transform.localPosition = ReadVector(field.Value);
+                        contents.transform.localPosition = ReadVector(desired);
                         break;
                     case "rotation":
-                        contents.transform.localEulerAngles = ReadVector(field.Value);
+                        contents.transform.localEulerAngles = ReadVector(desired);
                         break;
                     case "scale":
-                        contents.transform.localScale = ReadVector(field.Value);
+                        contents.transform.localScale = ReadVector(desired);
                         break;
-                    default:
-                        throw new InvalidOperationException("Unsupported stored prefab field.");
                 }
+                if (!PropertyUndoReceipts.SameField(original, ReadProperty(contents, propertyPath)))
+                    before[propertyPath] = original;
+            }
             // The source remains untouched while isolated contents are prepared.
             await revision.VerifyBeforeSave(background, cancellationToken);
             StableEditor();
@@ -202,6 +204,22 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             ValidateSource(AssetDatabase.LoadAssetAtPath<GameObject>(path));
             revision.Dispose();
             cancellationToken.ThrowIfCancellationRequested();
+            int unchanged = plan.Fields.Count - before.Count;
+            if (before.Count == 0)
+                return new SuccessResponse(
+                    "All requested prefab root fields already have the requested values.",
+                    new
+                    {
+                        prefab_path = path,
+                        receipt_id = (string)null,
+                        source_hash = plan.Hash,
+                        impact = plan.Impact,
+                        changed_count = 0,
+                        unchanged_count = unchanged,
+                        atomicity = "compare_before_save",
+                        saved = false,
+                    }
+                );
             PrefabUtility.SaveAsPrefabAsset(contents, path, out bool saved);
             if (!saved)
                 return new ErrorResponse(
@@ -209,7 +227,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     new { save_attempted = true, atomicity = "compare_before_save" }
                 );
             GameObject asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
-            var applied = ReadProperties(asset, propertyPaths);
+            var applied = ReadProperties(asset, before.Properties().Select(p => p.Name));
             string guid = AssetDatabase.AssetPathToGUID(path);
             string objectId = GlobalObjectId.GetGlobalObjectIdSlow(asset).ToString();
             string transformId = GlobalObjectId.GetGlobalObjectIdSlow(asset.transform).ToString();
@@ -222,6 +240,8 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     receipt_id = receipt,
                     source_hash = plan.Hash,
                     impact = plan.Impact,
+                    changed_count = before.Count,
+                    unchanged_count = unchanged,
                     atomicity = "compare_before_save",
                     saved = true,
                     verification = ManagePrefabs.SavedVerification(path, System.Array.Empty<int>(), System.Array.Empty<string>(), plan.Fields),
@@ -231,14 +251,17 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 
         private static UnityEngine.Object Owner(GameObject root, string property) => property == "m_IsActive" ? (UnityEngine.Object)root : root.transform;
 
+        private static JToken ReadProperty(GameObject root, string name)
+        {
+            using var serialized = new SerializedObject(Owner(root, name));
+            return SceneEditValues.Read(serialized.FindProperty(name));
+        }
+
         private static JObject ReadProperties(GameObject root, IEnumerable<string> names)
         {
             var values = new JObject();
             foreach (string name in names)
-            {
-                using var serialized = new SerializedObject(Owner(root, name));
-                values[name] = SceneEditValues.Read(serialized.FindProperty(name));
-            }
+                values[name] = ReadProperty(root, name);
             return values;
         }
 

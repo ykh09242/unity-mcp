@@ -72,6 +72,75 @@ namespace MCPForUnityTests.Editor.Tools
 
         private static JObject Apply(string token) => Scene(new JObject { ["action"] = "apply_structure", ["preview_id"] = token });
 
+        [Test]
+        public void UnchangedPrefabAppliesPreserveSceneUndoReceipt()
+        {
+            string path = folder + "/Source.prefab";
+            PrefabUtility.SaveAsPrefabAsset(root, path);
+            byte[] bytes = File.ReadAllBytes(path);
+            DateTime written = File.GetLastWriteTimeUtc(path);
+            var edit = new JObject
+            {
+                ["target"] = root.GetInstanceIDCompat(),
+                ["component_type"] = "Transform",
+                ["property"] = "localPosition",
+                ["value"] = new JArray(1, 2, 3),
+            };
+            string sceneToken = Token(Scene(new JObject { ["action"] = "preview", ["edits"] = new JArray(edit) }));
+            JObject sceneApply = Scene(new JObject { ["action"] = "apply", ["preview_id"] = sceneToken });
+            Assert.IsTrue(sceneApply.Value<bool>("success"), sceneApply.ToString());
+            var request = new JObject
+            {
+                ["action"] = "preview_modify_contents",
+                ["prefabPath"] = path,
+                ["setActive"] = true,
+                ["scale"] = new JArray(1, 1, 1),
+            };
+            for (int index = 0; index < 32; index++)
+            {
+                JObject applied = Prefab(new JObject { ["action"] = "apply_preview", ["preview_id"] = Token(Prefab(request)) });
+                Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+                Assert.AreEqual(false, (bool)applied["data"]["saved"]);
+                Assert.AreEqual(0, (int)applied["data"]["changed_count"]);
+                Assert.AreEqual(2, (int)applied["data"]["unchanged_count"]);
+                Assert.IsNull(applied["data"].Value<string>("receipt_id"));
+            }
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+            Assert.AreEqual(written, File.GetLastWriteTimeUtc(path));
+            JObject undo = Scene(new JObject { ["action"] = "undo", ["receipt_id"] = sceneApply["data"]["receipt_id"] });
+            Assert.IsTrue(undo.Value<bool>("success"), undo.ToString());
+            Assert.AreEqual(Vector3.zero, root.transform.localPosition);
+        }
+
+        [Test]
+        public void MixedPrefabApplyRecordsOnlyChangedRootFields()
+        {
+            string path = folder + "/Source.prefab";
+            PrefabUtility.SaveAsPrefabAsset(root, path);
+            var request = new JObject
+            {
+                ["action"] = "preview_modify_contents",
+                ["prefabPath"] = path,
+                ["scale"] = new JArray(2, 2, 2),
+                ["setActive"] = true,
+            };
+            JObject applied = Prefab(new JObject { ["action"] = "apply_preview", ["preview_id"] = Token(Prefab(request)) });
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.IsTrue((bool)applied["data"]["saved"]);
+            Assert.AreEqual(1, (int)applied["data"]["changed_count"]);
+            Assert.AreEqual(1, (int)applied["data"]["unchanged_count"]);
+            GameObject asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            Assert.AreEqual(Vector3.one * 2, asset.transform.localScale);
+            asset.SetActive(false);
+            PrefabUtility.SavePrefabAsset(asset);
+            JObject undo = Scene(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
+            Assert.IsTrue(undo.Value<bool>("success"), undo.ToString());
+            Assert.AreEqual(1, (int)undo["data"]["restored"]);
+            asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            Assert.AreEqual(Vector3.one, asset.transform.localScale);
+            Assert.IsFalse(asset.activeSelf);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void PrefabPropertyUndoPreservesLaterEditsAfterMove(bool editSameField)
