@@ -324,6 +324,9 @@ class RunTestsSummary(BaseModel):
 class RunTestsTestResult(BaseModel):
     name: str
     fullName: str
+    testId: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reloadIdentity: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    identityGeneration: int | None = Field(default=None, exclude_if=lambda value: value is None)
     state: str
     durationSeconds: float
     message: str | None = None

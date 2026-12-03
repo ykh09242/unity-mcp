@@ -15,6 +15,70 @@ import pytest
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+async def test_paged_and_unpaged_same_name_results_preserve_native_identity(monkeypatch, mode):
+    jobs = importlib.import_module("services.tools.run_tests")
+    monkeypatch.setattr(
+        jobs, "get_unity_instance_from_context", AsyncMock(return_value="Game@owned")
+    )
+    monkeypatch.setattr(jobs, "_update_job_nudge", AsyncMock())
+    common = {"name": "Same", "fullName": "Fixture.Same", "durationSeconds": 0.1}
+    rows = [
+        {
+            **common,
+            "state": "Passed",
+            "testId": "101",
+            "reloadIdentity": "case-1",
+            "identityGeneration": 0,
+        },
+        {
+            **common,
+            "state": "Failed",
+            "testId": "102",
+            "reloadIdentity": "case-2",
+            "identityGeneration": 1,
+        },
+        {**common, "state": "Skipped"},
+    ]
+    summary = {
+        "total": 3,
+        "passed": 1,
+        "failed": 1,
+        "skipped": 1,
+        "durationSeconds": 0.3,
+        "resultState": "Failed",
+    }
+
+    async def send(_sender, _instance, _command, params):
+        assert params["includeDetails"] is True
+        result = {"mode": "EditMode", "summary": summary}
+        data = {"job_id": "job", "status": "failed", "result": result}
+        if "page_size" in params:
+            data["result_page"] = {"items": rows}
+        else:
+            result["results"] = rows
+        return {"success": True, "data": data}
+
+    monkeypatch.setattr(jobs.unity_transport, "send_with_unity_instance", send)
+    app = FastMCP("test-job-row-identity")
+    app.tool(jobs.get_test_job)
+    async with Client(app, mode=mode) as client:
+        for paging in ({}, {"page_size": 10}):
+            reply = await client.call_tool(
+                "get_test_job", {"job_id": "job", "include_details": True, **paging}
+            )
+            data = json.loads(reply.content[0].text)["data"]
+            actual = data["result_page"]["items"] if paging else data["result"]["results"]
+            identities = ("testId", "reloadIdentity", "identityGeneration")
+            assert [(row["state"], tuple(row.get(k) for k in identities)) for row in actual] == [
+                ("Passed", ("101", "case-1", 0)),
+                ("Failed", ("102", "case-2", 1)),
+                ("Skipped", (None, None, None)),
+            ]
+            assert all(k not in actual[2] for k in identities)
+
+
+@pytest.mark.asyncio
 async def test_public_sdk_retains_page_and_availability(monkeypatch):
     jobs = importlib.import_module("services.tools.run_tests")
     monkeypatch.setattr(
