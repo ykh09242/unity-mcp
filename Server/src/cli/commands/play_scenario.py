@@ -331,10 +331,12 @@ def cancel(job_id: str):
 
 @play_scenario.command("reports")
 @click.option("--name", default=None, help="Optional saved scenario name filter.")
+@click.option("--page-size", type=click.IntRange(1, 20), help="List a page of compact job IDs.")
+@click.option("--offset", type=click.IntRange(0, 20), help="Start a summary page at next_offset.")
 @handle_unity_errors
-def reports(name: str | None):
+def reports(name: str | None, page_size: int | None, offset: int | None):
     """Read retained terminal reports once; history outcomes do not change query success."""
-    _dispatch(action="reports", name=name)
+    _dispatch(action="reports", name=name, page_size=page_size, offset=offset)
 
 
 @play_scenario.command("suite-save")
@@ -393,10 +395,12 @@ def suite_cancel(suite_id: str) -> None:
 
 @play_scenario.command("suite-reports")
 @click.option("--name", default=None)
+@click.option("--page-size", type=click.IntRange(1, 20), help="List a page of compact suite IDs.")
+@click.option("--offset", type=click.IntRange(0, 20), help="Start a summary page at next_offset.")
 @handle_unity_errors
-def suite_reports(name: str | None) -> None:
+def suite_reports(name: str | None, page_size: int | None, offset: int | None) -> None:
     """Query retained native suite reports once."""
-    _dispatch(action="suite_reports", name=name)
+    _dispatch(action="suite_reports", name=name, page_size=page_size, offset=offset)
 
 
 @play_scenario.command("suite-run")

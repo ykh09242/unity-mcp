@@ -55,11 +55,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         Allow(parameters, "action", "name");
                         return new SuccessResponse("Suite deletion processed.", new { deleted = Store.Delete(Name(parameters)) });
                     case "suite_reports":
-                        Allow(parameters, "action", "name");
-                        return new SuccessResponse(
-                            "Saved suite reports.",
-                            new { reports = Store.ListReports(parameters.Property("name") == null ? null : Name(parameters)) }
-                        );
+                        Allow(parameters, "action", "name", "page_size", "offset");
+                        string filter = parameters.Property("name") == null ? null : Name(parameters);
+                        if (PlayScenarioReportSummary.PageRequested(parameters))
+                            return new SuccessResponse(
+                                "Saved suite report summaries.",
+                                PlayScenarioReportSummary.Page(parameters, () => Store.ListReportSummaries(filter), "suite_id")
+                            );
+                        return new SuccessResponse("Saved suite reports.", new { reports = Store.ListReports(filter) });
                     case "suite_run":
                         Allow(parameters, "action", "name", "suite_id", "repeat_count", "timeout_seconds", "source_revision");
                         return Start(

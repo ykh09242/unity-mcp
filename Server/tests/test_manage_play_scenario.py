@@ -90,6 +90,15 @@ def route(monkeypatch):
         ),
         ({"action": "get", "name": "menu-start"}, {"action": "get", "name": "menu-start"}),
         ({"action": "list"}, {"action": "list"}),
+        ({"action": "reports"}, {"action": "reports"}),
+        (
+            {"action": "reports", "page_size": 7, "offset": 0},
+            {"action": "reports", "page_size": 7, "offset": 0},
+        ),
+        (
+            {"action": "suite_reports", "name": "menu-start", "offset": 7},
+            {"action": "suite_reports", "name": "menu-start", "offset": 7},
+        ),
         ({"action": "delete", "name": "menu-start"}, {"action": "delete", "name": "menu-start"}),
         (
             {"action": "run", "name": "menu-start"},
@@ -138,6 +147,9 @@ async def test_action_dispatches_once_without_reload_replay(route, arguments, ex
         {"action": "status"},
         {"action": "cancel"},
         {"action": "list", "name": "menu-start"},
+        {"action": "list", "offset": 0},
+        {"action": "reports", "page_size": 0},
+        {"action": "suite_reports", "offset": 21},
         {"action": "save", "scenario": DEFINITION, "name": "menu-start"},
         {"action": "get", "name": "menu-start", "job_id": JOB_ID},
         {"action": "status", "job_id": JOB_ID, "scenario": DEFINITION},

@@ -33,6 +33,8 @@ ScenarioName = Annotated[str, Field(strict=True, pattern=r"^[a-z0-9][a-z0-9_-]{0
 JobId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")]
 RepeatCount = Annotated[int, Field(strict=True, ge=1, le=MAX_REPEATS)]
 RunTimeout = Annotated[int, Field(strict=True, ge=1, le=86400)]
+HistoryPageSize = Annotated[int, Field(strict=True, ge=1, le=20)]
+HistoryOffset = Annotated[int, Field(strict=True, ge=0, le=20)]
 ScenarioAction = Literal[
     "save",
     "get",
@@ -959,6 +961,8 @@ class PlayScenarioCommand(BaseModel):
     job_id: JobId | None = None
     repeat_count: RepeatCount | None = None
     timeout_seconds: RunTimeout | None = None
+    page_size: HistoryPageSize | None = None
+    offset: HistoryOffset | None = None
 
     @field_validator("source_revision")
     @classmethod
@@ -1006,7 +1010,7 @@ class PlayScenarioCommand(BaseModel):
             case "suite_status" | "suite_cancel":
                 required, allowed = {"suite_id"}, {"suite_id"}
             case "reports" | "suite_reports":
-                required, allowed = set(), {"name"}
+                required, allowed = set(), {"name", "page_size", "offset"}
             case "list" | "suite_list":
                 required, allowed = set(), set()
             case unreachable:

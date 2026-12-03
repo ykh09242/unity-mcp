@@ -141,6 +141,35 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
         }
 
         [Test]
+        public void PagedHistoryListsTwentyLongRunsAndReadsOneSelectedReport()
+        {
+            string[] ids = Enumerable.Range(0, 20).Select(i => i.ToString("x32")).ToArray();
+            var run = Run(ids[0]);
+            run.Scenario.Steps = Enumerable.Repeat(run.Scenario.Steps[0], PlayScenarioDefinition.MaximumSteps).ToList();
+            run.RepeatCount = PlayScenarioDefinition.MaximumRepeats;
+            run.Steps = PlayScenarioEngine.CreatePendingSteps(run.Scenario, run.RepeatCount);
+            foreach (var step in run.Steps)
+                step.Status = "passed";
+            string template = File.ReadAllText(Path.Combine(root, store.SaveReport(run)));
+            foreach (string id in ids.Skip(1))
+                File.WriteAllText(Path.Combine(Reports, id + ".json"), template.Replace(ids[0], id));
+
+            var found = new System.Collections.Generic.List<string>();
+            int? offset = 0;
+            do
+            {
+                var args = new JObject { ["offset"] = offset, ["page_size"] = 7 };
+                var page = PlayScenarioReportSummary.Page(args, () => store.ListReportSummaries("menu-start"), "job_id");
+                Assert.AreEqual(20, (int)page["total"]);
+                Assert.That(page.ToString(Formatting.None).Length, Is.LessThan(4096));
+                found.AddRange(page["reports"].Select(row => (string)row["job_id"]));
+                offset = (int?)page["next_offset"];
+            } while (offset.HasValue);
+            CollectionAssert.AreEqual(ids, found);
+            Assert.AreEqual(run.Steps.Count, store.GetReport(found[12]).Steps.Count);
+        }
+
+        [Test]
         public void FirstJobReportPathRemainsNullUntilValidationAndPublicationSucceed()
         {
             var run = Run(Guid.NewGuid().ToString("N"));

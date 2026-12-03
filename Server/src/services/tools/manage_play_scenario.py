@@ -6,6 +6,8 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 from models.models import MCPResponse
 from models.play_scenarios import (
+    HistoryOffset,
+    HistoryPageSize,
     JobId,
     PlayScenario,
     PlayScenarioCommand,
@@ -41,7 +43,8 @@ class PlayScenarioResponse(TypedDict, total=False):
         "Save/get/list/delete scenarios and suites; reports history and run/status/cancel Unity-owned jobs. "
         "Suite actions use suite_ prefixes, suite_save takes suite and suite_status/cancel take suite_id. "
         "run accepts an optional dataset; typed explicit scalar bindings are expanded and validated before saving. "
-        "save takes a whole definition; get/delete/run take its name; reports accepts optional name. "
+        "save takes a whole definition; get/delete/run take its name. reports and suite_reports accept a name filter. "
+        "Set page_size or offset to list compact IDs, then status or suite_status for one full report. "
         "status reads the existing job's runtime step results and terminal outcome; run only starts it. "
         "status/cancel require a 32-character lowercase hexadecimal job_id. "
         "run returns immediately; each repeat executes setup_steps, steps, then bounded cleanup_steps. "
@@ -80,6 +83,12 @@ async def manage_play_scenario(
     timeout_seconds: Annotated[
         RunTimeout | None, "run total timeout in seconds, default 300"
     ] = None,
+    page_size: Annotated[
+        HistoryPageSize | None, "reports/suite_reports summary page size (1-20)"
+    ] = None,
+    offset: Annotated[
+        HistoryOffset | None, "Zero-based summary offset (0-20); continue with next_offset"
+    ] = None,
 ) -> PlayScenarioResponse:
     """Validate once, resolve the selected instance once and dispatch without replay."""
     try:
@@ -94,6 +103,8 @@ async def manage_play_scenario(
             job_id=job_id,
             repeat_count=repeat_count,
             timeout_seconds=timeout_seconds,
+            page_size=page_size,
+            offset=offset,
         )
     except ValidationError as exc:
         return {"success": False, "error": f"Invalid play scenario parameters: {exc}"}

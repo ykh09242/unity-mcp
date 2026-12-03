@@ -523,6 +523,12 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.IsNull(reopened.FindReportForStart(Guid.NewGuid().ToString("N")));
             Assert.That(suites.ListReports().Count, Is.EqualTo(20));
             PlayScenarioSuiteReport report = suites.ListReports()[0];
+            var args = new JObject { ["page_size"] = 1 };
+            var page = PlayScenarioReportSummary.Page(args, () => reopened.ListReportSummaries("suite"), "suite_id");
+            Assert.AreEqual(report.SuiteId, (string)page["reports"][0]["suite_id"]);
+            Assert.AreEqual(20, (int)page["total"]);
+            Assert.AreEqual(1, (int)page["next_offset"]);
+            Assert.IsNull(page["reports"][0]["scenarios"]);
             report.Scenarios[0].Report["job_id"] = Guid.NewGuid().ToString("N");
             Assert.Throws<ArgumentException>(() => suites.SaveReport(report));
         }

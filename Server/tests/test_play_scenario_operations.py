@@ -303,6 +303,8 @@ def test_cli_suite_requires_selected_editor_when_wait_is_requested(suite_wire, t
         ("suite-status", [JOB_ID]),
         ("suite-cancel", [JOB_ID]),
         ("suite-reports", []),
+        ("reports", ["--page-size", "3", "--offset", "2"]),
+        ("suite-reports", ["--page-size", "3", "--offset", "2"]),
     ],
 )
 def test_cli_suite_action_is_one_request_when_not_explicit_wait(suite_wire, action, args):
@@ -315,6 +317,12 @@ def test_cli_suite_action_is_one_request_when_not_explicit_wait(suite_wire, acti
     assert result.exit_code == 0, result.output
     assert len(calls) == 1
     assert calls[0]["params"]["action"] == action.replace("-", "_")
+    if "--page-size" in args:
+        assert calls[0]["params"] == {
+            "action": action.replace("-", "_"),
+            "page_size": 3,
+            "offset": 2,
+        }
 
 
 @pytest.mark.parametrize(

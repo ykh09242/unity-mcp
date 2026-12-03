@@ -50,8 +50,13 @@ namespace MCPForUnity.Editor.Tools
                         Allow(parameters, "action");
                         return new SuccessResponse("Saved scenario names.", new { scenarios = store.List() });
                     case "reports":
-                        Allow(parameters, "action", "name");
+                        Allow(parameters, "action", "name", "page_size", "offset");
                         string filter = parameters.Property("name") == null ? null : Name(parameters);
+                        if (PlayScenarioReportSummary.PageRequested(parameters))
+                            return new SuccessResponse(
+                                "Saved scenario report summaries.",
+                                PlayScenarioReportSummary.Page(parameters, () => store.ListReportSummaries(filter), "job_id")
+                            );
                         return new SuccessResponse("Saved scenario reports.", new { reports = store.ListReports(filter) });
                     case "delete":
                         Allow(parameters, "action", "name");

@@ -142,6 +142,28 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     .AsReadOnly();
         }
 
+        internal IReadOnlyList<PlayScenarioReportSummary> ListReportSummaries(string name)
+        {
+            if (name != null)
+                PlayScenarioDefinition.ValidateName(name);
+            lock (Gate)
+            {
+                var reports = new List<PlayScenarioReportSummary>();
+                foreach (string file in Files(Reports, PlayScenarioReportHistory.ReportLimit))
+                {
+                    string id = Path.GetFileNameWithoutExtension(file);
+                    ValidateId(id);
+                    using (var stream = new FileStream(Checked(file), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        var summary = PlayScenarioReportSummary.ReadSuite(stream, id);
+                        if (summary.Status != "running" && summary.Matches(name))
+                            reports.Add(summary);
+                    }
+                }
+                return reports.OrderByDescending(run => run.SortTime).ThenBy(run => run.JobId, StringComparer.Ordinal).ToList().AsReadOnly();
+            }
+        }
+
         internal static JsonSerializer Serializer() =>
             new JsonSerializer { TypeNameHandling = TypeNameHandling.None, DateParseHandling = DateParseHandling.None };
 

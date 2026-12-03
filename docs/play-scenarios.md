@@ -265,7 +265,7 @@ Failure diagnostics retain the predicate and actual scalar; no reflected getter 
 unity-mcp --format json play-scenario run menu-start --repeat-count 4 --timeout-seconds 300
 unity-mcp --format json play-scenario status JOB_ID
 unity-mcp --format json play-scenario cancel JOB_ID
-unity-mcp --format json play-scenario reports --name menu-start
+unity-mcp --format json play-scenario reports --name menu-start --page-size 5
 unity-mcp --format json play-scenario delete menu-start
 ```
 
@@ -278,9 +278,16 @@ on completion, failure or cancellation.
 The Editor retains 20 full reports per kind (jobs and suites). After evicting a full report,
 it remembers the ID among the last 256 evictions of that kind in the project's `Library`.
 A run request with a remembered ID returns an error that the ID was already used and its full report
-has expired, even if the request parameters have changed. Status and history only return full reports.
+has expired, even if the request parameters have changed.
 Once the ID leaves that window or the local history is removed, the Editor can accept it again.
 Reports evicted before this ID history was introduced cannot be recovered.
+
+For a compact history, pass `page_size` (1-20) or `offset` (0-20) to `reports` or
+`suite_reports`. Each row in `data.reports` identifies one terminal run by `job_id` or
+`suite_id` and includes its name, status and timestamps. Follow `data.next_offset` with
+the same name filter until it is null. Each page reads current history, newest first.
+Use `status` or `suite_status` with one ID to read its full report. History calls that
+omit both pagination options keep their original full-report response.
 
 The outer `success` means the command was handled. Only report `status: succeeded` means the scenario
 passed. CLI run/status return a nonzero exit code for failed, timed-out or cancelled jobs, or report persistence errors;
