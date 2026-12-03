@@ -120,6 +120,7 @@ def test_native_outcome_survives_successful_analysis(tmp_path, monkeypatch, nati
             "job_id": "run-a",
             "scenario": {"name": "Smoke"},
             "repeat_count": 1,
+            "timeout_seconds": options.timeout_seconds,
             "started_unix_ms": 100,
             "finished_unix_ms": 120,
             "status": "succeeded"
@@ -133,6 +134,8 @@ def test_native_outcome_survives_successful_analysis(tmp_path, monkeypatch, nati
                 "definition_hash": "a" * 64,
                 "unity_version": "6000.0",
                 "package_version": "1.0",
+                "replay_seed": None,
+                "start_delay_frames": 0,
                 "environment": {
                     "schema_version": 1,
                     "operating_system": "Windows 11",
