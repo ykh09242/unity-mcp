@@ -154,7 +154,7 @@ namespace MCPForUnityTests.Editor.Tools
             var refused = Send(request);
 
             Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
-            Assert.That(refused.Value<string>("message"), Does.Contain("Audio importer has pending unsaved edits"));
+            Assert.That(refused.Value<string>("error"), Does.Contain("Audio importer has pending unsaved edits"), refused.ToString());
             importer = (AudioImporter)AssetImporter.GetAtPath(path);
             Assert.IsTrue(EditorUtility.IsDirty(importer));
             Assert.AreEqual(pendingMono, importer.forceToMono);
