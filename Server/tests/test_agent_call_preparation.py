@@ -615,7 +615,7 @@ async def test_scene_selector_variants_are_discoverable_and_prepare_successfully
             ).structured_content["operation"]
             assert card["input_variants"] == discovery["input_variants"]
             assert choices.keys() <= card["input_fields"].keys()
-            assert choices.keys().isdisjoint(card.get("other_tool_parameters", []))
+            assert set(choices).isdisjoint(card.get("other_tool_parameters", []))
             assert {
                 field
                 for variant in discovery["input_variants"]
