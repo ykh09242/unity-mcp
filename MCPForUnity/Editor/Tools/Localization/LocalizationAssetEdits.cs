@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -71,6 +72,10 @@ namespace MCPForUnity.Editor.Tools.Localization
                 throw new ArgumentException("settings_path does not match the current Addressables configuration.");
         }
 
+        // SaveAssetIfDirty writes the whole file, including unowned subassets.
+        private static bool HasDirtySibling(Object asset, Object[] owned) =>
+            AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(asset)).Any(o => o && !owned.Contains(o) && EditorUtility.IsDirty(o));
+
         private static object EditAssetEntry(JObject p, bool preview, Action<Object> save)
         {
             if (!HasAssetAuthoringApi)
@@ -136,8 +141,18 @@ namespace MCPForUnity.Editor.Tools.Localization
             bool addLabel = !labels.Contains(localeLabel);
             bool defineLabel = !state.Document["labels"].Values<string>().Contains(localeLabel);
             Object[] assets = { state.Settings, group, shared, table };
-            if (assets.Any(EditorUtility.IsDirty))
-                throw new InvalidOperationException("dirty_asset: save or discard edits to the table, shared data, group and settings before preview.");
+            var changes = new List<Object>(4);
+            if (defineLabel)
+                changes.Add(state.Settings);
+            if (registration == null || addLabel)
+                changes.Add(group);
+            if (addType)
+                changes.Add(shared);
+            if (previousAddress != address)
+                changes.Add(table);
+            Object[] changedAssets = changes.ToArray();
+            if (changedAssets.Any(o => EditorUtility.IsDirty(o) || HasDirtySibling(o, changedAssets)))
+                throw new InvalidOperationException("dirty_asset: a file selected for saving contains pending edits.");
             var plan = new JObject
             {
                 ["table_path"] = AssetDatabase.GetAssetPath(table),
@@ -177,7 +192,7 @@ namespace MCPForUnity.Editor.Tools.Localization
                 return new SuccessResponse("Localized asset edit preview.", new { revision, plan });
 
             CheckRevision(p, revision);
-            if (!defineLabel && !addLabel && !addType && address == previousAddress)
+            if (changedAssets.Length == 0)
                 return new SuccessResponse(
                     "Localized asset already matches.",
                     new
@@ -191,7 +206,7 @@ namespace MCPForUnity.Editor.Tools.Localization
             var clearCache = AddressablesLookupCache.BindReset(state.Settings.GetType(), "set_asset_entry");
             Undo.IncrementCurrentGroup();
             int undo = Undo.GetCurrentGroup();
-            Undo.RegisterCompleteObjectUndo(assets, "Edit localized asset entry");
+            Undo.RegisterCompleteObjectUndo(changedAssets, "Edit localized asset entry");
             try
             {
                 if (defineLabel)
@@ -226,13 +241,17 @@ namespace MCPForUnity.Editor.Tools.Localization
                     Set(entry, "Address", address);
                     EditorUtility.SetDirty(table);
                 }
-                foreach (Object asset in assets)
+                foreach (Object asset in changedAssets)
+                {
+                    if (HasDirtySibling(asset, changedAssets))
+                        throw new InvalidOperationException("dirty_asset: a sibling acquired pending edits during the operation.");
                     if (EditorUtility.IsDirty(asset))
                         save(asset);
+                }
 
                 var after = AddressablesState.Capture(addrRequest);
                 if (
-                    assets.Any(EditorUtility.IsDirty)
+                    changedAssets.Any(o => EditorUtility.IsDirty(o) || HasDirtySibling(o, changedAssets))
                     || !after.Entries.TryGetValue(guid, out object current)
                     || (Object)Get(current, "parentGroup") != group
                     || (string)Get(current, "address") != entryAddress
@@ -261,12 +280,21 @@ namespace MCPForUnity.Editor.Tools.Localization
                 {
                     Undo.RevertAllDownToGroup(undo);
                     clearCache?.Invoke(state.Settings);
-                    foreach (Object asset in assets)
+                    var skippedPaths = new HashSet<string>();
+                    foreach (Object asset in changedAssets)
                     {
+                        if (HasDirtySibling(asset, changedAssets))
+                        {
+                            skippedPaths.Add(AssetDatabase.GetAssetPath(asset));
+                            continue;
+                        }
                         EditorUtility.SetDirty(asset);
                         AssetDatabase.SaveAssetIfDirty(asset);
                     }
-                    restored = !assets.Any(EditorUtility.IsDirty) && assets.Select(asset => Revision(asset)).SequenceEqual(revisions);
+                    if (skippedPaths.Count > 0)
+                        recoveryError = "Pending sibling edits prevented saving: " + string.Join(", ", skippedPaths);
+                    restored =
+                        recoveryError == null && !changedAssets.Any(EditorUtility.IsDirty) && assets.Select(asset => Revision(asset)).SequenceEqual(revisions);
                 }
                 catch (Exception recovery)
                 {

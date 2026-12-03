@@ -1106,6 +1106,80 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void AssetEditsProtectPendingSiblingsOnlyInFilesSelectedForSaving()
+        {
+            var request = AssetRequest(out var group);
+            Call(addressableSettings, "AddLabel", new[] { typeof(string), typeof(bool) }, "Locale-en", false);
+            AssetDatabase.SaveAssetIfDirty(addressableSettings);
+            var changedFileSibling = AddSavedSibling(group);
+            var unchangedFileSibling = AddSavedSibling(addressableSettings);
+            var preview = AssetPreview(request);
+            Assert.IsFalse((bool)preview["plan"]["define_locale_label"]);
+            byte[] groupBefore = System.IO.File.ReadAllBytes(PathOf(group));
+            byte[] settingsBefore = System.IO.File.ReadAllBytes(PathOf(addressableSettings));
+            changedFileSibling.name = "Pending group sibling";
+            EditorUtility.SetDirty(changedFileSibling);
+            unchangedFileSibling.name = "Pending settings sibling";
+            EditorUtility.SetDirty(unchangedFileSibling);
+            foreach (string action in new[] { "preview_asset_entry", "set_asset_entry" })
+            {
+                if (action == "set_asset_entry")
+                    request["expected_revision"] = preview["revision"];
+                var result = Send(action, request);
+                Assert.IsFalse((bool)result["success"], result.ToString());
+                StringAssert.Contains("dirty_asset", result.ToString());
+                Assert.IsTrue(EditorUtility.IsDirty(changedFileSibling));
+                CollectionAssert.AreEqual(groupBefore, System.IO.File.ReadAllBytes(PathOf(group)));
+                Assert.AreEqual("11111111111111111111111111111111", Get(Entry(assetTable, 201), "Guid"));
+            }
+
+            AssetDatabase.SaveAssetIfDirty(changedFileSibling);
+            request.Remove("expected_revision");
+            request["expected_revision"] = AssetPreview(request)["revision"];
+            var applied = Send("set_asset_entry", request);
+            Assert.IsTrue((bool)applied["success"], applied.ToString());
+            Assert.AreEqual("Pending settings sibling", unchangedFileSibling.name);
+            Assert.IsTrue(EditorUtility.IsDirty(unchangedFileSibling));
+            CollectionAssert.AreEqual(settingsBefore, System.IO.File.ReadAllBytes(PathOf(addressableSettings)));
+        }
+
+        private static Object AddSavedSibling(Object owner)
+        {
+            var sibling = new Texture2D(1, 1) { name = "Stored sibling" };
+            AssetDatabase.AddObjectToAsset(sibling, owner);
+            EditorUtility.SetDirty(sibling);
+            AssetDatabase.SaveAssetIfDirty(sibling);
+            return sibling;
+        }
+
+        [Test]
+        public void AssetRecoverySkipsAFileWithNewPendingSiblingEdits()
+        {
+            var request = AssetRequest(out _);
+            var sibling = AddSavedSibling(assetTable);
+            byte[] tableBefore = System.IO.File.ReadAllBytes(PathOf(assetTable));
+            request["expected_revision"] = AssetPreview(request)["revision"];
+            void FailWithPendingSibling(Object asset)
+            {
+                AssetDatabase.SaveAssetIfDirty(asset);
+                sibling.name = "Still pending";
+                EditorUtility.SetDirty(sibling);
+                throw new System.IO.IOException("Simulated failure with new sibling changes.");
+            }
+            var edit = typeof(MCPForUnity.Editor.Tools.Localization.ManageLocalization).GetMethod(
+                "EditAssetEntry",
+                BindingFlags.Static | BindingFlags.NonPublic
+            );
+            var result = JObject.FromObject(edit.Invoke(null, new object[] { request, false, (Action<Object>)FailWithPendingSibling }));
+            Assert.IsFalse((bool)result["success"]);
+            Assert.IsFalse((bool)result["data"]["restored"]);
+            StringAssert.Contains(PathOf(assetTable), (string)result["data"]["recovery_error"]);
+            Assert.AreEqual("Still pending", sibling.name);
+            Assert.IsTrue(EditorUtility.IsDirty(sibling));
+            CollectionAssert.AreEqual(tableBefore, System.IO.File.ReadAllBytes(PathOf(assetTable)));
+        }
+
+        [Test]
         public void PartialAssetSaveRecoversRegistrationMetadataAndTableThenAllowsRetry()
         {
             var request = AssetRequest(out var group);
