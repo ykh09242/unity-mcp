@@ -1301,17 +1301,25 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             Vector3? rotation = VectorParsing.ParseVector3(@params["rotation"]);
             Vector3? scale = VectorParsing.ParseVector3(@params["scale"]);
 
-            if (position.HasValue && targetGo.transform.localPosition != position.Value)
+            if (position.HasValue && !targetGo.transform.localPosition.Equals(position.Value))
             {
                 targetGo.transform.localPosition = position.Value;
                 modified = true;
             }
-            if (rotation.HasValue && targetGo.transform.localEulerAngles != rotation.Value)
+            if (rotation.HasValue && !targetGo.transform.localEulerAngles.Equals(rotation.Value))
             {
-                targetGo.transform.localEulerAngles = rotation.Value;
-                modified = true;
+                Vector3 angles = rotation.Value;
+                var desired = Quaternion.Euler(angles.x % 360f, angles.y % 360f, angles.z % 360f);
+                Quaternion current = targetGo.transform.localRotation;
+                // Opposite quaternion signs encode the same orientation.
+                var oppositeSign = new Quaternion(-desired.x, -desired.y, -desired.z, -desired.w);
+                if (!current.Equals(desired) && !current.Equals(oppositeSign))
+                {
+                    targetGo.transform.localRotation = desired;
+                    modified = true;
+                }
             }
-            if (scale.HasValue && targetGo.transform.localScale != scale.Value)
+            if (scale.HasValue && !targetGo.transform.localScale.Equals(scale.Value))
             {
                 targetGo.transform.localScale = scale.Value;
                 modified = true;

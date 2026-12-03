@@ -188,6 +188,40 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ModifyContentsSavesSmallPositionAndScaleChangesOnSelectedChild()
+        {
+            CreateAmbiguousHierarchy();
+            var request = new JObject
+            {
+                ["action"] = "modify_contents",
+                ["prefabPath"] = path,
+                ["target"] = "Unique",
+                ["position"] = new JArray(0, 0, 0),
+                ["rotation"] = new JArray(0, 360, 0),
+                ["scale"] = new JArray(1, 1, 1),
+            };
+            var unchanged = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+            Assert.IsTrue(unchanged.Value<bool>("success"), unchanged.ToString());
+            Assert.IsFalse(unchanged["data"].Value<bool>("modified"), unchanged.ToString());
+
+            const float smallPosition = .000001f;
+            const float smallScale = 1.000001f;
+            request["position"][0] = smallPosition;
+            request["scale"][0] = smallScale;
+            var updated = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+            Assert.IsTrue(updated.Value<bool>("success"), updated.ToString());
+            Assert.IsTrue(updated["data"].Value<bool>("saved"), updated.ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            Transform root = AssetDatabase.LoadAssetAtPath<GameObject>(path).transform;
+            Transform selected = root.Find("Unique");
+            Assert.AreEqual(smallPosition, selected.localPosition.x);
+            Assert.AreEqual(smallScale, selected.localScale.x);
+            Assert.AreEqual(Quaternion.identity, selected.localRotation);
+            Assert.AreEqual(Vector3.zero, root.GetChild(0).localPosition);
+            Assert.AreEqual(Vector3.one, root.GetChild(0).localScale);
+        }
+
+        [Test]
         public void SavedHierarchyKeyVerifiesOnlyTheSecondIdenticallyNamedSibling()
         {
             CreateAmbiguousHierarchy();
