@@ -320,12 +320,16 @@ def test_read_actions_and_callback_risks_are_distinct(entries):
                 "inspect",
                 "preflight",
                 "analyze_layout",
+                "preview_registration",
                 "prefab_status",
                 "reconcile_prefab",
             },
         ),
         ("manage_project_auditor", {"availability", "status", "issues"}),
-        ("manage_localization", {"capabilities", "list_locales", "list_tables", "inspect"}),
+        (
+            "manage_localization",
+            {"capabilities", "list_locales", "list_tables", "inspect", "preview_asset_entry"},
+        ),
         (
             "manage_navigation",
             {"capabilities", "list", "read", "bake_status", "sample_position", "calculate_path"},
@@ -381,8 +385,20 @@ def test_operation_intent_preserves_callback_and_preview_effects(entries):
     preview = action_card(by_name["manage_timeline"], "preview_start")
     assert preview["intent"] == "interact" and not preview["effects"]["readOnlyHint"]
     assert "expected_director_revision" in preview["required_parameters"]
-    unsupported = action_card(by_name["manage_localization"], "set_asset_entry")
-    assert "refus" in unsupported["purpose"].lower()
+    assert action_card(by_name["manage_addressables"], "preview_registration")["effects"][
+        "readOnlyHint"
+    ]
+    assert (
+        "expected_revision"
+        in action_card(by_name["manage_addressables"], "register_existing")["required_parameters"]
+    )
+    assert action_card(by_name["manage_localization"], "preview_asset_entry")["effects"][
+        "readOnlyHint"
+    ]
+    assert (
+        "expected_revision"
+        in action_card(by_name["manage_localization"], "set_asset_entry")["required_parameters"]
+    )
 
 
 @pytest.mark.parametrize(

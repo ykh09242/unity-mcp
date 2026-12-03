@@ -140,6 +140,22 @@ INTEGRATION_ACTIONS: Final = {
             "entry_guid",
             "address",
         ),
+        "preview_registration": _observe(
+            "Check whether the existing asset can be registered and obtain the settings revision. The optional address defaults to asset_path.",
+            "settings_path",
+            "asset_path",
+            "entry_guid",
+            "group_guid",
+            effects=READ_ONLY_EFFECTS,
+        ),
+        "register_existing": _edit(
+            "Register the existing asset at its original GUID in the specified group using the preview revision.",
+            "settings_path",
+            "expected_revision",
+            "asset_path",
+            "entry_guid",
+            "group_guid",
+        ),
         "move_entry": _edit(
             "Move an existing entry to an existing group at the observed settings revision.",
             "settings_path",
@@ -255,8 +271,23 @@ INTEGRATION_ACTIONS: Final = {
             "fallback_locale_paths",
             "expected_revision",
         ),
+        "preview_asset_entry": _observe(
+            "Preview the localized asset, shared type metadata and Addressables label or registration changes.",
+            "table_path",
+            "key_id",
+            "asset_path",
+            "settings_path",
+            "group_guid",
+            effects=READ_ONLY_EFFECTS,
+        ),
         "set_asset_entry": _edit(
-            "Asset-table edits are refused because the native operation also changes Addressables groups, labels and shared metadata."
+            "Persist the localized asset entry and its planned Addressables changes using the preview revision.",
+            "table_path",
+            "key_id",
+            "asset_path",
+            "settings_path",
+            "group_guid",
+            "expected_revision",
         ),
     },
     "manage_sprite_atlas": {

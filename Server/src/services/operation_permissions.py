@@ -198,15 +198,17 @@ _ACTIONS: Final = {
         ),
     },
     "manage_localization": {
-        Permission.READ: _names("capabilities list_locales list_tables inspect"),
+        Permission.READ: _names(
+            "capabilities list_locales list_tables inspect preview_asset_entry"
+        ),
         Permission.EDIT: _names("set_string_entry set_fallbacks set_asset_entry"),
     },
     "manage_addressables": {
         Permission.READ: _names(
-            "capabilities inspect preflight analyze_layout prefab_status reconcile_prefab"
+            "capabilities inspect preflight analyze_layout prefab_status reconcile_prefab preview_registration"
         ),
         Permission.EDIT: _names(
-            "set_address move_entry set_profile_value preview_prefab create_prefab register_prefab cancel_prefab replan_prefab"
+            "set_address move_entry set_profile_value preview_prefab create_prefab register_prefab cancel_prefab replan_prefab register_existing"
         ),
     },
     "manage_timeline": {

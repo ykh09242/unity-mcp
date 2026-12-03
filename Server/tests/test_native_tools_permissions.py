@@ -94,11 +94,15 @@ CASES = [
             "create_asset add_map add_action add_binding set_binding remove_binding",
             COMPILE,
         ),
-        ("manage_localization", "capabilities list_locales list_tables inspect", READ),
+        (
+            "manage_localization",
+            "capabilities list_locales list_tables inspect preview_asset_entry",
+            READ,
+        ),
         ("manage_localization", "set_string_entry set_fallbacks set_asset_entry", EDIT),
         ("manage_prefabs", "trace_property", READ),
-        ("manage_addressables", "inspect preflight analyze_layout", READ),
-        ("manage_addressables", "set_address move_entry set_profile_value", EDIT),
+        ("manage_addressables", "inspect preflight analyze_layout preview_registration", READ),
+        ("manage_addressables", "set_address move_entry set_profile_value register_existing", EDIT),
         ("manage_timeline", "capabilities read read_director", READ),
         (
             "manage_timeline",
