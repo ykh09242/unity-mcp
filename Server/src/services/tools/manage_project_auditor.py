@@ -96,7 +96,7 @@ async def manage_project_auditor(
             async_send_command_with_retry, instance, "manage_project_auditor", params
         )
     except (TimeoutError, ConnectionError):
-        return {
+        response = {
             "success": False,
             "code": "project_auditor_transport_unknown",
             "error": "The native audit outcome is unknown after transport interruption.",
@@ -114,4 +114,16 @@ async def manage_project_auditor(
             "audit_id": audit_id,
             "observation_hint": "Query status with this audit_id before requesting another audit.",
         }
+        detail = response.get("data") or {}
+        if isinstance(detail, dict):
+            if detail.get("audit_id") not in (None, audit_id):
+                return response
+            if wait_timeout and (
+                response.get("code") == "project_auditor_transport_unknown"
+                or detail.get("reason") == "outcome_unknown"
+                or detail.get("dispatch") == "dispatched"
+            ):
+                # A lost result may omit its identity. Observe only the submitted
+                # ID on the pre-dispatch generation, without replaying the start.
+                response["data"] = {**detail, "audit_id": audit_id}
     return await complete_job(ctx, observation_target, "auditor", response, wait_timeout)

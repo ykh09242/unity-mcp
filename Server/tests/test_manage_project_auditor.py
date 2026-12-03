@@ -116,6 +116,37 @@ def test_transport_interruption_retains_the_original_start_identity(transport):
     assert transport.await_count == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exception", [False, True])
+async def test_opted_in_uncertain_start_polls_only_its_submitted_identity(
+    transport, monkeypatch, exception
+):
+    import services.job_completion as completion
+    from services.tools import wait_for_operation as waiting
+
+    if exception:
+        transport.side_effect = TimeoutError()
+    else:
+        transport.return_value = {"success": False, "data": {"reason": "outcome_unknown"}}
+    target = waiting.ObservationTarget("selected-editor", None, "one", None)
+    monkeypatch.setattr(completion, "capture_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(waiting, "capture_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(completion, "authorize_remote_operation", AsyncMock())
+
+    async def status(pinned, kind, audit_id):
+        assert (pinned, kind) == (target, "auditor")
+        assert audit_id == transport.await_args.args[3]["audit_id"]
+        return {"success": True, "data": {"audit_id": audit_id, "state": "completed"}}
+
+    poll = AsyncMock(side_effect=status)
+    monkeypatch.setattr(waiting, "fetch_status", poll)
+    result = await manage_project_auditor(SimpleNamespace(), "start", wait_timeout=5)
+    assert result["success"] is False
+    assert result["data"]["completion"]["complete"] is True
+    poll.assert_awaited_once()
+    transport.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     "reason,state",
     [

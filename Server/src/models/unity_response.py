@@ -12,7 +12,9 @@ def start_was_refused(response: dict) -> bool:
     """Check for an explicit native start refusal or a transport refusal before dispatch."""
     data = response.get("data")
     return isinstance(data, dict) and (
-        data.get("started") is False or data.get("dispatch") == "not_dispatched"
+        data.get("started") is False
+        or data.get("dispatch") == "not_dispatched"
+        or data.get("reason") == "command_not_dispatched"
     )
 
 
