@@ -296,8 +296,8 @@ namespace MCPForUnity.Editor.Clients
                     configuredPackageSource = ExtractPackageSourceFromConfig(serverConfig);
                     if (!string.IsNullOrEmpty(configuredPackageSource) && !string.IsNullOrEmpty(expectedPackageSource))
                     {
-                        // Check for exact match first
-                        if (!string.Equals(configuredPackageSource, expectedPackageSource, StringComparison.OrdinalIgnoreCase))
+                        // A Git ref or URL path can name a different source when only its case changes.
+                        if (!string.Equals(configuredPackageSource, expectedPackageSource, StringComparison.Ordinal))
                         {
                             hasVersionMismatch = true;
 

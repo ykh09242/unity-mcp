@@ -22,6 +22,8 @@ namespace MCPForUnityTests.Editor.Clients
     {
         private const string FirstSource = "https://github.com/ykh09242/unity-mcp/archive/0000000000000000000000000000000000000000.zip#subdirectory=Server";
         private const string NextSource = "https://github.com/ykh09242/unity-mcp/archive/1111111111111111111111111111111111111111.zip#subdirectory=Server";
+        private const string UppercaseRef = "git+https://github.com/CoplayDev/unity-mcp@Beta";
+        private const string LowercaseRef = "git+https://github.com/CoplayDev/unity-mcp@beta";
         private const string FirstGitSource = "git+https://github.com/ykh09242/unity-mcp.git@0000000000000000000000000000000000000000#subdirectory=Server";
         private const string NextGitSource = "git+https://github.com/ykh09242/unity-mcp.git@1111111111111111111111111111111111111111#subdirectory=Server";
         private const string FirstTree = "https://github.com/ykh09242/unity-mcp/archive/1111111111111111111111111111111111111111.zip";
@@ -731,24 +733,28 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
         }
 
-        [Test]
-        public void ClaudeMigrationRetriesWhenRegistrationRevertsBeforeReadback()
+        [TestCase(FirstSource, NextSource)]
+        [TestCase(UppercaseRef, LowercaseRef)]
+        public void ClaudeMigrationRetriesWhenRegistrationRevertsBeforeReadback(string first, string next)
         {
-            var cli = new MemoryCli(directory);
+            var cli = new MemoryCli(directory) { Source = first };
             var previousPaths = MCPServiceLocator.Paths;
             string marker = cli.StdioMigrationReceiptKey + ".StdioUpgrade";
             string path = Path.Combine(directory, ".claude.json");
             try
             {
                 MCPServiceLocator.Register(new SyntheticClientPaths { ClaudePath = "inert-cli", UvxPath = Path.Combine(directory, "uvx.exe") });
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, first);
                 cli.Configure();
                 var initial = JObject.Parse(File.ReadAllText(path));
                 initial["projects"]["other"] = new JObject { ["mcpServers"] = new JObject { ["manual"] = new JObject { ["command"] = "wrapper" } } };
                 File.WriteAllText(path, initial.ToString());
+                int initialCalls = cli.Calls;
                 RunMigration(cli);
+                Assert.AreEqual(initialCalls, cli.Calls);
                 string oldStamp = EditorPrefs.GetString(marker);
                 Assert.IsNotEmpty(oldStamp);
-                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, next);
                 cli.AfterAdd = file => File.WriteAllText(file, initial.ToString());
                 int before = cli.Calls;
                 RunMigration(cli);
@@ -761,7 +767,7 @@ namespace MCPForUnityTests.Editor.Clients
                 Assert.AreEqual(before + 4, cli.Calls);
                 var observed = JObject.Parse(File.ReadAllText(path));
                 Assert.IsTrue(JToken.DeepEquals(initial["projects"]["other"], observed["projects"]["other"]));
-                StringAssert.Contains(NextSource, observed["projects"][directory].ToString());
+                StringAssert.Contains(next, observed["projects"][directory].ToString());
                 Assert.AreNotEqual(oldStamp, EditorPrefs.GetString(marker));
                 RunMigration(cli);
                 Assert.AreEqual(before + 4, cli.Calls);
@@ -1196,7 +1202,7 @@ namespace MCPForUnityTests.Editor.Clients
                 else
                 {
                     JObject entry = null;
-                    foreach (string source in new[] { FirstSource, NextSource })
+                    foreach (string source in new[] { FirstSource, NextSource, UppercaseRef, LowercaseRef })
                     {
                         var candidate = new JObject
                         {
