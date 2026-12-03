@@ -19,17 +19,20 @@ if TYPE_CHECKING:
     from services.registry.action_catalog import CatalogEntry, CatalogResource
 
 
-def _load_offline_catalog() -> tuple[list[CatalogEntry], list[CatalogResource]]:
+def _load_offline_catalog(
+    *, include_resources: bool = True
+) -> tuple[list[CatalogEntry], list[CatalogResource]]:
     from pathlib import Path
 
     import services.resources as resources_package
-    import services.tools as tools_package
-    from services.registry import get_registered_resources, get_registered_tools
+    from services.registry import get_registered_resources
+    from services.tools import declared_tool_catalog_entries
     from utils.module_discovery import discover_modules
 
-    list(discover_modules(Path(tools_package.__file__).parent, tools_package.__name__))
-    list(discover_modules(Path(resources_package.__file__).parent, resources_package.__name__))
-    return get_registered_tools(), get_registered_resources()
+    entries = declared_tool_catalog_entries()
+    if include_resources:
+        list(discover_modules(Path(resources_package.__file__).parent, resources_package.__name__))
+    return entries, get_registered_resources() if include_resources else []
 
 
 def _list_custom_tools() -> None:
@@ -302,13 +305,7 @@ def catalog(
     to browse the skill files shipped with this Python package.
     """
     import json
-    from pathlib import Path
-
-    import services.resources as resources_package
-    import services.tools as tools_package
-    from services.registry import get_registered_resources, get_registered_tools
     from services.registry.action_catalog import CatalogRequest, browse_catalog
-    from utils.module_discovery import discover_modules
 
     try:
         request = CatalogRequest(
@@ -320,19 +317,12 @@ def catalog(
             limit=limit,
             intent=intent,
         )
-        list(discover_modules(Path(tools_package.__file__).parent, tools_package.__name__))
-        if request.includes_resources:
-            list(
-                discover_modules(
-                    Path(resources_package.__file__).parent, resources_package.__name__
-                )
-            )
-        resources = get_registered_resources()
+        entries, resources = _load_offline_catalog(include_resources=request.includes_resources)
         if request.tool is None and request.group in (None, "skills"):
             from transport.skills_extension import packaged_skill_catalog
 
             resources = [*resources, *packaged_skill_catalog()]
-        result = browse_catalog(request, get_registered_tools(), resources=resources)
+        result = browse_catalog(request, entries, resources=resources)
     except ValueError as error:
         raise click.UsageError(str(error)) from error
     from cli.utils.resource_guidance import add_resource_guidance

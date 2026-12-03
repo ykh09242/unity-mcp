@@ -3,7 +3,7 @@
 import logging
 import os
 from pathlib import Path
-from typing import TypeVar
+from typing import Callable, TypeVar
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools import FunctionTool, Tool
@@ -11,6 +11,7 @@ from core.telemetry_decorator import telemetry_tool
 from core.logging_decorator import log_execution
 from utils.module_discovery import discover_modules
 from services.registry import get_registered_tools, TOOL_GROUPS
+from services.registry.action_catalog import CatalogEntry
 from services.registry.action_contracts import (
     ACTION_RULES,
     action_input_schema,
@@ -31,6 +32,56 @@ __all__ = [
     "sync_tool_visibility_from_unity",
     "get_unity_instance_from_context",
 ]
+
+
+def _build_tool_definition(tool_info: dict, function: Callable) -> Tool:
+    """Build the shared static descriptor before runtime visibility or routing."""
+    from services.tool_discovery import SearchResultTool
+
+    tool_name = tool_info["name"]
+    factory = FunctionTool if tool_name in ACTION_RULES else Tool
+    if tool_name in {"search_unity_tools", "manage_tools"}:
+        factory = SearchResultTool
+    registered = factory.from_function(
+        function,
+        name=tool_name,
+        description=tool_info["description"],
+        run_in_thread=True,
+        **tool_info["kwargs"],
+    )
+    registered.output_schema = direct_object_output_schema(registered.output_schema)
+    registered.parameters = action_input_schema(tool_name, registered.parameters)
+    conditions = [
+        *tool_info.get("input_conditions", ()),
+        *parameter_conditions(registered.parameters),
+    ]
+    if conditions:
+        registered.parameters = {
+            **registered.parameters,
+            "allOf": [*registered.parameters.get("allOf", ()), *conditions],
+        }
+    if isinstance(registered, SearchResultTool):
+        registered.parameters = with_search_request(
+            registered.parameters, managed=tool_name == "manage_tools"
+        )
+    registered.parameters = publish_parameter_scopes(registered.parameters, tool_info["func"])
+    if tool_name != "get_execution_receipt":
+        registered.parameters = with_unity_instance(registered.parameters)
+    return registered
+
+
+def declared_tool_catalog_entries() -> list[CatalogEntry]:
+    """Load built-in schemas for offline discovery without registering a server."""
+    list(discover_modules(Path(__file__).parent, __package__))
+    return [
+        {
+            **tool_info,
+            "input_schema": _build_tool_definition(tool_info, tool_info["func"])
+            .to_mcp_tool()
+            .input_schema,
+        }
+        for tool_info in get_registered_tools()
+    ]
 
 
 def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
@@ -61,7 +112,7 @@ def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
         logger.warning("No MCP tools registered!")
         return
 
-    from services.tool_discovery import SETUP_GUIDANCE, SearchResultTool, ToolDiscovery
+    from services.tool_discovery import SETUP_GUIDANCE, ToolDiscovery
 
     definitions = {}
     groups = {}
@@ -69,7 +120,6 @@ def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
         func = tool_info["func"]
         tool_name = tool_info["name"]
         description = tool_info["description"]
-        kwargs = tool_info["kwargs"]
 
         if not project_scoped_tools and tool_name == "execute_custom_tool":
             logger.info("Skipping execute_custom_tool registration (project-scoped tools disabled)")
@@ -89,30 +139,7 @@ def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
         wrapped = log_execution(tool_name, "Tool")(admitted)
         wrapped = telemetry_tool(tool_name)(wrapped)
         # Keep the global declaration unchanged: each server owns its decorators.
-        factory = FunctionTool if tool_name in ACTION_RULES else Tool
-        if tool_name in {"search_unity_tools", "manage_tools"}:
-            factory = SearchResultTool
-        registered = factory.from_function(
-            wrapped, name=tool_name, description=description, run_in_thread=True, **kwargs
-        )
-        registered.output_schema = direct_object_output_schema(registered.output_schema)
-        registered.parameters = action_input_schema(tool_name, registered.parameters)
-        conditions = [
-            *tool_info.get("input_conditions", ()),
-            *parameter_conditions(registered.parameters),
-        ]
-        if conditions:
-            registered.parameters = {
-                **registered.parameters,
-                "allOf": [*registered.parameters.get("allOf", ()), *conditions],
-            }
-        if isinstance(registered, SearchResultTool):
-            registered.parameters = with_search_request(
-                registered.parameters, managed=tool_name == "manage_tools"
-            )
-        registered.parameters = publish_parameter_scopes(registered.parameters, func)
-        if tool_name != "get_execution_receipt":
-            registered.parameters = with_unity_instance(registered.parameters)
+        registered = _build_tool_definition(tool_info, wrapped)
         if preview_registration is not None:
             preview_registration.binding = PreviewBinding.capture(registered)
         mcp.add_tool(registered)

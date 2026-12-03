@@ -1,8 +1,10 @@
 """Describe and prepare exact input choices through the public MCP tool."""
 
 from copy import deepcopy
+import json
 from typing import Literal
 
+from click.testing import CliRunner
 import pytest
 from fastmcp import Client
 from fastmcp.server.middleware import Middleware
@@ -28,6 +30,49 @@ async def _manage(client, **arguments):
     return (
         await client.call_tool("manage_tools", arguments, raise_on_error=False)
     ).structured_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_offline_scene_cards_expose_the_same_conditional_inputs_as_mcp(server, mode):
+    from cli.main import cli
+
+    runner = CliRunner()
+
+    def offline(*arguments):
+        result = runner.invoke(cli, ["--no-project-context", "tool", *arguments])
+        assert result.exit_code == 0, (result.output, result.exception)
+        return json.loads(result.stdout)
+
+    agent = offline("search", "--selection", "agent", "--family", "manage_scene", "--limit", "20")
+    cases = {
+        "load": {"name", "path", "build_index"},
+        "close_scene": {"name", "scene_name", "scene_path"},
+        "set_active_scene": {"name", "scene_name", "scene_path"},
+    }
+    async with Client(server, mode=mode) as client:
+        for action, selectors in cases.items():
+            response = await _manage(
+                client, action="catalog", tool="manage_scene", operation=action
+            )
+            (live,) = response["actions"]
+            (local,) = offline("catalog", "--tool", "manage_scene", "--operation", action)[
+                "actions"
+            ]
+            operation = next(
+                row
+                for row in agent["operations"]
+                if row["tool"] == "manage_scene" and row["action"] == action
+            )
+            assert operation["advertised"] is None and operation["readiness"] == "unobserved"
+            for card in (local, operation):
+                assert card["input_variants"] == live["input_variants"]
+                assert card["input_contract"] == live["input_contract"]
+                assert {
+                    name
+                    for variant in card["input_variants"]
+                    for name in variant["required_parameters"]
+                } == selectors
 
 
 @pytest.mark.asyncio
