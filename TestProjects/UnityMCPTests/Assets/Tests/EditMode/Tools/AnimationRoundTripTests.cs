@@ -803,7 +803,7 @@ namespace MCPForUnityTests.Editor.Tools
                     {
                         ["clip_file_id"] = id,
                         ["property_path"] = x.propertyName,
-                        ["keys"] = new JArray(new JArray(0, 7)),
+                        ["keys"] = new JArray { new JArray(0, 7) },
                     },
                     clipPath
                 )
@@ -815,7 +815,7 @@ namespace MCPForUnityTests.Editor.Tools
                     {
                         ["clip_file_id"] = id,
                         ["property_path"] = x.propertyName,
-                        ["keys"] = new JArray(new JArray(1, 8)),
+                        ["keys"] = new JArray { new JArray(1, 8) },
                     },
                     clipPath
                 )
@@ -888,7 +888,7 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 ["function_name"] = "Wrong",
                 ["property_path"] = x.propertyName,
-                ["keys"] = new JArray(new JArray(0, 99)),
+                ["keys"] = new JArray { new JArray(0, 99) },
             };
             string valid = Id(second);
             const string stale = "9223372036854775807";
