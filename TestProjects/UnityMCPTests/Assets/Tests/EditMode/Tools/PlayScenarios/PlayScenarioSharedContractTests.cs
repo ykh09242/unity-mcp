@@ -120,6 +120,22 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.AreEqual(1, host.Releases);
         }
 
+        [TestCase("stage", "main")]
+        [TestCase("iteration", 1)]
+        [TestCase("step_index", 0)]
+        public void StartupTimeoutCannotClaimAnExecutedStep(string field, object value)
+        {
+            var definition = PlayScenarioDefinition.Parse(
+                JObject.Parse("{name:'startup',steps:[{name:'load',action:'load_scene',scene:'Assets/Test.unity'}]}")
+            );
+            var engine = new PlayScenarioEngine(PlayScenarioEngine.Create(definition, new string('1', 32), 1, 1, 0), new Host());
+            engine.Tick(1000, false);
+            var report = JObject.FromObject(engine.State);
+            Assert.That((string)report["failure"]["code"], Is.EqualTo("play_start_timeout"));
+            report["failure"][field] = JToken.FromObject(value);
+            Assert.Throws<ArgumentException>(() => PlayScenarioStore.ValidateReport(report));
+        }
+
         [TestCaseSource(nameof(UnicodeCases))]
         public void SharedUnicodeControlBytesSurviveNativeJsonExport(JObject item)
         {

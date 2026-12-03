@@ -748,6 +748,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 "action_exception",
                 "step_timeout",
                 "run_timeout",
+                "play_start_timeout",
                 "unexpected_log",
                 "cancelled",
                 "interrupted",
@@ -759,7 +760,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 "state_provider_unavailable",
                 "state_provider_error"
             );
-            if (failure["stage"].Type != JTokenType.Null)
+            if ((string)failure["code"] == "play_start_timeout")
+            {
+                if ((string)failure["stage"] != "starting" || failure["iteration"].Type != JTokenType.Null || failure["step_index"].Type != JTokenType.Null)
+                    throw new ArgumentException("A Play Mode startup timeout cannot identify an executed iteration or step.");
+            }
+            else if (failure["stage"].Type != JTokenType.Null)
                 State((string)failure["stage"], "setup", "main", "cleanup");
             if (failure["iteration"].Type != JTokenType.Null)
                 PlayScenarioDefinition.Integer(failure, "iteration", 1, repeats, 0);
