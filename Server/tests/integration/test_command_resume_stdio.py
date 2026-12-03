@@ -794,7 +794,8 @@ async def test_blender_import_resumes_original_invocation_after_reply_loss(monke
         try:
             result = await bridge.blender_bridge(None, action="import_model")
             assert result == {"success": True, "data": {"applied": 1, "receipt": "original"}}
-            first, resumed = commands
+            assert len(commands) == 2
+            first, resumed = commands[0], commands[1]
             assert first["type"] == resumed["type"] == "blender_bridge"
             assert first["params"] == resumed["params"] == {"action": "import_model"}
             assert first["resume"]["action"] == "new"
