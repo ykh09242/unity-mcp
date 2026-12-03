@@ -787,6 +787,116 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void AssignmentAndInfoSelectTheSameClipBeforeLegacyConversion()
+        {
+            var second = new AnimationClip { name = "Second" };
+            AssetDatabase.AddObjectToAsset(second, clipPath);
+            AssetDatabase.SaveAssets();
+            string secondId = Id(second);
+            string mainId = Id(clip);
+            var target = new GameObject("AssignSelected_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var properties = new JObject { ["target"] = target.name, ["search_method"] = "by_name" };
+                byte[] before = File.ReadAllBytes(clipPath);
+                foreach (string selector in new[] { null, "9223372036854775807" })
+                {
+                    if (selector != null)
+                        properties["clip_file_id"] = selector;
+                    foreach (string action in new[] { "clip_get_info", "clip_assign" })
+                    {
+                        var rejected = Send(action, properties, clipPath);
+                        Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+                        StringAssert.Contains("clip_file_id", rejected.ToString());
+                    }
+                    Assert.IsNull(target.GetComponent<UnityEngine.Animation>());
+                    Assert.IsFalse(clip.legacy);
+                    Assert.IsFalse(second.legacy);
+                    CollectionAssert.AreEqual(before, File.ReadAllBytes(clipPath));
+                }
+                properties["clip_file_id"] = secondId;
+                var info = Data(Send("clip_get_info", properties, clipPath));
+                Assert.AreEqual(secondId, info.Value<string>("clip_file_id"));
+                Assert.AreEqual(second.name, info.Value<string>("name"));
+                var file = new FileInfo(clipPath);
+                var attributes = file.Attributes;
+                try
+                {
+                    file.IsReadOnly = true;
+                    var rejected = Send("clip_assign", properties, clipPath);
+                    Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+                    StringAssert.Contains("read-only", rejected.ToString());
+                    Assert.IsNull(target.GetComponent<UnityEngine.Animation>());
+                    Assert.IsFalse(second.legacy);
+                    CollectionAssert.AreEqual(before, File.ReadAllBytes(clipPath));
+                }
+                finally
+                {
+                    file.Attributes = attributes;
+                }
+                Data(Send("clip_assign", properties, clipPath));
+                string prefab = folder + "/Assignment.prefab";
+                PrefabUtility.SaveAsPrefabAsset(target, prefab);
+                AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceUpdate);
+                AssetDatabase.ImportAsset(prefab, ImportAssetOptions.ForceUpdate);
+                var assigned = AssetDatabase.LoadAssetAtPath<GameObject>(prefab).GetComponent<UnityEngine.Animation>().clip;
+                Assert.AreEqual(secondId, Id(assigned));
+                Assert.IsTrue(assigned.legacy);
+                Assert.IsFalse(AssetDatabase.LoadAllAssetsAtPath(clipPath).OfType<AnimationClip>().Single(item => Id(item) == mainId).legacy);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(target);
+            }
+        }
+
+        [Test]
+        public void ControllerMotionsSelectAnExactReadOnlyClipAcrossReimport()
+        {
+            var second = new AnimationClip { name = "Second" };
+            AssetDatabase.AddObjectToAsset(second, clipPath);
+            string path = folder + "/Motions.controller";
+            var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
+            AssetDatabase.SaveAssets();
+            Data(Send("controller_create_blend_tree_1d", new JObject { ["state_name"] = "Tree", ["blend_parameter"] = "Speed" }, controllerPath: path));
+            string secondId = Id(second);
+            var file = new FileInfo(clipPath);
+            var attributes = file.Attributes;
+            try
+            {
+                file.IsReadOnly = true;
+                foreach (string action in new[] { "controller_add_state", "controller_add_blend_tree_child" })
+                {
+                    string stateName = action == "controller_add_state" ? "State" : "Tree";
+                    var properties = new JObject { ["state_name"] = stateName, ["threshold"] = 1 };
+                    var before = File.ReadAllBytes(path);
+                    foreach (string selector in new[] { null, "9223372036854775807" })
+                    {
+                        if (selector != null)
+                            properties["clip_file_id"] = selector;
+                        var rejected = Send(action, properties, clipPath, path);
+                        Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+                        StringAssert.Contains("clip_file_id", rejected.ToString());
+                        CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+                    }
+                    properties["clip_file_id"] = secondId;
+                    Assert.IsFalse(Send(action, properties, controllerPath: path).Value<bool>("success"));
+                    Data(Send(action, properties, clipPath, path));
+                }
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
+                var states = controller.layers[0].stateMachine.states;
+                Assert.AreEqual(secondId, Id(states.Single(s => s.state.name == "State").state.motion));
+                var tree = (BlendTree)states.Single(s => s.state.name == "Tree").state.motion;
+                Assert.AreEqual(secondId, Id(tree.children.Single().motion));
+            }
+            finally
+            {
+                file.Attributes = attributes;
+            }
+        }
+
+        [Test]
         public void ExactClipWrites_EditOnlySelectedClipAcrossReimports()
         {
             string mainId = Id(clip);

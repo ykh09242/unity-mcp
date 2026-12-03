@@ -102,7 +102,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (clipPath == null)
                 return new { success = false, message = "Invalid asset path" };
 
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            var clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: false);
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 
@@ -142,6 +142,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 data = new
                 {
                     path = clipPath,
+                    clip_file_id = AnimationAssetAccess.Id(clip),
                     name = clip.name,
                     length = clip.length,
                     frameRate = clip.frameRate,
@@ -362,7 +363,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (clipPath == null)
                 return new { success = false, message = "Invalid asset path" };
 
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            var clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: false);
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 
@@ -370,11 +371,9 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (go.TryGetComponent(out UnityEngine.Animation legacyAnim))
             {
                 var wasLegacy = clip.legacy;
-                AssetPathUtility.GetFullAssetPath(clipPath);
-                SetupLegacyClip(clip);
+                SetupLegacyClip(clip, clipPath);
                 LegacyAssignmentUndo.Apply(legacyAnim, clip);
                 EditorUtility.SetDirty(legacyAnim);
-                AssetDatabase.SaveAssetIfDirty(clip);
                 AssetDatabase.SaveAssetIfDirty(legacyAnim);
 
                 // Warn about AnimationEvents if present — they require a MonoBehaviour receiver
@@ -406,15 +405,13 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (!go.TryGetComponent(out Animator _))
             {
                 var wasLegacy = clip.legacy;
-                AssetPathUtility.GetFullAssetPath(clipPath);
-                SetupLegacyClip(clip);
+                SetupLegacyClip(clip, clipPath);
                 Undo.RecordObject(go, "Add Animation Component");
                 legacyAnim = Undo.AddComponent<UnityEngine.Animation>(go);
                 legacyAnim.clip = clip;
                 legacyAnim.AddClip(clip, clip.name);
                 legacyAnim.playAutomatically = true;
                 EditorUtility.SetDirty(go);
-                AssetDatabase.SaveAssetIfDirty(clip);
                 AssetDatabase.SaveAssetIfDirty(go);
                 var legacyWarning = !wasLegacy ? " Warning: clip was converted to legacy and will not be usable in Mecanim/BlendTrees." : "";
                 return new
@@ -588,19 +585,15 @@ namespace MCPForUnity.Editor.Tools.Animation
             }
         }
 
-        private static void SetupLegacyClip(AnimationClip clip)
+        private static void SetupLegacyClip(AnimationClip clip, string path)
         {
             using var so = new SerializedObject(clip);
-            bool changed = false;
-
             if (!clip.legacy)
             {
                 using var legacyProp = so.FindProperty("m_Legacy");
-                if (legacyProp != null)
-                {
-                    legacyProp.boolValue = true;
-                    changed = true;
-                }
+                if (legacyProp == null)
+                    throw new ArgumentException("The selected clip cannot be converted to legacy.");
+                legacyProp.boolValue = true;
             }
 
             var settings = AnimationUtility.GetAnimationClipSettings(clip);
@@ -608,14 +601,15 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 using var wrapProp = so.FindProperty("m_WrapMode");
                 if (wrapProp != null && wrapProp.intValue != (int)WrapMode.Loop)
-                {
                     wrapProp.intValue = (int)WrapMode.Loop;
-                    changed = true;
-                }
             }
 
-            if (changed)
+            if (so.hasModifiedProperties)
+            {
+                AnimationAssetAccess.RequireWritableClip(path);
                 so.ApplyModifiedProperties();
+                AssetDatabase.SaveAssetIfDirty(clip);
+            }
         }
 
         private static Keyframe[] ParseKeyframes(JToken keysToken)

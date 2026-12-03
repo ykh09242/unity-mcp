@@ -32,15 +32,6 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         internal static AnimationClip LoadClip(JObject request, string path, bool forWrite, bool defaultToMainClip = false)
         {
-            if (
-                forWrite
-                && (
-                    AssetImporter.GetAtPath(path) is ModelImporter
-                    || (!path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
-                )
-            )
-                throw new ArgumentException("Imported/read-only clips cannot be edited; use a native .anim/.asset clip.");
-
             JToken id = request["clipFileId"];
             var clips =
                 defaultToMainClip && id == null && AssetDatabase.LoadMainAssetAtPath(path) is AnimationClip main
@@ -55,9 +46,20 @@ namespace MCPForUnity.Editor.Tools.Animation
                 throw new ArgumentException("Choose one existing AnimationClip with clip_file_id when the source contains multiple clips.");
             if (matches.Length == 0)
                 return null;
-            if (forWrite && (new FileInfo(AssetPathUtility.GetFullAssetPath(path)).IsReadOnly || !AssetDatabase.IsOpenForEdit(path)))
-                throw new ArgumentException("The selected clip asset is read-only.");
+            if (forWrite)
+                RequireWritableClip(path);
             return matches[0];
+        }
+
+        internal static void RequireWritableClip(string path)
+        {
+            if (
+                AssetImporter.GetAtPath(path) is ModelImporter
+                || (!path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
+            )
+                throw new ArgumentException("Imported/read-only clips cannot be edited; use a native .anim/.asset clip.");
+            if (new FileInfo(AssetPathUtility.GetFullAssetPath(path)).IsReadOnly || !AssetDatabase.IsOpenForEdit(path))
+                throw new ArgumentException("The selected clip asset is read-only.");
         }
 
         internal static string Id(Object asset)

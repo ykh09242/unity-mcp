@@ -197,7 +197,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             ValidateStringToken(@params["stateName"], "stateName");
             ValidateStringToken(@params["clipPath"], "clipPath");
             clipPath = AssetPathUtility.GetAssetReferencePath(clipPath, allowPackages: true);
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            var clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: false);
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 

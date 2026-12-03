@@ -104,10 +104,12 @@ namespace MCPForUnity.Editor.Tools.Animation
                 clipPath = AssetPathUtility.GetAssetReferencePath(clipPath, allowPackages: true);
                 if (clipPath == null)
                     return new { success = false, message = "Invalid clip asset path" };
-                clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+                clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: false);
                 if (clip == null)
                     return new { success = false, message = $"AnimationClip not found at '{clipPath}'." };
             }
+            else if (@params["clipFileId"] != null)
+                return new { success = false, message = "'clipPath' is required with clip_file_id." };
 
             float speed = @params["speed"]?.ReadScalar<float?>() ?? 1f;
             bool isDefault = @params["isDefault"]?.ReadScalar<bool?>() ?? false;
