@@ -50,11 +50,21 @@ def overrides(
     required=True,
     help="Exact overrideId from prefab overrides; repeat to select properties",
 )
+@click.option(
+    "--expected-fingerprint",
+    multiple=True,
+    type=(str, str),
+    metavar="OVERRIDE_ID FINGERPRINT",
+    help="Guard every selected property with its listed reviewFingerprint; repeat per ID",
+)
 @handle_unity_errors
-def revert_overrides(target: str, override_id: tuple[str, ...]) -> None:
+def revert_overrides(
+    target: str, override_id: tuple[str, ...], expected_fingerprint: tuple[tuple[str, str], ...]
+) -> None:
     """Revert explicitly selected scene prefab instance overrides with Undo."""
     config = get_config()
     params = {"action": "revert_overrides", "target": target, "overrideIds": list(override_id)}
+    _add_reviewed_fingerprints(params, override_id, expected_fingerprint)
     click.echo(format_output(run_command("manage_prefabs", params, config), config.format))
 
 
@@ -69,8 +79,20 @@ def revert_overrides(target: str, override_id: tuple[str, ...]) -> None:
     required=True,
     help="Exact overrideId; repeat to select properties",
 )
+@click.option(
+    "--expected-fingerprint",
+    multiple=True,
+    type=(str, str),
+    metavar="OVERRIDE_ID FINGERPRINT",
+    help="Guard every selected property with its listed reviewFingerprint; repeat per ID",
+)
 @handle_unity_errors
-def apply_overrides(target: str, prefab_path: str, override_id: tuple[str, ...]) -> None:
+def apply_overrides(
+    target: str,
+    prefab_path: str,
+    override_id: tuple[str, ...],
+    expected_fingerprint: tuple[tuple[str, str], ...],
+) -> None:
     """Apply selected scene instance overrides to its nearest prefab asset."""
     config = get_config()
     params = {
@@ -79,7 +101,16 @@ def apply_overrides(target: str, prefab_path: str, override_id: tuple[str, ...])
         "prefabPath": prefab_path,
         "overrideIds": list(override_id),
     }
+    _add_reviewed_fingerprints(params, override_id, expected_fingerprint)
     click.echo(format_output(run_command("manage_prefabs", params, config), config.format))
+
+
+def _add_reviewed_fingerprints(params, ids, pairs):
+    if pairs:
+        expected = dict(pairs)
+        if len(expected) != len(pairs) or expected.keys() != set(ids):
+            raise click.BadParameter("Supply one expected fingerprint per selected override ID.")
+        params["expectedFingerprints"] = expected
 
 
 @prefab.command("open")

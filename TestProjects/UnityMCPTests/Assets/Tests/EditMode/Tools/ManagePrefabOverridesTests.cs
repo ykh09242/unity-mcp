@@ -104,13 +104,15 @@ namespace MCPForUnity.Tests.EditMode.Tools
             }
         }
 
-        private JObject Command(string action, JArray ids = null, string path = null)
+        private JObject Command(string action, JArray ids = null, string path = null, JObject expected = null)
         {
             var args = new JObject { ["action"] = action, ["target"] = instance.GetInstanceIDCompat() };
             if (ids != null)
                 args["overrideIds"] = ids;
             if (path != null)
                 args["prefabPath"] = path;
+            if (expected != null)
+                args["expectedFingerprints"] = expected;
             return JObject.FromObject(ManagePrefabs.HandleCommand(args));
         }
 
@@ -165,6 +167,69 @@ namespace MCPForUnity.Tests.EditMode.Tools
             if (propertyFilter != null)
                 args["propertyFilter"] = propertyFilter;
             return JObject.FromObject(ManagePrefabs.HandleCommand(args));
+        }
+
+        [TestCase("apply_overrides", false)]
+        [TestCase("apply_overrides", true)]
+        [TestCase("revert_overrides", false)]
+        [TestCase("revert_overrides", true)]
+        public void ReviewedSelectionRejectsInstanceOrSourceDriftBeforeAnyWrite(string action, bool sourceDrift)
+        {
+            var collider = OverrideCollider();
+            var entries = (JArray)Command("list_overrides")["data"]["entries"];
+            var trigger = entries.Single(e => (string)e["propertyPath"] == "m_IsTrigger");
+            var size = entries.Single(e => (string)e["propertyPath"] == "m_Size");
+            var ids = new JArray(trigger["overrideId"], size["overrideId"]);
+            var expected = new JObject
+            {
+                [(string)trigger["overrideId"]] = trigger["reviewFingerprint"],
+                [(string)size["overrideId"]] = size["reviewFingerprint"],
+            };
+            string path = action == "apply_overrides" ? PrefabPath : null;
+            if (sourceDrift)
+            {
+                var contents = PrefabUtility.LoadPrefabContents(PrefabPath);
+                try
+                {
+                    contents.GetComponentInChildren<BoxCollider>().size = Vector3.one * 7;
+                    Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(contents, PrefabPath));
+                }
+                finally
+                {
+                    PrefabUtility.UnloadPrefabContents(contents);
+                }
+            }
+            else
+            {
+                collider.size = Vector3.one * 8;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
+            }
+            var rejected = Command(action, ids, path, expected);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains("fingerprint mismatch", rejected.Value<string>("error"));
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath).GetComponentInChildren<BoxCollider>();
+            Assert.IsTrue(collider.isTrigger);
+            Assert.IsFalse(asset.isTrigger);
+            Assert.AreEqual(sourceDrift ? new Vector3(2, 3, 4) : Vector3.one * 8, collider.size);
+            Assert.AreEqual(sourceDrift ? Vector3.one * 7 : Vector3.one, asset.size);
+        }
+
+        [TestCase("apply_overrides")]
+        [TestCase("revert_overrides")]
+        public void ReviewedSelectionAllowsUnrelatedFieldChange(string action)
+        {
+            var collider = OverrideCollider();
+            var entry = Command("list_overrides")["data"]["entries"].Single(e => (string)e["propertyPath"] == "m_IsTrigger");
+            string id = (string)entry["overrideId"];
+            string fingerprint = (string)entry["reviewFingerprint"];
+            Assert.IsNotEmpty(fingerprint);
+            collider.size = Vector3.one * 8;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
+            string path = action == "apply_overrides" ? PrefabPath : null;
+            var result = Command(action, new JArray(id), path, new JObject { [id] = fingerprint });
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(action == "apply_overrides", collider.isTrigger);
+            Assert.AreEqual(Vector3.one * 8, collider.size);
         }
 
         [TestCase("list_overrides")]

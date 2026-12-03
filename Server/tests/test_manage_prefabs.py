@@ -212,6 +212,36 @@ async def test_override_writes_forward_only_explicit_selection(mock_unity, actio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["apply_overrides", "revert_overrides"])
+async def test_override_writes_forward_reviewed_property_fingerprints(mock_unity, action):
+    expected = {"property:-42:m_Size": "a" * 32}
+    result = await manage_prefabs(
+        SimpleNamespace(),
+        action=action,
+        target=42,
+        prefab_path="Assets/Source.prefab",
+        override_ids=list(expected),
+        expected_fingerprints=expected,
+    )
+    assert result["success"] is True
+    assert mock_unity["params"]["expectedFingerprints"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expected", [{}, {"other": "a" * 32}, {"id": None}, {"id": ""}])
+async def test_override_writes_require_one_fingerprint_per_selected_id(mock_unity, expected):
+    result = await manage_prefabs(
+        SimpleNamespace(),
+        action="revert_overrides",
+        target=42,
+        override_ids=["id"],
+        expected_fingerprints=expected,
+    )
+    assert result["success"] is False
+    assert "params" not in mock_unity
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("values", [[], [""], ["id", "id"], ["id"] * 101, "id", [42]])
 async def test_override_writes_reject_bad_selection_without_transport(mock_unity, values):
     result = await manage_prefabs(

@@ -142,7 +142,8 @@ _REFRESH_ACTIONS = tuple(action for action in get_args(PrefabAction) if action !
         "and reports per-layer values, override flags and the supplying layer. "
         "list_overrides returns paged entries and groups with explicit overrideId "
         "values, property paths/current and prefab values, and added/removed components and "
-        "GameObjects. revert_overrides/apply_overrides require override_ids from that listing; "
+        "GameObjects. Selectively writable properties include reviewFingerprint when their complete "
+        "values can be compared in this Editor. revert_overrides/apply_overrides require override_ids from that listing; "
         "apply also requires the returned prefab_path. The nearest nested instance root defines the"
         " scope. Select one structural override per call or up to 100 properties. Array/compound "
         "properties and non-Transform RequireComponent structural dependencies are rejected before "
@@ -264,6 +265,11 @@ async def manage_prefabs(
     ] = 64,
     property_path: Annotated[str | None, "trace_property only: exact serialized leaf path."] = None,
     refresh_if_dirty: Annotated[RefreshIfDirty, used_by_actions(*_REFRESH_ACTIONS)] = True,
+    expected_fingerprints: Annotated[
+        dict[str, str] | None,
+        "Optional map of every selected property overrideId to its non-null reviewFingerprint from list_overrides. Rejects the whole write if the reviewed source or instance value changed.",
+        used_by_actions("apply_overrides", "revert_overrides"),
+    ] = None,
 ) -> dict[str, Any]:
     if type(refresh_if_dirty) is not bool:
         return {"success": False, "message": "refresh_if_dirty must be a boolean."}
@@ -413,6 +419,8 @@ async def manage_prefabs(
             "success": False,
             "message": "property_path requires trace_property and 1-512 characters.",
         }
+    if expected_fingerprints is not None and action not in {"revert_overrides", "apply_overrides"}:
+        return {"success": False, "message": "expected_fingerprints requires an override write."}
     if action in {"list_overrides", "revert_overrides", "apply_overrides", "trace_property"}:
         if type(target) not in (int, str) or (
             type(target) is int and not -(2**31) <= target < 2**31
@@ -458,6 +466,18 @@ async def manage_prefabs(
                 }
             if len(set(override_ids)) != len(override_ids):
                 return {"success": False, "message": "override_ids must be unique."}
+            if expected_fingerprints is not None and (
+                not isinstance(expected_fingerprints, dict)
+                or expected_fingerprints.keys() != set(override_ids)
+                or any(
+                    type(token) is not str or len(token) != 32
+                    for token in expected_fingerprints.values()
+                )
+            ):
+                return {
+                    "success": False,
+                    "message": "expected_fingerprints must map every selected override ID to its listed reviewFingerprint.",
+                }
             if (
                 object_id is not None
                 or property_filter is not None
@@ -496,6 +516,8 @@ async def manage_prefabs(
             params["pageSize"] = page_size
             if override_ids is not None:
                 params["overrideIds"] = override_ids
+            if expected_fingerprints is not None:
+                params["expectedFingerprints"] = expected_fingerprints
             if object_id is not None:
                 params["objectId"] = object_id
             if property_filter is not None:

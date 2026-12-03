@@ -332,6 +332,19 @@ def test_prefab_modification_keeps_numeric_name_false_and_zero(domain_transport)
     }
 
 
+@pytest.mark.parametrize("command", ["apply-overrides", "revert-overrides"])
+def test_prefab_override_cli_forwards_reviewed_fingerprints(domain_transport, command):
+    _, requests = domain_transport
+    override_id = "property:-42:m_Size"
+    fingerprint = "a" * 32
+    args = ["prefab", command, "Player", "--override-id", override_id]
+    if command == "apply-overrides":
+        args.extend(["--prefab-path", PREFAB])
+    result = CliRunner().invoke(cli, [*args, "--expected-fingerprint", override_id, fingerprint])
+    assert result.exit_code == 0, result.output
+    assert requests[0]["params"]["expectedFingerprints"] == {override_id: fingerprint}
+
+
 def test_prefab_override_cli_preserves_explicit_ids_and_nested_destination(domain_transport):
     _, requests = domain_transport
     selected = ["property:-42:m_IsTrigger", "property:-42:m_Size"]

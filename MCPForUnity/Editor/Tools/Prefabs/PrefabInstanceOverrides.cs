@@ -21,6 +21,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
         private const int MaxRows = 250000;
         internal static Action DetailMaterializedForTests;
         private static readonly RemovedGameObjectApi NativeRemovedObjects = new RemovedGameObjectApi(typeof(PrefabUtility));
+        private static readonly PropertyInfo ContentHash = typeof(SerializedProperty).GetProperty("contentHash");
 
         internal sealed class RemovedGameObjectApi
         {
@@ -188,6 +189,8 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     return new ErrorResponse("offset must be nonnegative and pageSize between 1 and 500.");
                 if (action == "list_overrides")
                 {
+                    if (args["expectedFingerprints"] != null)
+                        return new ErrorResponse("expectedFingerprints is only accepted for apply_overrides and revert_overrides.");
                     int? objectId = args["objectId"] == null ? (int?)null : Integer(args, "objectId", 0);
                     if (
                         args["propertyFilter"] != null
@@ -241,6 +244,12 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 var selectedIds = ids.Values<string>().ToArray();
                 if (selectedIds.Distinct(StringComparer.Ordinal).Count() != selectedIds.Length)
                     return new ErrorResponse("overrideIds must be unique.");
+                var expected = args["expectedFingerprints"] as JObject;
+                if (
+                    args["expectedFingerprints"] != null
+                    && (expected == null || expected.Count != selectedIds.Length || selectedIds.Any(id => expected[id]?.Type != JTokenType.String))
+                )
+                    return new ErrorResponse("expectedFingerprints must map every selected property override ID to its listed reviewFingerprint.");
                 bool apply = action == "apply_overrides";
                 var removedWriter = apply ? removedObjects.Apply : removedObjects.Revert;
                 if (removedWriter == null && selectedIds.Any(id => id.StartsWith("removed_gameobject:", StringComparison.Ordinal)))
@@ -276,9 +285,21 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 foreach (Entry entry in selected)
                 {
                     if (entry.Kind != "property")
+                    {
+                        if (expected != null)
+                            return new ErrorResponse("Review fingerprints are available only for property overrides.");
                         continue;
+                    }
                     using var serialized = new SerializedObject(apply ? entry.Instance : entry.Asset);
                     using var property = serialized.FindProperty(entry.PropertyPath);
+                    if (expected != null)
+                    {
+                        using var other = new SerializedObject(apply ? entry.Asset : entry.Instance);
+                        using var otherProperty = other.FindProperty(entry.PropertyPath);
+                        string current = ReviewFingerprint(entry, apply ? property : otherProperty, apply ? otherProperty : property);
+                        if (current == null || current != expected[entry.Id].Value<string>())
+                            return new ErrorResponse($"Review fingerprint mismatch for '{entry.Id}'. List overrides again before writing.");
+                    }
                     entry.ExpectedValue = Value(property);
                 }
                 Undo.IncrementCurrentGroup();
@@ -513,8 +534,47 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 data["prefabValue"] = Value(prefabProperty);
                 data["propertyType"] = property.propertyType.ToString();
                 data["applySupported"] = IsSelectiveProperty(property);
+                data["reviewFingerprint"] = ReviewFingerprint(entry, property, prefabProperty);
             }
             return data;
+        }
+
+        private static string ReviewFingerprint(Entry entry, SerializedProperty instance, SerializedProperty source)
+        {
+            if (
+                source == null
+                || !IsSelectiveProperty(instance)
+                || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(entry.Asset, out string guid, out long fileId)
+            )
+                return null;
+            JToken localValue = FingerprintValue(instance);
+            JToken sourceValue = FingerprintValue(source);
+            if (localValue == null || sourceValue == null)
+                return null;
+            var snapshot = new JArray(entry.Id, guid, fileId, instance.type, source.type, localValue, sourceValue);
+            return Hash128.Compute(snapshot.ToString(Newtonsoft.Json.Formatting.None)).ToString();
+        }
+
+        private static JToken FingerprintValue(SerializedProperty property)
+        {
+            // Display values truncate strings and describe referenced objects. Compare the
+            // complete field, including a missing reference's ID, without hashing its owner.
+            switch (property.propertyType)
+            {
+                case SerializedPropertyType.String:
+                    return Hash128.Compute(property.stringValue).ToString();
+                case SerializedPropertyType.ObjectReference:
+#if UNITY_6000_4_OR_NEWER
+                    return new JValue(EntityId.ToULong(property.objectReferenceEntityIdValue));
+#else
+                    return new JValue(property.objectReferenceInstanceIDValue);
+#endif
+                default:
+                    var value = Value(property);
+                    if (value is JObject unavailable && unavailable.Value<bool?>("valueAvailable") == false)
+                        return ContentHash == null ? null : new JValue(ContentHash.GetValue(property).ToString());
+                    return value;
+            }
         }
 
         private static JObject Describe(Object obj)

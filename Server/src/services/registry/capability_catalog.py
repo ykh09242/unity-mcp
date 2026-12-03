@@ -326,7 +326,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "prefabs",
         "Prefab Overrides",
         "list_overrides trace_property revert_overrides apply_overrides",
-        "target prefab_path override_ids object_id property_filter property_path offset page_size",
+        "target prefab_path override_ids expected_fingerprints object_id property_filter property_path offset page_size",
     ),
     _feature(
         "scene_lifecycle",
