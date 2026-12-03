@@ -224,6 +224,10 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (!(state.motion is BlendTree blendTree))
                 return new { success = false, message = $"State '{stateName}' does not have a BlendTree motion" };
 
+            string ownerPath = AssetDatabase.GetAssetPath(blendTree);
+            if (string.IsNullOrEmpty(ownerPath) || ownerPath != AssetDatabase.GetAssetPath(controller))
+                return new { success = false, message = $"The BlendTree in state '{stateName}' is not owned by '{controllerPath}' (owner: '{ownerPath}')." };
+
             if (blendTree.blendType == BlendTreeType.Simple1D)
             {
                 var thresholdToken = @params["threshold"];
@@ -232,13 +236,12 @@ namespace MCPForUnity.Editor.Tools.Animation
                 if (!TryGetFiniteFloat(thresholdToken, out float threshold))
                     return new { success = false, message = "'threshold' must be a finite number for 1D blend trees" };
 
-                AssetPathUtility.GetFullAssetPath(controllerPath);
+                AssetPathUtility.GetFullAssetPath(ownerPath);
                 Undo.RecordObject(blendTree, "Add Blend Tree Child");
                 blendTree.AddChild(clip, threshold);
 
                 EditorUtility.SetDirty(blendTree);
-                EditorUtility.SetDirty(controller);
-                AssetDatabase.SaveAssetIfDirty(controller);
+                AssetDatabase.SaveAssetIfDirty(blendTree);
 
                 return new
                 {
@@ -251,7 +254,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                         clipPath,
                         threshold,
                         childCount = blendTree.children.Length,
-                        verification = AnimationObservation.Object(blendTree, controllerPath, "m_Childs"),
+                        verification = AnimationObservation.Object(blendTree, ownerPath, "m_Childs"),
                     },
                 };
             }
@@ -272,13 +275,12 @@ namespace MCPForUnity.Editor.Tools.Animation
                     return new { success = false, message = "'position' must contain finite numbers for 2D blend trees" };
                 Vector2 position = new Vector2(posX, posY);
 
-                AssetPathUtility.GetFullAssetPath(controllerPath);
+                AssetPathUtility.GetFullAssetPath(ownerPath);
                 Undo.RecordObject(blendTree, "Add Blend Tree Child");
                 blendTree.AddChild(clip, position);
 
                 EditorUtility.SetDirty(blendTree);
-                EditorUtility.SetDirty(controller);
-                AssetDatabase.SaveAssetIfDirty(controller);
+                AssetDatabase.SaveAssetIfDirty(blendTree);
 
                 return new
                 {
@@ -291,7 +293,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                         clipPath,
                         position = new { x = posX, y = posY },
                         childCount = blendTree.children.Length,
-                        verification = AnimationObservation.Object(blendTree, controllerPath, "m_Childs"),
+                        verification = AnimationObservation.Object(blendTree, ownerPath, "m_Childs"),
                     },
                 };
             }

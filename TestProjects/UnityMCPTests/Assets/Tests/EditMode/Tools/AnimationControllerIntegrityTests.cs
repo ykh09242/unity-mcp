@@ -493,6 +493,71 @@ namespace MCPForUnityTests.EditMode.Tools
             RejectWithoutMutation("remove_layer", new JObject { ["layer_index"] = 0 }, false);
         }
 
+        [TestCase(false, BlendTreeType.Simple1D)]
+        [TestCase(false, BlendTreeType.FreeformCartesian2D)]
+        [TestCase(true, BlendTreeType.Simple1D)]
+        [TestCase(true, BlendTreeType.FreeformCartesian2D)]
+        public void AddBlendTreeChild_OnlyWritesTreesOwnedByRequestedController(bool external, BlendTreeType type)
+        {
+            var owner = external ? AnimatorController.CreateAnimatorControllerAtPath(_root + "/Owner.controller") : _controller;
+            string ownerPath = AssetDatabase.GetAssetPath(owner);
+            var tree = new BlendTree
+            {
+                name = "Move",
+                blendType = type,
+                useAutomaticThresholds = false,
+            };
+            AssetDatabase.AddObjectToAsset(tree, owner);
+            var state = _controller.layers[0].stateMachine.states.Single(s => s.state.name == "From").state;
+            state.motion = tree;
+            EditorUtility.SetDirty(state);
+            var clip = new AnimationClip();
+            string clipPath = _root + "/Child.anim";
+            AssetDatabase.CreateAsset(clip, clipPath);
+            AssetDatabase.SaveAssets();
+
+            byte[] requestedBytes = File.ReadAllBytes(_path);
+            byte[] ownerBytes = File.ReadAllBytes(ownerPath);
+            int treeDirty = EditorUtility.GetDirtyCount(tree);
+            int ownerDirty = EditorUtility.GetDirtyCount(owner);
+            int controllerDirty = EditorUtility.GetDirtyCount(_controller);
+            JObject response = Send(
+                "add_blend_tree_child",
+                new JObject
+                {
+                    ["state_name"] = state.name,
+                    ["clip_path"] = clipPath,
+                    ["threshold"] = 2,
+                    ["position"] = new JArray(2, 3),
+                }
+            );
+            if (external)
+            {
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains(ownerPath, response.Value<string>("message"));
+                Assert.IsEmpty(tree.children);
+                Assert.AreEqual(treeDirty, EditorUtility.GetDirtyCount(tree));
+                Assert.AreEqual(ownerDirty, EditorUtility.GetDirtyCount(owner));
+                Assert.AreEqual(controllerDirty, EditorUtility.GetDirtyCount(_controller));
+                CollectionAssert.AreEqual(requestedBytes, File.ReadAllBytes(_path));
+                CollectionAssert.AreEqual(ownerBytes, File.ReadAllBytes(ownerPath));
+                return;
+            }
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(tree, out string _, out long fileId));
+            Assert.AreEqual(fileId.ToString(System.Globalization.CultureInfo.InvariantCulture), response["data"]["verification"].Value<string>("file_id"));
+            AssetDatabase.ImportAsset(ownerPath, ImportAssetOptions.ForceUpdate);
+            var reloaded = AssetDatabase.LoadAssetAtPath<AnimatorController>(ownerPath);
+            var reloadedState = reloaded.layers[0].stateMachine.states.Single(s => s.state.name == "From").state;
+            var child = ((BlendTree)reloadedState.motion).children.Single();
+            Assert.AreEqual(clipPath, AssetDatabase.GetAssetPath(child.motion));
+            if (type == BlendTreeType.Simple1D)
+                Assert.AreEqual(2f, child.threshold);
+            else
+                Assert.AreEqual(new Vector2(2, 3), child.position);
+        }
+
         [TestCase("create_blend_tree_1d")]
         [TestCase("create_blend_tree_2d")]
         public void BlendTreeCreationWithExistingOrdinaryStateNameDoesNotMutateController(string action)
