@@ -165,6 +165,13 @@ namespace MCPForUnityTests.EditMode.Tools
             Reject(new JObject { ["action"] = "status", ["job_id"] = "__McpMissingJob_" + Guid.NewGuid().ToString("N") }, "No job found");
         }
 
+        [TestCase("build", "build-00000000000070008000000000000000")]
+        [TestCase("batch", "batch-ffffffffffff70008000000000000000")]
+        public void UnboundExpiredOrFutureStartCannotRegisterOrDispatch(string action, string id)
+        {
+            Reject(new JObject { ["action"] = action, ["build_id"] = id }, "admission window");
+        }
+
 #if UNITY_6000_0_OR_NEWER
         [TestCase("build")]
         [TestCase("batch")]

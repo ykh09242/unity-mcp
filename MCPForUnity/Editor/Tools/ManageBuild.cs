@@ -703,7 +703,7 @@ namespace MCPForUnity.Editor.Tools
                     Id = batchId,
                     RequestHash = requestHash,
                     Batch = true,
-                    DeadlineUnixMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds(),
+                    DeadlineUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + BuildQueueJournal.StartWindowMs,
                 };
 
                 foreach (var options in resolvedTargets)
@@ -767,7 +767,7 @@ namespace MCPForUnity.Editor.Tools
                     Id = batchId,
                     RequestHash = requestHash,
                     Batch = true,
-                    DeadlineUnixMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds(),
+                    DeadlineUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + BuildQueueJournal.StartWindowMs,
                 };
 
                 for (int i = 0; i < profiles.Length; i++)

@@ -1,10 +1,10 @@
 """Identify a build start across all transport attempts for one invocation."""
 
-from uuid import uuid4
+from models.mutation_id import new_mutation_token
 
 
 def new_build_id(action: str) -> str:
-    return ("batch-" if action == "batch" else "build-") + uuid4().hex
+    return ("batch-" if action == "batch" else "build-") + new_mutation_token()
 
 
 def recover_build_response(response: dict, build_id: str) -> dict:

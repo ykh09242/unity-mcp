@@ -147,6 +147,25 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void TimedStartBindingSurvivesCompactionUntilItsIssuanceWindowEnds()
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long issued = now - BuildQueueJournal.StartWindowMs + 120000;
+            string id = "build-" + issued.ToString("x12") + "70008000000000000000";
+            var entry = Settled(id);
+            entry.RequestHash = new string('a', 64);
+            entry.DeadlineUnixMs = now - 1;
+            var entries = new[] { entry }.Concat(Enumerable.Range(0, BuildQueueJournal.MaxRecentTerminalEntries).Select(i => Settled("legacy-" + i)));
+            var journal = Journal();
+            journal.Save(entries);
+            journal = Journal();
+            Assert.AreEqual(BuildQueueJournal.MaxRecentTerminalEntries, journal.Load().Count);
+            var retained = journal.RetainedEntry(id);
+            Assert.AreEqual(entry.RequestHash, retained.RequestHash);
+            Assert.AreEqual(issued + BuildQueueJournal.StartWindowMs, retained.DeadlineUnixMs);
+        }
+
+        [Test]
         public void CompactedTerminalParentAndChildIdsRemainExactAfterReload()
         {
             var entries = Enumerable.Range(0, 80).Select(index => Settled("terminal-" + index)).ToList();

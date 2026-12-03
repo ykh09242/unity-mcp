@@ -36,6 +36,7 @@ $arguments += @(
     'MCPForUnity/Editor/Tools/Build/BuildProfileApi.cs',
     'MCPForUnity/Editor/Tools/Build/BuildQueueCheckpoint.cs',
     'MCPForUnity/Editor/Helpers/ToolParams.cs',
+    'MCPForUnity/Editor/Helpers/MutationIdentity.cs',
     'MCPForUnity/Editor/Helpers/ParamCoercion.cs',
     'MCPForUnity/Editor/Helpers/StringCaseUtility.cs',
     'MCPForUnity/Runtime/Serialization/JsonScalarConversion.cs',

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -26,6 +27,7 @@ namespace MCPForUnity.Editor.Tools.Build
         internal const int MaxChildren = 128;
         internal const int MaxRecentTerminalEntries = 64;
         internal const int MaxHistoryEntries = 4096;
+        internal const long StartWindowMs = 2 * 60 * 60 * 1000;
         private readonly Func<string> read;
         private readonly Action<string> write;
         private readonly Func<bool> readWriting;
@@ -90,7 +92,7 @@ namespace MCPForUnity.Editor.Tools.Build
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var entries = source.ToList();
             Validate(entries);
-            entries.RemoveAll(entry => entry.Settled && entry.DeadlineUnixMs < now);
+            entries.RemoveAll(entry => entry.Settled && entry.RetainUntilUnixMs < now);
             var nextHistory = history.Where(item => item.DeadlineUnixMs >= now).ToList();
             // Every accepted entry reserves a history slot. Settling cannot exhaust the
             // count budget; old exact IDs remain deduplicated until their original deadline.
@@ -172,7 +174,7 @@ namespace MCPForUnity.Editor.Tools.Build
                 Id = entry.Id,
                 RequestHash = entry.RequestHash,
                 ChildIds = entry.Children.Select(child => child.JobId).ToArray(),
-                DeadlineUnixMs = entry.DeadlineUnixMs,
+                DeadlineUnixMs = entry.RetainUntilUnixMs,
             };
 
         internal bool ContainsRetainedId(string id) => history != null && history.Any(item => item.Id == id || item.ChildIds.Contains(id));
@@ -277,12 +279,20 @@ namespace MCPForUnity.Editor.Tools.Build
         [JsonIgnore]
         internal bool Settled => Children != null && CurrentIndex == Children.Count && Children.All(child => child != null && child.Phase == "terminal");
 
+        // A caller's clock can lead the Editor clock. Keep the receipt through the
+        // full admission window without extending the time a queued build may run.
+        [JsonIgnore]
+        internal long RetainUntilUnixMs =>
+            RequestHash != null && TryGetStartTime(Id, out long issued) ? Math.Max(DeadlineUnixMs, issued + BuildQueueJournal.StartWindowMs) : DeadlineUnixMs;
+
+        internal static bool TryGetStartTime(string id, out long issued) => MutationIdentity.TryGetIssuedUnixMs(id.Substring(id.IndexOf('-') + 1), out issued);
+
         internal static BuildQueueEntry Single(BuildJob job, BuildPlayerOptions options) =>
             new BuildQueueEntry
             {
                 Id = job.JobId,
                 RequestHash = job.RequestHash,
-                DeadlineUnixMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds(),
+                DeadlineUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + BuildQueueJournal.StartWindowMs,
                 Children = new List<BuildQueueChild> { BuildQueueChild.Capture(job, options) },
             };
     }
@@ -432,6 +442,12 @@ namespace MCPForUnity.Editor.Tools.Build
                 || BuildReportStore.FindStatus(id) != null
             )
                 throw new InvalidOperationException("The build ID already exists. Observe the original job with status.");
+            if (BuildQueueEntry.TryGetStartTime(id, out long issued))
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (issued < now - BuildQueueJournal.StartWindowMs || issued > now + MutationIdentity.FutureSkewMs)
+                    throw new InvalidOperationException("The build ID is outside its two-hour admission window. Observe the original job with status.");
+            }
             return false;
         }
 

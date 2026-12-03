@@ -71,6 +71,18 @@ status query retains the existing inventory selection. Returned summaries remain
 detached values; unavailable, corrupt or expired evidence still cannot become a
 successful status observation.
 
+The build tool and its CLI allocate a job ID before sending an ordinary, guarded
+or batch start. If the reply is lost, use the returned status action with that
+ID on the accepting Editor. Its process-scoped queue journal keeps the accepted
+command fingerprint through domain reloads and terminal-record compaction.
+An identical start can observe the retained job. Conflicting input is refused.
+New IDs carry their issuance time. An unrecognized ID is eligible for admission
+for two hours, with up to five minutes of future clock skew. Once this window ends,
+even eviction of every job and report cannot turn that timestamped ID into a new
+build. Legacy random IDs lack an issuance time and rely on retained evidence.
+If the Editor has restarted or its job evidence has expired, inspect the project
+and retained reports before deciding whether to start another build.
+
 ### Detail page validation costs
 
 Each requested detail page still rereads and verifies its index and overlapping

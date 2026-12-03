@@ -51,6 +51,30 @@ internal static class BuildPreflightHarness
         Check(Store("_buildJobs").Count == count && BuildPipeline.Builds == 0, "no new work on start recovery " + action);
     }
 
+    private static void CheckTimedStart(string action, long ageMs, bool accepted)
+    {
+        Reset();
+        long issued = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ageMs;
+        string id = (action == "batch" ? "batch-" : "build-") + issued.ToString("x12") + "70008000000000000000";
+        var request = new JObject { ["action"] = action, ["build_id"] = id };
+        if (action == "batch")
+            request["targets"] = new JArray("windows64");
+        if (action == "build_from_plan")
+            request["expected_plan_sha256"] = PlanHash(new JObject { ["action"] = "plan" });
+        string before = SessionState.GetString(BuildQueueCheckpoint.StorageKey, "");
+        var reply = Call(request);
+        Check(reply.Value<bool>("success") == accepted, action + " validates unbound timestamped start IDs");
+        if (accepted)
+            Check(reply.SelectToken("data.job_id")?.Value<string>() == id, action + " retains its issued ID");
+        else
+            Check(
+                (reply.Value<string>("error") ?? "").Contains("admission window")
+                    && before == SessionState.GetString(BuildQueueCheckpoint.StorageKey, "")
+                    && ReadOnly(),
+                action + " refuses unbound stale/future starts without side effects"
+            );
+    }
+
     private static void Reset()
     {
         Store("_buildJobs").Clear();
@@ -441,7 +465,12 @@ internal static class BuildPreflightHarness
     {
         outputRoot = Path.Combine(Path.GetFullPath(args[0]), "never-created-output");
         foreach (string action in new[] { "build", "batch", "build_from_plan" })
+        {
             CheckStartReplay(action);
+            CheckTimedStart(action, 1000, true);
+            CheckTimedStart(action, BuildQueueJournal.StartWindowMs + 60000, false);
+            CheckTimedStart(action, -MutationIdentity.FutureSkewMs - 60000, false);
+        }
         LostBatchStatus();
         Reject(JObject.Parse("{action:'batch',targets:{invalid:true},profiles:['Assets/Valid.asset']}"), "targets");
         Reset();

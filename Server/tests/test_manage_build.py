@@ -72,7 +72,7 @@ def test_build_forwards_params(mock_unity):
 def test_build_omits_none_params(mock_unity):
     asyncio.run(manage_build(SimpleNamespace(), action="build"))
     params = mock_unity["params"]
-    assert re.fullmatch("build-[0-9a-f]{32}", params.pop("build_id"))
+    assert re.fullmatch("build-[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}", params.pop("build_id"))
     assert params == {"action": "build"}
 
 
