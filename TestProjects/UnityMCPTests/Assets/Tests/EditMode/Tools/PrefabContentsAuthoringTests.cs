@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools.Prefabs;
 using MCPForUnityTests.Editor.Helpers;
@@ -185,6 +186,60 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 PrefabUtility.UnloadPrefabContents(contents);
             }
+        }
+
+        [TestCase("prefab")]
+        [TestCase("components")]
+        public void HierarchyTargetSelectsOneDuplicateAndRejectsReorder(string scope)
+        {
+            CreateAmbiguousHierarchy();
+            JObject List() => JObject.FromObject(ManagePrefabs.HandleCommand(new JObject { ["action"] = "get_hierarchy", ["prefabPath"] = path }));
+            JObject Target(int sibling)
+            {
+                JObject listing = List();
+                Assert.IsTrue(listing.Value<bool>("success"), listing.ToString());
+                var branches = ((JArray)listing["data"]["items"]).Where(row => (string)row["name"] == "Branch").ToArray();
+                return new JObject { ["hierarchyKey"] = branches[sibling]["hierarchyKey"], ["revision"] = listing["data"]["revision"] };
+            }
+            var request = new JObject
+            {
+                ["action"] = "modify_contents",
+                ["prefabPath"] = path,
+                ["target"] = Target(1),
+                ["previewOnly"] = true,
+                ["previewScope"] = scope,
+                ["componentProperties"] = new JObject { ["Transform"] = new JObject { ["localScale"] = new JArray(2, 2, 2) } },
+            };
+            byte[] before = File.ReadAllBytes(path);
+            JObject preview = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+            Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
+            Assert.IsFalse((bool)preview["data"]["saved"]);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+
+            var root = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                root.transform.GetChild(1).SetSiblingIndex(0);
+                PrefabUtility.SaveAsPrefabAsset(root, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(root);
+            }
+            request.Remove("previewScope");
+            request.Remove("previewOnly");
+            byte[] reordered = File.ReadAllBytes(path);
+            JObject stale = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+            Assert.IsFalse(stale.Value<bool>("success"), stale.ToString());
+            StringAssert.Contains("revision", stale.ToString());
+            CollectionAssert.AreEqual(reordered, File.ReadAllBytes(path));
+
+            request["target"] = Target(0);
+            JObject saved = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+            Assert.IsTrue(saved.Value<bool>("success"), saved.ToString());
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            Assert.AreEqual(Vector3.one * 2, asset.transform.GetChild(0).localScale);
+            Assert.AreEqual(Vector3.one, asset.transform.GetChild(1).localScale);
         }
 
         [TestCase("Leaf", false)]

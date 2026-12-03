@@ -920,6 +920,43 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             string stringError = ValidateModificationStringTokens(@params);
             if (stringError != null)
                 return new ErrorResponse(stringError);
+            JToken target = @params["target"];
+            var selector = target as JObject;
+            int[] selectedIndices = null;
+            string expectedRevision = null;
+            if (selector != null)
+            {
+                if (
+                    selector.Count != 2
+                    || selector["hierarchyKey"]?.Type != JTokenType.String
+                    || selector["revision"]?.Type != JTokenType.String
+                    || string.IsNullOrEmpty((string)selector["revision"])
+                )
+                    return new ErrorResponse("A prefab hierarchy target requires hierarchyKey and revision from get_hierarchy.");
+                selectedIndices = ParseHierarchyKey((string)selector["hierarchyKey"]);
+                expectedRevision = (string)selector["revision"];
+                VerifyTargetRevision();
+            }
+
+            void VerifyTargetRevision()
+            {
+                if (expectedRevision != null && expectedRevision != GetHierarchyRevision(sanitizedPath))
+                    throw new ArgumentException("The prefab hierarchy revision changed. Read get_hierarchy again before selecting the target.");
+            }
+
+            GameObject ResolveTarget(GameObject root)
+            {
+                if (selectedIndices == null)
+                    return FindInPrefabContents(root, target?.ToString());
+                var current = root.transform;
+                foreach (int index in selectedIndices)
+                {
+                    if (index >= current.childCount)
+                        throw new ArgumentException("The hierarchyKey is absent from the prefab. Read get_hierarchy again.");
+                    current = current.GetChild(index);
+                }
+                return current.gameObject;
+            }
 
             if (IsDirtyStageForAsset(sanitizedPath))
                 return new ErrorResponse(
@@ -936,7 +973,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     return new ErrorResponse($"Prefab asset '{sanitizedPath}' was not found.");
                 if (previewScope == "components")
                 {
-                    GameObject sourceTarget = FindInPrefabContents(source, @params["target"]?.ToString());
+                    GameObject sourceTarget = ResolveTarget(source);
                     if (sourceTarget == null)
                         return new ErrorResponse("Preview target was not found in the source prefab.");
                     baseline = PrefabContentsPreview.CaptureComponents(source, sourceTarget, (JObject)@params["componentProperties"]);
@@ -956,12 +993,12 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             try
             {
                 // Find target object within the prefab (defaults to root)
-                string targetName = @params["target"]?.ToString();
-                GameObject targetGo = FindInPrefabContents(prefabContents, targetName);
+                VerifyTargetRevision();
+                GameObject targetGo = ResolveTarget(prefabContents);
 
                 if (targetGo == null)
                 {
-                    string searchedFor = string.IsNullOrEmpty(targetName) ? "root" : $"'{targetName}'";
+                    string searchedFor = string.IsNullOrEmpty(target?.ToString()) ? "root" : $"'{target}'";
                     return new ErrorResponse($"Target {searchedFor} not found in prefab '{sanitizedPath}'.");
                 }
 
@@ -972,6 +1009,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     return modifyResult.error;
                 }
 
+                VerifyTargetRevision();
                 if (previewOnly)
                     return new SuccessResponse(
                         "Prefab changes previewed without saving. Includes observed load/edit side effects; save callbacks and later runs may differ. Custom callbacks can have external side effects.",
@@ -1084,6 +1122,26 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     McpLog.Warn("Prefab saved but isolated contents cleanup failed.");
                 }
             }
+        }
+
+        private static int[] ParseHierarchyKey(string key)
+        {
+            if (key.Length > 1 + HierarchyPaging.MaxDepth * 11)
+                throw new ArgumentException("The prefab hierarchyKey exceeds the depth limit.");
+            string[] segments = key.Split('/');
+            if (segments[0] != "0" || segments.Length - 1 > HierarchyPaging.MaxDepth)
+                throw new ArgumentException("Invalid prefab hierarchyKey.");
+            var indices = new int[segments.Length - 1];
+            for (int i = 0; i < indices.Length; i++)
+            {
+                string segment = segments[i + 1];
+                if (
+                    !int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out indices[i])
+                    || indices[i].ToString(CultureInfo.InvariantCulture) != segment
+                )
+                    throw new ArgumentException("Invalid sibling index in prefab hierarchyKey.");
+            }
+            return indices;
         }
 
         /// <summary>
@@ -1497,6 +1555,8 @@ namespace MCPForUnity.Editor.Tools.Prefabs
         {
             foreach (string field in new[] { "target", "name", "parent" })
             {
+                if (field == "target" && parameters[field] is JObject)
+                    continue;
                 string error = ValidatePrefabStringToken(parameters[field], field);
                 if (error != null)
                     return error;
@@ -1965,6 +2025,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             return new JObject
             {
                 ["prefabPath"] = mainPrefabPath,
+                ["revision"] = state.Revision,
                 ["items"] = items,
                 ["total"] = current == null ? new JValue(state.Count) : JValue.CreateNull(),
                 ["total_known"] = current == null,

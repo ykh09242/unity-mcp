@@ -69,6 +69,39 @@ async def test_component_preview_preserves_explicit_scope(mock_unity):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("preview", [True, False])
+async def test_revision_checked_hierarchy_target_reaches_preview_and_write(mock_unity, preview):
+    target = {"hierarchyKey": "0/1", "revision": "observed"}
+    result = await manage_prefabs(
+        SimpleNamespace(),
+        action="modify_contents",
+        prefab_path="Assets/Panel.prefab",
+        target=target,
+        set_active=False,
+        preview_only=preview,
+    )
+    assert result["success"]
+    assert mock_unity["params"]["target"] == target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "target"),
+    [
+        ("modify_contents", {"hierarchyKey": "0/1"}),
+        ("modify_contents", {"hierarchyKey": "0/1", "revision": ""}),
+        ("create_from_gameobject", {"hierarchyKey": "0/1", "revision": "observed"}),
+    ],
+)
+async def test_incomplete_or_misplaced_hierarchy_target_is_refused(mock_unity, action, target):
+    result = await manage_prefabs(
+        SimpleNamespace(), action=action, prefab_path="Assets/Panel.prefab", target=target
+    )
+    assert result["success"] is False
+    assert "params" not in mock_unity
+
+
+@pytest.mark.asyncio
 async def test_preview_limit_follow_up_preserves_selected_editor(monkeypatch, mock_unity):
     arguments = {
         "action": "modify_contents",

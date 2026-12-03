@@ -518,7 +518,9 @@ namespace MCPForUnityTests.Editor.Tools
             JObject request = ParseCommand(new JObject { ["prefabPath"] = path, [field] = JToken.Parse(json) });
             JObject result = Send("modify_contents", request);
             Failure(result);
-            Assert.AreEqual($"'{field}' must be a string.", result.Value<string>("error"));
+            string expected =
+                json == "{}" ? "A prefab hierarchy target requires hierarchyKey and revision from get_hierarchy." : $"'{field}' must be a string.";
+            Assert.AreEqual(expected, result.Value<string>("error"));
             Assert.IsNull(AssetDatabase.LoadMainAssetAtPath(path));
             LogAssert.NoUnexpectedReceived();
         }

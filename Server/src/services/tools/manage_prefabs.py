@@ -2,6 +2,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
+from typing_extensions import TypedDict
 
 from services.registry.capability_adapter import capability_command
 from services.registry.preview_continuation import (
@@ -77,6 +78,11 @@ def _prefab_plan_apply(params, data):
     )
 
 
+class PrefabHierarchyTarget(TypedDict):
+    hierarchyKey: str
+    revision: str
+
+
 PrefabAction = Literal[
     "create_from_gameobject",
     "get_info",
@@ -105,7 +111,8 @@ _REFRESH_ACTIONS = tuple(action for action in get_args(PrefabAction) if action !
         "that depth scope. Partial totals are unknown. Pages also bound managed work, metadata and "
         "output bytes. Native LoadPrefabContents still loads the full asset synchronously. Cursors "
         "expire after 30 seconds and editor reload; restart after source changes. Prefab instance "
-        "IDs belong to one load; hierarchyKey identifies sibling paths across pages. Actions: "
+        "IDs belong to one load. For same-name siblings, pass a modify_contents target object "
+        "with the item's hierarchyKey and the page's revision. Actions: "
         "get_info, get_hierarchy, create_from_gameobject, modify_contents, open_prefab_stage, "
         "save_prefab_stage, close_prefab_stage. create_from_gameobject accepts a scene/stage "
         "instance ID, unique name or full hierarchy path. Its response includes "
@@ -161,8 +168,8 @@ async def manage_prefabs(
     ]
     | None = None,
     target: Annotated[
-        str | int,
-        "For create_from_gameobject: instance ID (integer or numeric string), unique name, or full hierarchy path (e.g. 'Parent/Child' or '/Parent/Child') in the active scene/current prefab stage. Stage names/paths take precedence. Numeric targets are IDs; ambiguous names/paths fail. For modify_contents: saved prefab object name or child path; omit to target the root. Use returned rootObjectName/rootObjectPath, which may differ from the source instance name. IDs do not apply to isolated prefab contents.",
+        str | int | PrefabHierarchyTarget,
+        "For create_from_gameobject: scene/stage instance ID, unique name, or full hierarchy path. Stage names/paths take precedence. For modify_contents: saved prefab object name, child path, or {hierarchyKey, revision} from get_hierarchy. The object selector supports preview_only and rejects a changed revision. Omit target for the saved root. Instance IDs are scoped to their load.",
     ]
     | None = None,
     allow_overwrite: Annotated[bool, "Allow replacing existing prefab."] | None = None,
@@ -262,6 +269,15 @@ async def manage_prefabs(
         return {"success": False, "message": "refresh_if_dirty must be a boolean."}
     if action not in get_args(PrefabAction):
         return {"success": False, "message": f"Unknown prefab action: '{action}'."}
+    if isinstance(target, dict) and (
+        action != "modify_contents"
+        or target.keys() != {"hierarchyKey", "revision"}
+        or any(type(value) is not str or not value for value in target.values())
+    ):
+        return {
+            "success": False,
+            "message": "A hierarchy target requires modify_contents and the hierarchyKey and revision strings from get_hierarchy.",
+        }
     if preview_only is not None and (action != "modify_contents" or type(preview_only) is not bool):
         return {"success": False, "message": "preview_only is a boolean for modify_contents only."}
     if preview_scope is not None and (
