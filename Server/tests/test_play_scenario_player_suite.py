@@ -189,6 +189,8 @@ def test_child_failure_policy_does_not_replay_or_invent_unstarted_results(
     )
     assert result.exit_code == 1 and result.report["status"] == "failed"
     assert [entry["status"] for entry in result.report["scenarios"]] == expected, result.report
+    counts = ElementTree.parse(result.directory / "junit.xml").getroot().attrib
+    assert counts["failures"] == "1" and counts["errors"] == "0"
     assert len(owned_children[1]) == (2 if policy == "stop" else 3)
     assert all(process.poll() is not None for process in owned_children[1])
 
@@ -397,7 +399,9 @@ def test_content_corruption_during_second_child_admission_stays_a_failure(
     )
     assert result.exit_code == 1 and result.report["status"] == "failed"
     entries = result.report["scenarios"]
-    assert [entry["status"] for entry in entries] == ["succeeded", "failed", "skipped"]
+    assert [entry["status"] for entry in entries] == ["succeeded", "skipped", "skipped"]
+    counts = ElementTree.parse(result.directory / "junit.xml").getroot().attrib
+    assert counts["failures"] == "0" and counts["errors"] == "1"
     assert "fingerprint mismatch" in entries[1]["client_error"]
     assert len(owned_children[1]) == 1
 
@@ -422,7 +426,7 @@ def test_manifest_drift_between_children_refuses_next_launch(
     assert result.exit_code == 1 and result.report["status"] == "failed"
     assert [entry["status"] for entry in result.report["scenarios"]] == [
         "succeeded",
-        "failed",
+        "skipped",
         "skipped",
     ]
     assert len(owned_children[1]) == 1 and owned_children[1][0].poll() == 0
@@ -509,7 +513,7 @@ def test_wrong_native_suite_child_identity_is_infrastructure_failure(suite_bundl
     )
     assert result.exit_code == 1 and result.report["status"] == "failed"
     assert [entry["status"] for entry in result.report["scenarios"]] == [
-        "failed",
+        "skipped",
         "skipped",
         "skipped",
     ]
@@ -543,7 +547,7 @@ def test_continue_policy_stops_after_child_evidence_failure_and_preserves_report
     )
     assert result.exit_code == 1 and result.report["status"] == "failed"
     assert [entry["status"] for entry in result.report["scenarios"]] == [
-        "failed",
+        native_status,
         "skipped",
         "skipped",
     ]
@@ -553,10 +557,27 @@ def test_continue_policy_stops_after_child_evidence_failure_and_preserves_report
     actual_report = json.loads((child_directory / "run.json").read_text())
     assert first["report"] == actual_report and actual_report["status"] == native_status
     assert ElementTree.parse(child_directory / "junit.xml").getroot().attrib["errors"] == "1"
-    assert ElementTree.parse(result.directory / "junit.xml").getroot().attrib["skipped"] == "2"
+    counts = ElementTree.parse(result.directory / "junit.xml").getroot().attrib
+    assert counts["skipped"] == "2" and counts["errors"] == "1"
+    assert counts["failures"] == ("1" if native_status == "failed" else "0")
     assert len(owned_children[1]) == 1 and owned_children[1][0].poll() == (
         0 if native_status == "succeeded" else 1
     )
+
+
+def test_last_heartbeat_error_fails_suite_with_all_native_children_successful(
+    suite_bundle, owned_children
+):
+    build, output, _manifest = suite_bundle
+    owned_children[0]["third"] = "missing-heartbeat"
+    module = api()
+    result = module.run_player_suite(
+        module.PlayerSuiteOptions(build_directory=build, output_directory=output)
+    )
+    assert result.exit_code == 1 and result.report["status"] == "failed"
+    assert [entry["status"] for entry in result.report["scenarios"]] == ["succeeded"] * 3
+    counts = ElementTree.parse(result.directory / "junit.xml").getroot().attrib
+    assert counts["errors"] == "1" and counts["failures"] == "0"
 
 
 def test_payload_tamper_after_completed_child_exports_aggregate_and_skips_rest(
@@ -578,7 +599,7 @@ def test_payload_tamper_after_completed_child_exports_aggregate_and_skips_rest(
     assert result.exit_code == 1 and result.report["status"] == "failed"
     assert [entry["status"] for entry in result.report["scenarios"]] == [
         "succeeded",
-        "failed",
+        "skipped",
         "skipped",
     ]
     first = result.report["scenarios"][0]
@@ -588,7 +609,7 @@ def test_payload_tamper_after_completed_child_exports_aggregate_and_skips_rest(
     assert first["report"] == actual_report and actual_report["status"] == "succeeded"
     assert len(owned_children[1]) == 1 and owned_children[1][0].poll() == 0
     assert json.loads((result.directory / "suite.json").read_text())["status"] == "failed"
-    assert ElementTree.parse(result.directory / "junit.xml").getroot().attrib["skipped"] == "1"
+    assert ElementTree.parse(result.directory / "junit.xml").getroot().attrib["skipped"] == "2"
 
 
 def framed_suite_hash(manifest):

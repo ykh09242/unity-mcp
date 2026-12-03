@@ -284,9 +284,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                 )
             )
             entry.update(
-                status=outcome.report["status"]
-                if outcome.exit_code == 0 or outcome.report["status"] in {"cancelled", "timed_out"}
-                else "failed",
+                status=outcome.report["status"],
                 report=outcome.report,
                 report_directory=outcome.directory.name,
             )
@@ -312,7 +310,8 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
         except KeyboardInterrupt:
             if "report" not in entry:
                 entry.update(
-                    status="cancelled",
+                    status="skipped",
+                    skip_reason="Interrupted without an admitted native child report",
                     client_error="Interrupted without an admitted native child report",
                 )
                 report["client_error"] = (
@@ -326,7 +325,9 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
             entry.pop("job_id")
             entry.update(status="skipped", skip_reason=stop_reason)
         except (PlayerLaunchError, PlayerPayloadError, OSError, ValueError) as error:
-            entry.update(status="failed", client_error=str(error)[:2048])
+            if "report" not in entry:
+                entry.update(status="skipped", skip_reason="No admitted native scenario outcome")
+            entry["client_error"] = str(error)[:2048]
             report["client_error"] = (
                 "Player suite child admission, process evidence or artifact export failed"
             )
@@ -344,7 +345,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
         else "timed_out"
         if timed_out
         else "failed"
-        if any(entry["status"] != "succeeded" for entry in entries)
+        if report.get("client_error") or any(entry["status"] != "succeeded" for entry in entries)
         else "succeeded"
     )
     report["finished_unix_ms"] = int(time.time() * 1000)
