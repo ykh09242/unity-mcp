@@ -341,43 +341,40 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 return new { success = false, message = "Invalid assetPath: traversal and absolute paths are not allowed" };
             }
 
-            if (assetPath.StartsWith("Packages/"))
+            if (assetPath.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
             {
                 return new { success = false, message = "Invalid assetPath: VFX assets must live under Assets/." };
             }
 
-            if (!assetPath.StartsWith("Assets/"))
-            {
-                assetPath = "Assets/" + assetPath;
-            }
-            if (!assetPath.EndsWith(".vfx"))
-            {
+            bool isExplicitPath = assetPath.Contains("/");
+            if (!assetPath.EndsWith(".vfx", StringComparison.OrdinalIgnoreCase))
                 assetPath += ".vfx";
-            }
 
-            // Verify the normalized path doesn't escape the project
-            string fullPath = System.IO.Path.Combine(UnityEngine.Application.dataPath, assetPath.Substring("Assets/".Length));
-            string canonicalProjectRoot = System.IO.Path.GetFullPath(UnityEngine.Application.dataPath);
-            string canonicalAssetPath = System.IO.Path.GetFullPath(fullPath);
-            if (!canonicalAssetPath.StartsWith(canonicalProjectRoot + System.IO.Path.DirectorySeparatorChar) && canonicalAssetPath != canonicalProjectRoot)
+            if (!isExplicitPath)
             {
-                return new { success = false, message = "Invalid assetPath: would escape project directory" };
-            }
-
-            assetPath = AssetPathUtility.GetAssetReferencePath(assetPath, allowPackages: true);
-            var asset = AssetDatabase.LoadAssetAtPath<VisualEffectAsset>(assetPath);
-            if (asset == null)
-            {
-                // Try searching by name
-                string searchName = System.IO.Path.GetFileNameWithoutExtension(assetPath);
-                string[] guids = AssetDatabase.FindAssets($"t:VisualEffectAsset {searchName}");
-                if (guids.Length > 0)
+                var candidates = AssetDatabase
+                    .FindAssets("t:VisualEffectAsset", new[] { "Assets" })
+                    .Select(AssetDatabase.GUIDToAssetPath)
+                    .Where(path => string.Equals(System.IO.Path.GetFileName(path), assetPath, StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(path => path, StringComparer.Ordinal)
+                    .ToArray();
+                if (candidates.Length > 1)
                 {
-                    assetPath = AssetPathUtility.GetAssetPathFromGuid(guids[0], allowPackages: true);
-                    asset = AssetDatabase.LoadAssetAtPath<VisualEffectAsset>(assetPath);
+                    return new
+                    {
+                        success = false,
+                        message = $"Multiple VFX assets match '{assetPath}'. Supply an explicit asset path.",
+                        data = new { candidates },
+                    };
                 }
+                if (candidates.Length == 0)
+                    return new { success = false, message = $"VFX asset not found: {assetPath}" };
+                assetPath = candidates[0];
             }
 
+            assetPath = AssetPathUtility.GetContainedAssetPath(assetPath);
+            var asset = AssetDatabase.LoadAssetAtPath<VisualEffectAsset>(assetPath);
             if (asset == null)
             {
                 return new { success = false, message = $"VFX asset not found: {assetPath}" };

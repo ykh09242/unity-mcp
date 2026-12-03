@@ -117,10 +117,6 @@ namespace MCPForUnity.Editor.Tools.Vfx
             };
             if (request.Properties().Any(p => !allowed.Contains(p.Name)))
                 throw new ArgumentException("Unsupported exposed-property read parameter.");
-            // Existing VFX setters resolve the first effect. Refuse a different explicit index
-            // instead of advertising setters for a component those setters cannot address.
-            if (Integer(request, "componentIndex", 0, 0, int.MaxValue) != 0)
-                throw new ArgumentException("VFX exposed reads and existing setters support component_index 0 only.");
             int pageSize = Integer(request, "pageSize", 50, 1, 200);
             int pageNumber = Integer(request, "pageNumber", 1, 1, 1000000);
             int maxCharacters = Integer(request, "maxCharacters", 32768, 1024, 131072);

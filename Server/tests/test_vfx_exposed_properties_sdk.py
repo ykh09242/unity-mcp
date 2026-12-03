@@ -48,6 +48,20 @@ def test_exposed_vfx_schema_read_sdk_contract(tmp_path):
                     assert result.structured_content["success"]
                     assert len(sent) == before + 1
                     assert sent[-1][2] == {"action": "vfx_get_info", "target": "42"}
+                    for action in ("vfx_get_exposed_properties", "vfx_get_info", "vfx_set_float", "vfx_assign_asset", "vfx_play"):
+                        before = len(sent)
+                        for index in (-1, 1):
+                            args = {"action": action, "target": "42", "component_index": index}
+                            result = await client.call_tool("manage_vfx", args)
+                            assert not result.structured_content["success"], result
+                            assert "component_index 0 only" in result.structured_content["message"], result
+                        assert len(sent) == before
+                    props = {"parameter": "OwnedFloat", "value": 2.5}
+                    for action in ("vfx_set_float", "particle_get_info"):
+                        index = 0 if action == "vfx_set_float" else 1
+                        result = await client.call_tool("manage_vfx", {"action": action, "target": "42", "component_index": index, "properties": props})
+                        assert result.structured_content["success"], result
+                        assert sent[-1][2] == {"action": action, "target": "42", "componentIndex": index, "properties": props}
         anyio.run(main)
     """)
     result = subprocess.run(

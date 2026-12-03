@@ -367,16 +367,22 @@ namespace MCPForUnity.Editor.Tools.Vfx
 #else
             switch (action)
             {
-                // Asset management
                 case "create_asset":
                     return VfxGraphAssets.CreateAsset(@params);
-                case "assign_asset":
-                    return VfxGraphAssets.AssignAsset(@params);
                 case "list_templates":
                     return VfxGraphAssets.ListTemplates(@params);
                 case "list_assets":
                     return VfxGraphAssets.ListAssets(@params);
+            }
 
+            JToken index = @params["componentIndex"];
+            if (index != null && (index.Type != JTokenType.Integer || index.ToString() != "0"))
+                return new { success = false, message = "VisualEffect actions support component_index 0 only." };
+
+            switch (action)
+            {
+                case "assign_asset":
+                    return VfxGraphAssets.AssignAsset(@params);
                 // Runtime parameter control
                 case "get_info":
                     return VfxGraphRead.GetInfo(@params);

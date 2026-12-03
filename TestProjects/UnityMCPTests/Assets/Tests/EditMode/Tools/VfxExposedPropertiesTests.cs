@@ -43,18 +43,19 @@ namespace MCPForUnityTests.Editor.Tools
         private static object Extension(string type, string method, object instance) =>
             FindType("UnityEditor.VFX." + type).GetMethod(method, BindingFlags.Public | BindingFlags.Static).Invoke(null, new[] { instance });
 
-        private JObject Send(string action, JObject properties = null) =>
-            JObject.FromObject(
-                ManageVFX.HandleCommand(
-                    new JObject
-                    {
-                        ["action"] = action,
-                        ["target"] = target.GetInstanceIDCompat(),
-                        ["search_method"] = "by_id",
-                        ["properties"] = properties,
-                    }
-                )
-            );
+        private JObject Send(string action, JObject properties = null, int? componentIndex = null)
+        {
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["target"] = target.GetInstanceIDCompat(),
+                ["search_method"] = "by_id",
+                ["properties"] = properties,
+            };
+            if (componentIndex.HasValue)
+                request["component_index"] = componentIndex.Value;
+            return JObject.FromObject(ManageVFX.HandleCommand(request));
+        }
 
         private JObject Row(string name, JObject options = null)
         {
@@ -199,6 +200,77 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(guid, result["data"]["asset"].Value<string>("guid"));
             Assert.IsNotEmpty(result["data"].Value<string>("asset_revision"));
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(effect));
+        }
+
+        [TestCase(-1)]
+        [TestCase(1)]
+        public void InvalidComponentIndexRefusesGraphReadAndWriteWithoutMutation(int index)
+        {
+            const string parameter = "OwnedFloat";
+            float before = Row(parameter).Value<float>("value");
+            int dirty = EditorUtility.GetDirtyCount(effect);
+            var properties = new JObject { ["parameter"] = parameter };
+            JObject read = Send("vfx_get_exposed_properties", properties, index);
+            JObject info = Send("vfx_get_info", componentIndex: index);
+            properties["value"] = 8.25;
+            JObject write = Send("vfx_set_float", properties, index);
+            properties["component_index"] = index;
+            JObject nestedWrite = Send("vfx_set_float", properties);
+
+            foreach (JObject response in new[] { read, info, write, nestedWrite })
+            {
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains("component_index", response.Value<string>("message"));
+            }
+            Assert.AreEqual(before, Row(parameter).Value<float>("value"));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(effect));
+
+            properties.Remove("component_index");
+            write = Send("vfx_set_float", properties, 0);
+            Assert.IsTrue(write.Value<bool>("success"), write.ToString());
+            read = Send("vfx_get_exposed_properties", new JObject { ["parameter"] = parameter }, 0);
+            Assert.IsTrue(read.Value<bool>("success"), read.ToString());
+            Assert.AreEqual(8.25f, read["data"]["properties"][0].Value<float>("value"));
+        }
+
+        [Test]
+        public void AssetAssignmentRequiresAnExactPathOrAnUnambiguousShortName()
+        {
+            string graphName = "CopiedGraph_" + Guid.NewGuid().ToString("N");
+            Assert.IsNotEmpty(AssetDatabase.CreateFolder(folder, "First"));
+            Assert.IsNotEmpty(AssetDatabase.CreateFolder(folder, "Second"));
+            string firstPath = $"{folder}/First/{graphName}.vfx";
+            string secondPath = $"{folder}/Second/{graphName}.vfx";
+            string source = AssetDatabase.GetAssetPath(graphAsset);
+            Assert.IsTrue(AssetDatabase.CopyAsset(source, firstPath));
+            Assert.IsTrue(AssetDatabase.CopyAsset(source, secondPath));
+            var assetProperty = effect.GetType().GetProperty("visualEffectAsset");
+
+            JObject Assign(string path) => Send("vfx_assign_asset", new JObject { ["asset_path"] = path });
+
+            JObject ambiguous = Assign(graphName);
+            Assert.IsFalse(ambiguous.Value<bool>("success"), ambiguous.ToString());
+            CollectionAssert.AreEqual(new[] { firstPath, secondPath }, ambiguous["data"]["candidates"].Values<string>());
+            Assert.AreSame(graphAsset, assetProperty.GetValue(effect));
+
+            JObject assigned = Assign(firstPath);
+            Assert.IsTrue(assigned.Value<bool>("success"), assigned.ToString());
+            var firstAsset = (Object)assetProperty.GetValue(effect);
+            Assert.AreEqual(firstPath, AssetDatabase.GetAssetPath(firstAsset));
+            string movedPath = $"{folder}/First/Renamed.vfx";
+            Assert.IsEmpty(AssetDatabase.MoveAsset(firstPath, movedPath));
+
+            foreach (string stalePath in new[] { firstPath, firstPath.Substring("Assets/".Length) })
+            {
+                JObject stale = Assign(stalePath);
+                Assert.IsFalse(stale.Value<bool>("success"), stale.ToString());
+                StringAssert.Contains(firstPath, stale.Value<string>("message"));
+                Assert.AreEqual(movedPath, AssetDatabase.GetAssetPath((Object)assetProperty.GetValue(effect)));
+            }
+
+            JObject unique = Assign(graphName + ".vfx");
+            Assert.IsTrue(unique.Value<bool>("success"), unique.ToString());
+            Assert.AreEqual(secondPath, AssetDatabase.GetAssetPath((Object)assetProperty.GetValue(effect)));
         }
 
         [TestCase("float")]

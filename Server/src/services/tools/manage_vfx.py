@@ -102,6 +102,8 @@ ALL_ACTIONS = ["ping"] + PARTICLE_ACTIONS + VFX_ACTIONS + LINE_ACTIONS + TRAIL_A
         "Action-specific parameters go in `properties` (keys match ManageVFX.cs). "
         "line_get_info returns up to 65536 positions. Set position_limit to request a smaller page "
         "and use nextPositionOffset as position_offset while the renderer is unchanged. "
+        "VisualEffect actions accept component_index 0 only. "
+        "vfx_assign_asset accepts an exact asset path or a unique short filename under Assets/. "
         "vfx_get_exposed_properties reads bounded exposed schema/current values with exact parameter filter, page_size/page_number, max_curve_keys/max_gradient_keys/max_characters. "
         "Texture values are identities, curves/gradients are complete or explicitly unavailable under budgets; override state is unavailable. No simulation or writes."
     ),
@@ -168,6 +170,14 @@ async def manage_vfx(
     if properties_error:
         return {"success": False, "message": properties_error}
 
+    if (
+        action_normalized in VFX_ACTIONS
+        and action_normalized not in {"vfx_create_asset", "vfx_list_templates", "vfx_list_assets"}
+        and component_index is not None
+        and (type(component_index) is not int or component_index != 0)
+    ):
+        return {"success": False, "message": "VisualEffect actions support component_index 0 only."}
+
     if action_normalized == "vfx_get_exposed_properties":
         values = properties or {}
         bounds = {
@@ -190,12 +200,6 @@ async def manage_vfx(
                 minimum, maximum = bounds[key]
                 if type(value) is not int or not minimum <= value <= maximum:
                     return {"success": False, "message": f"{key} is outside its integer bounds."}
-        if component_index not in (None, 0):
-            return {
-                "success": False,
-                "message": "Exposed reads and existing VFX setters support component_index 0 only.",
-            }
-
     unity_instance = await get_unity_instance_from_context(ctx)
 
     params_dict: dict[str, Any] = {"action": action_normalized}
