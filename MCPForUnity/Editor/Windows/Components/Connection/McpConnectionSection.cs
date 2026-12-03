@@ -49,6 +49,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private Button startHttpServerButton;
         private Label localServerStatus;
         private Button showLaunchLog;
+        private Action<string> showLaunchLogDialog = text => EditorUtility.DisplayDialog("Local HTTP Server Launch Log", text, "OK");
         private Toggle keepLocalServerAliveToggle;
         private VisualElement unitySocketPortRow;
         private TextField unityPortField;
@@ -139,12 +140,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             localServerStatus = Root.Q<Label>("local-server-status");
             showLaunchLog = Root.Q<Button>("show-launch-log");
             if (showLaunchLog != null)
-                showLaunchLog.clicked += () =>
-                {
-                    string path = MCPServiceLocator.Server.GetLocalHttpServerLaunchLogPath();
-                    if (System.IO.File.Exists(path))
-                        EditorUtility.RevealInFinder(path);
-                };
+                showLaunchLog.clicked += OnShowLaunchLogClicked;
             keepLocalServerAliveToggle = Root.Q<Toggle>("keep-local-server-alive");
             unitySocketPortRow = Root.Q<VisualElement>("unity-socket-port-row");
             unityPortField = Root.Q<TextField>("unity-port");
@@ -712,6 +708,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         {
             if (startHttpServerButton == null)
                 return;
+            showLaunchLog?.AddToClassList("hidden");
 
             bool useHttp = transportDropdown != null && (TransportProtocol)transportDropdown.value != TransportProtocol.Stdio;
             if (!useHttp)
@@ -723,7 +720,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
 
             bool httpLocalSelected = IsHttpLocalSelected();
-            bool localUrlAllowedForLaunch = TryGetLocalHttpLaunchPolicy(out _, out string localUrlError);
+            bool localUrlAllowedForLaunch = TryGetLocalHttpLaunchPolicy(out var localUrl, out string localUrlError);
             bool canStartLocalServer = httpLocalSelected && localUrlAllowedForLaunch;
             if (httpLocalSelected)
                 PollLocalServer();
@@ -732,7 +729,6 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             bool owned = lastLocalServerState == LocalHttpServerState.OwnedServer;
             bool free = lastLocalServerState == LocalHttpServerState.Unavailable;
-            showLaunchLog?.AddToClassList("hidden");
             if (!owned && pendingLaunch != PendingLaunchState.None && (free || pendingLaunch != PendingLaunchState.Waiting))
             {
                 bool cancellable = pendingLaunch == PendingLaunchState.Cancellable || pendingLaunch == PendingLaunchState.Cancelling;
@@ -755,6 +751,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 }
                 return;
             }
+            var failure = free && httpLocalSelected && localProbeHasResult ? GetLocalLaunchFailure(localUrl) : default;
+            showLaunchLog?.EnableInClassList("hidden", string.IsNullOrEmpty(failure.Log));
             startHttpServerButton.style.display = owned || free ? DisplayStyle.Flex : DisplayStyle.None;
             startHttpServerButton.text =
                 owned ? "Stop Server"
@@ -768,8 +766,27 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 {
                     LocalHttpServerState.PortOccupied => "Port in use. Choose another HTTP URL or stop the application using this port.",
                     LocalHttpServerState.ExternalServer => "MCP server managed elsewhere. Use the session controls to connect or disconnect.",
-                    _ => string.Empty,
+                    _ => failure.Reason ?? string.Empty,
                 };
+        }
+
+        private static (string Reason, string Log) GetLocalLaunchFailure(string url) =>
+            (MCPServiceLocator.Server as ILocalHttpLaunchDiagnostics)?.GetLastLaunchFailure(url) ?? default;
+
+        private void OnShowLaunchLogClicked()
+        {
+            if (!IsHttpLocalSelected() || !EditorConfigurationCache.Instance.UseHttpTransport || HttpEndpointUtility.IsRemoteScope())
+                return;
+            string url = HttpEndpointUtility.GetLocalBaseUrl();
+            if (!string.Equals(url, localProbeUrl, StringComparison.Ordinal))
+                return;
+
+            string log =
+                pendingLaunch != PendingLaunchState.None ? (MCPServiceLocator.Server as ILocalHttpLaunchDiagnostics)?.GetRedactedLaunchLog(url)
+                : lastLocalServerState == LocalHttpServerState.Unavailable ? GetLocalLaunchFailure(url).Log
+                : null;
+            if (!string.IsNullOrEmpty(log))
+                showLaunchLogDialog(log);
         }
 
         private void ResetLocalProbe()
@@ -804,11 +821,22 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             bool sampled = localProbe.Status == TaskStatus.RanToCompletion;
             if (sampled)
             {
+                var server = MCPServiceLocator.Server;
+                var previousPending = pendingLaunch;
                 lastLocalServerState = localProbe.Result;
                 pendingLaunch =
                     lastLocalServerState == LocalHttpServerState.OwnedServer
                         ? PendingLaunchState.None
-                        : (MCPServiceLocator.Server as IPendingLocalHttpLaunch)?.GetPendingLaunchState(url) ?? PendingLaunchState.None;
+                        : (server as IPendingLocalHttpLaunch)?.GetPendingLaunchState(url) ?? PendingLaunchState.None;
+                if (
+                    previousPending is PendingLaunchState.Waiting or PendingLaunchState.Cancellable
+                    && pendingLaunch == PendingLaunchState.None
+                    && lastLocalServerState == LocalHttpServerState.Unavailable
+                    && server is ILocalHttpLaunchDiagnostics
+                    && server.HasManagedServerLaunchHandle
+                    && !server.IsManagedServerLaunchProcessAlive()
+                )
+                    server.LogLocalHttpServerLaunchFailure();
                 localProbeHasResult = true;
             }
             else if (localProbe.IsFaulted)

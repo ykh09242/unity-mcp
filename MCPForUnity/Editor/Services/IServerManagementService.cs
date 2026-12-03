@@ -30,6 +30,12 @@ namespace MCPForUnity.Editor.Services
         Task<bool> CancelPendingLaunchAsync(string localUrl);
     }
 
+    internal interface ILocalHttpLaunchDiagnostics
+    {
+        (string Reason, string Log) GetLastLaunchFailure(string localUrl);
+        string GetRedactedLaunchLog(string localUrl);
+    }
+
     public interface IAsyncLocalHttpServerProbe
     {
         Task<bool> ProbeLocalHttpServerAsync(string localUrl);

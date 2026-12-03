@@ -535,6 +535,30 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsFalse(_pids.TryGetHandshake(out _, out _), "No process was started, so no launch can own this identity.");
         }
 
+        [Test]
+        public void FailedLaunch_RetainsOnlyARedactedSnapshotForTheExactEndpoint()
+        {
+            _pids.ClearTracking();
+            _detector.Listening = false;
+            var launcher = new LiteralBlockingLauncher(_root) { WriteFailureOutput = true };
+            var service = new ServerManagementService(_detector, _pids, _terminator, new LiteralCommandBuilder(), launcher);
+            var diagnostics = (ILocalHttpLaunchDiagnostics)service;
+            LogAssert.Expect(LogType.Error, new Regex("Failed to start server: Fixture prevented literal process creation$"));
+
+            Assert.IsFalse(service.StartLocalHttpServer(quiet: true));
+
+            var captured = diagnostics.GetLastLaunchFailure("http://127.0.0.1:" + Port);
+            Assert.That(captured.Reason, Does.Contain("launcher could not start"));
+            Assert.That(captured.Log, Does.Contain("Error loading dependency"));
+            Assert.That(captured.Log, Does.Contain("***REDACTED***"));
+            Assert.That(captured.Log, Does.Not.Contain("synthetic-secret"));
+            Assert.That(captured.Log, Does.Not.Contain(launcher.Arguments[5]));
+            Assert.IsNull(diagnostics.GetLastLaunchFailure("http://localhost:" + Port).Reason, "The same port is insufficient.");
+
+            File.WriteAllText(service.GetLocalHttpServerLaunchLogPath(), "output from another attempt");
+            Assert.AreEqual(captured, diagnostics.GetLastLaunchFailure("http://127.0.0.1:" + Port));
+        }
+
         private sealed class LiteralCommandBuilder : ILiteralServerCommandBuilder
         {
             internal readonly string Executable = "R&D %percent% $cash's!/uvx";
@@ -563,6 +587,7 @@ namespace MCPForUnityTests.Editor.Services
             private readonly string _root;
             internal string Executable;
             internal IReadOnlyList<string> Arguments;
+            internal bool WriteFailureOutput;
 
             internal LiteralBlockingLauncher(string root) => _root = root;
 
@@ -572,6 +597,14 @@ namespace MCPForUnityTests.Editor.Services
             {
                 Executable = fileName;
                 Arguments = arguments;
+                if (WriteFailureOutput)
+                    File.WriteAllText(
+                        logFilePath,
+                        "Error loading dependency\nAuthorization: Bearer synthetic-secret\nX-Unity-MCP-Token: synthetic-secret\n"
+                            + "https://fixture:synthetic-secret@example.test/dependency?key=synthetic-secret\n"
+                            + "Launcher argument: "
+                            + arguments[5]
+                    );
                 throw new InvalidOperationException("Fixture prevented literal process creation");
             }
 

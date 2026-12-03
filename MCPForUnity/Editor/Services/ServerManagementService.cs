@@ -4,10 +4,12 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.Server;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -18,7 +20,12 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Service for managing MCP server lifecycle
     /// </summary>
-    public class ServerManagementService : IServerManagementService, IAsyncLocalHttpServerProbe, ILocalHttpServerStatus, IPendingLocalHttpLaunch
+    public class ServerManagementService
+        : IServerManagementService,
+            IAsyncLocalHttpServerProbe,
+            ILocalHttpServerStatus,
+            IPendingLocalHttpLaunch,
+            ILocalHttpLaunchDiagnostics
     {
         private readonly IProcessDetector _processDetector;
         private readonly IPidFileManager _pidFileManager;
@@ -47,6 +54,15 @@ namespace MCPForUnity.Editor.Services
         public string LastStopFailure { get; private set; }
 
         private System.Diagnostics.Process _lastLaunchedProcess;
+        private string _lastLaunchEndpoint;
+        private string _lastLaunchToken;
+        private bool _lastLaunchHasLog;
+        private (string Endpoint, string Reason, string Log) _lastLaunchFailure;
+        private static readonly Regex LaunchLogCredential = new(
+            @"\b(Authorization|X-API-Key|X-Unity-MCP-Token)([""']?\s*[:=][ \t]*)[^\r\n]+",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+            TimeSpan.FromMilliseconds(100)
+        );
 
         /// <summary>
         /// Creates a new ServerManagementService with default dependencies.
@@ -356,6 +372,11 @@ namespace MCPForUnity.Editor.Services
 
             string launchLog = portForPid > 0 ? GetLocalHttpServerLaunchLogPath(portForPid) : null;
             string gate = cancellable ? GetLaunchGatePath(pidFilePath, instanceToken) : null;
+            _lastLaunchEndpoint = baseUrlForPid;
+            _lastLaunchToken = instanceToken;
+            _lastLaunchHasLog = false;
+            if (string.Equals(_lastLaunchFailure.Endpoint, baseUrlForPid, StringComparison.Ordinal))
+                _lastLaunchFailure = default;
 
             try
             {
@@ -380,6 +401,7 @@ namespace MCPForUnity.Editor.Services
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(launchLog));
                         File.WriteAllText(launchLog, string.Empty);
+                        _lastLaunchHasLog = true;
                     }
                     catch { }
                 }
@@ -427,10 +449,12 @@ namespace MCPForUnity.Editor.Services
             {
                 if (gate != null && _lastLaunchedProcess == null)
                     DeletePidFile(gate);
-                McpLog.Error($"Failed to start server: {ex.Message}");
+                string detail = RedactLaunchLog(ex.Message, instanceToken);
+                _lastLaunchFailure = (baseUrlForPid, "The local HTTP server launcher could not start.", GetRedactedLaunchLog(baseUrlForPid));
+                McpLog.Error($"Failed to start server: {detail}");
                 if (!quiet)
                 {
-                    EditorUtility.DisplayDialog("Error", $"Failed to start server: {ex.Message}", "OK");
+                    EditorUtility.DisplayDialog("Error", $"Failed to start server: {detail}", "OK");
                 }
                 return false;
             }
@@ -1288,13 +1312,23 @@ namespace MCPForUnity.Editor.Services
 
         public void LogLocalHttpServerLaunchFailure()
         {
+            string endpoint = HttpEndpointUtility.GetLocalBaseUrl();
+            bool trackedLaunch = string.Equals(_lastLaunchEndpoint, endpoint, StringComparison.Ordinal);
+            if (trackedLaunch && string.Equals(_lastLaunchFailure.Endpoint, endpoint, StringComparison.Ordinal))
+                return;
             string logPath = GetLocalHttpServerLaunchLogPath();
-            string tail = TailFile(logPath, 40);
+            string tail = GetRedactedLaunchLog(endpoint);
+            string reason =
+                trackedLaunch && HasManagedServerLaunchHandle && !IsManagedServerLaunchProcessAlive()
+                    ? "The local HTTP server launcher exited before the server became reachable."
+                    : "The local HTTP server did not become reachable.";
+            if (trackedLaunch)
+                _lastLaunchFailure = (endpoint, reason, tail);
 
             string copyHint;
             if (TryGetLocalHttpServerCommand(out var command, out _) && !string.IsNullOrEmpty(command))
             {
-                copyHint = $"To run it yourself, copy this command into a terminal:\n{command}";
+                copyHint = $"To run it yourself, copy this command into a terminal:\n{RedactLaunchLog(command, _lastLaunchToken)}";
             }
             else
             {
@@ -1304,7 +1338,42 @@ namespace MCPForUnity.Editor.Services
             string logRef = string.IsNullOrEmpty(logPath) ? "(launch log unavailable)" : logPath;
             string body = string.IsNullOrEmpty(tail) ? "(no output captured)" : tail;
 
-            McpLog.Error("Local HTTP server did not become reachable. " + $"Launch log: {logRef}\n{body}\n{copyHint}");
+            McpLog.Error(reason + $" Launch log: {logRef}\n{body}\n{copyHint}");
+        }
+
+        (string Reason, string Log) ILocalHttpLaunchDiagnostics.GetLastLaunchFailure(string localUrl) =>
+            string.Equals(_lastLaunchFailure.Endpoint, localUrl, StringComparison.Ordinal) ? (_lastLaunchFailure.Reason, _lastLaunchFailure.Log) : default;
+
+        string ILocalHttpLaunchDiagnostics.GetRedactedLaunchLog(string localUrl) => GetRedactedLaunchLog(localUrl);
+
+        private string GetRedactedLaunchLog(string localUrl)
+        {
+            if (!string.Equals(localUrl, HttpEndpointUtility.GetLocalBaseUrl(), StringComparison.Ordinal))
+                return null;
+            bool trackedLaunch = string.Equals(_lastLaunchEndpoint, localUrl, StringComparison.Ordinal);
+            if (trackedLaunch && !_lastLaunchHasLog)
+                return null;
+            string path = GetLocalHttpServerLaunchLogPath();
+            if (!File.Exists(path))
+                return null;
+
+            string tail = RedactLaunchLog(TailFile(path, 40), trackedLaunch ? _lastLaunchToken : null);
+            const int maxDialogCharacters = 6000;
+            if (tail.Length > maxDialogCharacters)
+                tail = "[Earlier output omitted]\n" + tail.Substring(tail.Length - maxDialogCharacters);
+            return string.IsNullOrEmpty(tail) ? "(no output captured)" : tail;
+        }
+
+        private static string RedactLaunchLog(string text, string launchToken)
+        {
+            try
+            {
+                return LaunchLogCredential.Replace(HttpEndpointUtility.RedactUrls(SecretRedactor.Scrub(text, launchToken)), "$1$2***REDACTED***");
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return "[Launch output omitted because credential redaction exceeded its time limit.]";
+            }
         }
 
         internal static string TailFile(string path, int maxLines)

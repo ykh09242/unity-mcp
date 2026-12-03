@@ -1001,7 +1001,63 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.IsTrue(button.enabledSelf);
         }
 
-        private sealed class FakeServer : IServerManagementService, ILocalHttpServerStatus, IPendingLocalHttpLaunch
+        [Test]
+        public void PreBindLaunch_ExitWithoutListenerKeepsItsFailureAndLogBesideRetry()
+        {
+            UseHttp("local");
+            var section = CreateSection();
+            var dropdown = Get<EnumField>(section, "transportDropdown");
+            dropdown.SetValueWithoutNotify((Enum)Enum.Parse(dropdown.value.GetType(), "HTTPLocal"));
+            var start = new Button();
+            var logButton = new Button();
+            var status = new Label();
+            string shownLog = null;
+            Set(section, "startHttpServerButton", start);
+            Set(section, "showLaunchLog", logButton);
+            Set(section, "localServerStatus", status);
+            Set(section, "showLaunchLogDialog", (Action<string>)(text => shownLog = text));
+            server.LogPath = System.IO.Path.GetTempFileName();
+            try
+            {
+                server.Pending = PendingLaunchState.Waiting;
+                section.UpdateConnectionStatus();
+                Assert.AreEqual("Starting…", start.text);
+                Assert.IsFalse(logButton.ClassListContains("hidden"));
+
+                server.Alive = false;
+                server.Pending = PendingLaunchState.None;
+                Set(section, "lastLocalServerRunningPollTime", double.NegativeInfinity);
+                section.UpdateConnectionStatus();
+                Assert.AreEqual("Start Server", start.text);
+                Assert.IsTrue(start.enabledSelf);
+                StringAssert.Contains("exited before", status.text);
+                Assert.IsFalse(logButton.ClassListContains("hidden"));
+                Invoke(section, "OnShowLaunchLogClicked");
+                Assert.AreEqual(FakeServer.RedactedLog, shownLog);
+                section.UpdateConnectionStatus();
+                Assert.AreEqual(1, server.LaunchFailures);
+
+                server.State = LocalHttpServerState.ExternalServer;
+                Set(section, "lastLocalServerRunningPollTime", double.NegativeInfinity);
+                section.UpdateConnectionStatus();
+                StringAssert.Contains("managed elsewhere", status.text);
+                Assert.IsTrue(logButton.ClassListContains("hidden"));
+                Assert.AreEqual(DisplayStyle.None, start.style.display.value);
+                Assert.AreEqual(0, server.StopCalls);
+
+                server.State = LocalHttpServerState.Unavailable;
+                HttpEndpointUtility.SaveLocalBaseUrl("http://localhost:8080");
+                section.UpdateConnectionStatus();
+                Assert.IsTrue(logButton.ClassListContains("hidden"));
+                Assert.IsEmpty(status.text);
+            }
+            finally
+            {
+                System.IO.File.Delete(server.LogPath);
+            }
+        }
+
+        private sealed class FakeServer : IServerManagementService, ILocalHttpServerStatus, IPendingLocalHttpLaunch, ILocalHttpLaunchDiagnostics
         {
             public bool Reachable;
             public bool Alive = true;
@@ -1009,6 +1065,10 @@ namespace MCPForUnityTests.Editor.Windows
             public LocalHttpServerState? State;
             public PendingLaunchState Pending;
             public int CancelCalls;
+            private string failedEndpoint;
+            public string LogPath;
+            public int LaunchFailures;
+            public const string RedactedLog = "The process stopped with an error. ***REDACTED***";
 
             public PendingLaunchState GetPendingLaunchState(string localUrl) => Pending;
 
@@ -1030,13 +1090,21 @@ namespace MCPForUnityTests.Editor.Windows
 
             public bool StartLocalHttpServer(bool quiet = false) => false;
 
-            public string GetLocalHttpServerLaunchLogPath() => "fixture-launch.log";
+            public string GetLocalHttpServerLaunchLogPath() => LogPath ?? "fixture-launch.log";
+
+            public (string Reason, string Log) GetLastLaunchFailure(string localUrl) =>
+                failedEndpoint == localUrl ? ("The launcher exited before the server became reachable.", RedactedLog) : default;
+
+            public string GetRedactedLaunchLog(string localUrl) => RedactedLog;
 
             public bool IsManagedServerLaunchProcessAlive() => Alive;
 
             public void LogLocalHttpServerLaunchFailure()
             {
-                throw new InvalidOperationException("Unexpected launch failure path.");
+                if (LogPath == null)
+                    throw new InvalidOperationException("Unexpected launch failure path.");
+                LaunchFailures++;
+                failedEndpoint = HttpEndpointUtility.GetLocalBaseUrl();
             }
 
             public bool StopLocalHttpServer()
