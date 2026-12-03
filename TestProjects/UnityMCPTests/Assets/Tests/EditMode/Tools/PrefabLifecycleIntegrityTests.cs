@@ -328,6 +328,56 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ColliderReplacementPreservesDependenciesAndPhysicsCompatibility(bool required)
+        {
+            var source = Source();
+            if (required)
+            {
+                source.AddComponent<SafeEditRequiredComponent>();
+                source.GetComponent<BoxCollider>().size = Vector3.one * 4;
+            }
+            else
+                source.AddComponent<BoxCollider2D>();
+            string path = Seed(source, "ColliderReplacement");
+            var request = new JObject
+            {
+                ["prefabPath"] = path,
+                ["componentsToRemove"] = new JArray(required ? "BoxCollider" : "BoxCollider2D"),
+                ["componentsToAdd"] = new JArray(
+                    new JObject
+                    {
+                        ["typeName"] = "BoxCollider",
+                        ["properties"] = new JObject { ["isTrigger"] = true },
+                    }
+                ),
+                ["previewOnly"] = true,
+            };
+            byte[] before = Bytes(path);
+            var preview = Send("modify_contents", request);
+            Success(preview);
+            Assert.IsFalse((bool)preview["data"]["saved"]);
+            CollectionAssert.AreEqual(before, Bytes(path));
+            request.Remove("previewOnly");
+            Success(Send("modify_contents", request));
+            var contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                if (required)
+                    Assert.IsNotNull(contents.GetComponent<SafeEditRequiredComponent>());
+                Assert.IsNull(contents.GetComponent<BoxCollider2D>());
+                var colliders = contents.GetComponents<BoxCollider>();
+                Assert.AreEqual(1, colliders.Length);
+                Assert.IsTrue(colliders[0].isTrigger);
+                Assert.AreEqual(Vector3.one, colliders[0].size);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+        }
+
         [Test]
         public void SingletonComponentReplacementPreviewsAndPersistsNewInstanceSettings()
         {

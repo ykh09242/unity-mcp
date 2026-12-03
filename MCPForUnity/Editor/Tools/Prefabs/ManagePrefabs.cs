@@ -1317,25 +1317,13 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 modified = true;
             }
 
-            // Match preflight order so a replacement can occupy its original singleton slot.
-            foreach (Component component in removals)
+            var additions = @params["componentsToAdd"] as JArray;
+            if (removals.Count > 0 || additions?.Count > 0)
             {
-                string typeName = component.GetType().Name;
-                UnityEngine.Object.DestroyImmediate(component);
-                if (component != null)
-                    return (false, new ErrorResponse($"Unity did not remove component '{typeName}' from '{targetGo.name}'. No changes saved."));
+                ErrorResponse error = ApplyPrefabComponentChanges(targetGo, removals, additions);
+                if (error != null)
+                    return (false, error);
                 modified = true;
-            }
-
-            if (@params["componentsToAdd"] is JArray componentsToAdd)
-            {
-                foreach (var compToken in componentsToAdd)
-                {
-                    ErrorResponse error = AddPrefabComponent(targetGo, compToken);
-                    if (error != null)
-                        return (false, error);
-                    modified = true;
-                }
             }
 
             // Create child GameObjects (supports single object or array)
@@ -1452,11 +1440,66 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             return result;
         }
 
-        private static ErrorResponse AddPrefabComponent(GameObject target, JToken definition)
+        private static string RemovalDependency(Type removed, List<Type> remaining)
+        {
+            foreach (Type type in remaining)
+            foreach (RequireComponent requirement in type.GetCustomAttributes(typeof(RequireComponent), true))
+            foreach (Type required in new[] { requirement.m_Type0, requirement.m_Type1, requirement.m_Type2 })
+                if (required != null && required.IsAssignableFrom(removed) && !remaining.Any(required.IsAssignableFrom))
+                    return $"Cannot remove component '{removed.Name}': '{type.Name}' requires it.";
+            return null;
+        }
+
+        private static ErrorResponse ApplyPrefabComponentChanges(GameObject target, List<Component> removals, JArray additions)
+        {
+            int nextAddition = 0;
+            int additionCount = additions?.Count ?? 0;
+            while (removals.Count > 0 || nextAddition < additionCount)
+            {
+                // Free singleton slots first, but keep the last provider of a live RequireComponent
+                // until its replacement is present (or the dependent itself has been removed).
+                string blocked = null;
+                if (removals.Count > 0)
+                {
+                    var present = target.GetComponents<Component>();
+                    int ready = removals.FindIndex(component =>
+                    {
+                        var remaining = present.Where(item => item != null && item != component).Select(item => item.GetType()).ToList();
+                        blocked = RemovalDependency(component.GetType(), remaining);
+                        return blocked == null;
+                    });
+                    if (ready >= 0)
+                    {
+                        Component selected = removals[ready];
+                        string typeName = selected.GetType().Name;
+                        UnityEngine.Object.DestroyImmediate(selected);
+                        if (selected != null)
+                            return new ErrorResponse($"Unity did not remove component '{typeName}' from '{target.name}'. No changes saved.");
+                        removals.RemoveAt(ready);
+                        continue;
+                    }
+                }
+                if (nextAddition == additionCount)
+                    return new ErrorResponse(blocked);
+                ErrorResponse error = AddPrefabComponent(target, additions[nextAddition++], checkCurrentTypes: removals.Count > 0);
+                if (error != null)
+                    return error;
+            }
+            return null;
+        }
+
+        private static ErrorResponse AddPrefabComponent(GameObject target, JToken definition, bool checkCurrentTypes = false)
         {
             string typeName = definition is JObject obj ? obj.Value<string>("typeName") : definition.Value<string>();
             if (!ComponentResolver.TryResolve(typeName, out Type type, out string error))
                 return new ErrorResponse($"Component type '{typeName}' not found: {error}");
+            if (checkCurrentTypes)
+            {
+                var present = target.GetComponents<Component>().Where(component => component != null).Select(component => component.GetType()).ToList();
+                string additionError = GameObjectComponentHelpers.ValidateAdditionPlan(present, new[] { type });
+                if (additionError != null)
+                    return new ErrorResponse(additionError);
+            }
 
             Component added = target.AddComponent(type);
             if (added == null)
@@ -1524,12 +1567,9 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 {
                     foreach (Component selected in removals)
                     {
-                        Type actualRemovedType = selected.GetType();
-                        foreach (Type remaining in planned)
-                        foreach (RequireComponent requirement in remaining.GetCustomAttributes(typeof(RequireComponent), true))
-                        foreach (Type required in new[] { requirement.m_Type0, requirement.m_Type1, requirement.m_Type2 })
-                            if (required != null && required.IsAssignableFrom(actualRemovedType) && !planned.Any(required.IsAssignableFrom))
-                                return $"Cannot remove component '{actualRemovedType.Name}': '{remaining.Name}' requires it.";
+                        string dependency = RemovalDependency(selected.GetType(), planned);
+                        if (dependency != null)
+                            return dependency;
                     }
                     if (parameters["componentProperties"] is JObject properties)
                         foreach (JProperty entry in properties.Properties())
