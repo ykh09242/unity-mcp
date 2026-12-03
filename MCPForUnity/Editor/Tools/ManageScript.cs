@@ -3622,9 +3622,11 @@ namespace MCPForUnity.Editor.Tools
             if (ReferenceEquals(source, active))
                 return false;
             // An inactive attribute is absent from the syntax tree but still owns this declaration in another configuration.
-            int first = BeforeClassAttributes(StructuralCode(source), start);
+            string code = StructuralCode(source);
+            if (ConditionalAttributeCanPrecede(source, active, code, start))
+                return true;
             int open = HeaderEnd(StructuralCode(active.Substring(start, length)), 0);
-            string header = source.Substring(first, start + open - first);
+            string header = source.Substring(start, open);
             if (header.IndexOf('#') >= 0 && header != ValidationDirectiveText(header))
                 return true;
             // Alternative declaration headers can share a body after #endif. A contiguous edit would consume its sibling.
@@ -3658,6 +3660,52 @@ namespace MCPForUnity.Editor.Tools
                 }
             }
             return conditionals != 0 || regions != 0;
+        }
+
+        // Track whether any arm can leave an attribute waiting for this declaration. Each sibling arm
+        // starts with the same incoming state; a complete intervening declaration consumes that state.
+        private static bool ConditionalAttributeCanPrecede(string source, string active, string code, int start)
+        {
+            var groups = new Stack<(bool incoming, bool earlierArms, bool hasElse)>();
+            bool pending = false;
+            int segment = 0;
+            for (Match directive = ConditionalDirective.Match(source, 0, start); directive.Success; directive = directive.NextMatch())
+            {
+                if (active[directive.Groups["marker"].Index] == '#')
+                    continue;
+                pending = AttributeAtEnd(segment, directive.Index, pending);
+                segment = directive.Index + directive.Length;
+                switch (directive.Groups["kind"].Value)
+                {
+                    case "if":
+                        groups.Push((pending, false, false));
+                        break;
+                    case "elif":
+                    case "else":
+                        if (groups.Count > 0)
+                        {
+                            var group = groups.Pop();
+                            groups.Push((group.incoming, group.earlierArms || pending, directive.Groups["kind"].Value == "else"));
+                            pending = group.incoming;
+                        }
+                        break;
+                    case "endif":
+                        if (groups.Count > 0)
+                        {
+                            var group = groups.Pop();
+                            pending |= group.earlierArms || (!group.hasElse && group.incoming);
+                        }
+                        break;
+                }
+            }
+            return AttributeAtEnd(segment, start, pending);
+
+            bool AttributeAtEnd(int first, int end, bool incoming)
+            {
+                while (end > first && char.IsWhiteSpace(code[end - 1]))
+                    end--;
+                return end == first ? incoming : code[end - 1] == ']' && BeforeClassAttributes(code, end) < end;
+            }
         }
 
         private static int SkipWhitespace(string code, int i)

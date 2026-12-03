@@ -217,6 +217,26 @@ namespace MCPForUnityTests.Editor.Tools
             AssertBoundaryRefusal(source, mode);
         }
 
+        [TestCase("replace_class", "#if F\n[System.Obsolete]\n#else\nclass Auxiliary {}\n#endif\n")]
+        [TestCase("delete_class", "#if F\n[System.Obsolete]\n#else\nclass Auxiliary {}\n#endif\n")]
+        [TestCase("delete_class", "#if F\nclass A {}\n#elif G\n#if H\n[System.Obsolete]\n#endif\n#else\nclass Auxiliary {}\n#endif\n")]
+        public void ClassEdits_RefuseAttributesFromEarlierConditionalArms(string mode, string conditional)
+        {
+            AssertBoundaryRefusal("#undef F\n#undef G\n" + conditional + "public class FormattingProbe {}\nclass Next {}\n", mode);
+        }
+
+        [TestCase("replace_class")]
+        [TestCase("delete_class")]
+        public void ClassEdits_AllowCompleteConditionalSiblings(string mode)
+        {
+            const string prefix = "#undef F\n#if F\n[System.Obsolete]\nclass A {}\n#else\nclass B {}\n#endif\n";
+            const string suffix = "\nclass Next {}\n";
+            const string replacement = "public class FormattingProbe { int changed; }";
+            Write(prefix + "public class FormattingProbe {}" + suffix);
+            Edit(mode, replacement);
+            Assert.AreEqual(prefix + (mode == "replace_class" ? replacement : "") + suffix, Read());
+        }
+
         [TestCase("replace_class")]
         [TestCase("delete_class")]
         [TestCase("replace_method")]
