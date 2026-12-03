@@ -95,7 +95,7 @@ def test_wheel_extra_installable_files_are_rejected():
         wheel_payload(stream.getvalue(), {}, {"version": "1.0.0"})
 
 
-def staged_fixture(tmp_path):
+def staged_fixture(tmp_path, *, wheel_version=b"Wheel-Version: 1.0\n"):
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -128,8 +128,8 @@ probe = "main:run"
     payload = {
         "main.py": b"# fixture",
         prefix
-        + "METADATA": b"Name: ykh09242-unity-mcp-server\nVersion: 2.0.0\nRequires-Python: >=3.11\n",
-        prefix + "WHEEL": b"Tag: py3-none-any\nRoot-Is-Purelib: true\n",
+        + "METADATA": b"Metadata-Version: 2.4\nName: ykh09242-unity-mcp-server\nVersion: 2.0.0\nRequires-Python: >=3.11\n",
+        prefix + "WHEEL": wheel_version + b"Tag: py3-none-any\nRoot-Is-Purelib: true\n",
         prefix + "entry_points.txt": b"[console_scripts]\nprobe = main:run\n",
         prefix + "top_level.txt": b"main\n",
         prefix + "licenses/LICENSE": b"fixture license",
@@ -157,6 +157,23 @@ probe = "main:run"
         ],
     }
     return stage, repo, revision, manifest
+
+
+@pytest.mark.parametrize(
+    "version", [b"", b"Wheel-Version: 2.0\n", b"Wheel-Version: 1.x\n", b"Wheel-Version: 1.0\n" * 2]
+)
+def test_wheel_preflight_rejects_an_unusable_format_version(tmp_path, version):
+    stage, _, _, _ = staged_fixture(tmp_path, wheel_version=version)
+    project = {
+        "name": archives.SERVER,
+        "version": "2.0.0",
+        "requires-python": ">=3.11",
+        "dependencies": [],
+        "scripts": {"probe": "main:run"},
+    }
+    expected = {"main.py": git_blob(b"# fixture")}
+    with pytest.raises(EvidenceError, match="Wheel-Version"):
+        wheel_payload(next(stage.glob("*.whl")).read_bytes(), expected, project)
 
 
 def test_staged_and_published_assets_bind_the_same_sources_and_bytes(tmp_path, monkeypatch):

@@ -253,6 +253,11 @@ def wheel_payload(data, expected, project):
         "Wheel dependencies differ from Git",
     )
     tags = BytesParser().parsebytes(meta["WHEEL"])
+    versions = tags.get_all("Wheel-Version", [])
+    require(
+        len(versions) == 1 and re.fullmatch(r"1\.[0-9]+", versions[0]) is not None,
+        "Expected one supported Wheel-Version in WHEEL metadata",
+    )
     require(
         tags.get_all("Tag") == ["py3-none-any"] and tags.get_all("Root-Is-Purelib") == ["true"],
         "Expected a platform-independent pure Python wheel",
