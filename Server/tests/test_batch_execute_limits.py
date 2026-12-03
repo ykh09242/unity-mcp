@@ -79,6 +79,8 @@ async def test_script_verification_capacity_precedes_writes(
         (("Runner", "Assets/Scripts/Runner.cs"), ("runner", r"Assets\Scripts\runner.cs")),
         (("Runner", "Scripts"), ("runner", r"Other\runner.cs")),
         (("Runner", "Scripts"), ("Runner", "C:/Project/Assets/scripts/Runner.cs")),
+        (("Runner", "C:/Project/Assets/./Scripts"), ("Runner", "scripts")),
+        (("Runner", "/project/Assets/tmp/../Scripts"), ("Runner", "scripts")),
     ],
 )
 async def test_case_ambiguous_script_verification_precedes_writes(
@@ -90,6 +92,20 @@ async def test_case_ambiguous_script_verification_precedes_writes(
         for name, path in (first, second)
     ]
     with pytest.raises(ValueError, match="differ only in case"):
+        await batch_module.batch_execute(Context("A@hash-a"), commands, verification="scripts")
+    assert sends == []
+
+
+@pytest.mark.asyncio
+async def test_verified_multi_target_batch_rejects_drive_relative_editor_paths(
+    batch_module, monkeypatch
+):
+    sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 1000})
+    commands = [
+        {"tool": "manage_script", "params": {"action": "update", "name": "Runner", "path": path}}
+        for path in ("Scripts", "C:Scripts")
+    ]
+    with pytest.raises(ValueError, match="project-relative or full absolute path"):
         await batch_module.batch_execute(Context("A@hash-a"), commands, verification="scripts")
     assert sends == []
 

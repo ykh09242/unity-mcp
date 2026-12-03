@@ -18,14 +18,25 @@ def _write_action(command):
     return None
 
 
-def _script_selector(params, index, dirname):
+def _script_selector(params, index, path_style):
     name, path = params.get("name"), params.get("path")
     if not isinstance(name, str) or path is not None and not isinstance(path, str):
         return index
     path = path or ""
     if path.lower().endswith(".cs"):
-        path = dirname(path)
-    directory = path.strip().replace("\\", "/").rstrip("/") or "Scripts"
+        path = path_style.dirname(path)
+    directory = path.strip().rstrip("/\\") or "Scripts"
+    if path_style is ntpath:
+        drive, tail = ntpath.splitdrive(directory)
+        if len(drive) == 2 and drive[1] == ":" and not tail.startswith(("/", "\\")):
+            raise ValueError(
+                "Script verification requires a project-relative or full absolute path."
+            )
+    if path_style.isabs(directory) or directory.startswith(("/", "\\")):
+        # Native absolute selectors pass through Path.GetFullPath before the peer
+        # publishes an Assets-relative receipt. Relative paths use strict asset syntax.
+        directory = path_style.normpath(directory)
+    directory = directory.replace("\\", "/")
     if directory.lower() == "assets":
         directory = ""
     elif directory.lower().startswith("assets/"):
@@ -65,11 +76,13 @@ def _check_script_selectors(selectors):
 
 def require_script_verification_capacity(commands):
     writes = [(index, cmd["params"]) for index, cmd in enumerate(commands) if _write_action(cmd)]
+    if len(writes) < 2:
+        return
     # Unity's Path.GetDirectoryName follows the peer's OS. Both interpretations
     # must be admissible because this check precedes any Editor contact.
-    for dirname in (posixpath.dirname, ntpath.dirname):
+    for path_style in (posixpath, ntpath):
         _check_script_selectors(
-            {_script_selector(params, index, dirname) for index, params in writes}
+            {_script_selector(params, index, path_style) for index, params in writes}
         )
 
 
