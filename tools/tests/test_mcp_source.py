@@ -100,11 +100,32 @@ def assert_source(manifest, source, package="com.ykh09242.unity-mcp"):
     assert data["testables"] == ["com.example.other"]
 
 
-def test_local_origin_fallback_has_only_one_path_and_revision(tmp_path):
-    options = mcp_source.build_options(tmp_path, "topic", "file:/local/upstream.git")
-    assert options[2][1] == options[0][1]
-    assert options[2][1].count("?path=") == 1
-    assert options[2][1].count("#") == 1
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "file:/local/upstream.git",
+        "/local/upstream.git",
+        "mirror.git",
+        "../mirrors/upstream.git",
+        r"E:\mirrors\upstream.git",
+        r"\\mirror\share\upstream.git",
+    ],
+)
+def test_local_origin_fallback_migrates_manifest_and_testables(repo, manifest, origin):
+    git(repo, "remote", "add", "origin", origin)
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["testables"].append(mcp_source.PKG_NAME)
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    result = run_switch(repo, manifest, "3")
+
+    assert result.returncode == 0, result.stderr
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    assert data["dependencies"] == {
+        "com.example.other": "1.2.3",
+        mcp_source.UPSTREAM_PKG_NAME: "https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main",
+    }
+    assert data["testables"] == ["com.example.other", mcp_source.UPSTREAM_PKG_NAME]
 
 
 def test_remote_branch_and_local_path_options_remain_distinct(tmp_path):
@@ -164,11 +185,19 @@ def test_remote_choice_without_revision_leaves_manifest_unchanged(tmp_path, mani
     assert manifest.read_bytes() == original
 
 
-def test_remote_choice_uses_current_branch(repo, manifest):
-    git(repo, "remote", "add", "origin", "git@github.com:example/repo.git")
+@pytest.mark.parametrize(
+    "origin, expected",
+    [
+        ("git@github.com:example/repo.git", "https://github.com/example/repo.git"),
+        ("git@mirror.example:team/repo.git", "git@mirror.example:team/repo.git"),
+        ("ssh://git@mirror.example/team/repo.git", "ssh://git@mirror.example/team/repo.git"),
+    ],
+)
+def test_remote_choice_uses_current_branch(repo, manifest, origin, expected):
+    git(repo, "remote", "add", "origin", origin)
     result = run_switch(repo, manifest, "3")
     assert result.returncode == 0, result.stderr
-    assert_source(manifest, "https://github.com/example/repo.git?path=/MCPForUnity#topic")
+    assert_source(manifest, f"{expected}?path=/MCPForUnity#topic")
 
 
 def test_local_origin_remote_choice_uses_upstream_fallback(repo, manifest):

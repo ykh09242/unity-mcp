@@ -95,10 +95,18 @@ def write_json(path: pathlib.Path, data: dict) -> None:
         f.write("\n")
 
 
+def is_local_origin(origin: str) -> bool:
+    if origin.lower().startswith("file:") or pathlib.PureWindowsPath(origin).is_absolute():
+        return True
+    # Git recognizes host:path syntax only when the colon precedes the first separator.
+    prefix, colon, _ = origin.partition(":")
+    return not colon or "/" in prefix or "\\" in prefix or bool(pathlib.Path(origin).drive)
+
+
 def build_options(repo_root: pathlib.Path, branch: str | None, origin_https: str | None):
     upstream_main = "https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main"
     upstream_beta = "https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#beta"
-    if origin_https and origin_https.startswith("file:"):
+    if origin_https and is_local_origin(origin_https):
         # The upstream fallback already includes its path and revision.
         remote_label = "[3] Upstream main (local origin)"
         remote_source = upstream_main
