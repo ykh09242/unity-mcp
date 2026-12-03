@@ -59,6 +59,61 @@ def catalog():
     )
 
 
+@pytest.mark.parametrize("generic_first", [False, True])
+@pytest.mark.parametrize("separate", [False, True])
+def test_constant_binding_tracks_declaring_type_arity(generic_first, separate):
+    plain = 'class Keys { public const string Icon="UI/Menu"; }'
+    generic = 'class Keys<T> { public const string Icon="Spurious"; }'
+    declarations = [("plain", plain), ("generic", generic)]
+    if generic_first:
+        declarations.reverse()
+    if not separate:
+        declarations = [("both", " ".join(source for _, source in declarations))]
+    facts = [
+        parse_csharp(owner, f"Assets/{owner}.cs", "namespace Ui; " + source)
+        for owner, source in declarations
+    ]
+    caller = parse_csharp(
+        "caller",
+        "Assets/Caller.cs",
+        "using Ui; class Use { void Go() { UnityEngine.Resources.Load(Keys.Icon); UnityEngine.Resources.Load(Ui.Keys.Icon); } }",
+    )
+    index = AnalysisIndex([*facts, caller], catalog())
+    result = index.analyze("caller")
+    assert [edge.key for edge in result.edges] == ["UI/Menu", "UI/Menu"]
+    assert not result.unresolved
+    if separate:
+        from services.reference_graph.analysis_cache import AnalysisCache, expire
+
+        assert result.dependencies == {"plain"}
+        retained = expire(AnalysisCache(0, 0, 0, index, set()), lambda: None)
+        updated = parse_csharp(
+            "generic", "Assets/generic.cs", "namespace Ui; " + generic.replace("Spurious", "Other")
+        )
+        assert index.update([updated]) == {"generic"}
+        assert retained.evidence.affected(index, {"generic"}, lambda: None) == {"generic"}
+        assert index.analyze("caller") == result
+
+
+def test_constructed_nested_and_aliased_constant_lookups_use_arity():
+    source = """using K=Keys<int>;
+using static Keys<int, string>;
+class Keys { public const string Icon = "plain"; }
+class Keys<T> {
+    public const string Icon="UI/Menu";
+    public class Inner { public const string Nested = Icon; }
+}
+class Keys<T,U> { public const string Imported = "UI/Menu"; }
+class Use { void Go() {
+    UnityEngine.Resources.Load(K.Icon);
+    UnityEngine.Resources.Load(Keys<System.Tuple<int, string>>.Inner.Nested);
+    UnityEngine.Resources.Load(Imported);
+} }"""
+    result = AnalysisIndex([parse_csharp("use", "Assets/Use.cs", source)], catalog()).analyze("use")
+    assert [edge.key for edge in result.edges] == ["UI/Menu"] * 3
+    assert not result.unresolved
+
+
 def test_empty_constant_doubling_is_coalesced_without_losing_dependency_evidence():
     source = 'class Keys { public const string K0="";'
     for level in range(1, 19):

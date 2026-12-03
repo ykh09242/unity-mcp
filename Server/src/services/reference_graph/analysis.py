@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 30
+ANALYSIS_VERSION = 31
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -313,6 +313,38 @@ def _split(
     return result + [tokens[start:]] if tokens else []
 
 
+def _qualified_name(tokens: list[Token], check: Callable[[], None]) -> str:
+    """Bind each constructed type in a qualified name by its declaration arity."""
+    parts = []
+    i = 0
+    while i < len(tokens):
+        check()
+        if tokens[i].kind != "id":
+            return ""
+        parts.append(tokens[i].text)
+        i += 1
+        if i < len(tokens) and tokens[i].text == "<" and tokens[i].kind == "type_delimiter":
+            depth, arity = 1, 1
+            i += 1
+            while i < len(tokens) and depth:
+                check()
+                text = tokens[i].text
+                if text == "," and depth == 1:
+                    arity += 1
+                depth += (text in ("<", "(", "[")) - (text in (">", ")", "]"))
+                i += 1
+            if depth:
+                return ""
+            parts.append(f"`{arity}")
+        if i == len(tokens):
+            return "".join(parts)
+        if tokens[i].text not in (".", "::"):
+            return ""
+        parts.append(tokens[i].text)
+        i += 1
+    return ""
+
+
 def _expression(
     tokens: list[Token],
     scope: str,
@@ -339,14 +371,7 @@ def _expression(
         )
     if len(tokens) == 1 and tokens[0].kind == "string":
         return (("literal", tokens[0].value),) if tokens[0].value is not None else UNKNOWN
-    if (
-        tokens
-        and all(
-            t.kind == "id" if i % 2 == 0 else t.text in (".", "::") for i, t in enumerate(tokens)
-        )
-        and len(tokens) % 2
-    ):
-        name = "".join(t.text for t in tokens)
+    if name := _qualified_name(tokens, check):
         if tokens[0].lambda_parameter or name.partition(".")[0] in locals_:
             return UNKNOWN
         if len(tokens) == 1 or tokens[1].text != "::":
@@ -394,11 +419,6 @@ class ClassDeclaration:
     base: str
     base_arity: int
     members: dict[str, str] = field(default_factory=dict)
-
-    @property
-    def arity(self) -> int:
-        simple = self.identity.rpartition("|")[2].rsplit("+", 1)[-1].rsplit(".", 1)[-1]
-        return int(simple.partition("`")[2] or 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -699,6 +719,12 @@ def parse_csharp(
     diagnostics = list(build_issues)
     tokens = _tokens(source, check)
     pairs = _pairs(tokens, check)
+    type_arguments = _type_argument_openings(tokens, pairs, check) if "<" in source else {}
+    generic_ends = {opening: close for close, opening in type_arguments.items()}
+    for close, opening in type_arguments.items():
+        check()
+        for position in (opening, close):
+            tokens[position] = Token(tokens[position].text, tokens[position].line, "type_delimiter")
     root_scope = _Scope(len(tokens), "", "namespace", "", ())
     scopes = [root_scope] * len(tokens)
     import_scopes = [""] * len(tokens)
@@ -740,12 +766,11 @@ def parse_csharp(
             name = "".join(t.text for t in tokens[start:end])
             if not name:
                 continue
-            full = (scope + "." if scope else "") + name
-            type_id = (
-                full
-                if token.text == "namespace"
-                else _type_identity(parent, name, tokens, i, end, pairs, owner, check)
-            )
+            if token.text == "namespace":
+                full = type_id = (scope + "." if scope else "") + name
+            else:
+                type_id = _type_identity(parent, name, tokens, i, end, pairs, owner, check)
+                full = type_id.rpartition("|")[2].replace("+", ".")
             header = end
             while end < len(tokens) and tokens[end].text not in ("{", ";"):
                 check()
@@ -790,9 +815,13 @@ def parse_csharp(
                 value = "".join(t.text for t in parts)
                 if "=" in value:
                     name, target = value.split("=", 1)
-                    imports[import_scope]["aliases"][name] = target
+                    imports[import_scope]["aliases"][name] = (
+                        _qualified_name(parts[2:], check) or target
+                    )
                 elif parts[0].text == "static":
-                    imports[import_scope]["statics"].append("".join(t.text for t in parts[1:]))
+                    imports[import_scope]["statics"].append(
+                        _qualified_name(parts[1:], check) or "".join(t.text for t in parts[1:])
+                    )
                 else:
                     imports[import_scope]["usings"].append(value)
                 if i and tokens[i - 1].text == "global":
@@ -815,12 +844,6 @@ def parse_csharp(
     indexer_parameters, accessor_bodies = {}, []
     parameter_positions = set()
     local_functions = defaultdict(dict)
-    type_arguments = _type_argument_openings(tokens, pairs, check) if "<" in source else {}
-    generic_ends = {opening: closing for closing, opening in type_arguments.items()}
-    for closing, opening in type_arguments.items():
-        check()
-        for position in (opening, closing):
-            tokens[position] = Token(tokens[position].text, tokens[position].line, "type_delimiter")
     lambda_headers = (
         _mark_lambda_parameters(tokens, pairs, type_arguments, check) if "=>" in source else set()
     )
@@ -2187,7 +2210,7 @@ class AnalysisIndex:
             full = prefix + name
             head = prefix + first
             candidates.append(full)
-            self._lookup_names(lookup_owner, [full, head])
+            self._lookup_names(lookup_owner, [full])
             local_group = scope == group.get("namespace", "")
             if local_group and first in group["aliases"]:
                 target = self._import_target(item, group, group["aliases"][first], lookup_owner)
@@ -2197,9 +2220,12 @@ class AnalysisIndex:
             # Cross-file fields of this type were checked by exact assembly and type identity.
             # Rechecking constants here by their dotted names would merge unrelated types.
             local_constants = partial_receiver and item.owner in self.types.get(scope, ())
-            if self._declared(item, head, local_constants) or self._declared(
-                item, full, local_constants
-            ):
+            if self._declared(item, full, local_constants):
+                return [full]
+            # A bound member already identifies the candidate. Track its head only
+            # when that head can change where the unresolved lookup continues.
+            self._lookup_names(lookup_owner, [head])
+            if head != full and self._declared(item, head, local_constants):
                 return [full]
             if local_group:
                 matches = []
@@ -2378,16 +2404,18 @@ class AnalysisIndex:
             self._depend(item.owner, (owner,))
             source = self.facts[owner]
             names = self._names(
-                source, part.base, part.scope, part.import_scope, lookup_owner=item.owner
+                source,
+                part.base + (f"`{part.base_arity}" if part.base_arity else ""),
+                part.scope,
+                part.import_scope,
+                lookup_owner=item.owner,
             )
             parents = []
             for name in names:
                 for base_owner, base in self.class_parts.get(name, ()):
                     self.check()
-                    if (
-                        base.arity == part.base_arity
-                        and self._visible(source, base_owner)
-                        and ("|" not in base.identity or base_owner == owner)
+                    if self._visible(source, base_owner) and (
+                        "|" not in base.identity or base_owner == owner
                     ):
                         parents.append((base_owner, base))
             if not parents:
