@@ -1645,7 +1645,7 @@ Run Unity tests. Examples: unity-mcp editor tests unity-mcp editor tests --mode 
 | --details | boolean | optional | nargs=1, flag | — | — | Include detailed results for all tests. |
 | --failed-only | boolean | optional | nargs=1, flag | — | — | Include details for failed/skipped tests only. |
 | --scene-save-policy | choice: save, preserve | optional | nargs=1 | — | — | Save named dirty scenes or refuse any pending scene edits. |
-| --case-id | text | optional | nargs=1 | — | — | Select this single discovered case in the requested mode. |
+| --case-id | text | optional | nargs=1 | — | — | Select one case from mcpforunity://tests in the requested mode. |
 | --snapshot | text | optional | nargs=1 | — | — | Discovery snapshot returned with --case-id. |
 | --clear-stuck | boolean | optional | nargs=1, flag | — | — | Clear an orphaned running job that is blocking new runs, instead of starting a run. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
