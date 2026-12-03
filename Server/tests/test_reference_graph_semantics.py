@@ -207,6 +207,34 @@ class Use {
     }
 
 
+@pytest.mark.parametrize(
+    "inner",
+    [
+        'void F(System.Action<string> Load) { Load("one"); }',
+        'void F(System.Action<string> Load) => Load("one");',
+        '{ System.Action<string>? Load = _ => {}; Load("one"); }',
+        'void F() { System.Action<string>? Load = _ => {}; Load("one"); }',
+    ],
+)
+def test_nested_delegate_bindings_end_before_the_outer_static_import_call(inner):
+    caller = facts(
+        "caller",
+        f"""using static UnityEngine.Resources;
+class Use {{
+    void Run() {{
+        Load("three");
+        {inner}
+        Load("two");
+    }}
+}}""",
+    )
+    result = AnalysisIndex([caller], catalog()).analyze("caller")
+    assert [(edge.line, edge.key) for edge in result.edges] == [(4, "three"), (6, "two")]
+    assert [(issue["line"], issue["reason"]) for issue in result.unresolved] == [
+        (5, "unresolved_receiver")
+    ]
+
+
 @pytest.mark.parametrize("braced", [False, True])
 @pytest.mark.parametrize(
     ("declaration", "expression", "key"),

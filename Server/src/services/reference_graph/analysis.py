@@ -756,6 +756,9 @@ def parse_csharp(
             after < len(tokens) and tokens[after].text in ("{", "=>") and "." not in name
         )
         if is_definition:
+            for position in range(i, end + 1):
+                check()
+                parameter_positions.add(position)
             parameters, parameter_types, defaults = [], [], []
             for part in _split(tokens[i + 1 : end], ",", check):
                 check()
@@ -806,7 +809,9 @@ def parse_csharp(
     local_names = {}
     inside_body = [None] * len(tokens)
     bodies = [(method[3], method[4], method[2], method) for method in method_ranges]
-    for body in sorted([*bodies, *accessor_bodies], key=lambda item: item[0]):
+    # Claim each token for its innermost callable body. Names introduced in
+    # a local function cannot shadow an import in the enclosing method.
+    for body in sorted([*bodies, *accessor_bodies], key=lambda item: item[0], reverse=True):
         check()
         start, stop, parameters, method = body
         # Accessors have no callable wrapper signature. Their parameters can
@@ -819,9 +824,12 @@ def parse_csharp(
                 bindings[parameter][start] = -1
         for i in range(start + 1, min(stop, len(tokens))):
             check()
+            if inside_body[i] is not None:
+                continue
             inside_body[i] = body
             if (
                 i in constant_ends
+                or i in parameter_positions
                 or i in foreach_declarations
                 or i in bare_arguments
                 or i in lambda_headers
@@ -855,12 +863,13 @@ def parse_csharp(
                     "or",
                 )
             ):
+                type_end = i - 2 if tokens[i - 1].text == "?" else i - 1
                 if (
-                    i >= 2
+                    type_end >= 1
                     and (
-                        tokens[i - 1].kind == "id"
-                        and tokens[i - 2].text in ("{", ";", "}", ".", "::")
-                        or tokens[i - 1].text == ">"
+                        tokens[type_end].kind == "id"
+                        and tokens[type_end - 1].text in ("{", ";", "}", ".", "::")
+                        or tokens[type_end].text == ">"
                     )
                     and tokens[i + 1].text in ("=", ";")
                 ):
@@ -899,10 +908,6 @@ def parse_csharp(
     partial_fields = set()
     delimiters = []
     initializer_bodies = set()
-    for start in declarations:
-        for position in range(start, pairs[start] + 1):
-            check()
-            parameter_positions.add(position)
     for i in range(1, len(tokens) - 1):
         check()
         if partial_bodies:
