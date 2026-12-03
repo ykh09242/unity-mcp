@@ -162,6 +162,7 @@ namespace MCPForUnityTests.EditMode.Tools
 
         [TestCase("From", "less_than")]
         [TestCase("AnyState", "less_than")]
+        [TestCase("AnyState", "unknown")]
         [TestCase("From", "")]
         public void UnsupportedExplicitConditionModePreservesController(string from, string mode)
         {
@@ -518,11 +519,11 @@ namespace MCPForUnityTests.EditMode.Tools
                     ["duration"] = "0",
                     ["conditions"] = new JArray(
                         1,
-                        new JObject(),
+                        new JObject { ["mode"] = "unknown" },
                         new JObject
                         {
                             ["parameter"] = "Speed",
-                            ["mode"] = "unknown",
+                            ["mode"] = JValue.CreateNull(),
                             ["threshold"] = "-2",
                         }
                     ),

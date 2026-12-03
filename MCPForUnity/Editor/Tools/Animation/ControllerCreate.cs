@@ -215,7 +215,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                     ValidateText(condObj["parameter"], "parameter");
                     var modeToken = condObj["mode"];
                     ValidateText(modeToken, "mode");
-                    string modeName = modeToken == null || modeToken.Type == JTokenType.Null ? "greater" : modeToken.ToString();
+                    string modeName = (modeToken as JValue)?.Value == null ? "greater" : modeToken.ToString();
                     var mode = modeName.ToLowerInvariant() switch
                     {
                         "greater" => AnimatorConditionMode.Greater,
