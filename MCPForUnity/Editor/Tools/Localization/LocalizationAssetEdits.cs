@@ -121,15 +121,13 @@ namespace MCPForUnity.Editor.Tools.Localization
             state.Entries.TryGetValue(guid, out object registration);
             if (registration != null && ((Object)Get(registration, "parentGroup") != group || (bool)Get(registration, "ReadOnly")))
                 throw new ArgumentException("Select the target's existing writable group to preserve its address and group.");
-            if (
-                registration == null
-                && state
-                    .Document["entries"]
-                    .Any(e =>
-                        (string)e["address"] == path || ((bool)e["folder"] && path.StartsWith((string)e["path"] + "/", StringComparison.OrdinalIgnoreCase))
-                    )
-            )
-                throw new ArgumentException("The target collides with an existing address or implicit folder registration.");
+            if (registration == null)
+            {
+                var keysInSettings = AddressablesKeys.Read(state, guid, path);
+                keysInSettings.RequireAvailable(guid, path);
+                if (keysInSettings.Keys.Any(k => k.guid == guid && k.owner != guid))
+                    AddressablesState.Fail("addressables_implicit_entry", "An addressable folder already supplies the target asset.");
+            }
             string entryAddress = registration == null ? path : (string)Get(registration, "address");
             var labels =
                 registration == null

@@ -286,6 +286,10 @@ namespace MCPForUnity.Editor.Tools.Localization
                         throw new ArgumentException("Unknown Localization action.");
                 }
             }
+            catch (Addressables.AddressablesException error)
+            {
+                return new ErrorResponse(error.Code, new { message = error.Message });
+            }
             catch (Exception error)
             {
                 while (error is TargetInvocationException && error.InnerException != null)

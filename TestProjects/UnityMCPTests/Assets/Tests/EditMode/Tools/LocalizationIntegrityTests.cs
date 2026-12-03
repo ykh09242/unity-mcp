@@ -1064,6 +1064,48 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void DerivedFolderAddressCollisionRefusesLocalizedRegistrationBeforeWriting()
+        {
+            var request = AssetRequest(out var group);
+            string revision = (string)AssetPreview(request)["revision"];
+            string sourceGuid = AssetDatabase.CreateFolder(folder, "Source");
+            AssetDatabase.CreateAsset(new Texture2D(1, 1), folder + "/Source/Icon.asset");
+            object sourceEntry = Call(
+                addressableSettings,
+                "CreateOrMoveEntry",
+                new[] { typeof(string), group.GetType(), typeof(bool), typeof(bool) },
+                sourceGuid,
+                group,
+                false,
+                false
+            );
+            Call(sourceEntry, "SetAddress", new[] { typeof(string), typeof(bool) }, folder, false);
+            AssetDatabase.SaveAssetIfDirty(group);
+            AssetDatabase.SaveAssetIfDirty(addressableSettings);
+            var affected = new[] { assetTable, (Object)Get(assetTable, "SharedData"), group, addressableSettings, icon };
+            var before = affected.Select(o => System.IO.File.ReadAllBytes(PathOf(o))).ToArray();
+
+            foreach (string action in new[] { "preview_asset_entry", "set_asset_entry" })
+            {
+                if (action == "set_asset_entry")
+                    request["expected_revision"] = revision;
+                var result = Send(action, request);
+                Assert.IsFalse((bool)result["success"], result.ToString());
+                Assert.AreEqual("duplicate_address", (string)result["code"], result.ToString());
+                for (int i = 0; i < affected.Length; i++)
+                {
+                    Assert.IsFalse(EditorUtility.IsDirty(affected[i]), PathOf(affected[i]));
+                    CollectionAssert.AreEqual(before[i], System.IO.File.ReadAllBytes(PathOf(affected[i])));
+                }
+                Assert.AreEqual("11111111111111111111111111111111", Get(Entry(assetTable, 201), "Guid"));
+                Assert.IsNull(
+                    Call(addressableSettings, "FindAssetEntry", new[] { typeof(string), typeof(bool) }, AssetDatabase.AssetPathToGUID(PathOf(icon)), false)
+                );
+                Assert.AreEqual(folder, (string)Get(sourceEntry, "address"));
+            }
+        }
+
+        [Test]
         public void PartialAssetSaveRecoversRegistrationMetadataAndTableThenAllowsRetry()
         {
             var request = AssetRequest(out var group);
