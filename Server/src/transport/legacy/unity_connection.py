@@ -3403,6 +3403,13 @@ async def _async_send_command_attempt(
 
         if _catalog_guard is not None:
             _catalog_guard.select_stdio(conn)
+
+        def pre_dispatch_timeout() -> MCPResponse:
+            # This attempt has not sent a command. Earlier attempts may have.
+            return _stdio_deadline_response(
+                command_type, _resume_owner.invocation if _resume_owner is not None else None
+            )
+
         gate = conn._async_admission(loop)
         if deadline is None:
             await gate.acquire()
@@ -3410,19 +3417,14 @@ async def _async_send_command_attempt(
             try:
                 async with asyncio.timeout_at(deadline):
                     await gate.acquire()
-            except TimeoutError as exc:
-                raise TimeoutError(
-                    "Unity command exceeded total deadline waiting for connection"
-                ) from exc
+            except TimeoutError:
+                return pre_dispatch_timeout()
 
         state = _AsyncDispatchState()
 
         def dispatch() -> tuple[dict[str, Any] | MCPResponse, UnityConnection] | None:
-            if not state.start():
-                # Only a caller already exiting on cancellation/deadline sets
-                # aborted. No public await consumes this private sentinel.
-                return None
-            conn._check_deadline(deadline)
+            if not state.start() or deadline is not None and time.monotonic() >= deadline:
+                return None  # This worker never reached the sender.
 
             def send():
                 return _send_command_with_retry(
@@ -3478,19 +3480,17 @@ async def _async_send_command_attempt(
         completion.add_done_callback(completed)
         try:
             if deadline is None:
-                result, conn = await asyncio.shield(completion)
+                dispatch_result = await asyncio.shield(completion)
             else:
                 try:
                     async with asyncio.timeout_at(deadline):
-                        result, conn = await asyncio.shield(completion)
-                except TimeoutError as exc:
+                        dispatch_result = await asyncio.shield(completion)
+                except TimeoutError:
                     if state.abort_before_start():
-                        raise TimeoutError(
-                            "Unity command exceeded total deadline waiting for command worker"
-                        ) from exc
+                        return pre_dispatch_timeout()
                     # Running transport owns deadline classification, including
                     # a lost response's outcome_unknown. Do not replace it.
-                    result, conn = await asyncio.shield(completion)
+                    dispatch_result = await asyncio.shield(completion)
         except asyncio.CancelledError:
             state.cancelled.set()
             conn._revoke_stdio_progress(state.cancelled)
@@ -3498,6 +3498,10 @@ async def _async_send_command_attempt(
             if _resume_owner is not None:
                 _resume_owner.cancel()
             raise
+
+        if dispatch_result is None:
+            return pre_dispatch_timeout()
+        result, conn = dispatch_result
 
         # After a successful command, check if the connection was freshly
         # established (reconnection after domain reload).  If so, re-sync

@@ -50,7 +50,11 @@ class ResponseSocket:
             self.header_pending = False
             return
         self.header_pending = True
-        tag = "ping" if payload == b"ping" else json.loads(payload)["params"]["tag"]
+        if payload == b"ping":
+            tag = "ping"
+        else:
+            command = json.loads(payload)
+            tag = command["params"].get("tag", command["type"])
         self.tags.append(tag)
         response = json.dumps(
             {
@@ -491,19 +495,35 @@ async def test_cancelled_inflight_call_holds_admission_until_worker_finishes(
 
 @pytest.mark.asyncio
 async def test_admission_wait_consumes_original_deadline_without_dispatch(environment, monkeypatch):
-    _, sockets = environment
-    main = sockets["Main@deadbeef"]
-    first = asyncio.create_task(request("held"))
+    pool, sockets = environment
+    instance = "Main@deadbeef"
+    main = sockets[instance]
+    first = asyncio.create_task(
+        uc.async_send_command_with_retry("get_editor_state", {}, instance_id=instance)
+    )
     await wait_event(main.sent)
+    gate = pool._connections[instance]._async_admission(asyncio.get_running_loop())
+    gate_waiters = []
+    acquire = gate.acquire
+
+    async def acquire_while_held():
+        gate_waiters.append(gate.locked())
+        return await acquire()
+
+    monkeypatch.setattr(gate, "acquire", acquire_while_held)
     monkeypatch.setattr(config, "command_total_timeout", 0.05)
     try:
-        result = await request("expired")
+        result = await uc.async_send_command_with_retry(
+            "get_test_job", {"job_id": "existing"}, instance_id=instance
+        )
         assert result.success is False
-        assert "deadline" in result.error.lower()
-        assert main.tags == ["held"]
+        assert result.data == {"reason": "command_deadline_exceeded", "dispatch": "not_dispatched"}
+        assert gate_waiters == [True]
     finally:
         main.release.set()
-        await first
+        first_result = await first
+    assert first_result == {"success": True, "tag": "get_editor_state"}
+    assert main.tags == ["get_editor_state"]
 
 
 @pytest.mark.asyncio
@@ -567,7 +587,10 @@ async def test_executor_queued_command_aborts_before_dispatch(environment, monke
         else:
             result = await asyncio.wait_for(task, watchdog_timeout())
             assert result.success is False
-            assert "deadline" in result.error.lower()
+            assert result.data == {
+                "reason": "command_deadline_exceeded",
+                "dispatch": "not_dispatched",
+            }
         assert main.tags == []
     finally:
         release_blocker.set()
@@ -577,6 +600,35 @@ async def test_executor_queued_command_aborts_before_dispatch(environment, monke
         loop.set_exception_handler(previous_handler)
     assert main.tags == []
     assert diagnostics == [], "Aborted private worker completion leaked an asyncio error"
+
+
+@pytest.mark.asyncio
+async def test_worker_claimed_before_deadline_checks_again_before_sending(environment, monkeypatch):
+    _, sockets = environment
+    started, release = threading.Event(), threading.Event()
+    start = uc._AsyncDispatchState.start
+
+    def hold_after_claim(state):
+        claimed = start(state)
+        started.set()
+        assert release.wait(watchdog_timeout())
+        return claimed
+
+    monkeypatch.setattr(uc._AsyncDispatchState, "start", hold_after_claim)
+    deadline = time.monotonic() + 0.2
+    pending = asyncio.create_task(
+        uc.async_send_command_with_retry(
+            "get_editor_state", {}, instance_id="Main@deadbeef", _deadline=deadline
+        )
+    )
+    try:
+        await wait_event(started)
+        await asyncio.sleep(max(0, deadline - time.monotonic()))
+    finally:
+        release.set()
+        result = await pending
+    assert result.data == {"reason": "command_deadline_exceeded", "dispatch": "not_dispatched"}
+    assert sockets["Main@deadbeef"].tags == []
 
 
 @pytest.mark.asyncio
