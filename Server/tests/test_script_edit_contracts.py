@@ -1,6 +1,7 @@
 """Script edit locator and replacement behavior at the Unity transport boundary."""
 
 import asyncio
+import base64
 import importlib
 import re
 from copy import deepcopy
@@ -96,6 +97,89 @@ async def test_regex_replacement_preserves_declared_replacement(script_transport
     # Then: the replacement text survives conversion instead of deleting the match.
     assert response["success"] is True
     assert writer.call_args.args[3]["edits"][0]["newText"] == "abc=value"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["inline", "base64", "base64_with_empty_text", "empty"])
+async def test_unordered_anchor_insert_keeps_anchor_and_inserts_payload(script_transport, encoding):
+    reader, writer = script_transport
+    source = "class Foo { int Old; }"
+    insertion = " int Added;"
+    encoded = base64.b64encode(insertion.encode()).decode("ascii")
+    payloads = {
+        "inline": {"text": insertion},
+        "base64": {"replacementBase64": encoded},
+        "base64_with_empty_text": {"text": "", "replacementBase64": encoded},
+        "empty": {"replacementBase64": ""},
+    }
+    reader.return_value = {"success": True, "data": {"contents": source}}
+    response = await script_edits.script_apply_edits(
+        AsyncMock(),
+        "Foo",
+        "Assets/Scripts",
+        [{"op": "anchor_insert", "anchor": "int Old;", "position": "after", **payloads[encoding]}],
+        {"verification": "off"},
+    )
+
+    if encoding == "empty":
+        assert response["success"] is False and response["code"] == "missing_field"
+        reader.assert_not_awaited()
+        writer.assert_not_awaited()
+    else:
+        assert response["success"] is True
+        (edit,) = writer.await_args.args[3]["edits"]
+        assert edit["op"] == "anchor_insert"
+        payload = edit.get("text", edit.get("replacement"))
+        match = re.search(edit["anchor"], source)
+        assert match is not None and edit["position"] == "after"
+        assert source[: match.end()] + payload + source[match.end() :] == (
+            "class Foo { int Old; int Added; }"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("miss_index", [0, 1])
+async def test_unordered_regex_miss_refuses_whole_text_batch(script_transport, miss_index):
+    _, writer = script_transport
+    edits = [{"op": "append", "text": "// sibling"}]
+    edits.insert(miss_index, {"op": "regex_replace", "pattern": "absent", "replacement": "unused"})
+
+    response = await script_edits.script_apply_edits(
+        AsyncMock(), "Foo", "Assets/Scripts", edits, {"verification": "off"}
+    )
+
+    assert response["success"] is False and response["code"] == "no_spans"
+    assert response["data"]["edit_index"] == miss_index
+    writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "count,expected",
+    [
+        (None, "name=a name=b [c]"),
+        (1, "name=a name=b [c]"),
+        (2, "[a] [b] name=c"),
+        (0, "[a] [b] [c]"),
+    ],
+)
+async def test_unordered_regex_count_selects_and_expands_each_match(
+    script_transport, count, expected
+):
+    reader, writer = script_transport
+    contents = "name=a name=b name=c"
+    reader.return_value = {"success": True, "data": {"contents": contents}}
+    edit = {"op": "regex_replace", "pattern": r"name=(\w+)", "replacement": "[$1]"}
+    if count is not None:
+        edit["count"] = count
+
+    response = await script_edits.script_apply_edits(
+        AsyncMock(), "Foo", "Assets/Scripts", [edit], {"verification": "off"}
+    )
+
+    assert response["success"] is True
+    spans = writer.await_args.args[3]["edits"]
+    assert script_edits._preview_text_spans(contents, spans) == expected
 
 
 @pytest.mark.asyncio

@@ -528,9 +528,64 @@ async def _apply_edits_locally(original_text: str, edits: list[dict[str, Any]]) 
 
 
 class _TextEditError(ValueError):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, edit_index: int | None = None):
         super().__init__(message)
         self.code = code
+        self.edit_index = edit_index
+
+
+def _regex_replacements(
+    contents: str,
+    pattern: str,
+    replacement: str,
+    count: int | None,
+    flags: int,
+    *,
+    mixed: bool,
+    budget: bounded_regex.WorkBudget,
+) -> list[tuple[int, int, str]]:
+    """Select source matches and expand each payload within the request budget."""
+    if count in (None, 1):
+        match = (
+            bounded_regex.search(pattern, contents, flags, budget=budget)
+            if mixed
+            else _find_best_anchor_match(pattern, contents, flags, True, budget=budget)
+        )
+        matches = [] if match is None else [match]
+    elif 1 < count <= bounded_regex.MAX_MATCHES:
+        matches = bounded_regex.find_matches(
+            pattern, contents, flags, limit=count, truncate=True, budget=budget
+        )[:count]
+    else:
+        matches = bounded_regex.find_matches(pattern, contents, flags, budget=budget)
+
+    def expand_replacement(match: bounded_regex.regex.Match) -> str:
+        budget.consume(len(replacement) + 1)
+        output_length = len(replacement)
+        if output_length > bounded_regex.MAX_TEXT_CHARS:
+            raise ValueError("Regex replacement exceeds the output size limit")
+
+        def expand(group: re.Match[str]) -> str:
+            nonlocal output_length
+            value = match.group(int(group.group(1))) or ""
+            output_length += len(value) - len(group.group())
+            budget.consume(len(value))
+            if output_length > bounded_regex.MAX_TEXT_CHARS:
+                raise ValueError("Regex replacement exceeds the output size limit")
+            return value
+
+        return re.sub(r"\$(\d+)", expand, replacement)
+
+    replacements: list[tuple[int, int, str]] = []
+    for match in matches:
+        start, end = match.span()
+        payload = expand_replacement(match)
+        if replacements and replacements[-1][0] == start:
+            # An empty match can immediately precede a consuming match at the same start.
+            payload = replacements.pop()[2] + payload
+        replacements.append((start, end, payload))
+    budget.check()
+    return replacements
 
 
 async def _text_edit_spans(
@@ -556,7 +611,7 @@ async def _text_edit_spans(
         return line + 1, col + 1
 
     spans = []
-    for raw_edit in edits:
+    for edit_index, raw_edit in enumerate(edits):
         edit = _normalize_edit_scalars(raw_edit)
         budget.check()
         op = edit.get("op", "")
@@ -581,50 +636,48 @@ async def _text_edit_spans(
         elif op == "regex_replace":
             pattern = edit.get("pattern") or ""
             flags = re.MULTILINE | (re.IGNORECASE if edit.get("ignore_case") else 0)
-
-            # Preserve each existing write route's selection: mixed first match;
-            # pure text uses the established best/last anchor selection.
-            def select_and_expand(pattern: str, flags: int, replacement: str):
-                if mixed:
-                    match = bounded_regex.search(pattern, contents, flags, budget=budget)
-                else:
-                    match = _find_best_anchor_match(pattern, contents, flags, True, budget=budget)
-                if match is None:
-                    return match, replacement
-                budget.consume(len(replacement))
-                output_length = len(replacement)
-                if output_length > bounded_regex.MAX_TEXT_CHARS:
-                    raise ValueError("Regex replacement exceeds the output size limit")
-
-                def expand(group):
-                    nonlocal output_length
-                    value = match.group(int(group.group(1))) or ""
-                    output_length += len(value) - len(group.group())
-                    budget.consume(len(value))
-                    if output_length > bounded_regex.MAX_TEXT_CHARS:
-                        raise ValueError("Regex replacement exceeds the output size limit")
-                    return value
-
-                expanded = re.sub(r"\$(\d+)", expand, replacement)
-                budget.check()
-                return match, expanded
-
             try:
-                match, payload = await _run_regex_work(
-                    budget, partial(select_and_expand, pattern, flags, payload)
+                replacements = await _run_regex_work(
+                    budget,
+                    partial(
+                        _regex_replacements,
+                        contents,
+                        pattern,
+                        payload,
+                        edit.get("count"),
+                        flags,
+                        mixed=mixed,
+                        budget=budget,
+                    ),
                 )
-            except Exception as exc:
+            except (
+                IndexError,
+                ValueError,
+                TypeError,
+                TimeoutError,
+                bounded_regex.regex.error,
+            ) as exc:
                 raise _TextEditError("bad_regex", f"Invalid regex pattern: {exc}") from exc
-            if not match:
-                continue
-            start_line, start_col = line_col(match.start())
-            end_line, end_col = line_col(match.end())
-            span = {
-                "startLine": start_line,
-                "startCol": start_col,
-                "endLine": end_line,
-                "endCol": end_col,
-            }
+            if not replacements:
+                raise _TextEditError(
+                    "no_spans",
+                    "regex_replace did not match the script buffer",
+                    edit_index=edit_index,
+                )
+            for start, end, replacement in replacements:
+                budget.consume(len(replacement))
+                start_line, start_col = line_col(start)
+                end_line, end_col = line_col(end)
+                spans.append(
+                    {
+                        "startLine": start_line,
+                        "startCol": start_col,
+                        "endLine": end_line,
+                        "endCol": end_col,
+                        "newText": replacement,
+                    }
+                )
+            continue
         else:
             raise _TextEditError("unsupported_op", f"Unsupported text edit op: {op}")
         budget.consume(len(payload))
@@ -633,9 +686,15 @@ async def _text_edit_spans(
     return spans
 
 
-def _preview_text_spans(contents: str, spans: list[dict[str, Any]]) -> str:
+def _preview_text_spans(
+    contents: str,
+    spans: list[dict[str, Any]],
+    line_metadata: tuple[list[str], list[int]] | None = None,
+) -> str:
     """Replay atomic codepoint spans without rewriting any requested payload."""
-    lines, offsets = _script_lines_and_starts(contents)
+    lines, offsets = (
+        line_metadata if line_metadata is not None else _script_lines_and_starts(contents)
+    )
 
     def index(line: int, col: int) -> int:
         if line < 1 or line > len(lines) or col < 1 or col > len(lines[line - 1]) + 1:
@@ -653,12 +712,15 @@ def _preview_text_spans(contents: str, spans: list[dict[str, Any]]) -> str:
     for previous, current in zip(ordered, ordered[1:]):
         if current[1] > previous[0]:
             raise ValueError("Text edit spans overlap")
-    text = contents
+    pieces = []
+    cursor = 0
     # Unity's stable descending-start ordering processes same-position inserts
     # in input order, so each subsequent insert appears before its predecessor.
-    for start, end, payload in ordered:
-        text = text[:start] + payload + text[end:]
-    return text
+    for start, end, payload in reversed(ordered):
+        pieces.extend((contents[cursor:start], payload))
+        cursor = end
+    pieces.append(contents[cursor:])
+    return "".join(pieces)
 
 
 def _find_best_anchor_match(
@@ -1017,6 +1079,7 @@ async def _ordered_script_edits(
     active_remaining = bounded_regex.TOTAL_TIMEOUT_SECONDS
     characters_remaining = bounded_regex.MAX_WORK_CHARS
     text_ops = {"prepend", "append", "replace_range", "regex_replace"}
+    unmatched_edits: list[int] = []
 
     def unknown(message: str) -> dict[str, Any]:
         return _err(
@@ -1110,11 +1173,33 @@ async def _ordered_script_edits(
                             edit["endLine"], edit["endCol"] = _lsp_position_to_line_col(
                                 metadata[0], rng["end"]
                             )
-                        spans = await _text_edit_spans(
-                            current, [edit], mixed=True, line_metadata=metadata, budget=budget
-                        )
-                        literal_candidate = _preview_text_spans(current, spans)
+                        try:
+                            spans = await _text_edit_spans(
+                                current, [edit], mixed=True, line_metadata=metadata, budget=budget
+                            )
+                        except _TextEditError as exc:
+                            if exc.code != "no_spans":
+                                raise
+                            if not edit.get("allow_noop", True):
+                                return _err(exc.code, str(exc), extra={"edit_index": index})
+                            unmatched_edits.append(index)
+                            spans = []
+                        literal_candidate = _preview_text_spans(current, spans, metadata)
                         edit = spans[0] if spans else None
+                        if len(spans) > 1:
+                            # The native ordered stage accepts one literal range. Retain all
+                            # bytes between the first and last regex match in that range.
+                            first, last = spans[0], spans[-1]
+                            offsets = metadata[1]
+                            start = offsets[first["startLine"] - 1] + first["startCol"] - 1
+                            end = offsets[last["endLine"] - 1] + last["endCol"] - 1
+                            candidate_end = len(literal_candidate) - (len(current) - end)
+                            edit = {
+                                **first,
+                                "endLine": last["endLine"],
+                                "endCol": last["endCol"],
+                                "newText": literal_candidate[start:candidate_end],
+                            }
                         budget.check()
                     finally:
                         active_remaining -= loop.time() - phase_started
@@ -1173,6 +1258,8 @@ async def _ordered_script_edits(
             data.update(
                 ordering="request", coordinate_space="current", steps_processed=len(request.edits)
             )
+            if unmatched_edits:
+                data["unmatched_edits"] = unmatched_edits
             if loop.time() >= request.expires_at:
                 raise TimeoutError("Ordered deadline expired before preparation completed")
             if request.options.get("preview"):
@@ -1211,6 +1298,8 @@ async def _ordered_script_edits(
                     return unknown(str(exc))
                 # Record known commits before another await, including a failed refresh.
                 result_data = response.get("data") if isinstance(response, dict) else None
+                if isinstance(result_data, dict) and unmatched_edits:
+                    result_data["unmatched_edits"] = unmatched_edits
                 if isinstance(result_data, dict) and result_data.get("applied") is True:
                     result_data.update(path=target, unity_instance=instance, ordering="request")
                     if (
@@ -1262,7 +1351,11 @@ async def _ordered_script_edits(
         "applying changes.\n    - options.mixed_order='request' prepares mixed edits in request "
         "order against the current buffer.\n    - Ordered apply requires precondition_bytes_sha256 "
         "and candidate_bytes_sha256 from its preview; it commits once.\n    - Omitted or text_first "
-        "mixed_order preserves text-first execution and unsupported mixed preview.\n    - For "
+        "mixed_order preserves text-first execution and unsupported mixed preview.\n    - "
+        "regex_replace selects one match by default (best/last for text-only, first for mixed). "
+        "Use count > 1 for the first N matches or count=0 for all. A miss aborts text-first "
+        "execution. Ordered results list skipped misses by zero-based index in unmatched_edits; "
+        "set allow_noop=false on an ordered regex edit to refuse a miss.\n    - For "
         "Codex-native file visibility, verify local target/workspace and original SHA, use an "
         "exposed native file tool only if it preserves exact candidate bytes, then verify "
         "candidate_bytes_sha256 before Unity validate/refresh.\n    - Native patch capabilities "
@@ -1279,7 +1372,8 @@ async def _ordered_script_edits(
         "string (required for replace_method, insert_method)\n    - position: start | end | after | "
         "before (insert_method only)\n    - afterMethodName / beforeMethodName: string (required "
         "when position='after'/'before')\n    - anchor: regex string (for anchor_* ops)\n    - text: "
-        "string (for anchor_insert/anchor_replace)"
+        "string (for anchor_insert/anchor_replace); anchor_insert requires a non-empty payload "
+        "and accepts replacementBase64. Use anchor_delete to delete the matched text."
     ),
     annotations=ToolAnnotations(
         title="Script Apply Edits",
@@ -1382,7 +1476,7 @@ async def _apply_script_edits(
     name_error = _validate_script_name(name)
     if name_error:
         return _err("bad_name", name_error)
-    edits = normalize_script_edits(edits, name, ordered, namespace)
+    edits = normalize_script_edits(edits, name, namespace)
     if isinstance(edits, dict):
         return edits
     normalized_for_echo = edits
@@ -1664,14 +1758,26 @@ async def _apply_script_edits(
                 )
         return _with_norm(result, normalized_for_echo, routing=routing)
 
-    text_edits = [edit for edit in edits if edit.get("op", "") in TEXT]
+    text_indexes = [index for index, edit in enumerate(edits) if edit.get("op", "") in TEXT]
+    text_edits = [edits[index] for index in text_indexes]
     struct_edits = [edit for edit in edits if edit.get("op", "") in STRUCT]
+    budget = bounded_regex.WorkBudget()
     try:
         at_edits = await _text_edit_spans(
-            contents, text_edits, mixed=mixed, line_metadata=line_metadata
+            contents, text_edits, mixed=mixed, line_metadata=line_metadata, budget=budget
         )
+        extra_spans = len(at_edits) - len(text_edits)
+        if extra_spans:
+            # Bound the additional source-buffer copies from multi-match regex operations.
+            max_buffer_chars = len(contents) + sum(len(span["newText"]) for span in at_edits)
+            budget.consume(max_buffer_chars * extra_spans)
     except _TextEditError as exc:
-        return _with_norm(_err(exc.code, str(exc)), normalized_for_echo, routing=routing)
+        details = (
+            {"edit_index": text_indexes[exc.edit_index]} if exc.edit_index is not None else None
+        )
+        return _with_norm(
+            _err(exc.code, str(exc), extra=details), normalized_for_echo, routing=routing
+        )
     except Exception as exc:
         return _with_norm(
             _err("conversion_failed", f"Text edit conversion failed: {exc}"),
@@ -1704,16 +1810,6 @@ async def _apply_script_edits(
             _with_norm(prepared, normalized_for_echo, routing="text/preview")
             if prepared.get("success")
             else prepared
-        )
-
-    if not at_edits and not mixed:
-        return _with_norm(
-            _err(
-                "no_spans",
-                "No applicable text edit spans computed (anchor not found or zero-length).",
-            ),
-            normalized_for_echo,
-            routing=routing,
         )
 
     sha = hashlib.sha256(contents.encode("utf-8")).hexdigest()

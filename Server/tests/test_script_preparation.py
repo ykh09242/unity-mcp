@@ -293,7 +293,29 @@ async def test_ordered_structured_then_regex_uses_native_replacement_buffer(orde
     reversed_result = await ordered_preview(ordered_wire, list(reversed(edits)))
     assert reversed_result["success"] is True, reversed_result
     assert "value = 1" in reversed_result["data"]["new_contents"]
+    assert reversed_result["data"]["unmatched_edits"] == [0]
     assert not ordered_wire.commits and not ordered_wire.legacy_writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count,num_replaced", [(1, 1), (2, 2), (0, 3)])
+async def test_ordered_regex_count_preserves_bytes_between_matches(
+    ordered_wire, count, num_replaced
+):
+    ordered_wire.original = (
+        "class Foo {\r\n    // A / 😀\r\n    void Existing() {}\n    // A A\r\n}"
+    )
+    edits = [
+        {"op": "replace_method", "methodName": "Existing", "replacement": "void Existing() {}"},
+        {"op": "regex_replace", "pattern": "A", "replacement": "Replacement", "count": count},
+    ]
+
+    result = await ordered_preview(ordered_wire, edits)
+
+    assert result["success"] is True, result
+    assert result["data"]["new_contents"] == ordered_wire.original.replace(
+        "A", "Replacement", num_replaced
+    )
 
 
 @pytest.mark.asyncio
@@ -347,7 +369,22 @@ async def test_ordered_regex_miss_is_noop_with_final_validation(ordered_wire):
     assert result["success"] is True, result
     assert result["data"]["new_contents"] == ordered_wire.original
     assert result["data"]["no_op"] is True
+    assert result["data"]["unmatched_edits"] == [1]
     assert result["data"]["validation_status"] == "passed"
+    assert not ordered_wire.commits and not ordered_wire.legacy_writes
+
+
+@pytest.mark.asyncio
+async def test_ordered_required_regex_refuses_a_miss_with_request_index(ordered_wire):
+    edits = [
+        {"op": "replace_method", "methodName": "Existing", "replacement": "void Existing() {}"},
+        {"op": "regex_replace", "pattern": "absent", "replacement": "unused", "allow_noop": False},
+    ]
+
+    result = await ordered_preview(ordered_wire, edits)
+
+    assert result["success"] is False and result["code"] == "no_spans"
+    assert result["data"]["edit_index"] == 1
     assert not ordered_wire.commits and not ordered_wire.legacy_writes
 
 

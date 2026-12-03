@@ -49,12 +49,12 @@ def _normalize_edit_scalars(edit: dict[str, Any]) -> dict[str, Any]:
         if field in parsed:
             parsed[field] = coerce_bool(parsed[field], default=default)
     if "count" in parsed:
-        parsed["count"] = coerce_int(parsed["count"], default=0)
+        parsed["count"] = coerce_int(parsed["count"])
     return parsed
 
 
 def normalize_script_edits(
-    edits: list[dict[str, Any]], name: str, ordered: bool, namespace: str | None = None
+    edits: list[dict[str, Any]], name: str, namespace: str | None = None
 ) -> list[dict[str, Any]] | dict[str, Any]:
     """Canonicalize aliases and strictly decode bounded replacement payloads."""
 
@@ -194,35 +194,32 @@ def normalize_script_edits(
                 e["replacement"] = e.get("text", "")
             elif "insert" in e or "content" in e:
                 e["replacement"] = e.get("insert") or e.get("content") or ""
-        if (
-            not ordered
-            and op == "anchor_insert"
-            and not (e.get("text") or e.get("insert") or e.get("content") or e.get("replacement"))
-        ):
-            e["op"] = "anchor_delete"
-            normalized_edits.append(e)
-            continue
         normalized_edits.append(e)
 
     for edit in normalized_edits:
-        if edit.get("replacementBase64") is None:
-            continue
-        value = edit["replacementBase64"]
-        if not isinstance(value, str):
-            return _err("invalid_edit", "replacementBase64 must be a string")
-        if len(value) > ((MAX_REPLACEMENT_BYTES + 2) // 3) * 4:
-            return _err("payload_too_large", "Encoded replacement exceeds 2 MiB")
-        try:
-            payload = base64.b64decode(value, validate=True)
-            if len(payload) > MAX_REPLACEMENT_BYTES:
-                return _err("payload_too_large", "Decoded replacement exceeds 2 MiB")
-            decoded = payload.decode("utf-8", errors="strict")
-        except (ValueError, TypeError, UnicodeError) as exc:
-            return _err("invalid_edit", str(exc))
-        if edit.get("replacement") is None or (
-            edit.get("op") != "anchor_replace" and not edit.get("replacement")
-        ):
-            edit["replacement"] = decoded
+        value = edit.get("replacementBase64")
+        if value is not None:
+            if not isinstance(value, str):
+                return _err("invalid_edit", "replacementBase64 must be a string")
+            if len(value) > ((MAX_REPLACEMENT_BYTES + 2) // 3) * 4:
+                return _err("payload_too_large", "Encoded replacement exceeds 2 MiB")
+            try:
+                payload = base64.b64decode(value, validate=True)
+                if len(payload) > MAX_REPLACEMENT_BYTES:
+                    return _err("payload_too_large", "Decoded replacement exceeds 2 MiB")
+                decoded = payload.decode("utf-8", errors="strict")
+            except (ValueError, TypeError, UnicodeError) as exc:
+                return _err("invalid_edit", str(exc))
+            if edit.get("replacement") is None or (
+                edit.get("op") != "anchor_replace" and not edit.get("replacement")
+            ):
+                edit["replacement"] = decoded
+        if edit.get("op") == "anchor_insert" and edit.get("text") in (None, ""):
+            if edit.get("replacement"):
+                # The native reader gives text priority even when it is empty.
+                edit.pop("text", None)
+            elif "insert" in edit:
+                edit["text"] = edit.pop("insert")
     return normalized_edits
 
 
@@ -262,6 +259,8 @@ def validate_script_edits(
                     _validate_text_edit_shape({**e, "newText": payload})
                 except ValueError as exc:
                     return _err("missing_field", str(exc))
+            if op == "regex_replace" and e.get("count") is not None and e["count"] < 0:
+                return _err("invalid_edit", "Regex replacement count must be nonnegative")
             if op == "regex_replace" and not ordered:
                 try:
                     flags = re.MULTILINE | (re.IGNORECASE if e.get("ignore_case") else 0)
