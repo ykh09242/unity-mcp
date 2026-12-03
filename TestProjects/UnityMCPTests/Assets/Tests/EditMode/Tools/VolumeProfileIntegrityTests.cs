@@ -250,6 +250,37 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void EffectRemovalRequiresAnUnambiguousVolume()
+        {
+            Type effect = RequireEffect();
+            var profiles = new[] { NewProfile(assetRoot + "/First.asset"), NewProfile(assetRoot + "/Second.asset") };
+            var volumes = new[] { OwnedVolume(profiles[0]), OwnedVolume(profiles[1]) };
+            string name = UniqueName();
+            for (int i = 0; i < profiles.Length; i++)
+            {
+                AssetDatabase.AddObjectToAsset(AddNativeEffect(profiles[i], effect), profiles[i]);
+                volumes[i].gameObject.name = name;
+            }
+            foreach (string selector in new[] { null, name })
+            {
+                var request = new JObject { ["effect"] = effect.Name };
+                if (selector != null)
+                    request["target"] = selector;
+                var ambiguous = Send("volume_remove_effect", request);
+                Assert.IsFalse(ambiguous.Value<bool>("success"), ambiguous.ToString());
+                var ids = ((JArray)ambiguous["data"]["candidates"]).Select(candidate => candidate.Value<int>("instanceID")).ToArray();
+                foreach (var volume in volumes)
+                    CollectionAssert.Contains(ids, volume.gameObject.GetInstanceIDCompat());
+                Assert.AreEqual(1, Components(profiles[0]).Count);
+                Assert.AreEqual(1, Components(profiles[1]).Count);
+            }
+            var result = Send("volume_remove_effect", new JObject { ["effect"] = effect.Name, ["target"] = volumes[1].gameObject.GetInstanceIDCompat() });
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(1, Components(profiles[0]).Count);
+            Assert.IsEmpty(Components(profiles[1]));
+        }
+
+        [Test]
         public void DuplicateInitialEffectCleansOnlyNewGameObjectAndRetainsBorrowedProfile()
         {
             Type effect = RequireEffect();

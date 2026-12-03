@@ -214,9 +214,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(effectName))
                 return new ErrorResponse("'effect' parameter is required (e.g., 'Bloom', 'Vignette').");
 
-            var volume = GraphicsHelpers.FindVolume(@params);
-            if (volume == null)
-                return new ErrorResponse("Volume not found. Specify 'target' (name or instance ID).");
+            var volume = GraphicsHelpers.FindVolume(@params, out var targetError);
+            if (targetError != null)
+                return targetError;
             var ownershipError = GraphicsMutationGuard.Validate(volume);
             if (ownershipError != null)
                 return ownershipError;
@@ -284,9 +284,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(effectName))
                 return new ErrorResponse("'effect' parameter is required.");
 
-            var volume = GraphicsHelpers.FindVolume(@params);
-            if (volume == null)
-                return new ErrorResponse("Volume not found. Specify 'target'.");
+            var volume = GraphicsHelpers.FindVolume(@params, out var targetError);
+            if (targetError != null)
+                return targetError;
             var ownershipError = GraphicsMutationGuard.Validate(volume);
             if (ownershipError != null)
                 return ownershipError;
@@ -370,9 +370,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(effectName))
                 return new ErrorResponse("'effect' parameter is required.");
 
-            var volume = GraphicsHelpers.FindVolume(@params);
-            if (volume == null)
-                return new ErrorResponse("Volume not found.");
+            var volume = GraphicsHelpers.FindVolume(@params, out var targetError);
+            if (targetError != null)
+                return targetError;
             var ownershipError = GraphicsMutationGuard.Validate(volume);
             if (ownershipError != null)
                 return ownershipError;
@@ -417,9 +417,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
         // Params: target (optional -- if omitted, returns info for all volumes)
         internal static object GetInfo(JObject @params)
         {
-            var volume = GraphicsHelpers.FindVolume(@params);
-            if (volume == null)
-                return new ErrorResponse("Volume not found.");
+            var volume = GraphicsHelpers.FindVolume(@params, out var targetError, requireUnique: false);
+            if (targetError != null)
+                return targetError;
 
             var info = BuildVolumeInfo(volume);
             return new
@@ -436,9 +436,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
         internal static object SetProperties(JObject @params)
         {
             var p = new ToolParams(@params);
-            var volume = GraphicsHelpers.FindVolume(@params);
-            if (volume == null)
-                return new ErrorResponse("Volume not found.");
+            var volume = GraphicsHelpers.FindVolume(@params, out var targetError);
+            if (targetError != null)
+                return targetError;
             var ownershipError = GraphicsMutationGuard.Validate(volume);
             if (ownershipError != null)
                 return ownershipError;

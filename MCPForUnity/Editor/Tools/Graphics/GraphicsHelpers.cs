@@ -105,27 +105,40 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return derivedTypes.Where(t => !t.IsAbstract && !t.IsGenericType).OrderBy(t => t.Name).ToList();
         }
 
-        internal static Component FindVolume(JObject @params)
+        internal static Component FindVolume(JObject parameters, out ErrorResponse error, bool requireUnique = true)
         {
-            var p = new ToolParams(@params);
-            string target = p.Get("target");
-            if (string.IsNullOrEmpty(target))
+            error = null;
+            string target = new ToolParams(parameters).Get("target");
+            if (int.TryParse(target, out int id) && GameObjectLookup.FindById(id) is GameObject exact)
             {
-                var allVolumes = UnityFindObjectsCompat.FindAll(VolumeType);
-                return allVolumes.Length > 0 ? allVolumes[0] as Component : null;
+                var component = exact.GetComponent(VolumeType);
+                if (component == null)
+                    error = new ErrorResponse($"GameObject '{target}' has no Volume.");
+                return component;
             }
-
-            if (int.TryParse(target, out int instanceId))
+            var matches = UnityFindObjectsCompat
+                .FindAll(VolumeType, includeInactive: requireUnique)
+                .OfType<Component>()
+                .Where(volume => string.IsNullOrEmpty(target) || GameObjectLookup.MatchesPath(volume.gameObject, target))
+                .ToArray();
+            if (matches.Length == 0)
             {
-                var byId = GameObjectLookup.ResolveInstanceID(instanceId) as GameObject;
-                if (byId != null)
-                    return byId.GetComponent(VolumeType);
+                error = new ErrorResponse("Volume not found. Specify 'target' (name or instance ID).");
+                return null;
             }
-
-            var go = GameObject.Find(target);
-            if (go != null)
-                return go.GetComponent(VolumeType);
-
+            if (matches.Length == 1 || !requireUnique)
+                return matches[0];
+            var candidates = matches
+                .Select(volume => new
+                {
+                    name = volume.gameObject.name,
+                    instanceID = volume.gameObject.GetInstanceIDCompat(),
+                    path = GameObjectLookup.GetGameObjectPath(volume.gameObject),
+                    scene = volume.gameObject.scene.path,
+                })
+                .OrderBy(candidate => candidate.instanceID)
+                .ToArray();
+            error = new ErrorResponse("Multiple Volumes match. Specify a candidate's GameObject instance ID as 'target'.", new { candidates });
             return null;
         }
 
