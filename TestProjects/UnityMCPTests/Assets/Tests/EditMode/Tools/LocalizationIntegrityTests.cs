@@ -1106,6 +1106,45 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void UnsavedMatchingAssetEntryIsNotReportedAsPersisted()
+        {
+            var request = AssetRequest(out _);
+            var second = new Texture2D(2, 2);
+            AssetDatabase.CreateAsset(second, folder + "/Second.asset");
+            foreach (Object target in new Object[] { second, icon })
+            {
+                request["asset_path"] = PathOf(target);
+                request["expected_revision"] = AssetPreview(request)["revision"];
+                var applied = Send("set_asset_entry", request);
+                Assert.IsTrue((bool)applied["success"], applied.ToString());
+                request.Remove("expected_revision");
+            }
+
+            string tablePath = PathOf(assetTable);
+            Assert.AreEqual(AssetDatabase.AssetPathToGUID(PathOf(icon)), (string)Get(Entry(assetTable, 201), "Address"));
+            byte[] saved = System.IO.File.ReadAllBytes(tablePath);
+            request["asset_path"] = PathOf(second);
+            var preview = AssetPreview(request);
+            Assert.IsFalse((bool)preview["plan"]["create_registration"]);
+            Assert.IsFalse((bool)preview["plan"]["add_locale_label"]);
+            Assert.IsFalse((bool)preview["plan"]["add_locale_type_metadata"]);
+            string pending = AssetDatabase.AssetPathToGUID(PathOf(second));
+            Set(Entry(assetTable, 201), "Address", pending);
+            EditorUtility.SetDirty(assetTable);
+            foreach (string action in new[] { "preview_asset_entry", "set_asset_entry" })
+            {
+                if (action == "set_asset_entry")
+                    request["expected_revision"] = preview["revision"];
+                var result = Send(action, request);
+                Assert.IsFalse((bool)result["success"], result.ToString());
+                StringAssert.Contains("dirty_asset", result.ToString());
+                Assert.IsTrue(EditorUtility.IsDirty(assetTable));
+                Assert.AreEqual(pending, (string)Get(Entry(assetTable, 201), "Address"));
+                CollectionAssert.AreEqual(saved, System.IO.File.ReadAllBytes(tablePath));
+            }
+        }
+
+        [Test]
         public void AssetEditsProtectPendingSiblingsOnlyInFilesSelectedForSaving()
         {
             var request = AssetRequest(out var group);

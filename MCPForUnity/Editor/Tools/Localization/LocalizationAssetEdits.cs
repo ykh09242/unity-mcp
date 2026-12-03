@@ -151,7 +151,9 @@ namespace MCPForUnity.Editor.Tools.Localization
             if (previousAddress != address)
                 changes.Add(table);
             Object[] changedAssets = changes.ToArray();
-            if (changedAssets.Any(o => EditorUtility.IsDirty(o) || HasDirtySibling(o, changedAssets)))
+            if (assets.Any(EditorUtility.IsDirty))
+                throw new InvalidOperationException("dirty_asset: the table, shared data, group or settings contain unsaved state used by this plan.");
+            if (changedAssets.Any(o => HasDirtySibling(o, changedAssets)))
                 throw new InvalidOperationException("dirty_asset: a file selected for saving contains pending edits.");
             var plan = new JObject
             {
