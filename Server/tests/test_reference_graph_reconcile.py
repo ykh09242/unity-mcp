@@ -2950,10 +2950,11 @@ async def test_optional_scan_failure_preserves_direct_dependencies_and_is_not_re
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["tokens", "summary"])
+@pytest.mark.parametrize("phase", ["parser_events", "summary"])
 async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, phase):
     import services.reference_graph.analysis as analysis
     import services.reference_graph.reconcile as reconcile
+    from services.reference_graph import serialized_documents
 
     _, workspace, editor, engine = setup
     source = "refs:\n" + ("  - {fileID: 1, guid: " + "a" * 32 + "}\n") * 100
@@ -2971,23 +2972,29 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         return page
 
     engine._collector = collect
+    monkeypatch.setattr(serialized_documents, "PAGE_BYTES", 32)
     consumed = 0
 
     def stop_after_three():
         nonlocal consumed
         consumed += 1
         if consumed == 3:
+            with workspace.store._connect() as db:
+                assert db.execute(
+                    "SELECT 1 FROM graph_staging WHERE owner=? AND kind='serialized_page'", (owner,)
+                ).fetchone()
             engine.stopped.set()
 
-    if phase == "tokens":
-        scan = analysis.yaml.scan
+    if phase == "parser_events":
+        parse = analysis.yaml.parse
 
-        def watched_scan(*args, **kwargs):
-            for token in scan(*args, **kwargs):
-                stop_after_three()
-                yield token
+        def watched_parse(*args, **kwargs):
+            for event in parse(*args, **kwargs):
+                if isinstance(event, analysis.ScalarEvent) and event.value == "guid":
+                    stop_after_three()
+                yield event
 
-        monkeypatch.setattr(analysis.yaml, "scan", watched_scan)
+        monkeypatch.setattr(analysis.yaml, "parse", watched_parse)
     else:
         references = reconcile.iter_serialized_references
 
@@ -3002,6 +3009,11 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         await engine.reconcile()
     assert consumed == 3
     assert not workspace.documents([owner])
+    with workspace.store._connect() as db:
+        assert not db.execute("SELECT 1 FROM graph_staging WHERE owner=?", (owner,)).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM edges WHERE owner=? AND provider='code'", (owner,)
+        ).fetchone()
     assert workspace.acquire("successor")
     workspace.release("successor")
 

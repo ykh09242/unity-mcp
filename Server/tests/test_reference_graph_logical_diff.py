@@ -128,9 +128,13 @@ def test_legacy_snapshot_and_unanchored_evidence_keep_original_comparison(graph)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", [21, 22])
 async def test_upgrade_recollects_old_field_paths_even_when_yaml_bytes_are_unchanged(
-    collection_setup,
+    collection_setup, monkeypatch, version
 ):
+    from services.reference_graph import reconcile
+
+    monkeypatch.setattr(reconcile, "ANALYSIS_VERSION", version)
     store, workspace, editor, engine = collection_setup
     guid = "b" * 32
     source = f"--- !u!114 &123\nComponent:\n  ref: {{fileID: 6, guid: {guid}}}\n"
@@ -160,7 +164,9 @@ async def test_upgrade_recollects_old_field_paths_even_when_yaml_bytes_are_uncha
     editor.calls.clear()
     assert await engine.reconcile()
     requested = {p["guid"] for action, p in editor.calls if action == "source"}
-    assert requested == {owner[6:]} and script[6:] not in requested
+    # v21 enriched YAML paths. v22 also refreshed C# call analysis.
+    expected = {owner[6:]} if version == 21 else {owner[6:], script[6:]}
+    assert requested == expected
     assert (
         workspace.documents([owner])[0]["data"]["references"][0].source_field_path
         == "/Component/ref/guid"
