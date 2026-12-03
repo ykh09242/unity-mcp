@@ -24,6 +24,16 @@ namespace MCPForUnityTests.EditMode.Tools
         [TestCase("{action:'plan',targets:['windows64']}", "build_plan_scope_unsupported")]
         [TestCase("{action:'plan',value:''}", "build_plan_scope_unsupported")]
         [TestCase("{action:'plan',options:['invalid']}", "build_plan_invalid")]
+        [TestCase("{action:'plan',target:'android',subtarget:'server'}", "build_plan_invalid")]
+        [TestCase("{action:'plan',target:'ios',subtarget:'server'}", "build_plan_invalid")]
+        [TestCase(
+            "{action:'build_from_plan',target:'android',subtarget:'server',expected_plan_sha256:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}",
+            "build_plan_invalid"
+        )]
+        [TestCase(
+            "{action:'build_from_plan',target:'ios',subtarget:'server',expected_plan_sha256:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}",
+            "build_plan_invalid"
+        )]
         [TestCase("{action:'build_from_plan',expected_plan_sha256:'bad'}", "build_plan_hash_invalid")]
         public void InvalidPlanDoesNotMutateOrSchedule(string json, string code)
         {

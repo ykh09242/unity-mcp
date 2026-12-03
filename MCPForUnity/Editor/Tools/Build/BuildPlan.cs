@@ -88,6 +88,7 @@ namespace MCPForUnity.Editor.Tools.Build
                 if (group == BuildTargetGroup.Unknown)
                     throw new ArgumentException($"Build target group is unavailable for '{target}'.");
                 int subtarget = ManageBuild.ReadSubtarget(p);
+                BuildTargetMapping.ValidateBuildSubtarget(target, subtarget);
                 NamedBuildTarget namedTarget = BuildTargetMapping.GetNamedBuildTarget(target, (StandaloneBuildSubtarget)subtarget);
                 partial["target"] = new JObject
                 {
@@ -183,10 +184,6 @@ namespace MCPForUnity.Editor.Tools.Build
                 )
                     warnings.Add(
                         "The requested target/subtarget differs from the active Editor. Compilation symbols and platform preparation remain normal Unity build limitations; preview does not switch targets."
-                    );
-                if (group != BuildTargetGroup.Standalone && subtarget != (int)StandaloneBuildSubtarget.Player)
-                    warnings.Add(
-                        "Player/server subtarget applies only to Standalone. This target retains the existing BuildPlayerOptions platform-default subtarget."
                     );
                 partial["project"] = new JObject
                 {

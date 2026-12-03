@@ -96,6 +96,12 @@ namespace MCPForUnity.Editor.Tools.Build
                 : NamedBuildTarget.FromBuildTargetGroup(group);
         }
 
+        internal static void ValidateBuildSubtarget(BuildTarget target, int subtarget)
+        {
+            if (subtarget == (int)StandaloneBuildSubtarget.Server && GetTargetGroup(target) != BuildTargetGroup.Standalone)
+                throw new ArgumentException($"'subtarget' server requires a Standalone target; received '{target}'.");
+        }
+
         public static string TryResolveNamedBuildTarget(string name, out NamedBuildTarget namedTarget)
         {
             if (!TryResolveBuildTarget(name, out var buildTarget))

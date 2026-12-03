@@ -142,6 +142,9 @@ namespace MCPForUnity.Editor.Tools
             if (useProfile)
                 BuildProfileApi.Installed.RequireBuild();
             var group = BuildTargetMapping.GetTargetGroup(target);
+            int subtarget = ReadSubtarget(p);
+            if (!useProfile)
+                BuildTargetMapping.ValidateBuildSubtarget(target, subtarget);
             if (!useProfile && !BuildPipeline.IsBuildTargetSupported(group, target))
                 return new ErrorResponse($"Platform '{target}' is not installed. Install it via Unity Hub.");
 
@@ -149,7 +152,6 @@ namespace MCPForUnity.Editor.Tools
             string[] scenes = ReadBuildScenes(p);
             bool development = p.GetBool("development");
             var buildOptions = BuildRunner.ParseBuildOptions(ReadBuildOptionNames(p.GetRaw("options")), development);
-            int subtarget = ReadSubtarget(p);
             string scriptingBackend = p.Get("scripting_backend");
             if (outputPath != null)
                 BuildRunner.ValidateOutputPath(outputPath);
@@ -167,9 +169,6 @@ namespace MCPForUnity.Editor.Tools
 
             if (useProfile)
                 return HandleProfileBuild(p, profilePath, outputPath, buildOptions, scriptingImplementation, buildId, requestHash);
-
-            if (group != BuildTargetGroup.Standalone && subtarget == (int)StandaloneBuildSubtarget.Server)
-                return new ErrorResponse("'subtarget' server requires a Standalone target.");
 
             var options = BuildRunner.CreateBuildOptions(target, outputPath, scenes, buildOptions, subtarget);
 
@@ -684,8 +683,7 @@ namespace MCPForUnity.Editor.Tools
                     if (!BuildTargetMapping.TryResolveBuildTarget(t, out var bt))
                         return new ErrorResponse(BuildTargetMapping.GetUnknownBuildTargetMessage(t));
                     var btGroup = BuildTargetMapping.GetTargetGroup(bt);
-                    if (btGroup != BuildTargetGroup.Standalone && subtarget == (int)StandaloneBuildSubtarget.Server)
-                        return new ErrorResponse($"'subtarget' server requires Standalone targets; batch contains '{bt}'.");
+                    BuildTargetMapping.ValidateBuildSubtarget(bt, subtarget);
                     if (!BuildPipeline.IsBuildTargetSupported(btGroup, bt))
                         return new ErrorResponse($"Platform '{bt}' is not installed. Install it via Unity Hub.");
                     string defaultPath = BuildTargetMapping.GetDefaultOutputPath(bt, PlayerSettings.productName);

@@ -232,17 +232,28 @@ internal static class BuildPreflightHarness
             );
         }
         Reset();
-        var mobileRequest = PlanRequest();
-        mobileRequest["target"] = "android";
-        mobileRequest["subtarget"] = "server";
-        JObject mobile = Call(mobileRequest);
-        Check(
-            mobile.Value<bool>("success")
-                && mobile.SelectToken("data.target.subtarget")?.Value<int>() == 0
-                && mobile.SelectToken("data.target.requested_subtarget")?.Value<int>() == (int)StandaloneBuildSubtarget.Server,
-            "non-Standalone plan reports actual platform default and separate requested subtarget"
-        );
-        Check(ReadOnly(), "mobile plan does not switch/apply requested Standalone subtarget");
+        foreach (string target in new[] { "android", "ios" })
+        {
+            var mobileRequest = PlanRequest();
+            mobileRequest["target"] = target;
+            string playerPlan = PlanHash(mobileRequest);
+            Check(playerPlan?.Length == 64 && ReadOnly(), "valid mobile plan can use the platform default");
+            mobileRequest["subtarget"] = "server";
+            foreach (string action in new[] { "plan", "build_from_plan" })
+            {
+                mobileRequest["action"] = action;
+                if (action == "build_from_plan")
+                    mobileRequest["expected_plan_sha256"] = playerPlan;
+                JObject rejected = Call(mobileRequest);
+                Check(
+                    !rejected.Value<bool>("success")
+                        && rejected.Value<string>("code") == "build_plan_invalid"
+                        && rejected.SelectToken("data.plan_sha256") == null,
+                    "mobile server " + action + " refused before hashing"
+                );
+                Check(ReadOnly(), "mobile server " + action + " does not queue or change settings");
+            }
+        }
 
         foreach (
             string json in new[]
