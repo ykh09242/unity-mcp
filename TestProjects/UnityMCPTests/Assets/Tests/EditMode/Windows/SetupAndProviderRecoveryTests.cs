@@ -18,6 +18,7 @@ using MCPForUnity.Editor.Windows;
 using MCPForUnity.Editor.Windows.Components.AssetGen;
 using MCPForUnity.Editor.Windows.Components.ClientConfig;
 using MCPForUnity.Editor.Windows.Components.Connection;
+using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -459,6 +460,91 @@ namespace MCPForUnityTests.EditMode.Windows
                     Assert.That(window.rootVisualElement.Q("clients-list").Query<Label>().ToList().All(label => !label.text.Contains(secret)));
                 }
             );
+        }
+
+        [TestCase("")]
+        [TestCase("http://setup.example.test")]
+        public void InvalidRemoteEndpoint_LeavesCodexConfigurationRetryAndSkipAvailable(string invalidUrl)
+        {
+            string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "setup-remote-" + Guid.NewGuid().ToString("N"));
+            string configFile = System.IO.Path.Combine(directory, "config.toml");
+            var flags = new[] { EditorPrefKeys.LockCursorConfig, EditorPrefKeys.UseHttpTransport, EditorPrefKeys.AllowInsecureRemoteHttp }.ToDictionary(
+                key => key,
+                key => EditorPrefs.HasKey(key) ? (bool?)EditorPrefs.GetBool(key) : null
+            );
+            var strings = new[] { EditorPrefKeys.HttpTransportScope, EditorPrefKeys.HttpRemoteBaseUrl }.ToDictionary(
+                key => key,
+                key => EditorPrefs.HasKey(key) ? EditorPrefs.GetString(key) : null
+            );
+            string pin = EditorConfigurationCache.SessionKeyForceStdio;
+            bool previousPin = SessionState.GetBool(pin, false);
+            bool hadPin = previousPin == SessionState.GetBool(pin, true);
+            using var credentials = new RemoteKeyStorageTestScope();
+            System.IO.Directory.CreateDirectory(directory);
+            try
+            {
+                SessionState.EraseBool(pin);
+                EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
+                EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+                EditorPrefs.SetBool(EditorPrefKeys.AllowInsecureRemoteHttp, false);
+                EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
+                EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, invalidUrl);
+                EditorConfigurationCache.Instance.Refresh();
+                WithReadySetup(
+                    (window, dependencyProbe) =>
+                    {
+                        var codex = new SetupCodexClient(configFile);
+                        int calls = 0;
+                        int completed = 0;
+                        Set(window, "getClients", (Func<IReadOnlyList<IMcpClientConfigurator>>)(() => new[] { codex }));
+                        Set(window, "finishSetup", (Action)(() => completed++));
+                        Set(
+                            window,
+                            "configureClient",
+                            (Action<IMcpClientConfigurator>)(
+                                client =>
+                                {
+                                    calls++;
+                                    client.Configure();
+                                }
+                            )
+                        );
+                        Invoke(window, "ShowClientsStep");
+                        Invoke(window, "OnConfigureSelectedClicked");
+                        Assert.AreEqual(1, calls);
+                        Assert.AreEqual(0, completed);
+                        Assert.IsFalse(System.IO.File.Exists(configFile));
+                        var root = window.rootVisualElement;
+                        Assert.IsTrue(root.Q<Button>("configure-selected-button").enabledSelf);
+                        Assert.IsTrue(root.Q<Button>("skip-clients-button").enabledSelf);
+                        StringAssert.Contains("Failed selections are kept", root.Q<Label>("clients-result").text);
+
+                        HttpEndpointUtility.SaveRemoteBaseUrl("https://setup.example.test");
+                        Invoke(window, "OnConfigureSelectedClicked");
+                        Assert.AreEqual(2, calls);
+                        Assert.AreEqual(1, completed);
+                        Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(System.IO.File.ReadAllText(configFile), out _, out _, out var endpoint));
+                        Assert.AreEqual("https://setup.example.test/mcp", endpoint);
+                    }
+                );
+            }
+            finally
+            {
+                foreach (var pair in flags)
+                    if (pair.Value.HasValue)
+                        EditorPrefs.SetBool(pair.Key, pair.Value.Value);
+                    else
+                        EditorPrefs.DeleteKey(pair.Key);
+                foreach (var pair in strings)
+                    if (pair.Value != null)
+                        EditorPrefs.SetString(pair.Key, pair.Value);
+                    else
+                        EditorPrefs.DeleteKey(pair.Key);
+                if (hadPin)
+                    SessionState.SetBool(pin, previousPin);
+                EditorConfigurationCache.Instance.Refresh();
+                System.IO.Directory.Delete(directory, true);
+            }
         }
 
         [Test]

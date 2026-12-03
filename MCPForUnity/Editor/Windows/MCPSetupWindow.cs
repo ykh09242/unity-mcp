@@ -70,7 +70,7 @@ namespace MCPForUnity.Editor.Windows
         private readonly Queue<IMcpClientConfigurator> configurationQueue = new();
         private Task<IMcpClientConfigurator> configurationTask;
         private IMcpClientConfigurator configuringClient;
-        private (ConfiguredTransport transport, string endpoint, string destination, string project) configuringContext;
+        private (ConfiguredTransport transport, string endpoint, string destination, string project)? configuringContext;
         private Func<bool> configurationContextIsCurrent;
         private bool configurationInProgress;
         private int configurationSuccess,
@@ -388,19 +388,41 @@ namespace MCPForUnity.Editor.Windows
                 transport = ClientConfigurationService.ResolveConfigurationTransport(client.SupportedTransports, transport);
             if (transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote)
                 transport = HttpEndpointUtility.IsRemoteScope() ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
+            // Comparing a saved destination is a passive read. The actual writer validates the
+            // endpoint and owns any policy rejection, including a blank or disallowed remote URL.
             return (
                 transport,
-                transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote ? HttpEndpointUtility.GetMcpRpcUrl() : null,
+                transport switch
+                {
+                    ConfiguredTransport.Http => HttpEndpointUtility.GetLocalBaseUrl(),
+                    ConfiguredTransport.HttpRemote => HttpEndpointUtility.GetRemoteBaseUrl(),
+                    _ => null,
+                },
                 claude ? ClaudeCliMcpConfigurator.GetUserConfigPath() : client.GetConfigPath(),
                 claude ? ClaudeCliMcpConfigurator.GetClientProjectDir() : null
             );
+        }
+
+        private static bool ConfigurationContextMatches(
+            IMcpClientConfigurator client,
+            (ConfiguredTransport transport, string endpoint, string destination, string project) captured
+        )
+        {
+            try
+            {
+                return captured.Equals(CaptureConfigurationContext(client));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private bool IsConfiguredForCurrentTarget(IMcpClientConfigurator client)
         {
             if (!configuredClients.TryGetValue(client.Id, out var completed))
                 return false;
-            if (completed.Equals(CaptureConfigurationContext(client)))
+            if (ConfigurationContextMatches(client, completed))
                 return true;
 
             configuredClients.Remove(client.Id);
@@ -467,7 +489,8 @@ namespace MCPForUnity.Editor.Windows
                     localServerRequiredClients.Remove(configuringClient.Id);
                     bool retry = true;
                     bool contextCurrent =
-                        (configurationContextIsCurrent?.Invoke() ?? true) && configuringContext.Equals(CaptureConfigurationContext(configuringClient));
+                        !configuringContext.HasValue
+                        || ((configurationContextIsCurrent?.Invoke() ?? true) && ConfigurationContextMatches(configuringClient, configuringContext.Value));
                     if (
                         contextCurrent
                         && configurationTask.Status == TaskStatus.RanToCompletion
@@ -496,7 +519,7 @@ namespace MCPForUnity.Editor.Windows
                     )
                     {
                         configurationSuccess++;
-                        configuredClients[configuringClient.Id] = configuringContext;
+                        configuredClients[configuringClient.Id] = configuringContext.Value;
                         retry = false;
                         result = string.Empty;
                     }
@@ -551,6 +574,7 @@ namespace MCPForUnity.Editor.Windows
                 if (configurationQueue.Count == 0)
                     break;
                 configuringClient = configurationQueue.Dequeue();
+                configuringContext = null;
                 clientsResult.text = "Configuring " + configuringClient.DisplayName + "...";
                 try
                 {
