@@ -967,6 +967,8 @@ namespace MCPForUnityTests.Editor.Tools
 
         private JObject AssetRequest(out Object group)
         {
+            if (!(bool)Send("capabilities")["data"]["asset_entry_authoring_supported"])
+                Assert.Ignore("This package version has no supported localized asset authoring API.");
             Type bundled = addressableSettings.GetType().Assembly.GetType("UnityEditor.AddressableAssets.Settings.GroupSchemas.BundledAssetGroupSchema", true);
             group = (Object)
                 addressableSettings
