@@ -201,3 +201,32 @@ def test_recording_rejects_invalid_request_before_transport(monkeypatch):
             assert calls == []
 
     anyio.run(exercise)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("execution", ["not_dispatched", "unknown", "completed"])
+async def test_start_result_capacity_keeps_the_transport_evidence(monkeypatch, execution):
+    from services.tools import manage_recording as recording
+    from transport.plugin_hub import _result_limit_response
+
+    dispatched = execution != "not_dispatched"
+    receipt = _result_limit_response(
+        "result_capacity",
+        phase="result_delivery" if dispatched else "readiness",
+        command_id="command" if dispatched else None,
+        may_mutate=True,
+        completed_command="manage_recording" if execution == "completed" else None,
+    )
+    sender = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(recording, "get_unity_instance_from_context", AsyncMock(return_value="one"))
+    monkeypatch.setattr(recording, "send_with_unity_instance", sender)
+    result = await recording.manage_recording(None, "start")
+    sender.assert_awaited_once()
+    if dispatched:
+        job_id = sender.await_args.args[-1]["job_id"]
+        assert result["data"] == {**receipt["data"], "job_id": job_id}
+        assert result["error"] == receipt["error"]
+        if execution == "completed":
+            assert result["message"] == receipt["message"]
+    else:
+        assert result == receipt

@@ -135,10 +135,13 @@ async def manage_recording(
     )
     if action == "start" and isinstance(response, dict) and response.get("success") is False:
         detail = response.get("data")
-        if isinstance(detail, dict) and detail.get("reason") == "outcome_unknown":
+        if isinstance(detail, dict) and (
+            detail.get("reason") == "outcome_unknown"
+            or detail.get("dispatch") == "dispatched" and detail.get("phase") == "result_delivery"
+        ):
             return {
                 **response,
-                "message": (
+                "message": response.get("message") or (
                     "Check recording status with this job_id on the same Editor. Older Editor packages "
                     "assign their own ID and may not recognize the submitted ID after a lost reply."
                 ),
