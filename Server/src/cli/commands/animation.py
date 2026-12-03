@@ -24,6 +24,10 @@ _TOP_LEVEL_KEYS = {
     "runtimeOnly",
 }
 
+_clip_file_id_option = click.option(
+    "--clip-file-id", type=str, help="Exact local file ID of the AnimationClip subasset."
+)
+
 
 def _normalize_params(params: dict[str, Any]) -> dict[str, Any]:
     params = dict(params)
@@ -338,8 +342,9 @@ def clip_create(clip_path: str, name: Optional[str], length: float, loop: bool, 
 
 @clip.command("info")
 @click.argument("clip_path")
+@_clip_file_id_option
 @handle_unity_errors
-def clip_info(clip_path: str):
+def clip_info(clip_path: str, clip_file_id: str | None):
     """Get AnimationClip info (curves, length, events).
 
     \b
@@ -351,6 +356,8 @@ def clip_info(clip_path: str):
         "action": "clip_get_info",
         "clipPath": clip_path,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
 
     result = run_command("manage_animation", _normalize_params(params), config)
     click.echo(format_output(result, config.format))
@@ -358,6 +365,7 @@ def clip_info(clip_path: str):
 
 @clip.command("add-curve")
 @click.argument("clip_path")
+@_clip_file_id_option
 @click.option(
     "--property",
     "-p",
@@ -373,7 +381,9 @@ def clip_info(clip_path: str):
     help='Keyframes as JSON: [[0,0],[0.5,1],[1,0]] or [{"time":0,"value":0},...] Accepts @file or -/@- stdin.',
 )
 @handle_unity_errors
-def clip_add_curve(clip_path: str, property_path: str, component_type: str, keys: str):
+def clip_add_curve(
+    clip_path: str, property_path: str, component_type: str, keys: str, clip_file_id: str | None
+):
     """Add a keyframe curve to an AnimationClip.
 
     \b
@@ -394,6 +404,8 @@ def clip_add_curve(clip_path: str, property_path: str, component_type: str, keys
         "type": component_type,
         "keys": keys_parsed,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
 
     result = run_command("manage_animation", _normalize_params(params), config)
     click.echo(format_output(result, config.format))
@@ -401,6 +413,7 @@ def clip_add_curve(clip_path: str, property_path: str, component_type: str, keys
 
 @clip.command("set-curve")
 @click.argument("clip_path")
+@_clip_file_id_option
 @click.option(
     "--property",
     "-p",
@@ -416,7 +429,9 @@ def clip_add_curve(clip_path: str, property_path: str, component_type: str, keys
     help="Keyframes as JSON: [[0,0],[0.5,1],[1,0]] Accepts @file or -/@- stdin.",
 )
 @handle_unity_errors
-def clip_set_curve(clip_path: str, property_path: str, component_type: str, keys: str):
+def clip_set_curve(
+    clip_path: str, property_path: str, component_type: str, keys: str, clip_file_id: str | None
+):
     """Replace all keyframes on a curve in an AnimationClip.
 
     \b
@@ -437,6 +452,8 @@ def clip_set_curve(clip_path: str, property_path: str, component_type: str, keys
         "type": component_type,
         "keys": keys_parsed,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
 
     result = run_command("manage_animation", _normalize_params(params), config)
     click.echo(format_output(result, config.format))
@@ -444,6 +461,7 @@ def clip_set_curve(clip_path: str, property_path: str, component_type: str, keys
 
 @clip.command("set-vector-curve")
 @click.argument("clip_path")
+@_clip_file_id_option
 @click.option(
     "--property",
     "-p",
@@ -459,7 +477,9 @@ def clip_set_curve(clip_path: str, property_path: str, component_type: str, keys
     help='Vector3 keyframes as JSON: [{"time":0,"value":[0,1,0]},...] Accepts @file or -/@- stdin.',
 )
 @handle_unity_errors
-def clip_set_vector_curve(clip_path: str, vector_property: str, component_type: str, keys: str):
+def clip_set_vector_curve(
+    clip_path: str, vector_property: str, component_type: str, keys: str, clip_file_id: str | None
+):
     """Set 3 curves (x/y/z) from Vector3 keyframes in one call.
 
     \b
@@ -480,6 +500,8 @@ def clip_set_vector_curve(clip_path: str, vector_property: str, component_type: 
         "type": component_type,
         "keys": keys_parsed,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
 
     result = run_command("manage_animation", _normalize_params(params), config)
     click.echo(format_output(result, config.format))
@@ -541,9 +563,12 @@ def clip_create_preset(clip_path: str, preset: str, duration: float, amplitude: 
 @clip.command("assign")
 @click.argument("target")
 @click.argument("clip_path")
+@_clip_file_id_option
 @click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
 @handle_unity_errors
-def clip_assign(target: str, clip_path: str, search_method: Optional[str]):
+def clip_assign(
+    target: str, clip_path: str, search_method: Optional[str], clip_file_id: str | None
+):
     """Assign an AnimationClip to a GameObject.
 
     Adds an Animation component if the GameObject has no Animator or Animation.
@@ -558,6 +583,8 @@ def clip_assign(target: str, clip_path: str, search_method: Optional[str]):
         "target": target,
         "clipPath": clip_path,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
     if search_method:
         params["searchMethod"] = search_method
 
@@ -567,6 +594,7 @@ def clip_assign(target: str, clip_path: str, search_method: Optional[str]):
 
 @clip.command("add-event")
 @click.argument("clip_path")
+@_clip_file_id_option
 @click.option("--function", "function_name", required=True, help="Function name to call.")
 @click.option("--time", type=float, required=True, help="Time in seconds.")
 @click.option("--string-param", default="", help="String parameter to pass.")
@@ -580,6 +608,7 @@ def clip_add_event(
     string_param: str,
     float_param: float,
     int_param: int,
+    clip_file_id: str | None,
 ):
     """Add an animation event to a clip.
 
@@ -600,6 +629,8 @@ def clip_add_event(
         "floatParameter": float_param,
         "intParameter": int_param,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
 
     result = run_command("manage_animation", _normalize_params(params), config)
     click.echo(format_output(result, config.format))
@@ -609,6 +640,7 @@ def clip_add_event(
 
 @clip.command("remove-event")
 @click.argument("clip_path")
+@_clip_file_id_option
 @click.option("--event-index", type=int, default=None, help="Index of event to remove.")
 @click.option("--function", "function_name", default=None, help="Remove events by function name.")
 @click.option(
@@ -616,7 +648,11 @@ def clip_add_event(
 )
 @handle_unity_errors
 def clip_remove_event(
-    clip_path: str, event_index: Optional[int], function_name: Optional[str], time: Optional[float]
+    clip_path: str,
+    event_index: Optional[int],
+    function_name: Optional[str],
+    time: Optional[float],
+    clip_file_id: str | None,
 ):
     """Remove animation event(s) from a clip.
 
@@ -631,6 +667,8 @@ def clip_remove_event(
         "action": "clip_remove_event",
         "clipPath": clip_path,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
     if event_index is not None:
         params["eventIndex"] = event_index
     if function_name:
@@ -681,6 +719,7 @@ def controller_create(controller_path: str):
 @click.argument("controller_path")
 @click.argument("state_name")
 @click.option("--clip-path", default=None, help="AnimationClip to assign as motion.")
+@_clip_file_id_option
 @click.option("--speed", default=1.0, type=float, help="State playback speed.")
 @click.option("--is-default/--no-default", default=False, help="Set as default state.")
 @click.option("--layer-index", default=0, type=int, help="Layer index.")
@@ -689,6 +728,7 @@ def controller_add_state(
     controller_path: str,
     state_name: str,
     clip_path: Optional[str],
+    clip_file_id: str | None,
     speed: float,
     is_default: bool,
     layer_index: int,
@@ -712,6 +752,8 @@ def controller_add_state(
     }
     if clip_path:
         params["clipPath"] = clip_path
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
 
     result = run_command("manage_animation", _normalize_params(params), config)
     click.echo(format_output(result, config.format))
@@ -1032,6 +1074,7 @@ def controller_create_blend_tree_2d(
 @click.argument("controller_path")
 @click.argument("state_name")
 @click.option("--clip-path", required=True, help="AnimationClip path.")
+@_clip_file_id_option
 @click.option("--threshold", type=float, default=None, help="Threshold for 1D blend tree.")
 @click.option(
     "--position", type=(float, float), default=None, help="Position (x, y) for 2D blend tree."
@@ -1042,6 +1085,7 @@ def controller_add_blend_tree_child(
     controller_path: str,
     state_name: str,
     clip_path: str,
+    clip_file_id: str | None,
     threshold: Optional[float],
     position: Optional[tuple],
     layer_index: int,
@@ -1063,6 +1107,8 @@ def controller_add_blend_tree_child(
         "clipPath": clip_path,
         "layerIndex": layer_index,
     }
+    if clip_file_id is not None:
+        params["clip_file_id"] = clip_file_id
     if threshold is not None:
         params["threshold"] = threshold
     if position is not None:

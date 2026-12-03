@@ -7,6 +7,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 from click.testing import CliRunner
 
 from cli.commands.animation import animation
+from cli.main import cli
 from cli.utils.config import CLIConfig
 from services.tools.manage_animation import (
     ALL_ACTIONS,
@@ -65,6 +66,60 @@ def test_public_runtime_only_fails_closed_on_an_older_peer(action):
     assert result == {"success": False, "error": "unknown_action"}
     assert send.await_count == 1 and writes == []
     assert send.call_args.args[3]["action"] == action + "_runtime"
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments", "action"),
+    [
+        ("add-curve", ["--property", "localPosition.x", "--keys", "[[0,1]]"], "clip_add_curve"),
+        ("set-curve", ["--property", "localPosition.x", "--keys", "[[0,1]]"], "clip_set_curve"),
+        (
+            "set-vector-curve",
+            ["--property", "localPosition", "--keys", '[{"time":0,"value":[0,1,0]}]'],
+            "clip_set_vector_curve",
+        ),
+        ("add-event", ["--function", "Footstep", "--time", "0"], "clip_add_event"),
+        ("remove-event", ["--event-index", "0"], "clip_remove_event"),
+        ("info", [], "clip_get_info"),
+        ("assign", [], "clip_assign"),
+        ("add-state", [], "controller_add_state"),
+        ("add-blend-tree-child", ["--threshold", "1.0"], "controller_add_blend_tree_child"),
+    ],
+)
+def test_dedicated_cli_preserves_exact_clip_id_and_native_rejection(
+    runner, command, arguments, action
+):
+    clip_path = "Assets/Animations/Player.fbx"
+    clip_id, stale = "-9223372036854775807", "9223372036854775807"
+    rejection = {"success": False, "message": "clip_file_id is stale or ambiguous."}
+    accepted = []
+
+    async def peer(tool, params, _config, _timeout):
+        assert tool == "manage_animation"
+        assert params["action"] == action and params["clipPath"] == clip_path
+        file_id = params["properties"]["clip_file_id"]
+        if file_id == stale:
+            return rejection
+        assert file_id == clip_id
+        accepted.append(file_id)
+        return {"success": True}
+
+    if action.startswith("controller_"):
+        args = ["controller", command, "Assets/Player.controller", "Walk", "--clip-path", clip_path]
+    elif action == "clip_assign":
+        args = ["clip", command, "Player", clip_path]
+    else:
+        args = ["clip", command, clip_path]
+    with patch("cli.utils.connection.send_command", side_effect=peer) as sent:
+        for file_id, exit_code in ((clip_id, 0), (stale, 1)):
+            result = runner.invoke(
+                cli,
+                ["--format", "json", "animation", *args, *arguments, f"--clip-file-id={file_id}"],
+            )
+            assert result.exit_code == exit_code, result.output
+            assert json.loads(result.output) == (rejection if exit_code else {"success": True})
+    assert sent.await_count == 2
+    assert accepted == [clip_id]
 
 
 # =============================================================================
