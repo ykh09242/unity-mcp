@@ -93,13 +93,13 @@ def png(path, color=(0, 0, 0, 255), size=(2, 2)):
     return path
 
 
-def checkpoint_report(image):
-    value = report()
+def checkpoint_report(image, step_index, iteration):
+    value = report(states=("passed",) * iteration)
     value["steps"] = [
         {
             "stage": "main",
-            "step_index": 0,
-            "iteration": 1,
+            "step_index": step_index,
+            "iteration": iteration,
             "name": "Menu",
             "action": "wait_object",
             "screenshot": {
@@ -129,12 +129,16 @@ def checkpoint_report(image):
         "environment",
         "unknown_environment",
         "missing_environment",
+        "last_checkpoint",
+        "step_past_end",
+        "repeat_past_end",
     ],
 )
 def test_report_pairing_checks_identity_hash_and_containment(command_group, tmp_path, mutation):
     image = png(tmp_path / "capture.png")
-    left = write_json(tmp_path / "left.json", checkpoint_report(image))
-    candidate = checkpoint_report(image)
+    step_index, iteration = (127, 100) if mutation == "last_checkpoint" else (0, 1)
+    left = write_json(tmp_path / "left.json", checkpoint_report(image, step_index, iteration))
+    candidate = checkpoint_report(image, step_index, iteration)
     capture = candidate["steps"][0]["screenshot"]
     if mutation == "hash":
         capture["sha256"] = "f" * 64
@@ -169,9 +173,11 @@ def test_report_pairing_checks_identity_hash_and_containment(command_group, tmp_
             "--stage",
             "main",
             "--step-index",
-            "0",
+            "128" if mutation == "step_past_end" else str(step_index),
             "--iteration",
-            "1",
+            "101" if mutation == "repeat_past_end" else str(iteration),
         ],
     )
-    assert result.exit_code == (0 if mutation is None else 2), result.output
+    assert result.exit_code == (0 if mutation in (None, "last_checkpoint") else 2), result.output
+    if mutation in ("step_past_end", "repeat_past_end"):
+        assert "Invalid value for" in result.output

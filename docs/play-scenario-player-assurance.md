@@ -133,7 +133,7 @@ terminating an unresponsive owned child. Never manufacture a successful `run.jso
 
 ## Compare bounded repeat sessions
 
-`player-run --repeat-count N` repeats in one Player, with `N` from 1 through 10. For longer foreground
+`player-run --repeat-count N` repeats in one Player, with `N` from 1 through 100. For longer foreground
 investigations, `player-session` coordinates sequential owned processes:
 
 ```sh
@@ -149,9 +149,8 @@ unity-mcp --format json play-scenario player-session <build-directory> \
 | `fresh-process` | Every iteration starts a new Player. |
 | `compare` | Executes both modes and reports their outcomes separately. |
 
-Batch size is 2-10. Iterations are 1-1,000 per selected mode, and only one child runs at a time.
-A shared-batch session does not keep one process alive across all batches. It can expose differences
-within that batch size; it cannot rule out state retained only after more than ten continuous repeats.
+Batch size is 2-100, with a default of 10. Iterations are 1-1,000 per selected mode, and only one child runs at a time.
+Each shared batch starts a fresh process. It can reveal state retained across up to the selected number of repeats.
 The scenario's explicit setup/reset/cleanup contract still applies inside each batch.
 
 The session deadline stops new admission and cancels an active child once, allowing its bounded

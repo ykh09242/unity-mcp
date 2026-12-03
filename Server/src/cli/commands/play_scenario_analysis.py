@@ -14,6 +14,7 @@ from cli.utils.play_scenario_flakiness import analyze_flakiness
 from cli.utils.play_scenario_history import analyze_history
 from cli.utils.play_scenario_visual_compare import VisualPair, compare_visual, load_visual_policy
 from cli.utils.play_scenario_visual_reports import CheckpointSelection, pair_visual_reports
+from models.play_scenario_limits import MAX_REPEATS, MAX_SCENARIO_STEPS
 
 
 @click.command("analyze-flakiness")
@@ -107,8 +108,8 @@ def compare_saved_visual(
 @click.option("--policy", required=True, type=click.Path(dir_okay=False, path_type=Path))
 @click.option("--checkpoint", required=True)
 @click.option("--stage", required=True, type=click.Choice(["setup", "main", "cleanup"]))
-@click.option("--step-index", required=True, type=click.IntRange(0, 63))
-@click.option("--iteration", required=True, type=click.IntRange(1, 10))
+@click.option("--step-index", required=True, type=click.IntRange(0, MAX_SCENARIO_STEPS - 1))
+@click.option("--iteration", required=True, type=click.IntRange(1, MAX_REPEATS))
 @click.option("--output-dir", type=click.Path(file_okay=False, path_type=Path))
 def compare_saved_visual_reports(
     baseline: Path,
