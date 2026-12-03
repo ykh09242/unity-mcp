@@ -708,6 +708,40 @@ def test_inherited_receiver_uses_partial_base_assembly_and_generic_arity():
     assert keys(index) == {"one", "two"}
 
 
+def test_inherited_calls_and_constant_keys_precede_static_imports_and_rebind():
+    caller = facts(
+        "caller",
+        """using static UnityEngine.Resources;
+        using static Keys;
+        class Caller : Middle { void Run() {
+            Load("two");
+            global::UnityEngine.Resources.Load(K);
+        } }
+        class Middle : Base {}
+        class Keys { public const string K = "three"; }""",
+    )
+    noop = facts(
+        "base", 'class Base { protected void Load(string k) {} protected const string K = "one"; }'
+    )
+    wrapper = facts(
+        "base",
+        """class Base { protected void Load(string k) { UnityEngine.Resources.Load(k); }
+        private const string K = "one"; }""",
+    )
+    index = AnalysisIndex([caller, noop], catalog())
+    assert keys(index) == {"one"}
+    assert "base" in index.dependencies["caller"]
+    assert "caller" in index.update([wrapper])
+    assert keys(index) == {"two", "three"}
+    assert "caller" in index.update([], removed=["base"])
+    result = index.analyze("caller")
+    assert not result.edges
+    assert {issue["reason"] for issue in result.unresolved} == {
+        "dynamic_key",
+        "unresolved_receiver",
+    }
+
+
 def test_unity_base_allows_alias_and_project_wrapper_but_keeps_data_member_shadowing():
     caller = facts(
         "caller",

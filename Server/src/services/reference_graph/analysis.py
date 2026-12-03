@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 32
+ANALYSIS_VERSION = 33
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1113,9 +1113,11 @@ def parse_csharp(
                 initializer_bodies.add(body)
             elif tokens[i].text in (";", ","):
                 initializer_bodies.discard(body)
+            parameter_list = generic_ends.get(i + 1, i) + 1
             inherited_member = tokens[i].kind == "id" and (
                 tokens[i - 1].text in ("class", "struct", "record", "interface", "enum")
-                or i + 1 in declarations
+                or parameter_list < len(tokens)
+                and tokens[parameter_list].text == "("
             )
         if (
             not inside_body[i]
@@ -1150,9 +1152,14 @@ def parse_csharp(
                 inherited_member = True
         if inherited_member and body not in initializer_bodies:
             if "public" in modifiers or "protected" in modifiers and "private" not in modifiers:
-                class_bodies[body].members[tokens[i].text] = "inherited"
+                access = "inherited"
             elif "internal" in modifiers or "protected" in modifiers:
-                class_bodies[body].members[tokens[i].text] = "assembly"
+                access = "assembly"
+            else:
+                access = "private"
+            members = class_bodies[body].members
+            name = tokens[i].text
+            members[name] = access if members.get(name, access) == access else "mixed"
 
     def lexical_binding(position, name):
         if ranges := loop_ranges.get(name):
@@ -2210,6 +2217,7 @@ class AnalysisIndex:
         *,
         partial_receiver=False,
         lookup_owner: str | None = None,
+        inherited_members: dict | None = None,
     ) -> list[str]:
         lookup_owner = lookup_owner or item.owner
         if name.startswith("global::"):
@@ -2234,6 +2242,18 @@ class AnalysisIndex:
             local_constants = partial_receiver and item.owner in self.types.get(scope, ())
             if self._declared(item, full, local_constants):
                 return [full]
+            if inherited_members is not None and first == name:
+                for owner, part in self.class_parts.get(scope, ()):
+                    if owner != item.owner:
+                        continue
+                    key = (part.identity, name)
+                    if key not in inherited_members:
+                        inherited_members[key] = self._inherited_member(
+                            item, scope, part.identity, name
+                        )
+                    member = inherited_members[key]
+                    if member is not None:
+                        return [member] if member else []
             # A bound member already identifies the candidate. Track its head only
             # when that head can change where the unresolved lookup continues.
             self._lookup_names(lookup_owner, [head])
@@ -2307,7 +2327,7 @@ class AnalysisIndex:
             return self.constant_cache[item.owner][key]
         matches = [
             (full, row)
-            for full in self._names(item, name, scope, import_scope)
+            for full in self._names(item, name, scope, import_scope, inherited_members={})
             for row in self.constants.get(full, ())
             if self._visible(item, row[0])
         ]
@@ -2405,8 +2425,8 @@ class AnalysisIndex:
                 bound.append(self._expand(self.facts[owner], default, {}))
         return tuple(bound)
 
-    def _inherited_receiver(self, item: Facts, scope: str, type_id: str, receiver: str) -> bool:
-        """Only accept a short loader qualifier after accounting for its class hierarchy."""
+    def _inherited_member(self, item: Facts, scope: str, type_id: str, receiver: str) -> str | None:
+        """Return a qualified member, None for absence, or an empty name for uncertainty."""
         assembly = item.build.get("assembly", "")
         self._lookup_names(item.owner, [item.field_symbol(type_id + ":base")])
         pending = [
@@ -2421,7 +2441,7 @@ class AnalysisIndex:
             self.check()
             owner, part = pending.pop()
             if id(part) in seen:
-                continue
+                return ""
             seen.add(id(part))
             self._depend(item.owner, (owner,))
             source = self.facts[owner]
@@ -2452,27 +2472,29 @@ class AnalysisIndex:
                     and all(receiver not in members for members in known)
                 ):
                     continue
-                return True
+                return ""
             # Distinct visible types of the same arity cannot establish a base binding.
             if (
                 len({(self.facts[o].build.get("assembly", ""), b.identity) for o, b in parents})
                 != 1
             ):
-                return True
-            for base_owner, base in parents:
-                self._depend(item.owner, (base_owner,))
-                access = base.members.get(receiver)
-                if access == "inherited" or (
-                    access == "assembly"
-                    and self.facts[base_owner].build.get("assembly", "") == assembly
-                ):
-                    return True
-                if base.base:
-                    pending.append((base_owner, base))
-        return False
+                return ""
+            self._depend(item.owner, (base_owner for base_owner, _ in parents))
+            access = {base.members[receiver] for _, base in parents if receiver in base.members}
+            if "mixed" in access or len(access) > 1:
+                # Overloads can differ in accessibility even across partial declarations.
+                return ""
+            base_owner, base = parents[0]
+            if "inherited" in access or (
+                "assembly" in access
+                and self.facts[base_owner].build.get("assembly", "") == assembly
+            ):
+                return base.name + "." + receiver
+            pending.extend((base_owner, base) for base_owner, base in parents if base.base)
+        return None
 
     def _resolve_call(
-        self, item: Facts, call: Call, inherited: dict[tuple[str, str], bool]
+        self, item: Facts, call: Call, inherited: dict[tuple[str, str], str | None]
     ) -> tuple[list[Effect], str | None, str | None, tuple[Expr, ...]]:
         if call.shadowed_receiver:
             return [], None, "unresolved_receiver", ()
@@ -2496,8 +2518,8 @@ class AnalysisIndex:
                     break
                 key = (type_id, receiver)
                 if key not in inherited:
-                    inherited[key] = self._inherited_receiver(item, enclosing, type_id, receiver)
-                if inherited[key]:
+                    inherited[key] = self._inherited_member(item, enclosing, type_id, receiver)
+                if inherited[key] is not None:
                     return [], None, "unresolved_receiver", ()
         for field in call.receiver_fields:
             symbol = item.field_symbol(field)
@@ -2510,9 +2532,16 @@ class AnalysisIndex:
             [call.local_function]
             if call.local_function
             else self._names(
-                item, call.name, call.scope, call.import_scope, partial_receiver=partial_receiver
+                item,
+                call.name,
+                call.scope,
+                call.import_scope,
+                partial_receiver=partial_receiver,
+                inherited_members=inherited if not qualifier else None,
             )
         )
+        if not names:
+            return [], None, "unresolved_receiver", ()
         rule_matches = [self.rules[name] for name in names if name in self.rules]
         if len(rule_matches) > 1:
             return [], None, "ambiguous_call", ()
