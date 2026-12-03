@@ -230,6 +230,10 @@ class _UnityProtocolError(ValueError):
     """A Unity greeting or response cannot be safely decoded or reused."""
 
 
+class _StdioPreDispatchTimeout(TimeoutError):
+    """This wire attempt expired before it could send a command payload."""
+
+
 class _StdioTargetUnavailable(ConnectionError):
     """Selection failed before dispatch with a transport-owned reason."""
 
@@ -931,7 +935,9 @@ class UnityConnection:
             if cancelled is not None and cancelled.is_set():
                 raise CommandResumeAbandoned()
             if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError("Unity command exceeded total deadline waiting for connection")
+                raise _StdioPreDispatchTimeout(
+                    "Unity command exceeded total deadline waiting for connection"
+                )
             return deadline
 
         with checked_lock(self._io_lock, check):
@@ -1069,7 +1075,8 @@ class UnityConnection:
 
         def check_retry() -> float | None:
             check_cancelled()
-            self._check_deadline(deadline)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _StdioPreDispatchTimeout("Unity command exceeded total deadline")
             return deadline
 
         # Canonical IDs end in the hash; older IDs may be just the hash.
@@ -1088,7 +1095,7 @@ class UnityConnection:
                     total_timeout,
                     attempt,
                 )
-                raise TimeoutError(
+                raise _StdioPreDispatchTimeout(
                     f"Command '{command_type}' exceeded total deadline of "
                     f"{total_timeout:.1f}s (connection wedged or Unity unresponsive)"
                 )
@@ -3491,6 +3498,8 @@ async def _async_send_command_attempt(
                     # Running transport owns deadline classification, including
                     # a lost response's outcome_unknown. Do not replace it.
                     dispatch_result = await asyncio.shield(completion)
+        except _StdioPreDispatchTimeout:
+            return pre_dispatch_timeout()
         except asyncio.CancelledError:
             state.cancelled.set()
             conn._revoke_stdio_progress(state.cancelled)

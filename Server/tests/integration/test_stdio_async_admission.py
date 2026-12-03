@@ -527,6 +527,42 @@ async def test_admission_wait_consumes_original_deadline_without_dispatch(enviro
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sync_waiter", [False, True])
+async def test_socket_lock_deadline_behind_synchronous_owner(environment, monkeypatch, sync_waiter):
+    pool, sockets = environment
+    instance = "Main@deadbeef"
+    conn = pool._connections[instance]
+    main = sockets[instance]
+    monkeypatch.setattr(uc, "get_unity_connection", lambda _: conn)
+    owner = asyncio.create_task(asyncio.to_thread(conn.send_command, "get_editor_state", {}))
+    try:
+        await wait_event(main.sent)
+        monkeypatch.setattr(config, "command_total_timeout", 0.15)
+        if sync_waiter:
+            with pytest.raises(TimeoutError, match="waiting for connection"):
+                await asyncio.to_thread(
+                    uc.send_command_with_retry,
+                    "get_test_job",
+                    {"job_id": "existing"},
+                    instance_id=instance,
+                )
+        else:
+            result = await uc.async_send_command_with_retry(
+                "get_test_job", {"job_id": "existing"}, instance_id=instance
+            )
+            assert result.success is False
+            assert result.data == {
+                "reason": "command_deadline_exceeded",
+                "dispatch": "not_dispatched",
+            }
+    finally:
+        main.release.set()
+        first_result = await owner
+    assert first_result == {"success": True, "tag": "get_editor_state"}
+    assert main.tags == ["get_editor_state"]
+
+
+@pytest.mark.asyncio
 async def test_selection_consumes_request_deadline(environment, monkeypatch):
     pool, sockets = environment
     main = sockets["Main@deadbeef"]
