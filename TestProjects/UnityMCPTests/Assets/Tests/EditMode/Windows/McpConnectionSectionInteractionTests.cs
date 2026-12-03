@@ -427,9 +427,12 @@ namespace MCPForUnityTests.Editor.Windows
                 connection.rootVisualElement.Add(dropdown);
                 connection.rootVisualElement.Add(urlField);
                 connection.rootVisualElement.Add(nextField);
+                int urlFocusOuts = 0;
+                urlField.RegisterCallback<FocusOutEvent>(_ => urlFocusOuts++);
 
                 // Exercise the Preferences window's normal save and cache invalidation.
                 preferences.CreateGUI();
+                connection.Focus();
                 urlField.Focus();
                 urlField.value = originalScope == "local" ? "http://127.0.0.1:6060" : "https://discarded.example";
                 var item = new EditorPrefItem
@@ -443,11 +446,9 @@ namespace MCPForUnityTests.Editor.Windows
 
                 Assert.AreEqual(expectedProtocol, dropdown.value.ToString());
                 Assert.AreEqual(expectedUrl, urlField.value);
-                using (var focusOut = FocusOutEvent.GetPooled())
-                {
-                    focusOut.target = urlField;
-                    urlField.SendEvent(focusOut);
-                }
+                int beforeFocusOut = urlFocusOuts;
+                nextField.Focus();
+                Assert.Greater(urlFocusOuts, beforeFocusOut, "Moving focus must run the URL field's focus-out callback.");
                 Assert.AreEqual(localUrl, HttpEndpointUtility.GetLocalBaseUrl());
                 Assert.AreEqual(remoteUrl, HttpEndpointUtility.GetRemoteBaseUrl());
 
