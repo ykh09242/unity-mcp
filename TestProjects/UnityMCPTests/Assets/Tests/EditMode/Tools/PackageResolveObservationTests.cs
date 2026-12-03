@@ -343,6 +343,9 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("Alpha", "https://beta.test", true, false)]
         [TestCase("Alpha", null, false, true)]
         [TestCase(null, "https://alpha.test", true, true)]
+        [TestCase("Alpha", null, false, true, "Beta", "https://beta.test", "json-null")]
+        [TestCase(null, "https://alpha.test", true, true, "Beta", "https://beta.test", "omitted")]
+        [TestCase("Alpha", "", false, false)]
         [TestCase("Alpha", "https://alpha.test", false, true)]
         [TestCase("Alpha", null, false, false, "Alpha")]
         [TestCase(null, "https://alpha.test", true, false, "Beta", "https://alpha.test")]
@@ -352,7 +355,8 @@ namespace MCPForUnityTests.Editor.Tools
             bool reverse,
             bool succeeds,
             string secondName = "Beta",
-            string secondUrl = "https://beta.test"
+            string secondUrl = "https://beta.test",
+            string missingEncoding = "typed-null"
         )
         {
             string root = Path.Combine(Path.GetTempPath(), "McpRegistrySelectors_" + Guid.NewGuid().ToString("N"));
@@ -366,16 +370,18 @@ namespace MCPForUnityTests.Editor.Tools
                 string original = new JObject { ["scopedRegistries"] = reverse ? new JArray(beta, alpha) : new JArray(alpha, beta) }.ToString();
                 File.WriteAllText(path, original);
                 Set(typeof(ManagePackages), "_registryDataPathForTests", (Func<string>)(() => Path.Combine(root, "Assets")));
-                var result = JObject.FromObject(
-                    ManagePackages.HandleCommand(
-                        new JObject
-                        {
-                            ["action"] = "remove_registry",
-                            ["name"] = name,
-                            ["url"] = url,
-                        }
-                    )
-                );
+                var request = new JObject
+                {
+                    ["action"] = "remove_registry",
+                    ["name"] = name,
+                    ["url"] = url,
+                };
+                string missingKey = name == null ? "name" : "url";
+                if (missingEncoding == "omitted")
+                    request.Remove(missingKey);
+                else if (missingEncoding == "json-null")
+                    request[missingKey] = JValue.CreateNull();
+                var result = JObject.FromObject(ManagePackages.HandleCommand(request));
                 Assert.AreEqual(succeeds, result.Value<bool>("success"), result.ToString());
                 Assert.AreEqual(succeeds ? 1 : 0, invocations);
                 if (succeeds)
