@@ -183,6 +183,24 @@ def test_shared_report_fixture_retains_beta_python_contract_validation() -> None
     assert jobs["python_tests"]["uses"] == "./.github/workflows/python-tests.yml"
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Harbor/ProjectSettings/MCPForUnity/PlayScenarios/berth-number.json",
+        "Harbor/Assets/Dock.unity",
+        "Observatory/ProjectSettings/MCPForUnity/PlayScenarios/instrument-name.json",
+    ],
+)
+def test_independent_project_selects_contracts_on_pr_and_qualification_on_beta(path):
+    changed = f"TestProjects/VerificationProjects/{path}"
+    assert (ROOT / changed).is_file()
+    assert selected("python-tests.yml", "pull_request", "beta", changed, "synchronize")
+    assert selected("fork-beta-tools.yml", "push", "beta", changed)
+    assert selected("release-qualification.yml", "push", "beta", changed)
+    for name in ("release-qualification.yml", "unity-tests.yml", "unity-player-tests.yml"):
+        assert not selected(name, "pull_request", "beta", changed, "synchronize")
+
+
 @pytest.mark.parametrize("target", ["main", "beta"])
 @pytest.mark.parametrize("activity", ["opened", "synchronize", "reopened"])
 @pytest.mark.parametrize(

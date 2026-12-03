@@ -152,6 +152,7 @@ def test_qualification_reuses_exact_sha_and_selected_pair_with_full_native_scope
         "backend": "mono",
         "player_profile": "standard",
         "require_player_e2e": True,
+        "native_control": "${{ github.repository == 'ykh09242/unity-mcp' && 'project-states' || 'none' }}",
     }
     assert jobs["player"]["needs"] == ["identity", "reload", "windows_vfx"]
     assert jobs["player"]["secrets"] == {

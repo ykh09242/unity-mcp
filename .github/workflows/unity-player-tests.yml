@@ -28,6 +28,10 @@ on:
         default: none
   workflow_call:
     inputs:
+      native_control:
+        description: Additional Windows Mono Player change control
+        type: string
+        default: none
       backend:
         type: string
         required: false

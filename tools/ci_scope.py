@@ -29,6 +29,7 @@ QUALIFICATION_PREFIXES = (
     "MCPForUnity/",
     "Server/",
     "TestProjects/UnityMCPTests/",
+    "TestProjects/VerificationProjects/",
     "CustomTools/",
     "tools/",
     ".github/workflows/",

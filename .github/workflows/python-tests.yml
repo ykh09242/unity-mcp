@@ -9,6 +9,8 @@ on:
       - docker-compose.remote.yml
       - Server/**
       - MCPForUnity/**
+      - TestProjects/VerificationProjects/**
+      - TestProjects/VerificationProjects/**
       # Shared inputs consumed by Python and native EditMode contract fixtures.
       - TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/asset-move-contract.json
       - TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/PlayScenarios/Fixtures/shared-report-contract.json

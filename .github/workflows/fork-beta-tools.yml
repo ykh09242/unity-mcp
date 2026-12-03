@@ -15,6 +15,7 @@ on:
       - CustomTools/**
       - website/docs/reference/tools/**
       - TestProjects/UnityMCPTests/**
+      - TestProjects/VerificationProjects/**
       - tools/**
       - manifest.json
       - unity-mcp-skill/**

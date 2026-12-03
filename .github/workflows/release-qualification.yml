@@ -12,6 +12,7 @@ on:
       - .claude/skills/unity-mcp-skill/**
       - Server/**
       - TestProjects/UnityMCPTests/**
+      - TestProjects/VerificationProjects/**
       - CustomTools/**
       - manifest.json
       - release-source-inputs.json
@@ -170,6 +171,7 @@ jobs:
       backend: mono
       player_profile: standard
       require_player_e2e: true
+      native_control: ${{ github.repository == 'ykh09242/unity-mcp' && 'project-states' || 'none' }}
     secrets:
       UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
       UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
