@@ -50,6 +50,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private Label localServerStatus;
         private Button showLaunchLog;
         private Action<string> showLaunchLogDialog = text => EditorUtility.DisplayDialog("Local HTTP Server Launch Log", text, "OK");
+        private Action<string> revealLaunchLog = EditorUtility.RevealInFinder;
         private Toggle keepLocalServerAliveToggle;
         private VisualElement unitySocketPortRow;
         private TextField unityPortField;
@@ -729,11 +730,12 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             bool owned = lastLocalServerState == LocalHttpServerState.OwnedServer;
             bool free = lastLocalServerState == LocalHttpServerState.Unavailable;
+            var failure = free && httpLocalSelected && localProbeHasResult ? GetLocalLaunchFailure(localUrl) : default;
             if (!owned && pendingLaunch != PendingLaunchState.None && (free || pendingLaunch != PendingLaunchState.Waiting))
             {
                 bool cancellable = pendingLaunch == PendingLaunchState.Cancellable || pendingLaunch == PendingLaunchState.Cancelling;
-                string log = MCPServiceLocator.Server.GetLocalHttpServerLaunchLogPath();
-                showLaunchLog?.EnableInClassList("hidden", !System.IO.File.Exists(log));
+                string log = free ? GetCurrentLaunchLogPath(localUrl) : null;
+                UpdateLaunchLogButton(log, !string.IsNullOrEmpty(failure.Log));
                 startHttpServerButton.style.display = DisplayStyle.Flex;
                 startHttpServerButton.text = cancellable
                     ? (pendingLaunch == PendingLaunchState.Cancelling ? "Retry Cancellation" : "Cancel Launch")
@@ -751,8 +753,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 }
                 return;
             }
-            var failure = free && httpLocalSelected && localProbeHasResult ? GetLocalLaunchFailure(localUrl) : default;
-            showLaunchLog?.EnableInClassList("hidden", string.IsNullOrEmpty(failure.Log));
+            UpdateLaunchLogButton(failure.Reason == null ? null : GetCurrentLaunchLogPath(localUrl), !string.IsNullOrEmpty(failure.Log));
             startHttpServerButton.style.display = owned || free ? DisplayStyle.Flex : DisplayStyle.None;
             startHttpServerButton.text =
                 owned ? "Stop Server"
@@ -773,20 +774,38 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private static (string Reason, string Log) GetLocalLaunchFailure(string url) =>
             (MCPServiceLocator.Server as ILocalHttpLaunchDiagnostics)?.GetLastLaunchFailure(url) ?? default;
 
+        private static string GetCurrentLaunchLogPath(string url) => (MCPServiceLocator.Server as ILocalHttpLaunchDiagnostics)?.GetCurrentLaunchLogPath(url);
+
+        private void UpdateLaunchLogButton(string path, bool hasSnapshot)
+        {
+            if (showLaunchLog == null)
+                return;
+            bool hasFile = System.IO.File.Exists(path);
+            showLaunchLog.EnableInClassList("hidden", !hasFile && !hasSnapshot);
+            showLaunchLog.tooltip = hasFile ? "Show the full launch log in its folder." : "Read the saved launch log excerpt with credentials redacted.";
+        }
+
         private void OnShowLaunchLogClicked()
         {
             if (!IsHttpLocalSelected() || !EditorConfigurationCache.Instance.UseHttpTransport || HttpEndpointUtility.IsRemoteScope())
                 return;
             string url = HttpEndpointUtility.GetLocalBaseUrl();
-            if (!string.Equals(url, localProbeUrl, StringComparison.Ordinal))
+            if (
+                !localProbeHasResult
+                || lastLocalServerState != LocalHttpServerState.Unavailable
+                || !string.Equals(url, localProbeUrl, StringComparison.Ordinal)
+            )
                 return;
 
-            string log =
-                pendingLaunch != PendingLaunchState.None ? (MCPServiceLocator.Server as ILocalHttpLaunchDiagnostics)?.GetRedactedLaunchLog(url)
-                : lastLocalServerState == LocalHttpServerState.Unavailable ? GetLocalLaunchFailure(url).Log
-                : null;
-            if (!string.IsNullOrEmpty(log))
-                showLaunchLogDialog(log);
+            var failure = GetLocalLaunchFailure(url);
+            if (pendingLaunch == PendingLaunchState.None && failure.Reason == null)
+                return;
+
+            string path = GetCurrentLaunchLogPath(url);
+            if (System.IO.File.Exists(path))
+                revealLaunchLog(path);
+            else if (!string.IsNullOrEmpty(failure.Log))
+                showLaunchLogDialog(failure.Log);
         }
 
         private void ResetLocalProbe()

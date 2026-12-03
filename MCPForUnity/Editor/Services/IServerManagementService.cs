@@ -33,7 +33,7 @@ namespace MCPForUnity.Editor.Services
     internal interface ILocalHttpLaunchDiagnostics
     {
         (string Reason, string Log) GetLastLaunchFailure(string localUrl);
-        string GetRedactedLaunchLog(string localUrl);
+        string GetCurrentLaunchLogPath(string localUrl);
     }
 
     public interface IAsyncLocalHttpServerProbe

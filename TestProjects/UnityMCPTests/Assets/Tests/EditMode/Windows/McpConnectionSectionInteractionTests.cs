@@ -1012,17 +1012,23 @@ namespace MCPForUnityTests.Editor.Windows
             var logButton = new Button();
             var status = new Label();
             string shownLog = null;
+            string revealedPath = null;
             Set(section, "startHttpServerButton", start);
             Set(section, "showLaunchLog", logButton);
             Set(section, "localServerStatus", status);
             Set(section, "showLaunchLogDialog", (Action<string>)(text => shownLog = text));
+            Set(section, "revealLaunchLog", (Action<string>)(path => revealedPath = path));
             server.LogPath = System.IO.Path.GetTempFileName();
+            server.LaunchEndpoint = HttpEndpointUtility.GetLocalBaseUrl();
             try
             {
                 server.Pending = PendingLaunchState.Waiting;
                 section.UpdateConnectionStatus();
                 Assert.AreEqual("Starting…", start.text);
                 Assert.IsFalse(logButton.ClassListContains("hidden"));
+                Invoke(section, "OnShowLaunchLogClicked");
+                Assert.AreEqual(server.LogPath, revealedPath);
+                Assert.IsNull(shownLog);
 
                 server.Alive = false;
                 server.Pending = PendingLaunchState.None;
@@ -1032,24 +1038,42 @@ namespace MCPForUnityTests.Editor.Windows
                 Assert.IsTrue(start.enabledSelf);
                 StringAssert.Contains("exited before", status.text);
                 Assert.IsFalse(logButton.ClassListContains("hidden"));
+                revealedPath = null;
+                Invoke(section, "OnShowLaunchLogClicked");
+                Assert.AreEqual(server.LogPath, revealedPath);
+                Assert.IsNull(shownLog);
+
+                System.IO.File.Delete(server.LogPath);
+                section.UpdateConnectionStatus();
+                Assert.IsFalse(logButton.ClassListContains("hidden"));
+                revealedPath = null;
                 Invoke(section, "OnShowLaunchLogClicked");
                 Assert.AreEqual(FakeServer.RedactedLog, shownLog);
+                Assert.IsNull(revealedPath);
                 section.UpdateConnectionStatus();
                 Assert.AreEqual(1, server.LaunchFailures);
 
                 server.State = LocalHttpServerState.ExternalServer;
+                System.IO.File.WriteAllText(server.LogPath, "full launch output");
                 Set(section, "lastLocalServerRunningPollTime", double.NegativeInfinity);
                 section.UpdateConnectionStatus();
                 StringAssert.Contains("managed elsewhere", status.text);
                 Assert.IsTrue(logButton.ClassListContains("hidden"));
                 Assert.AreEqual(DisplayStyle.None, start.style.display.value);
                 Assert.AreEqual(0, server.StopCalls);
+                shownLog = null;
+                Invoke(section, "OnShowLaunchLogClicked");
+                Assert.IsNull(revealedPath);
+                Assert.IsNull(shownLog);
 
                 server.State = LocalHttpServerState.Unavailable;
-                HttpEndpointUtility.SaveLocalBaseUrl("http://localhost:8080");
+                HttpEndpointUtility.SaveLocalBaseUrl("http://127.0.0.2:8080");
                 section.UpdateConnectionStatus();
                 Assert.IsTrue(logButton.ClassListContains("hidden"));
                 Assert.IsEmpty(status.text);
+                Invoke(section, "OnShowLaunchLogClicked");
+                Assert.IsNull(revealedPath);
+                Assert.IsNull(shownLog);
             }
             finally
             {
@@ -1067,6 +1091,7 @@ namespace MCPForUnityTests.Editor.Windows
             public int CancelCalls;
             private string failedEndpoint;
             public string LogPath;
+            public string LaunchEndpoint;
             public int LaunchFailures;
             public const string RedactedLog = "The process stopped with an error. ***REDACTED***";
 
@@ -1095,7 +1120,8 @@ namespace MCPForUnityTests.Editor.Windows
             public (string Reason, string Log) GetLastLaunchFailure(string localUrl) =>
                 failedEndpoint == localUrl ? ("The launcher exited before the server became reachable.", RedactedLog) : default;
 
-            public string GetRedactedLaunchLog(string localUrl) => RedactedLog;
+            public string GetCurrentLaunchLogPath(string localUrl) =>
+                LaunchEndpoint == null || LaunchEndpoint == localUrl ? GetLocalHttpServerLaunchLogPath() : null;
 
             public bool IsManagedServerLaunchProcessAlive() => Alive;
 

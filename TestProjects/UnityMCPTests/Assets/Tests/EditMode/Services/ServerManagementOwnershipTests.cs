@@ -553,9 +553,15 @@ namespace MCPForUnityTests.Editor.Services
             Assert.That(captured.Log, Does.Contain("***REDACTED***"));
             Assert.That(captured.Log, Does.Not.Contain("synthetic-secret"));
             Assert.That(captured.Log, Does.Not.Contain(launcher.Arguments[5]));
-            Assert.IsNull(diagnostics.GetLastLaunchFailure("http://localhost:" + Port).Reason, "The same port is insufficient.");
+            Assert.IsNull(diagnostics.GetLastLaunchFailure("http://127.0.0.2:" + Port).Reason, "The same port is insufficient.");
+            var path = diagnostics.GetCurrentLaunchLogPath("http://127.0.0.1:" + Port);
+            Assert.AreEqual(service.GetLocalHttpServerLaunchLogPath(), path);
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.2:" + Port);
+            Assert.IsNull(diagnostics.GetCurrentLaunchLogPath("http://127.0.0.2:" + Port));
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:" + Port);
 
-            File.WriteAllText(service.GetLocalHttpServerLaunchLogPath(), "output from another attempt");
+            File.Delete(path);
+            Assert.IsNull(diagnostics.GetCurrentLaunchLogPath("http://127.0.0.1:" + Port));
             Assert.AreEqual(captured, diagnostics.GetLastLaunchFailure("http://127.0.0.1:" + Port));
         }
 
@@ -650,7 +656,18 @@ namespace MCPForUnityTests.Editor.Services
                         yield return null;
                     Assert.Greater(childPid, 1, "The fixture bootstrap did not record its child PID.");
                     using var child = System.Diagnostics.Process.GetProcessById(childPid);
-                    var recreated = new ServerManagementService(_detector, _pids, _terminator);
+                    var recreated = new ServerManagementService(_detector, _pids, _terminator, terminalLauncher: launcher);
+                    var diagnostics = (ILocalHttpLaunchDiagnostics)recreated;
+                    Assert.AreEqual(log, diagnostics.GetCurrentLaunchLogPath(url));
+                    EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.2:" + Port);
+                    try
+                    {
+                        Assert.IsNull(diagnostics.GetCurrentLaunchLogPath("http://127.0.0.2:" + Port));
+                    }
+                    finally
+                    {
+                        EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, url);
+                    }
                     string gate = Path.Combine(Path.GetDirectoryName(pidFile), "launch-" + _pids.ComputeShortHash(token) + ".pending");
                     File.WriteAllText(gate, childPid.ToString());
                     if (attempt == 1)

@@ -54,6 +54,7 @@ namespace MCPForUnity.Editor.Services
         public string LastStopFailure { get; private set; }
 
         private System.Diagnostics.Process _lastLaunchedProcess;
+        private const string LaunchLogOwnerKey = "MCPForUnity.LocalHttpLaunchLogOwner";
         private string _lastLaunchEndpoint;
         private string _lastLaunchToken;
         private bool _lastLaunchHasLog;
@@ -442,6 +443,8 @@ namespace MCPForUnity.Editor.Services
                     // The launcher owns the bootstrap period before Python writes its PID.
                     if (_pidFileManager is PidFileManager ownedPids)
                         ownedPids.StoreOwnedLaunchProcess(_lastLaunchedProcess, portForPid, instanceToken);
+                    if (_lastLaunchHasLog)
+                        SessionState.SetString(LaunchLogOwnerKey, GetLaunchLogOwner(instanceToken, baseUrlForPid));
                 }
                 return true;
             }
@@ -1316,7 +1319,7 @@ namespace MCPForUnity.Editor.Services
             bool trackedLaunch = string.Equals(_lastLaunchEndpoint, endpoint, StringComparison.Ordinal);
             if (trackedLaunch && string.Equals(_lastLaunchFailure.Endpoint, endpoint, StringComparison.Ordinal))
                 return;
-            string logPath = GetLocalHttpServerLaunchLogPath();
+            string logPath = GetCurrentLaunchLogPath(endpoint, out _);
             string tail = GetRedactedLaunchLog(endpoint);
             string reason =
                 trackedLaunch && HasManagedServerLaunchHandle && !IsManagedServerLaunchProcessAlive()
@@ -1344,20 +1347,39 @@ namespace MCPForUnity.Editor.Services
         (string Reason, string Log) ILocalHttpLaunchDiagnostics.GetLastLaunchFailure(string localUrl) =>
             string.Equals(_lastLaunchFailure.Endpoint, localUrl, StringComparison.Ordinal) ? (_lastLaunchFailure.Reason, _lastLaunchFailure.Log) : default;
 
-        string ILocalHttpLaunchDiagnostics.GetRedactedLaunchLog(string localUrl) => GetRedactedLaunchLog(localUrl);
+        string ILocalHttpLaunchDiagnostics.GetCurrentLaunchLogPath(string localUrl) => GetCurrentLaunchLogPath(localUrl, out _);
+
+        private string GetLaunchLogOwner(string launchToken, string endpoint) => _pidFileManager.ComputeShortHash(launchToken) + "|" + endpoint;
+
+        private string GetCurrentLaunchLogPath(string localUrl, out string launchToken)
+        {
+            launchToken = null;
+            if (!string.Equals(localUrl, HttpEndpointUtility.GetLocalBaseUrl(), StringComparison.Ordinal))
+                return null;
+
+            if (_lastLaunchEndpoint != null)
+            {
+                if (!_lastLaunchHasLog || !string.Equals(_lastLaunchEndpoint, localUrl, StringComparison.Ordinal))
+                    return null;
+                launchToken = _lastLaunchToken;
+            }
+            else if (
+                !TryGetLocalHttpServerHandshake(out _, out launchToken)
+                || SessionState.GetString(LaunchLogOwnerKey, string.Empty) != GetLaunchLogOwner(launchToken, localUrl)
+            )
+                return null;
+
+            string path = GetLocalHttpServerLaunchLogPath();
+            return File.Exists(path) ? path : null;
+        }
 
         private string GetRedactedLaunchLog(string localUrl)
         {
-            if (!string.Equals(localUrl, HttpEndpointUtility.GetLocalBaseUrl(), StringComparison.Ordinal))
-                return null;
-            bool trackedLaunch = string.Equals(_lastLaunchEndpoint, localUrl, StringComparison.Ordinal);
-            if (trackedLaunch && !_lastLaunchHasLog)
-                return null;
-            string path = GetLocalHttpServerLaunchLogPath();
-            if (!File.Exists(path))
+            string path = GetCurrentLaunchLogPath(localUrl, out string launchToken);
+            if (path == null)
                 return null;
 
-            string tail = RedactLaunchLog(TailFile(path, 40), trackedLaunch ? _lastLaunchToken : null);
+            string tail = RedactLaunchLog(TailFile(path, 40), launchToken);
             const int maxDialogCharacters = 6000;
             if (tail.Length > maxDialogCharacters)
                 tail = "[Earlier output omitted]\n" + tail.Substring(tail.Length - maxDialogCharacters);
