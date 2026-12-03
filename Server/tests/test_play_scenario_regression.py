@@ -136,6 +136,7 @@ def test_native_outcome_survives_successful_analysis(tmp_path, monkeypatch, nati
                 "package_version": "1.0",
                 "replay_seed": None,
                 "start_delay_frames": 0,
+                "batch_mode": not options.graphical,
                 "environment": {
                     "schema_version": 1,
                     "operating_system": "Windows 11",
