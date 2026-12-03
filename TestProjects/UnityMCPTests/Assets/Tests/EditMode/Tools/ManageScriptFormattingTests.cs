@@ -205,6 +205,39 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(prefix + replacement + suffix, Read());
         }
 
+        [TestCase(true, "replace_class")]
+        [TestCase(true, "delete_class")]
+        [TestCase(false, "replace_class")]
+        [TestCase(false, "delete_class")]
+        public void ClassEdits_RefuseToDetachConditionalAttributes(bool enabled, string mode)
+        {
+            string source =
+                (enabled ? "#define FEATURE\n" : "#undef FEATURE\n")
+                + "#if FEATURE\n[System.Obsolete]\n#endif\npublic class FormattingProbe {}\npublic class Next {}\n";
+            Write(source);
+            var edit = new JObject
+            {
+                ["mode"] = mode,
+                ["className"] = "FormattingProbe",
+                ["replacement"] = "public class FormattingProbe { int changed; }",
+            };
+            var response = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "edit",
+                        ["name"] = "FormattingProbe",
+                        ["path"] = _folder,
+                        ["edits"] = new JArray(edit),
+                        ["options"] = new JObject { ["refresh"] = "deferred", ["validate"] = "basic" },
+                    }
+                )
+            );
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("conditional_declaration", response.ToString());
+            CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(source), File.ReadAllBytes(_path));
+        }
+
         [Test]
         public void BeforeInsertion_KeepsDocumentationAndAttributeWithAnchor()
         {

@@ -2435,6 +2435,11 @@ namespace MCPForUnity.Editor.Tools
 
                             if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var spanStart, out var spanLength, out var why))
                                 return new ErrorResponse($"replace_class failed: {why}");
+                            if (ClassHeaderCrossesDirective(working, ActiveBuffer(), spanStart, spanLength))
+                                return new ErrorResponse(
+                                    "conditional_declaration",
+                                    "The class header and its metadata cross a directive. Use explicit text ranges."
+                                );
 
                             replacement = FormatClassReplacement(working, ref spanStart, ref spanLength, replacement);
 
@@ -2458,6 +2463,11 @@ namespace MCPForUnity.Editor.Tools
 
                             if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var s, out var l, out var why))
                                 return new ErrorResponse($"delete_class failed: {why}");
+                            if (ClassHeaderCrossesDirective(working, ActiveBuffer(), s, l))
+                                return new ErrorResponse(
+                                    "conditional_declaration",
+                                    "The class header and its metadata cross a directive. Use explicit text ranges."
+                                );
 
                             int docs = BeforeClassDocumentation(working, s);
                             l += s - docs;
@@ -3569,7 +3579,14 @@ namespace MCPForUnity.Editor.Tools
                 why = "unterminated class block";
                 return false;
             }
-            int declarationStart = selected.Index;
+            start = WithLineIndent(source, BeforeClassAttributes(code, selected.Index));
+            length = end - start;
+            why = null;
+            return true;
+        }
+
+        private static int BeforeClassAttributes(string code, int declarationStart)
+        {
             for (int i = declarationStart - 1; i >= 0; i--)
             {
                 if (char.IsWhiteSpace(code[i]))
@@ -3590,10 +3607,19 @@ namespace MCPForUnity.Editor.Tools
                     break;
                 declarationStart = i;
             }
-            start = WithLineIndent(source, declarationStart);
-            length = end - start;
-            why = null;
-            return true;
+            return declarationStart;
+        }
+
+        private static bool ClassHeaderCrossesDirective(string source, string active, int start, int length)
+        {
+            if (ReferenceEquals(source, active))
+                return false;
+            // An inactive attribute is absent from the syntax tree but still owns this class in another configuration.
+            // Check through it in the original buffer so deleting the class cannot attach it to the next declaration.
+            int first = BeforeClassAttributes(StructuralCode(source), start);
+            int open = HeaderEnd(StructuralCode(active.Substring(start, length)), 0);
+            string header = source.Substring(first, start + open - first);
+            return header.IndexOf('#') >= 0 && header != ValidationDirectiveText(header);
         }
 
         private static int SkipWhitespace(string code, int i)
