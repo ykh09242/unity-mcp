@@ -242,6 +242,8 @@ namespace MCPForUnityTests.Editor.Services.Server
             File.WriteAllText(working, "0.9.18");
             string oldPath = Environment.GetEnvironmentVariable("PATH");
             string oldOverride = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, "");
+            bool hadForceRefresh = EditorPrefs.HasKey(EditorPrefKeys.DevModeForceServerRefresh);
+            bool oldForceRefresh = EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false);
             var oldResolver = MCPServiceLocator.Paths;
             var detectorSlot = typeof(DependencyManager).GetField("_currentDetector", BindingFlags.Static | BindingFlags.NonPublic);
             var oldDetector = detectorSlot.GetValue(null);
@@ -249,6 +251,9 @@ namespace MCPForUnityTests.Editor.Services.Server
             {
                 Environment.SetEnvironmentVariable("PATH", desktopPath);
                 EditorPrefs.DeleteKey(EditorPrefKeys.UvxPathOverride);
+                // The synthetic executable is only for the dependency probe. Keep the
+                // launch builders from scheduling a separate offline package probe for it.
+                EditorPrefs.SetBool(EditorPrefKeys.DevModeForceServerRefresh, true);
                 EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
                 EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:8080");
                 EditorConfigurationCache.Instance.Refresh();
@@ -280,6 +285,10 @@ namespace MCPForUnityTests.Editor.Services.Server
                     EditorPrefs.DeleteKey(EditorPrefKeys.UvxPathOverride);
                 else
                     EditorPrefs.SetString(EditorPrefKeys.UvxPathOverride, oldOverride);
+                if (hadForceRefresh)
+                    EditorPrefs.SetBool(EditorPrefKeys.DevModeForceServerRefresh, oldForceRefresh);
+                else
+                    EditorPrefs.DeleteKey(EditorPrefKeys.DevModeForceServerRefresh);
                 MCPServiceLocator.Register(oldResolver);
                 detectorSlot.SetValue(null, oldDetector);
                 Directory.Delete(directory, recursive: true);
