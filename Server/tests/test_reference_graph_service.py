@@ -2347,7 +2347,9 @@ async def test_cached_reopened_graph_marks_old_analysis_pending_until_migrated(s
         assert "analysis" in during["hint"].lower()
         assert await entry2.engine.reconcile()
         reads = [p["guid"] for action, p in editor.calls if action == "source"]
-        assert reads and set(reads) == {script[6:]}
+        # A pre-local-reference YAML summary can be empty even when the asset
+        # contains same-asset fileIDs. Migration must read both source formats.
+        assert set(reads) == {script[6:], yaml_owner[6:]}
         assert entry2.workspace.state("analysis_version") == ANALYSIS_VERSION
         after = (await reopened.execute(ctx, "query", {"node": script}))["data"]["graph_status"]
         assert after["native_current"] and after["current"]
