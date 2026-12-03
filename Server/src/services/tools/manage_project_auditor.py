@@ -9,6 +9,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from models import MCPResponse
+from models.unity_response import start_was_refused
 
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
@@ -106,6 +107,8 @@ async def manage_project_auditor(
         response.model_dump(exclude_none=True) if isinstance(response, MCPResponse) else response
     )
     if action == "start" and isinstance(response, dict) and not response.get("success"):
+        if start_was_refused(response):
+            return response
         response = {
             **response,
             "audit_id": audit_id,

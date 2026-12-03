@@ -13,6 +13,7 @@ from cli.utils.connection import (
     run_command,
 )
 from cli.utils.output import format_output
+from models.unity_response import start_was_refused
 
 AUDIT_ID = click.STRING
 
@@ -53,6 +54,8 @@ def _send(params: dict[str, Any]) -> None:
 
 def _with_identity(response: dict[str, Any], audit_id: str) -> dict[str, Any]:
     """Preserve the original command evidence and the identity required to recover it."""
+    if start_was_refused(response):
+        return response
     return {
         **response,
         "audit_id": audit_id,

@@ -116,6 +116,35 @@ def test_transport_interruption_retains_the_original_start_identity(transport):
     assert transport.await_count == 1
 
 
+@pytest.mark.parametrize(
+    "reason,state",
+    [
+        ("project_auditor_busy", "busy"),
+        ("project_auditor_target_unsupported", "unavailable"),
+        ("project_auditor_history_full", "busy"),
+    ],
+)
+def test_definitive_start_refusal_does_not_advise_or_attempt_status(
+    transport, monkeypatch, reason, state
+):
+    import services.job_completion as completion
+    from cli.commands.project_auditor import _with_identity
+
+    receipt = {
+        "success": False,
+        "error": reason,
+        "data": {"audit_id": AUDIT_ID, "state": state, "started": False},
+    }
+    transport.return_value = receipt
+    poll = AsyncMock()
+    monkeypatch.setattr(completion, "capture_target", AsyncMock(return_value=object()))
+    monkeypatch.setattr(completion, "wait_for_operation", poll)
+    assert call(action="start", audit_id=AUDIT_ID, wait_timeout=5) == receipt
+    assert _with_identity(receipt, AUDIT_ID) == receipt
+    transport.assert_awaited_once()
+    poll.assert_not_awaited()
+
+
 @pytest.mark.parametrize("failure", ["connection", "command", "timeout"])
 def test_cli_generated_identity_survives_dispatch_uncertainty(monkeypatch, failure):
     from cli.utils.connection import UnityCommandError, UnityConnectionError

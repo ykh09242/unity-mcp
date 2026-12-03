@@ -8,6 +8,14 @@ from models.models import MCPResponse
 from models.response_limits import bound_response
 
 
+def start_was_refused(response: dict) -> bool:
+    """Check for an explicit native start refusal or a transport refusal before dispatch."""
+    data = response.get("data")
+    return isinstance(data, dict) and (
+        data.get("started") is False or data.get("dispatch") == "not_dispatched"
+    )
+
+
 def extract_unity_result(response: Any) -> Any:
     """Extract bounded native JSON for callers that own response adaptation."""
     response = bound_response(response)
