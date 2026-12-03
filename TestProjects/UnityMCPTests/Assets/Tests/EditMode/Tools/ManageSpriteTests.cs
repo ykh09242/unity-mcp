@@ -2590,6 +2590,36 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void FullSetup_AllClipRangesInvalid_PreservesExistingSlicesAndMeta()
+        {
+            string path = CreateSheet("range", 2, 1);
+            Assert.IsTrue(Slice(path, 1, 1).Value<bool>("success"));
+            var spritesBefore = SpritesOf(path);
+            string meta = AssetPathUtility.GetFullAssetPath(path) + ".meta";
+            byte[] metaBefore = File.ReadAllBytes(meta);
+            string output = $"{TempRoot}/NewClips";
+
+            var result = Run(
+                new JObject
+                {
+                    ["action"] = "full_setup",
+                    ["path"] = path,
+                    ["cols"] = 2,
+                    ["output_dir"] = output,
+                    ["clips"] = new JArray(new JObject { ["name"] = "walk", ["end_frame"] = 2 }),
+                }
+            );
+
+            Assert.IsFalse(result.Value<bool>("success"));
+            Assert.AreEqual("setup_clips", result.Value<string>("step"));
+            Assert.That(result["diagnostics"].ToString(), Does.Contain("CLIP_BAD_RANGE"));
+            Assert.That(ErrorText(result), Does.Contain("end_frame 2"));
+            CollectionAssert.AreEqual(spritesBefore, SpritesOf(path));
+            CollectionAssert.AreEqual(metaBefore, File.ReadAllBytes(meta));
+            Assert.IsFalse(AssetDatabase.IsValidFolder(output));
+        }
+
+        [Test]
         public void FullSetup_RefusedClip_IsNotCountedAsCreated()
         {
             string path = CreateSheet("s4", 6, 1);

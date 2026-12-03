@@ -336,9 +336,10 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             }
             // A skipped destination can coexist with valid new clips. Preserve that successful
             // partial setup and let the builder emit its warnings exactly once at execution.
-            if (!uncertainClips && plannedPaths.Count == 0 && existingClips + folderClips > 0)
+            if (!uncertainClips && plannedPaths.Count == 0)
             {
-                foreach (var skipped in skippedClips.Build())
+                var skippedDiagnostics = skippedClips.Build();
+                foreach (var skipped in skippedDiagnostics)
                     diagnostics.AddWarning(skipped.code, skipped.message, skipped.fix_options);
                 if (existingClips == clips.Count)
                     diagnostics.AddError(
@@ -347,6 +348,11 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                         "Set overwrite=true to replace the clips and the controller.",
                         "Call setup_controller with the existing .anim paths, which the CLIP_EXISTS warnings name, and overwrite=true if the controller already exists."
                     );
+                else if (existingClips + folderClips == 0)
+                {
+                    var refusal = skippedDiagnostics.Last();
+                    diagnostics.AddError("NO_CLIPS", refusal.message, refusal.fix_options);
+                }
                 else
                     diagnostics.AddError(
                         "NO_CLIPS",
