@@ -14,6 +14,13 @@ class VerificationCanceled(Exception):
     pass
 
 
+class TestRecoveryRequired(Exception):
+    def __init__(self, recovery, action):
+        super().__init__(recovery.message)
+        self.recovery = recovery
+        self.action = action
+
+
 def source_summary(value):
     keys = {
         "schema",
@@ -316,6 +323,12 @@ class VerificationRunner:
                     child["settled"] = True
                     self.publish()
                     return data
+                if child["kind"] == "tests":
+                    from services.tools.run_tests import native_test_settlement
+
+                    settlement = native_test_settlement(data)
+                    if settlement.requires_inspection:
+                        raise TestRecoveryRequired(settlement.recovery, settlement.action)
             with interval("child_poll_sleep"):
                 await asyncio.sleep(min(0.1, max(0, deadline - monotonic())))
         raise TimeoutError()
@@ -574,6 +587,17 @@ class VerificationRunner:
                 "final_freshness", "never", self.until("final"), initial.get("source_token")
             )
             await self.observe_saved_sources("saved_source_after")
+        except TestRecoveryRequired as error:
+            self.stage(
+                "tests",
+                "incomplete",
+                {
+                    "reason": error.recovery.reason,
+                    "job_id": error.recovery.job_id,
+                    "recovery": error.recovery.model_dump(),
+                    "recovery_action": error.action,
+                },
+            )
         except VerificationCanceled:
             self.stage("cancellation", "canceled", {"reason": "cancel_requested"})
         except (TimeoutError, ConnectionError, PermissionError, RuntimeError, ValueError) as error:

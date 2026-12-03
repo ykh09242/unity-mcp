@@ -112,6 +112,52 @@ async def run(io, **profile):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,expected_polls", [("restart_required", 1), ("recoverable", 2), (None, 1)]
+)
+async def test_test_cleanup_ownership_and_recovery(mode, expected_polls):
+    io = IO()
+    poll_count = 0
+    native = io.native
+
+    async def status(command, params, deadline):
+        nonlocal poll_count
+        reply = await native(command, params, deadline)
+        if command == "get_test_job":
+            poll_count += 1
+            if mode and poll_count == 1:
+                data = reply["data"]
+                data["native_control"]["released"] = False
+                data["recovery"] = {
+                    "source": "tests",
+                    "phase": "cleanup",
+                    "reason": "owner_pending",
+                    "mode": mode,
+                    "message": "Inspect native ownership.",
+                    "job_id": data["job_id"],
+                }
+        return reply
+
+    io.native = status
+    report = await run(io, test_mode="EditMode")
+    assert poll_count == expected_polls
+    settled = mode != "restart_required"
+    assert report["native_settled"] is settled
+    assert (
+        next(child for child in report["children"] if child["kind"] == "tests")["settled"]
+        is settled
+    )
+    stage = next(stage for stage in report["stages"] if stage["name"] == "tests")
+    if settled:
+        assert stage["state"] == "passed"
+    else:
+        assert stage["state"] == "incomplete"
+        assert stage["evidence"]["reason"] == "owner_pending"
+        assert stage["evidence"]["recovery_action"] == "inspect_native_work_then_restart_editor"
+        assert report["stages"][-1] == stage
+
+
+@pytest.mark.asyncio
 async def test_script_profile_keeps_source_provenance_without_formatting_or_test_execution():
     io = IO()
     result = await run(io)
