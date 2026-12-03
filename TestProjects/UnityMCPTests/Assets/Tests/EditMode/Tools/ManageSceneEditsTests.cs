@@ -156,6 +156,26 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ReceiptClearsExplicitOverridesWhenSourceMatchesAppliedValue()
+        {
+            var instance = CreateColliderInstance(out string path);
+            var collider = instance.GetComponent<BoxCollider>();
+            var applied = Apply(Token(Preview(Edit(instance, "m_Size", new JArray(2, 2, 2), "BoxCollider"))));
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            var localModifications = PrefabUtility.GetPropertyModifications(instance);
+            SetSourceSize(path, 2);
+            PrefabUtility.SetPropertyModifications(instance, localModifications);
+            using (var serialized = new SerializedObject(collider))
+                Assert.IsTrue(serialized.FindProperty("m_Size.x").prefabOverride);
+            var undone = Send(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
+            Assert.IsTrue(undone.Value<bool>("success"), undone.ToString());
+            Assert.AreEqual(1, (int)undone["data"]["restored"]);
+            Assert.AreEqual(Vector3.one * 2, collider.size);
+            SetSourceSize(path, 3);
+            Assert.AreEqual(Vector3.one * 3, collider.size);
+        }
+
+        [Test]
         public void ReceiptRejectsSourceOwnershipChangeEvenWhenAppliedValueStillMatches()
         {
             var instance = CreateColliderInstance(out _);
