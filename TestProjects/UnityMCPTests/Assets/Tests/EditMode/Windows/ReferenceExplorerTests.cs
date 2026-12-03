@@ -51,6 +51,29 @@ namespace MCPForUnityTests.EditMode.Windows
             typeof(Clickable).GetMethod("Invoke", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(button.clickable, new object[] { null });
         }
 
+        [TestCase("query", true)]
+        [TestCase("impact", true)]
+        [TestCase("path", true)]
+        [TestCase("path", false)]
+        public void ExcludedEndpointsAreDistinguishedFromDisconnectedAssets(string action, bool excluded)
+        {
+            var explorer = new McpReferenceExplorer(Root, (_, __) => Task.CompletedTask);
+            var data = new JObject { ["edges"] = new JArray(), ["revision"] = 7 };
+            if (excluded)
+            {
+                data["excluded"] = true;
+                data["reason"] = "excluded_by_collection_policy";
+            }
+            else
+                data["path_found"] = false;
+            explorer.Receive(action, data);
+            var status = Root.Q<Label>("graph-explorer-status");
+            Assert.IsFalse(status.ClassListContains("hidden"));
+            Assert.That(status.text.Contains("collection policy excludes"), Is.EqualTo(excluded));
+            Assert.That(status.text.Contains("No path was recorded"), Is.EqualTo(!excluded));
+            Assert.That(status.text.Contains("0 references"), Is.EqualTo(!excluded));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public async Task MissingSelectionValidationIsVisibleAfterInitialRefresh(bool pathView)

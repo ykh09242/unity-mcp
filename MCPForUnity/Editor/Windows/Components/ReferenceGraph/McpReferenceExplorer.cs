@@ -306,6 +306,17 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             details.AddToClassList("hidden");
             rows.Clear();
             rowButtons.Clear();
+            if (data.Value<string>("reason") == "excluded_by_collection_policy")
+            {
+                pageStatus =
+                    action == "path"
+                        ? "The collection policy excludes the start or target asset. A path cannot be determined."
+                        : "The collection policy excludes this asset. Its references are unavailable.";
+                status.text = pageStatus;
+                status.RemoveFromClassList("hidden");
+                SetAvailable(available);
+                return;
+            }
             foreach (JObject edge in edges)
             {
                 string id = edge.Value<string>("id");
