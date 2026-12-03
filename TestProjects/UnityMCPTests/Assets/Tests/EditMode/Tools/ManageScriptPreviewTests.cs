@@ -496,6 +496,56 @@ namespace MCPForUnityTests.Editor.Tools
             };
         }
 
+        [TestCase("UNITY_EDITOR")]
+        [TestCase("MCP_FOR_UNITY_AI_MODULE")]
+        public void StructuralPreview_UsesOwningAssemblySymbolsForClassAndMethod(string symbol)
+        {
+            // Use a buffer for a real imported path. This assembly's version define belongs only to its asmdef.
+            const string folder = "Assets/Tests/EditMode/Tools";
+            const string name = "ManageScriptPreviewTests";
+            const string declaration = "class PreviewProbe {\r\n    int Tick() => 1;\r\n}";
+            string source =
+                "#if "
+                + symbol
+                + "\r\nclass PreviewProbe {\r\n#if "
+                + symbol
+                + "\r\n    int Tick() => 2;\r\n#else\r\n    int Tick() => 3;\r\n#endif\r\n}\r\n#else\r\n"
+                + declaration
+                + "\r\n#endif\r\n";
+            var command = new JObject
+            {
+                ["action"] = "preview_script_buffer",
+                ["name"] = name,
+                ["path"] = folder,
+            };
+            var snapshot = Send(command);
+            Assert.IsTrue(snapshot.Value<bool>("success"), snapshot.ToString());
+            var original = snapshot["data"];
+            bool bom = original.Value<bool>("bom");
+            command["original_sha256"] = original["original_sha256"];
+            command["original_bytes_sha256"] = original["original_bytes_sha256"];
+            command["original_bom"] = command["bom"] = bom;
+            command["source_contents"] = source;
+            command["source_sha256"] = Hash(source);
+            command["source_bytes_sha256"] = Hash((bom ? "\ufeff" : "") + source);
+            command["validate_final"] = true;
+            command["edit"] = new JObject
+            {
+                ["mode"] = "replace_method",
+                ["className"] = "PreviewProbe",
+                ["methodName"] = "Tick",
+                ["replacement"] = "int Tick() => 4;",
+            };
+            var response = Send(command);
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            string activeBody = "=> 2;";
+#if !MCP_FOR_UNITY_AI_MODULE
+            if (symbol == "MCP_FOR_UNITY_AI_MODULE")
+                activeBody = "=> 1;";
+#endif
+            Assert.AreEqual(source.Replace(activeBody, "=> 4;"), response["data"].Value<string>("new_contents"));
+        }
+
         private JObject Text(string replacement)
         {
             return new JObject

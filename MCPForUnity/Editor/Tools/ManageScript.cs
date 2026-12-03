@@ -260,7 +260,7 @@ namespace MCPForUnity.Editor.Tools
                         return new ErrorResponse($"Failed to read script: {ex.Message}");
                     }
 
-                    var context = CreateValidationContext(relativePath, chosen);
+                    var context = CreateValidationContext(relativePath, chosen, fileText);
                     bool ok = ValidateScriptSyntax(fileText, chosen, out string[] diagsRaw, context);
                     var diags = (diagsRaw ?? Array.Empty<string>()).Select(s => ValidationDiagnostic(s, context)).ToArray();
 
@@ -286,7 +286,7 @@ namespace MCPForUnity.Editor.Tools
                 }
                 // Internal mixed-edit preflight: inspect input without reading or matching the file.
                 case "validate_edit":
-                    var editError = ValidateStructuredEdits(@params["edits"] as JArray);
+                    var editError = ValidateStructuredEdits(@params["edits"] as JArray, relativePath);
                     return (object)editError ?? new SuccessResponse("Structured edit input is valid.");
                 case "get_sha":
                 {
@@ -397,7 +397,7 @@ namespace MCPForUnity.Editor.Tools
 
             // Validate syntax with detailed error reporting using GUI setting
             ValidationLevel validationLevel = GetValidationLevelFromGUI();
-            bool isValid = ValidateScriptSyntax(contents, validationLevel, out string[] validationErrors);
+            bool isValid = ValidateScriptSyntax(contents, validationLevel, out string[] validationErrors, ConditionalContext(relativePath, contents));
             if (!isValid)
             {
                 return new ErrorResponse("validation_failed", new { status = "validation_failed", diagnostics = validationErrors ?? Array.Empty<string>() });
@@ -661,7 +661,7 @@ namespace MCPForUnity.Editor.Tools
 
             // Validate syntax with detailed error reporting using GUI setting
             ValidationLevel validationLevel = GetValidationLevelFromGUI();
-            bool isValid = ValidateScriptSyntax(contents, validationLevel, out string[] validationErrors);
+            bool isValid = ValidateScriptSyntax(contents, validationLevel, out string[] validationErrors, ConditionalContext(relativePath, contents));
             if (!isValid)
             {
                 return new ErrorResponse("validation_failed", new { status = "validation_failed", diagnostics = validationErrors ?? Array.Empty<string>() });
@@ -907,7 +907,8 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Always check final structural balance
-            if (!CheckBalancedDelimiters(working, out int line, out char expected))
+            var textContext = ConditionalContext(relativePath, working);
+            if (!CheckBalancedDelimiters(ActiveStructuralSource(working, textContext), out int line, out char expected))
             {
                 int startLine = Math.Max(1, line - 5);
                 int endLine = line + 5;
@@ -928,7 +929,7 @@ namespace MCPForUnity.Editor.Tools
 #if USE_ROSLYN
             if (!syntaxOnly)
             {
-                var tree = CSharpSyntaxTree.ParseText(working);
+                var tree = CSharpSyntaxTree.ParseText(working, textContext?.ParseOptions);
                 var diagnostics = tree.GetDiagnostics()
                     .Where(d => d.Severity == DiagnosticSeverity.Error)
                     .Take(3)
@@ -1181,7 +1182,7 @@ namespace MCPForUnity.Editor.Tools
             };
         }
 
-        private static ErrorResponse ValidateOrderedFinal(string contents, JObject options)
+        private static ErrorResponse ValidateOrderedFinal(string contents, JObject options, string path)
         {
             string requested = (options.Value<string>("validate") ?? "standard").ToLowerInvariant();
             var level = requested switch
@@ -1193,9 +1194,10 @@ namespace MCPForUnity.Editor.Tools
                 "strict" => ValidationLevel.Strict,
                 _ => throw new ArgumentException("Unknown ordered validation level."),
             };
-            if (!CheckBalancedDelimiters(contents, out int line, out char expected))
+            var context = ConditionalContext(path, contents);
+            if (!CheckBalancedDelimiters(ActiveStructuralSource(contents, context), out int line, out char expected))
                 return new ErrorResponse("validation_failed", new { line, expected = expected.ToString() });
-            if (!ValidateScriptSyntax(contents, level, out var errors))
+            if (!ValidateScriptSyntax(contents, level, out var errors, context))
                 return new ErrorResponse("validation_failed", new { diagnostics = errors ?? Array.Empty<string>() });
             return null;
         }
@@ -1317,7 +1319,7 @@ namespace MCPForUnity.Editor.Tools
                     return OrderedRefusal("payload_too_large", "Original/current/next buffers exceed 8 MiB.");
                 if (final)
                 {
-                    var validationError = ValidateOrderedFinal(candidate, options);
+                    var validationError = ValidateOrderedFinal(candidate, options, relativePath);
                     if (validationError != null)
                         return validationError;
                 }
@@ -1363,7 +1365,7 @@ namespace MCPForUnity.Editor.Tools
                     return OrderedRefusal("stale_file", "Original bytes or BOM changed before commit.");
                 if ((long)original.ByteCount + bytes.Length > MaxPreviewTextBytes)
                     return OrderedRefusal("payload_too_large", "Original/final buffers exceed 8 MiB.");
-                var validationError = ValidateOrderedFinal(candidate, options);
+                var validationError = ValidateOrderedFinal(candidate, options, relativePath);
                 if (validationError != null)
                     return OrderedRefusal("validation_failed", JObject.FromObject(validationError).ToString());
                 if (original.RawSha == expectedRaw)
@@ -2220,7 +2222,7 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static ErrorResponse ValidateStructuredEdits(JArray edits)
+        private static ErrorResponse ValidateStructuredEdits(JArray edits, string path)
         {
             if (edits == null || edits.Count == 0)
                 return new ErrorResponse("invalid_edit", "No structured edits provided.");
@@ -2293,7 +2295,12 @@ namespace MCPForUnity.Editor.Tools
                             string replacement = ExtractReplacement(edit);
                             if (replacement == null || (mode == "insert_method" && string.IsNullOrWhiteSpace(replacement)))
                                 return new ErrorResponse("invalid_edit", $"{mode} requires valid 'replacement' text (inline or base64).");
-                            var snippetError = ValidateReplacementSnippet(replacement, mode == "replace_class", edit.Value<string>("className"));
+                            var snippetError = ValidateReplacementSnippet(
+                                replacement,
+                                mode == "replace_class",
+                                edit.Value<string>("className"),
+                                ConditionalContext(path, replacement)
+                            );
                             if (snippetError != null)
                                 return snippetError;
                         }
@@ -2345,7 +2352,7 @@ namespace MCPForUnity.Editor.Tools
             string defaultNamespace = null
         )
         {
-            var editError = ValidateStructuredEdits(edits);
+            var editError = ValidateStructuredEdits(edits, relativePath);
             if (editError != null)
                 return editError;
             if (!File.Exists(fullPath))
@@ -2382,6 +2389,19 @@ namespace MCPForUnity.Editor.Tools
             }
 
             string working = original;
+            ScriptValidationContext editContext = null;
+            string lastBuffer = null,
+                activeBuffer = null;
+            string ActiveBuffer()
+            {
+                if (!ReferenceEquals(working, lastBuffer))
+                {
+                    editContext ??= ConditionalContext(relativePath, working);
+                    activeBuffer = ActiveStructuralSource(working, editContext);
+                    lastBuffer = working;
+                }
+                return activeBuffer;
+            }
 
             try
             {
@@ -2413,11 +2433,8 @@ namespace MCPForUnity.Editor.Tools
                             if (replacement == null)
                                 return new ErrorResponse("replace_class requires 'replacement' (inline or base64).");
 
-                            if (!TryComputeClassSpan(working, className, ns, out var spanStart, out var spanLength, out var why))
+                            if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var spanStart, out var spanLength, out var why))
                                 return new ErrorResponse($"replace_class failed: {why}");
-
-                            if (!ValidateClassSnippet(replacement, className, out var vErr))
-                                return new ErrorResponse($"Replacement snippet invalid: {vErr}");
 
                             replacement = FormatClassReplacement(working, ref spanStart, ref spanLength, replacement);
 
@@ -2439,7 +2456,7 @@ namespace MCPForUnity.Editor.Tools
                             if (string.IsNullOrWhiteSpace(className))
                                 return new ErrorResponse("delete_class requires 'className'.");
 
-                            if (!TryComputeClassSpan(working, className, ns, out var s, out var l, out var why))
+                            if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var s, out var l, out var why))
                                 return new ErrorResponse($"delete_class failed: {why}");
 
                             int docs = BeforeClassDocumentation(working, s);
@@ -2473,12 +2490,12 @@ namespace MCPForUnity.Editor.Tools
                             if (replacement == null)
                                 return new ErrorResponse("replace_method requires 'replacement' (inline or base64).");
 
-                            if (!TryComputeClassSpan(working, className, ns, out var clsStart, out var clsLen, out var whyClass))
+                            if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var clsStart, out var clsLen, out var whyClass))
                                 return new ErrorResponse($"replace_method failed to locate class: {whyClass}");
 
                             if (
                                 !TryComputeMethodSpan(
-                                    working,
+                                    ActiveBuffer(),
                                     clsStart,
                                     clsLen,
                                     methodName,
@@ -2530,12 +2547,12 @@ namespace MCPForUnity.Editor.Tools
                             if (string.IsNullOrWhiteSpace(methodName))
                                 return new ErrorResponse("delete_method requires 'methodName'.");
 
-                            if (!TryComputeClassSpan(working, className, ns, out var clsStart, out var clsLen, out var whyClass))
+                            if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var clsStart, out var clsLen, out var whyClass))
                                 return new ErrorResponse($"delete_method failed to locate class: {whyClass}");
 
                             if (
                                 !TryComputeMethodSpan(
-                                    working,
+                                    ActiveBuffer(),
                                     clsStart,
                                     clsLen,
                                     methodName,
@@ -2591,7 +2608,7 @@ namespace MCPForUnity.Editor.Tools
                             if (snippet == null)
                                 return new ErrorResponse("insert_method requires 'replacement' (inline or base64) containing a full method declaration.");
 
-                            if (!TryComputeClassSpan(working, className, ns, out var clsStart, out var clsLen, out var whyClass))
+                            if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var clsStart, out var clsLen, out var whyClass))
                                 return new ErrorResponse($"insert_method failed to locate class: {whyClass}");
 
                             if (position == "after" || position == "before")
@@ -2605,7 +2622,7 @@ namespace MCPForUnity.Editor.Tools
                                     return new ErrorResponse($"insert_method with position='{position}' requires '{position}MethodName'.");
                                 if (
                                     !TryComputeMethodSpan(
-                                        working,
+                                        ActiveBuffer(),
                                         clsStart,
                                         clsLen,
                                         afterMethodName,
@@ -2632,7 +2649,7 @@ namespace MCPForUnity.Editor.Tools
                                     QueueStructuralInsertion(replacements, structuralInsertions, insAt, text);
                                 }
                             }
-                            else if (!TryFindClassInsertionPoint(working, clsStart, clsLen, position, out var insAt, out var whyIns))
+                            else if (!TryFindClassInsertionPoint(ActiveBuffer(), clsStart, clsLen, position, out var insAt, out var whyIns))
                                 return new ErrorResponse($"insert_method failed: {whyIns}");
                             else
                             {
@@ -2673,7 +2690,7 @@ namespace MCPForUnity.Editor.Tools
                                 string norm = text;
 
                                 // Duplicate guard: if identical snippet already exists within this class, skip insert
-                                if (TryComputeClassSpan(working, name, null, out var clsStartDG, out var clsLenDG, out _))
+                                if (TryComputeClassSpan(ActiveBuffer(), name, null, out var clsStartDG, out var clsLenDG, out _))
                                 {
                                     string classSlice = working.Substring(clsStartDG, Math.Min(clsLenDG, working.Length - clsStartDG));
                                     if (classSlice.IndexOf(norm, StringComparison.Ordinal) >= 0)
@@ -2816,7 +2833,7 @@ namespace MCPForUnity.Editor.Tools
                     return new SuccessResponse("Computed structured buffer without final validation or writing.", new { new_contents = working });
 
                 // Guard against structural imbalance before validation
-                if (!CheckBalancedDelimiters(working, out int lineBal, out char expectedBal))
+                if (!CheckBalancedDelimiters(ActiveBuffer(), out int lineBal, out char expectedBal))
                     return new ErrorResponse(
                         "unbalanced_braces",
                         new
@@ -2865,7 +2882,7 @@ namespace MCPForUnity.Editor.Tools
                     }
                 }
                 catch { /* ignore option parsing issues */ }
-                if (!ValidateScriptSyntax(working, level, out var errors))
+                if (!ValidateScriptSyntax(working, level, out var errors, editContext))
                     return new ErrorResponse("validation_failed", new { status = "validation_failed", diagnostics = errors ?? Array.Empty<string>() });
                 else if (errors != null && errors.Length > 0)
                     McpLog.Warn($"Script validation warnings for {name}:\n" + string.Join("\n", errors));
@@ -3263,9 +3280,10 @@ namespace MCPForUnity.Editor.Tools
             return before + text + newline;
         }
 
-        private static ErrorResponse ValidateReplacementSnippet(string snippet, bool replacesClass, string className)
+        private static ErrorResponse ValidateReplacementSnippet(string snippet, bool replacesClass, string className, ScriptValidationContext context)
         {
-            if (!CheckBalancedDelimiters(snippet, out int line, out char expected))
+            string active = ActiveStructuralSource(snippet, context);
+            if (!CheckBalancedDelimiters(active, out int line, out char expected))
                 return new ErrorResponse(
                     "unbalanced_braces",
                     new
@@ -3275,7 +3293,7 @@ namespace MCPForUnity.Editor.Tools
                         expected = expected.ToString(),
                     }
                 );
-            if (replacesClass && !ValidateClassSnippet(snippet, className, out string classError))
+            if (replacesClass && !ValidateClassSnippet(active, className, out string classError))
                 return new ErrorResponse("invalid_edit", $"Replacement snippet invalid: {classError}");
             return null;
         }
@@ -3961,11 +3979,33 @@ namespace MCPForUnity.Editor.Tools
             internal UnityEditor.Compilation.Assembly Assembly;
             internal CSharpParseOptions ParseOptions;
 #endif
+
+            internal void SetSymbols(string[] symbols)
+            {
+#if USE_ROSLYN
+                ParseOptions = CSharpParseOptions.Default.WithPreprocessorSymbols(symbols ?? Array.Empty<string>());
+#else
+                Symbols = symbols ?? Array.Empty<string>();
+#endif
+            }
         }
 
-        private static ScriptValidationContext CreateValidationContext(string path, ValidationLevel level)
+        private static ScriptValidationContext ConditionalContext(string path, string source)
         {
+            if (source.IndexOf('#') < 0)
+                return null;
+            string name = CompilationPipeline.GetAssemblyNameFromScriptPath(path);
+            if (name != null && name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - 4);
+            var owner = CompilationPipeline.GetAssemblies().FirstOrDefault(assembly => assembly.name == name);
             var context = new ScriptValidationContext { Path = path };
+            context.SetSymbols(owner?.defines ?? EditorUserBuildSettings.activeScriptCompilationDefines);
+            return context;
+        }
+
+        private static ScriptValidationContext CreateValidationContext(string path, ValidationLevel level, string source)
+        {
+            var context = ConditionalContext(path, source) ?? new ScriptValidationContext { Path = path };
             context.Limitations.Add(
                 "This request does not run Unity project compilation. Use refresh_unity and its existing compilation job for native compiler results."
             );
@@ -3986,7 +4026,7 @@ namespace MCPForUnity.Editor.Tools
                             )
                         );
                     if (context.Assembly != null)
-                        context.ParseOptions = CSharpParseOptions.Default.WithPreprocessorSymbols(context.Assembly.defines ?? Array.Empty<string>());
+                        context.SetSymbols(context.Assembly.defines);
                     else
                         context.Limitations.Add("No owning imported assembly was found; project defines and partial source context are unavailable.");
                 }
