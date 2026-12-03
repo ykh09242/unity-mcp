@@ -31,7 +31,9 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (request.ToString(Newtonsoft.Json.Formatting.None).Length > 1048576)
                 throw new ArgumentException("Animation round-trip request exceeds 1 MiB.");
             string path = AnimationAssetAccess.Path(request, "clipPath");
-            AnimationClip clip = Load(request, path);
+            AnimationClip clip = AnimationAssetAccess.LoadClip(request, path, forWrite: action == "replace_curve" || action == "delete_curve");
+            if (clip == null)
+                throw new ArgumentException($"AnimationClip not found at '{path}'.");
             var bindings = AnimationUtility
                 .GetCurveBindings(clip)
                 .Select(binding => new Binding { Value = binding })
@@ -85,11 +87,6 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (action == "get_curve")
                 return Read(clip, selected, request, revision);
             AnimationAssetAccess.Expected(request, revision);
-            if (
-                AssetImporter.GetAtPath(path) is ModelImporter
-                || (!path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
-            )
-                throw new ArgumentException("Imported/read-only clips cannot be edited; use a native .anim/.asset clip.");
             AnimationCurve curve = null;
             ObjectReferenceKeyframe[] objects = null;
             if (action == "replace_curve")
@@ -139,28 +136,6 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 Undo.IncrementCurrentGroup();
             }
-        }
-
-        private static AnimationClip Load(JObject request, string path)
-        {
-            if (request["clipFileId"] != null)
-            {
-                string id = request["clipFileId"].ToString();
-                AnimationClip[] matches = AssetDatabase
-                    .LoadAllAssetsAtPath(path)
-                    .OfType<AnimationClip>()
-                    .Where(clip => AnimationAssetAccess.Id(clip) == id)
-                    .ToArray();
-                if (matches.Length != 1)
-                    throw new ArgumentException("clip_file_id is stale or ambiguous.");
-                return matches[0];
-            }
-            if (AssetDatabase.LoadMainAssetAtPath(path) is AnimationClip main)
-                return main;
-            var clips = AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().ToArray();
-            if (clips.Length != 1)
-                throw new ArgumentException("Choose one existing AnimationClip with clip_file_id when the source contains multiple clips.");
-            return clips[0];
         }
 
         private static object Read(AnimationClip clip, Binding binding, JObject request, string revision)

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Tools.Animation;
@@ -783,6 +784,111 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(undo, Undo.GetCurrentGroup());
             Assert.AreEqual(1, AnimationUtility.GetObjectReferenceCurve(clip, sprites).Length);
             Assert.AreEqual(Id(sprite), Id(AnimationUtility.GetObjectReferenceCurve(clip, sprites)[0].value));
+        }
+
+        [Test]
+        public void ExactClipWrites_EditOnlySelectedClipAcrossReimports()
+        {
+            string mainId = Id(clip);
+            var subclip = new AnimationClip { name = "Second" };
+            AssetDatabase.AddObjectToAsset(subclip, clipPath);
+            AssetDatabase.SaveAssets();
+            string id = Id(subclip);
+            string original = EditorJsonUtility.ToJson(clip);
+
+            Data(
+                Send(
+                    "clip_set_curve",
+                    new JObject
+                    {
+                        ["clip_file_id"] = id,
+                        ["property_path"] = x.propertyName,
+                        ["keys"] = new JArray(new JArray(0, 7)),
+                    },
+                    clipPath
+                )
+            );
+            Data(
+                Send(
+                    "clip_add_curve",
+                    new JObject
+                    {
+                        ["clip_file_id"] = id,
+                        ["property_path"] = x.propertyName,
+                        ["keys"] = new JArray(new JArray(1, 8)),
+                    },
+                    clipPath
+                )
+            );
+            Data(
+                Send(
+                    "clip_set_vector_curve",
+                    new JObject
+                    {
+                        ["clip_file_id"] = id,
+                        ["property"] = "m_LocalScale",
+                        ["keys"] = new JArray(new JObject { ["time"] = 0, ["value"] = new JArray(3, 4, 5) }),
+                    },
+                    clipPath
+                )
+            );
+            Data(Send("clip_add_event", new JObject { ["clip_file_id"] = id, ["function_name"] = "SecondOnly" }, clipPath));
+
+            AnimationClip Load(string fileId) => AssetDatabase.LoadAllAssetsAtPath(clipPath).OfType<AnimationClip>().Single(item => Id(item) == fileId);
+            AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceUpdate);
+            subclip = Load(id);
+            CollectionAssert.AreEqual(new[] { 7f, 8f }, AnimationUtility.GetEditorCurve(subclip, x).keys.Select(key => key.value));
+            for (int axis = 0; axis < 3; axis++)
+            {
+                var binding = EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalScale." + "xyz"[axis]);
+                Assert.AreEqual(3f + axis, AnimationUtility.GetEditorCurve(subclip, binding).keys[0].value);
+            }
+            Assert.AreEqual("SecondOnly", AnimationUtility.GetAnimationEvents(subclip).Single().functionName);
+            Assert.AreEqual(original, EditorJsonUtility.ToJson(Load(mainId)));
+            Data(Send("clip_remove_event", new JObject { ["clip_file_id"] = id, ["event_index"] = 0 }, clipPath));
+            AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceUpdate);
+            Assert.IsEmpty(AnimationUtility.GetAnimationEvents(Load(id)));
+            Assert.AreEqual(original, EditorJsonUtility.ToJson(Load(mainId)));
+        }
+
+        [TestCase(null)]
+        [TestCase("9223372036854775807")]
+        public void ClipWriteSelector_RejectsAmbiguousOrStaleWithoutSaving(string id)
+        {
+            var second = new AnimationClip { name = "Second" };
+            AssetDatabase.AddObjectToAsset(second, clipPath);
+            AssetDatabase.SaveAssets();
+            var bytes = File.ReadAllBytes(clipPath);
+            var parameters = new JObject { ["function_name"] = "Wrong" };
+            if (id != null)
+                parameters["clip_file_id"] = id;
+            JObject result = Send("clip_add_event", parameters, clipPath);
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("clip_file_id", result.Value<string>("error"));
+            Assert.IsEmpty(AnimationUtility.GetAnimationEvents(clip));
+            Assert.IsEmpty(AnimationUtility.GetAnimationEvents(second));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(clipPath));
+        }
+
+        [Test]
+        public void ClipWriteSelector_RejectsReadOnlyNativeFile()
+        {
+            var file = new FileInfo(clipPath);
+            var attributes = file.Attributes;
+            byte[] bytes = File.ReadAllBytes(clipPath);
+            try
+            {
+                file.IsReadOnly = true;
+                JObject result = Send("clip_add_event", new JObject { ["clip_file_id"] = Id(clip), ["function_name"] = "Wrong" }, clipPath);
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("read-only", result.Value<string>("error"));
+                Assert.IsEmpty(AnimationUtility.GetAnimationEvents(clip));
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(clipPath));
+            }
+            finally
+            {
+                file.Attributes = attributes;
+            }
         }
 
         [Test]

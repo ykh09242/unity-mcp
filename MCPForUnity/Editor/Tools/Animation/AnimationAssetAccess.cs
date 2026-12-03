@@ -30,6 +30,36 @@ namespace MCPForUnity.Editor.Tools.Animation
             return path;
         }
 
+        internal static AnimationClip LoadClip(JObject request, string path, bool forWrite)
+        {
+            if (
+                forWrite
+                && (
+                    AssetImporter.GetAtPath(path) is ModelImporter
+                    || (!path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
+                )
+            )
+                throw new ArgumentException("Imported/read-only clips cannot be edited; use a native .anim/.asset clip.");
+
+            JToken id = request["clipFileId"];
+            if (!forWrite && id == null && AssetDatabase.LoadMainAssetAtPath(path) is AnimationClip main)
+                return main;
+
+            var clips = AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>();
+            if (id != null)
+                clips = clips.Where(clip => Id(clip) == id.ToString());
+            AnimationClip[] matches = clips.Take(2).ToArray();
+            if (id != null && matches.Length != 1)
+                throw new ArgumentException("clip_file_id is stale or ambiguous.");
+            if (matches.Length > 1)
+                throw new ArgumentException("Choose one existing AnimationClip with clip_file_id when the source contains multiple clips.");
+            if (matches.Length == 0)
+                return null;
+            if (forWrite && (new FileInfo(AssetPathUtility.GetFullAssetPath(path)).IsReadOnly || !AssetDatabase.IsOpenForEdit(path)))
+                throw new ArgumentException("The selected clip asset is read-only.");
+            return matches[0];
+        }
+
         internal static string Id(Object asset)
         {
             if (asset == null || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string _, out long id) || id == 0)

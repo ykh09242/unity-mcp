@@ -176,7 +176,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (clipPath == null)
                 return new { success = false, message = "Invalid asset path" };
 
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            var clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: true);
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 
@@ -249,7 +249,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (clipPath == null)
                 return new { success = false, message = "Invalid asset path" };
 
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            var clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: true);
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 
@@ -739,7 +739,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (clipPath == null)
                 return new { success = false, message = "Invalid asset path" };
 
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            var clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: true);
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 
@@ -793,7 +793,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (clipPath == null)
                 return new { success = false, message = "Invalid asset path" };
 
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            var clip = AnimationAssetAccess.LoadClip(@params, clipPath, forWrite: true);
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 
