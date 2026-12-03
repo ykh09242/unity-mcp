@@ -217,6 +217,7 @@ class Use {
         '{ System.Action<string> other = _ => {}, Load = _ => {}; Load("one"); }',
         'for (System.Action<string> Load = null; Load != null;) { Load("one"); }',
         'for (System.Action<string> other = null, Load = other; Load != null;) Load("one");',
+        'for (System.Action<string> Load = null;;) try { break; } catch (System.Exception) when (Load != null) { break; } finally { Load("one"); }',
     ],
 )
 def test_nested_delegate_bindings_end_before_the_outer_static_import_call(inner):
@@ -235,6 +236,27 @@ class Use {{
     assert [(edge.line, edge.key) for edge in result.edges] == [(4, "three"), (6, "two")]
     assert [(issue["line"], issue["reason"]) for issue in result.unresolved] == [
         (5, "unresolved_receiver")
+    ]
+
+
+def test_delegate_loop_scope_includes_nested_controls_and_all_else_branches():
+    source = """using static UnityEngine.Resources;
+class C {
+    void M(bool run) {
+        Load("three");
+        for (System.Action<string> Load = null; Load != null;)
+            if (run)
+                while (run) Load("one");
+            else
+                do Load("one"); while (run);
+        Load("two");
+    }
+}"""
+    result = AnalysisIndex([facts("caller", source)], catalog()).analyze("caller")
+    assert [(edge.line, edge.key) for edge in result.edges] == [(4, "three"), (10, "two")]
+    assert [(issue["line"], issue["reason"]) for issue in result.unresolved] == [
+        (7, "unresolved_receiver"),
+        (9, "unresolved_receiver"),
     ]
 
 

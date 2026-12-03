@@ -499,26 +499,84 @@ def _body_end(tokens, start, pairs, check):
     return end
 
 
-def _loop_variables(tokens, start, pairs, generic_ends, check):
-    """Identify loop declarations scoped to a block or a simple embedded statement."""
+def _embedded_statement_end(tokens, start, pairs, ends, check):
+    """Find the inclusive end without recursing through nested control statements."""
+    parents = []
+    while start < len(tokens):
+        check()
+        word = tokens[start].text
+        if start not in ends:
+            child = start + 1
+            following = tokens[child].text if child < len(tokens) else ""
+            if (
+                word in ("for", "foreach", "if", "while", "switch", "lock", "fixed", "using")
+                and following == "("
+            ):
+                if child not in pairs:
+                    return None
+                parents.append((start, word))
+                start = pairs[child] + 1
+                continue
+            if (
+                word in ("do", "try")
+                or word in ("unsafe", "checked", "unchecked")
+                and following == "{"
+                or word == "await"
+                and following in ("foreach", "using")
+            ):
+                parents.append((start, word))
+                start = child
+                continue
+            end = pairs.get(start) if word == "{" else _body_end(tokens, start - 1, pairs, check)
+            if end is None or end >= len(tokens):
+                return None
+            ends[start] = end
+        end = ends[start]
+        while parents:
+            check()
+            parent, kind = parents.pop()
+            after = end + 1
+            tail = tokens[after].text if after < len(tokens) else ""
+            if kind == "if" and tail == "else":
+                parents.append((parent, "else"))
+                start = after + 1
+                break
+            if kind == "do":
+                closing = pairs.get(after + 1)
+                if (
+                    tail != "while"
+                    or closing is None
+                    or closing + 1 >= len(tokens)
+                    or tokens[closing + 1].text != ";"
+                ):
+                    return None
+                end = closing + 1
+            if kind == "try" and tail in ("catch", "finally"):
+                handler = after + 1
+                if handler < len(tokens) and tokens[handler].text == "(":
+                    handler = pairs.get(handler, len(tokens)) + 1
+                if handler < len(tokens) and tokens[handler].text == "when":
+                    handler = pairs.get(handler + 1, len(tokens)) + 1
+                if handler >= len(tokens) or tokens[handler].text != "{":
+                    return None
+                parents.append((parent, "try" if tail == "catch" else "finally"))
+                start = handler
+                break
+            ends[parent] = end
+        else:
+            return end
+    return None
+
+
+def _loop_variables(tokens, start, pairs, generic_ends, statement_ends, check):
+    """Identify loop declarations and their enclosing statement intervals."""
     opening = start + 1
     closing = pairs.get(opening)
     if closing is None or tokens[opening].text != "(" or closing + 1 >= len(tokens):
         return
     body = closing + 1
-    if tokens[body].text == "{":
-        end = pairs.get(body)
-    elif (
-        tokens[body].text in _CONTROL
-        or tokens[body].text in ("do", "try", "unsafe", "fixed", "await")
-        or body + 1 < len(tokens)
-        and tokens[body + 1].text == ":"
-    ):
-        # Compound statements can continue after their first semicolon.
-        return
-    else:
-        end = _body_end(tokens, closing, pairs, check)
-    if end is None or end >= len(tokens):
+    end = _embedded_statement_end(tokens, body, pairs, statement_ends, check)
+    if end is None:
         return
     position = opening + 1
     if tokens[start].text == "foreach":
@@ -678,6 +736,7 @@ def parse_csharp(
     member_constants = set()
     bindings = defaultdict(dict)
     loop_ranges = defaultdict(list)
+    statement_ends = {}
     scoped_declarations = set()
     indexer_parameters, accessor_bodies = {}, []
     parameter_positions = set()
@@ -700,7 +759,9 @@ def parse_csharp(
             block = block_parents[block]
         blocks.append(block)
         if token.text in ("for", "foreach"):
-            for variable, first, last in _loop_variables(tokens, i, pairs, generic_ends, check):
+            for variable, first, last in _loop_variables(
+                tokens, i, pairs, generic_ends, statement_ends, check
+            ):
                 scoped_declarations.add(variable)
                 ranges = loop_ranges[tokens[variable].text]
                 # A nested interval with the same spelling is covered by its outer interval.
