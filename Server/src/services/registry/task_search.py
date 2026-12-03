@@ -442,7 +442,7 @@ def _observation_matches(request: SearchRequest, observation: Observation | None
         observation
         and (not request.observation_source or observation["source"] == request.observation_source)
         and needed.issubset(observation["values"])
-        and needed.isdisjoint(observation["unavailable"])
+        and needed.isdisjoint(observation.get("unavailable", ()))
         and all(
             len(needed.intersection(group)) <= 1
             for group in observation.get("mutually_exclusive_values", ())
@@ -487,7 +487,7 @@ def _diagnose_miss(
         route = group["representative"]
         observation = route["observation"]
         values = needed.intersection(observation["values"])
-        unavailable = needed.intersection(observation["unavailable"])
+        unavailable = needed.intersection(observation.get("unavailable", ()))
         offered.update(values)
         excluded.update(unavailable)
         if not values and not unavailable:

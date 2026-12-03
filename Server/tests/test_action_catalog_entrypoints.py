@@ -471,6 +471,60 @@ def test_catalog_permission_is_read_only():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_advertised_observation_matches_across_catalog_and_search(server, mode):
+    from mcp.types import ToolAnnotations
+    from services.registry.action_catalog import ACTION_OBSERVATIONS_META
+
+    observation = {
+        "source": "editor_live",
+        "values": ["active_scene.name"],
+        "wire_paths": {"active_scene.name": "name"},
+    }
+
+    @server.tool(
+        title="Live scene probe",
+        annotations=ToolAnnotations(readOnlyHint=True),
+        meta={ACTION_OBSERVATIONS_META: {"sample": observation}},
+    )
+    def scene_probe(action: Literal["sample"]):
+        return {"name": "TestScene"}
+
+    async with Client(server, mode=mode, cache=False) as client:
+        public = next(t for t in await client.list_tools() if t.name == "scene_probe")
+        for filters in ({}, {"query": "sample"}):
+            catalog = await client.call_tool(
+                "manage_tools", {"action": "catalog", "tool": public.name, **filters}
+            )
+            assert catalog.structured_content["tool"]["title"] == public.title
+            (card,) = catalog.structured_content["actions"]
+            assert card["observation"] == observation
+        scoped = {"host_tool_names": [public.name], "route_surfaces": "tools"}
+        page = await client.call_tool(
+            "search_unity_tools", {**scoped, "selection": "agent", "family": public.name}
+        )
+        (card,) = page.structured_content["operations"]
+        assert card["observation"] == observation
+        ranked = await client.call_tool(
+            "search_unity_tools",
+            {
+                **scoped,
+                "observation_source": "editor_live",
+                "required_values": ["active_scene.name"],
+            },
+        )
+        (route,) = ranked.structured_content["routes"]
+        assert route["observation"] == observation
+        assert card["invoke"] == {"tool": route["tool"], "arguments": route["arguments"]}
+        result = await client.call_tool(route["tool"], route["arguments"])
+        assert result.structured_content["name"] == "TestScene"
+        missing = await client.call_tool(
+            "search_unity_tools", {**scoped, "required_values": ["active_scene.path"]}
+        )
+        assert missing.structured_content["no_match"]["reason"] == "undeclared_evidence"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("denied", [False, True])
 async def test_describe_observes_the_same_tool_list_policy_as_prepare(server, denied):
     from fastmcp.exceptions import AuthorizationError

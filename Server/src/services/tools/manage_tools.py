@@ -1061,14 +1061,18 @@ async def manage_tools(
                         "success": False,
                         "error": "The current MCP tool inventory is unavailable.",
                     }
-                entries = _public_catalog_entries(discovery, visible)
+                entries = _catalog_entries(entries, discovery, visible)
             else:
                 entries, visible = await _catalog_inventory(ctx, entries, discovery)
             resources = await _catalog_resources(ctx) if request.includes_resources else []
             page = browse_catalog(
                 request, list(entries.values()), visible_names=set(visible), resources=resources
             )
-            project = await _retry_project_binding(ctx)
+            project = (
+                await _retry_project_binding(ctx)
+                if page.get("actions") or request.includes_resources
+                else {}
+            )
             for card in page.get("actions", ()):
                 _bind_tool_project(ctx, project, entries[card["tool"]], card["invoke"]["arguments"])
             if request.includes_resources:
@@ -1354,26 +1358,7 @@ def _describe_binding(entry, definition, operation, visible, registered):
 
     descriptor = definition.to_mcp_tool()
     if visible is not None and definition.name in visible:
-        same_registration = registered is not None and PreviewBinding.capture(registered).matches(
-            definition
-        )
-        # tools/list may inline local references from this same registration.
-        same_schema = same_registration and (
-            registered.parameters == definition.parameters
-            or dereference_refs(registered.parameters) == definition.parameters
-        )
-        if not same_schema:
-            entry = {
-                "name": definition.name,
-                "group": entry.get("group") if same_registration else None,
-                "wire_only": True,
-            }
-        entry = {
-            **entry,
-            "title": descriptor.title,
-            "description": descriptor.description,
-            "kwargs": {"annotations": descriptor.annotations or {}, "meta": descriptor.meta or {}},
-        }
+        entry = _advertised_catalog_entry(entry, definition, registered, descriptor)
     try:
         return describe_action(
             entry,
@@ -1604,36 +1589,40 @@ def _catalog_entries(declarations, discovery, visible):
     registered = discovery.definitions if discovery is not None else visible
     entries = {entry["name"]: entry for entry in declarations if entry["name"] in registered}
     for name, item in visible.items():
-        if name in entries:
-            entries[name] = {**entries[name], "input_schema": item.parameters}
-        else:
-            entries[name] = {
-                "name": name,
-                "group": None,
-                "description": item.description,
-                "kwargs": {"annotations": item.annotations},
-                "input_schema": item.parameters,
-            }
-    return entries
-
-
-def _public_catalog_entries(discovery, visible: dict[str, Tool]) -> dict[str, CatalogEntry]:
-    """Use advertised descriptors; retain group membership for established registrations."""
-    entries: dict[str, CatalogEntry] = {}
-    for name, item in visible.items():
-        descriptor = item.to_mcp_tool()
         original = discovery.definitions.get(name) if discovery is not None else None
-        same_registration = original is not None and PreviewBinding.capture(original).matches(item)
-        entries[name] = {
-            "name": name,
-            "group": discovery.groups.get(name) if same_registration else None,
-            "title": descriptor.title,
-            "description": descriptor.description,
-            "kwargs": {"annotations": descriptor.annotations or {}, "meta": descriptor.meta or {}},
-            "input_schema": descriptor.input_schema,
-            "wire_only": True,
-        }
+        entries[name] = _advertised_catalog_entry(
+            entries.get(name), item, original, item.to_mcp_tool()
+        )
     return entries
+
+
+def _advertised_catalog_entry(declaration, item: Tool, original, descriptor) -> CatalogEntry:
+    """Attach built-in guidance only to its own unchanged public contract."""
+    same_registration = original is not None and PreviewBinding.capture(original).matches(item)
+    # tools/list may inline local references while preserving the same contract.
+    unchanged = (
+        declaration is not None
+        and same_registration
+        and (
+            item.title == original.title
+            and item.description == original.description
+            and item.annotations == original.annotations
+            and item.meta == original.meta
+            and (
+                item.parameters == original.parameters
+                or item.parameters == dereference_refs(original.parameters)
+            )
+        )
+    )
+    return {
+        **(declaration if unchanged else {"wire_only": True}),
+        "name": item.name,
+        "group": declaration.get("group") if same_registration and declaration else None,
+        "title": descriptor.title,
+        "description": descriptor.description,
+        "kwargs": {"annotations": descriptor.annotations or {}, "meta": descriptor.meta or {}},
+        "input_schema": descriptor.input_schema,
+    }
 
 
 async def _visible_tools(ctx: Context):
