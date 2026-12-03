@@ -96,7 +96,12 @@ namespace MCPForUnityTests.EditMode.Tools
         [Test]
         public void ExplicitEmptyDefines_ClearsAndReturnsEmptyValue()
         {
-            var target = NamedBuildTarget.FromBuildTargetGroup(BuildPipeline.GetBuildTargetGroup(EditorUserBuildSettings.activeBuildTarget));
+            // Clearing defines on the active group queues a compilation that outlives this synchronous test.
+            BuildTarget inactive =
+                BuildPipeline.GetBuildTargetGroup(EditorUserBuildSettings.activeBuildTarget) == BuildTargetGroup.Android
+                    ? BuildTarget.StandaloneWindows64
+                    : BuildTarget.Android;
+            var target = NamedBuildTarget.FromBuildTargetGroup(BuildPipeline.GetBuildTargetGroup(inactive));
             string original = PlayerSettings.GetScriptingDefineSymbols(target);
             try
             {
@@ -107,6 +112,7 @@ namespace MCPForUnityTests.EditMode.Tools
                         {
                             ["action"] = "settings",
                             ["property"] = "defines",
+                            ["target"] = inactive.ToString(),
                             ["value"] = "",
                         }
                     )
