@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from cli.utils.play_scenario_suite_json import encode_suite
+from cli.utils.play_scenario_player import PlayerFinalReport
 from cli.utils.play_scenario_soak import parse_soak_json, read_soak_bytes
 from cli.utils.play_scenario_iterations import iteration_counts
 from cli.utils.play_scenario_artifact_io import publish_reports, preflight_report_output
@@ -81,7 +82,8 @@ class SuiteCase(BaseModel):
             or summary is None
             or not re.fullmatch(r"[a-f0-9]{32}", suite_id)
             or not re.fullmatch(r"[a-f0-9]{32}", self.job_id or "")
-            or self.report_ref != f"Library/MCPForUnity/PlayScenarioSuiteRuns/{suite_id}/{self.job_id}.json"
+            or self.report_ref
+            != f"Library/MCPForUnity/PlayScenarioSuiteRuns/{suite_id}/{self.job_id}.json"
             or self.definition_hash is None
             or summary.job_id != self.job_id
             or summary.status != self.status
@@ -428,6 +430,19 @@ def write_suite_artifacts(raw: dict[str, JsonValue], directory: Path) -> tuple[P
     return directory / "suite.json", directory / "junit.xml"
 
 
+def _same_json_value(left: JsonValue, right: JsonValue) -> bool:
+    """Python compares booleans equal to 0 or 1; distinct JSON types carry distinct evidence."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _same_json_value(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def write_player_artifacts(
     raw: dict[str, JsonValue], directory: Path, client_error: str | None = None
 ) -> tuple[Path, Path]:
@@ -443,8 +458,17 @@ def write_player_artifacts(
             native = parse_soak_json(native_bytes)
         except (ValueError, RecursionError) as exc:
             raise ValueError("Invalid saved native report") from exc
-        if native.get("job_id") != raw.get("job_id") or any(
-            key not in native or native[key] != value for key, value in raw.items()
+        job_id = raw.get("job_id")
+        added_fields = native.keys() - raw.keys()
+        if (
+            not isinstance(job_id, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", job_id)
+            or added_fields.intersection(ReportEvidence.model_fields)
+            or added_fields.intersection(PlayerFinalReport.model_fields)
+            or any(
+                key not in native or not _same_json_value(value, native[key])
+                for key, value in raw.items()
+            )
         ):
             raise ValueError("Saved native report differs from the admitted Player result")
         raw = native

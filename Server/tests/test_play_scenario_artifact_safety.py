@@ -131,9 +131,11 @@ def test_suite_output_is_preflighted_before_native_execution(tmp_path, monkeypat
 
 
 def test_player_export_preserves_exact_native_bytes(tmp_path):
-    original = b'{"status":"succeeded", "native":"exact bytes"}\n'
+    original = b'{"job_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"succeeded", "native":"exact bytes"}\n'
     (tmp_path / "run.json").write_bytes(original)
-    json_path, xml_path = write_player_artifacts({"status": "succeeded"}, tmp_path)
+    json_path, xml_path = write_player_artifacts(
+        {"status": "succeeded", "job_id": "a" * 32}, tmp_path
+    )
     assert json_path.read_bytes() == original
     assert xml_path.read_bytes().startswith(b"<?xml")
 
@@ -151,6 +153,29 @@ def test_player_export_refuses_native_report_that_disagrees_with_admitted_outcom
         write_player_artifacts(admitted, tmp_path)
     assert (tmp_path / "run.json").read_bytes() == native
     assert not (tmp_path / "junit.xml").exists()
+    assert not (tmp_path / COMPLETION_MANIFEST).exists()
+
+
+@pytest.mark.parametrize("change", ["job_id", "exit_code", "nested", "injected"])
+def test_player_export_requires_saved_identity_and_typed_outcome(tmp_path, change):
+    admitted = {
+        "job_id": "a" * 32,
+        "status": "succeeded",
+        "exit_code": 0,
+        "metadata": {"value": [1]},
+    }
+    native = dict(admitted)
+    if change == "job_id":
+        del admitted["job_id"], native["job_id"]
+    elif change == "exit_code":
+        native["exit_code"] = False
+    elif change == "nested":
+        native["metadata"] = {"value": [True]}
+    else:
+        native["report_error"] = "changed"
+    (tmp_path / "run.json").write_text(json.dumps(native), encoding="utf-8")
+    with pytest.raises(ValueError, match="native report"):
+        write_player_artifacts(admitted, tmp_path)
     assert not (tmp_path / COMPLETION_MANIFEST).exists()
 
 
@@ -214,9 +239,9 @@ def test_manifest_is_last_and_restored_after_failed_commit(tmp_path, monkeypatch
 
 
 def test_completed_reader_rejects_modified_member_and_player_includes_native_bytes(tmp_path):
-    native = b'{"status":"succeeded", "evidence":"native bytes"}\n'
+    native = b'{"job_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"succeeded", "evidence":"native bytes"}\n'
     (tmp_path / "run.json").write_bytes(native)
-    write_player_artifacts({"status": "succeeded"}, tmp_path)
+    write_player_artifacts({"status": "succeeded", "job_id": "a" * 32}, tmp_path)
     assert read_completed_reports(tmp_path)["run.json"] == native
     (tmp_path / "junit.xml").write_bytes(b"modified")
     with pytest.raises(OSError, match="differs"):
