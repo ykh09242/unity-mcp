@@ -9,6 +9,7 @@ from __future__ import annotations
 from tests.timing import await_signal, watchdog_timeout
 
 import asyncio  # noqa: ANYIO_OK -- existing Hub/uvicorn use one owned asyncio loop.
+import inspect
 import json
 import socket
 from contextlib import asynccontextmanager, contextmanager
@@ -153,6 +154,10 @@ async def progress_http(command_hub, monkeypatch):
     server.add_middleware(CaptureRequestToken())
     server.add_middleware(ResponseLimitMiddleware())
     server.add_middleware(UnityInstanceMiddleware())
+    # SDK registration mutates this shared callable's Context parameter order.
+    monkeypatch.setattr(
+        batch_execute, "__signature__", inspect.signature(batch_execute), raising=False
+    )
     server.tool(batch_execute)
     PluginHub.configure(command_hub.registry, mcp=server)
     app = server.http_app(path="/mcp", stateless_http=True, json_response=False)

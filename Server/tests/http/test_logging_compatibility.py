@@ -2,6 +2,7 @@
 
 import ast
 import importlib
+import inspect
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,7 +91,10 @@ async def test_legacy_tool_errors_preserve_selected_editor_routing(
     if module_name == "manage_asset":
         monkeypatch.setattr(module, "preflight", AsyncMock(return_value=None))
     server = FastMCP("logging-compatibility")
-    server.tool(name=tool_name)(getattr(module, tool_name))
+    handler = getattr(module, tool_name)
+    # FastMCP reorders Context in place. Restore the shared callable after this client.
+    monkeypatch.setattr(handler, "__signature__", inspect.signature(handler), raising=False)
+    server.tool(name=tool_name)(handler)
     caplog.set_level(logging.INFO, logger="mcp-for-unity-server")
 
     async with Client(server, mode="legacy") as client:
