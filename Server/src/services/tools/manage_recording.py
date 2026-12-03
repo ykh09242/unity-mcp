@@ -121,4 +121,7 @@ async def manage_recording(
         "manage_recording",
         params,
     )
+    if action == "start" and isinstance(response, dict) and response.get("success") is False:
+        # A rejected start can carry the already-active recording's snapshot.
+        return response
     return await complete_job(ctx, observation_target, "recording", response, wait_timeout)

@@ -1,12 +1,49 @@
 """Recording schema, routing and failure contracts, with no live Unity or socket server."""
 
 import importlib
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 from fastmcp import Client, FastMCP
 
 from services.registry import get_registered_tools
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_wait_only_observes_an_accepted_recording_start(monkeypatch, accepted):
+    import services.job_completion as completion
+    from services.tools import manage_recording as recording
+    from services.tools import wait_for_operation as waiting
+
+    job_id = "a" * 32
+    receipt = {"success": accepted, "data": {"job_id": job_id, "status": "recording"}}
+    if not accepted:
+        receipt["error"] = "A recording is already active."
+    target = waiting.ObservationTarget("Project@recording", None, "generation", None)
+    start = AsyncMock(return_value=receipt)
+    poll = AsyncMock(
+        return_value={"success": True, "data": {"job_id": job_id, "status": "completed"}}
+    )
+    monkeypatch.setattr(
+        recording, "get_unity_instance_from_context", AsyncMock(return_value=target.instance)
+    )
+    monkeypatch.setattr(recording, "send_with_unity_instance", start)
+    monkeypatch.setattr(completion, "capture_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(completion, "authorize_remote_operation", AsyncMock())
+    monkeypatch.setattr(waiting, "capture_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(waiting, "fetch_status", poll)
+
+    result = await recording.manage_recording(None, "start", wait_timeout=5)
+
+    start.assert_awaited_once()
+    if accepted:
+        poll.assert_awaited_once_with(target, "recording", job_id)
+        assert result["data"]["completion"]["complete"] is True
+    else:
+        poll.assert_not_awaited()
+        assert result == receipt
 
 
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
