@@ -13,6 +13,7 @@ def start_was_refused(response: dict) -> bool:
     data = response.get("data")
     return isinstance(data, dict) and (
         data.get("started") is False
+        or data.get("execution") == "not_started"
         or data.get("dispatch") == "not_dispatched"
         or data.get("reason") == "command_not_dispatched"
     )

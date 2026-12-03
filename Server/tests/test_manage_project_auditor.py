@@ -176,6 +176,46 @@ def test_definitive_start_refusal_does_not_advise_or_attempt_status(
     poll.assert_not_awaited()
 
 
+def test_journal_capacity_preserves_retry_hint_without_an_audit_id(transport, monkeypatch):
+    import services.job_completion as completion
+    from cli.utils.connection import UnityCommandError
+    from transport.command_resume import CommandResumeInvocation
+    from transport.native_arbitration import NativeReply
+
+    invocation = CommandResumeInvocation("a" * 32, "b" * 32, 1, state="unavailable")
+    reply = NativeReply(
+        {
+            "code": "command_resume_capacity",
+            "error": "Journal full",
+            "capacity": {"recovery_action": "wait_for_expiry", "retry_after_ms": 500},
+        },
+        not_started=True,
+        reason="command_resume_capacity",
+    )
+    invocation.validate_reply(reply)
+    refusal = invocation.normalize_reply("manage_project_auditor", reply).payload
+    assert refusal["data"]["execution"] == "not_started"
+    assert refusal["hint"] == "retry_after_journal_expiry"
+    transport.return_value = refusal
+    poll = AsyncMock()
+    monkeypatch.setattr(completion, "capture_target", AsyncMock(return_value=object()))
+    monkeypatch.setattr(completion, "wait_for_operation", poll)
+    assert call(action="start", wait_timeout=5) == refusal
+    transport.assert_awaited_once()
+    poll.assert_not_awaited()
+
+    def send(*_):
+        raise UnityCommandError(refusal)
+
+    config = SimpleNamespace(format="json")
+    monkeypatch.setattr("cli.commands.project_auditor.get_config", lambda: config)
+    monkeypatch.setattr("cli.utils.connection.get_config", lambda: config)
+    monkeypatch.setattr("cli.commands.project_auditor.run_command", send)
+    result = CliRunner().invoke(project_auditor, ["start"])
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output) == refusal
+
+
 @pytest.mark.parametrize("failure", ["connection", "command", "timeout"])
 def test_cli_generated_identity_survives_dispatch_uncertainty(monkeypatch, failure):
     from cli.utils.connection import UnityCommandError, UnityConnectionError
