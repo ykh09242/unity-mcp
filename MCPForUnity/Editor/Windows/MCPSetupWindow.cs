@@ -8,6 +8,7 @@ using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Dependencies;
 using MCPForUnity.Editor.Dependencies.Models;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows.Components.Branding;
@@ -55,7 +56,7 @@ namespace MCPForUnity.Editor.Windows
         private readonly List<(IMcpClientConfigurator client, Toggle toggle)> clientToggles = new();
 
         private Label clientsResult;
-        private readonly HashSet<string> configuredClients = new();
+        private readonly Dictionary<string, (ConfiguredTransport transport, string endpoint, string destination, string project)> configuredClients = new();
         private readonly HashSet<string> localServerRequiredClients = new();
         private bool stdioBridgeSwitchPending;
         private readonly Dictionary<string, bool> clientSelections = new();
@@ -69,6 +70,7 @@ namespace MCPForUnity.Editor.Windows
         private readonly Queue<IMcpClientConfigurator> configurationQueue = new();
         private Task<IMcpClientConfigurator> configurationTask;
         private IMcpClientConfigurator configuringClient;
+        private (ConfiguredTransport transport, string endpoint, string destination, string project) configuringContext;
         private Func<bool> configurationContextIsCurrent;
         private bool configurationInProgress;
         private int configurationSuccess,
@@ -302,10 +304,15 @@ namespace MCPForUnity.Editor.Windows
             rootVisualElement.Q<ScrollView>("root-container").scrollOffset = Vector2.zero;
         }
 
+        protected void OnFocus()
+        {
+            if (!configurationInProgress && stepClients != null && !stepClients.ClassListContains("hidden"))
+                PopulateClientsList();
+        }
+
         private void PopulateClientsList()
         {
-            openConnectionControlsButton.EnableInClassList("hidden", localServerRequiredClients.Count == 0 && !stdioBridgeSwitchPending);
-            openConnectionControlsButton.SetEnabled(!configurationInProgress);
+            stdioBridgeSwitchPending = false;
             skipClientsButton.SetEnabled(!configurationInProgress);
             clientsList.Clear();
             clientToggles.Clear();
@@ -315,7 +322,9 @@ namespace MCPForUnity.Editor.Windows
             {
                 if (!c.IsInstalled)
                     continue;
-                bool configured = configuredClients.Contains(c.Id);
+                bool configured = IsConfiguredForCurrentTarget(c);
+                bool needsStdioSwitch = configured && useHttpTransport() && ClientConfigurationService.RequiresStdioBridge(c.SupportedTransports);
+                stdioBridgeSwitchPending |= needsStdioSwitch;
                 bool blocked = inspectionRequiredClients.Contains(c.Id);
                 var toggle = new Toggle(c.DisplayName)
                 {
@@ -336,16 +345,21 @@ namespace MCPForUnity.Editor.Windows
                     destination.AddToClassList("help-text");
                     clientsList.Add(destination);
                 }
-                string instructions = c.SupportsAutoConfigure
-                    ? clientResults.TryGetValue(c.Id, out string message)
-                        ? message
-                        : ""
+                string instructions =
+                    configured ? "Configured for the current settings."
+                    : c.SupportsAutoConfigure
+                        ? clientResults.TryGetValue(c.Id, out string message) ? message
+                            : ""
                     : "Manual setup required.\n" + string.Join("\n", c.GetInstallationSteps() ?? Array.Empty<string>());
+                if (needsStdioSwitch)
+                    instructions += " Switch to stdio and connect using connection controls when ready.";
                 var result = new Label(instructions) { enableRichText = false };
                 result.AddToClassList("help-text");
                 clientsList.Add(result);
                 clientResultLabels[c.Id] = result;
             }
+            openConnectionControlsButton.EnableInClassList("hidden", localServerRequiredClients.Count == 0 && !stdioBridgeSwitchPending);
+            openConnectionControlsButton.SetEnabled(!configurationInProgress);
             if (clientToggles.Count == 0)
             {
                 var empty = new Label("No supported MCP clients detected.");
@@ -358,10 +372,41 @@ namespace MCPForUnity.Editor.Windows
                     !configurationInProgress
                         && clientToggles.Exists(item =>
                             item.client.SupportsAutoConfigure
-                            && !configuredClients.Contains(item.client.Id)
+                            && !configuredClients.ContainsKey(item.client.Id)
                             && !inspectionRequiredClients.Contains(item.client.Id)
                         )
                 );
+        }
+
+        private static (ConfiguredTransport transport, string endpoint, string destination, string project) CaptureConfigurationContext(
+            IMcpClientConfigurator client
+        )
+        {
+            var transport = HttpEndpointUtility.GetCurrentServerTransport();
+            var claude = client is ClaudeCliMcpConfigurator;
+            if (!claude)
+                transport = ClientConfigurationService.ResolveConfigurationTransport(client.SupportedTransports, transport);
+            if (transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote)
+                transport = HttpEndpointUtility.IsRemoteScope() ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
+            return (
+                transport,
+                transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote ? HttpEndpointUtility.GetMcpRpcUrl() : null,
+                claude ? ClaudeCliMcpConfigurator.GetUserConfigPath() : client.GetConfigPath(),
+                claude ? ClaudeCliMcpConfigurator.GetClientProjectDir() : null
+            );
+        }
+
+        private bool IsConfiguredForCurrentTarget(IMcpClientConfigurator client)
+        {
+            if (!configuredClients.TryGetValue(client.Id, out var completed))
+                return false;
+            if (completed.Equals(CaptureConfigurationContext(client)))
+                return true;
+
+            configuredClients.Remove(client.Id);
+            clientSelections[client.Id] = true;
+            clientResults[client.Id] = "Configuration settings changed. Configure this client again for the current settings.";
+            return false;
         }
 
         private void OnSkipClientsClicked() => CompleteSetup();
@@ -387,11 +432,12 @@ namespace MCPForUnity.Editor.Windows
         {
             if (configurationInProgress || configurationLifetime.IsCancellationRequested)
                 return;
+            PopulateClientsList();
             configurationSuccess = configurationFailure = 0;
             configurationQueue.Clear();
             foreach (var (client, toggle) in clientToggles)
             {
-                if (client.SupportsAutoConfigure && toggle.value && !configuredClients.Contains(client.Id) && !inspectionRequiredClients.Contains(client.Id))
+                if (client.SupportsAutoConfigure && toggle.value && !configuredClients.ContainsKey(client.Id) && !inspectionRequiredClients.Contains(client.Id))
                     configurationQueue.Enqueue(client);
             }
             configurationInProgress = true;
@@ -420,7 +466,8 @@ namespace MCPForUnity.Editor.Windows
                     string result;
                     localServerRequiredClients.Remove(configuringClient.Id);
                     bool retry = true;
-                    bool contextCurrent = configurationContextIsCurrent?.Invoke() ?? true;
+                    bool contextCurrent =
+                        (configurationContextIsCurrent?.Invoke() ?? true) && configuringContext.Equals(CaptureConfigurationContext(configuringClient));
                     if (
                         contextCurrent
                         && configurationTask.Status == TaskStatus.RanToCompletion
@@ -449,14 +496,9 @@ namespace MCPForUnity.Editor.Windows
                     )
                     {
                         configurationSuccess++;
-                        configuredClients.Add(configuringClient.Id);
+                        configuredClients[configuringClient.Id] = configuringContext;
                         retry = false;
-                        result = "Configured. This client will not be repeated during retry.";
-                        if (useHttpTransport() && ClientConfigurationService.RequiresStdioBridge(configuringClient.SupportedTransports))
-                        {
-                            stdioBridgeSwitchPending = true;
-                            result += " Switch to stdio and connect using connection controls when ready.";
-                        }
+                        result = string.Empty;
                     }
                     else
                     {
@@ -512,6 +554,7 @@ namespace MCPForUnity.Editor.Windows
                 clientsResult.text = "Configuring " + configuringClient.DisplayName + "...";
                 try
                 {
+                    configuringContext = CaptureConfigurationContext(configuringClient);
                     configurationTask =
                         configureClientAsync != null
                             ? configureClientAsync(configuringClient, configurationLifetime.Token)
@@ -526,9 +569,16 @@ namespace MCPForUnity.Editor.Windows
             }
             configurationInProgress = false;
             EditorApplication.update -= PollClientConfiguration;
+            int completedBeforeRefresh = configuredClients.Count;
             PopulateClientsList();
             skipClientsButton.SetEnabled(true);
             clientsResult.text = configurationSuccess + " configured, " + configurationFailure + " failed in this attempt. ";
+            if (configuredClients.Count < completedBeforeRefresh)
+            {
+                clientsResult.text += "Settings changed. Review and configure the selected clients again.";
+                configureSelectedButton.text = "Configure selected clients";
+                return;
+            }
             if (configurationFailure > 0)
             {
                 clientsResult.text +=

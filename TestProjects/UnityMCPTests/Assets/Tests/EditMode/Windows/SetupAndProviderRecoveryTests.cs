@@ -60,6 +60,16 @@ namespace MCPForUnityTests.EditMode.Windows
             internal void PrivateFailure(string detail) => client.SetStatus(McpStatus.Error, detail);
         }
 
+        private sealed class SetupCodexClient : CodexMcpConfigurator
+        {
+            internal SetupCodexClient(string destination)
+                : base(new McpClient { name = "Synthetic Codex" }) => Destination = destination;
+
+            internal string Destination { get; set; }
+
+            public override string GetConfigPath() => Destination;
+        }
+
         private static void Set(object target, string name, object value)
         {
             var field = target.GetType().GetField(name, Instance);
@@ -305,12 +315,15 @@ namespace MCPForUnityTests.EditMode.Windows
             );
         }
 
-        [Test]
-        public void MissingLocalTokenInRealJsonWriterShowsConnectionRecoveryAndRetriesOnlyOutstandingClients()
+        [TestCase("unchanged")]
+        [TestCase("port")]
+        [TestCase("destination")]
+        public void MissingLocalTokenRetriesFailedJsonAndRefreshesCodexWhenItsSettingsChange(string changed)
         {
             string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "setup-http-" + Guid.NewGuid().ToString("N"));
             string tokenFile = System.IO.Path.Combine(directory, "synthetic-token");
             string configFile = System.IO.Path.Combine(directory, "client.json");
+            string originalCodexFile = System.IO.Path.Combine(directory, "original-codex.toml");
             const string original = "{\"mcpServers\":{\"other\":{\"enabled\":false}}}";
             string previousToken = Environment.GetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN");
             string previousFile = Environment.GetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE");
@@ -325,9 +338,11 @@ namespace MCPForUnityTests.EditMode.Windows
             string pin = EditorConfigurationCache.SessionKeyForceStdio;
             bool previousPin = SessionState.GetBool(pin, false);
             bool hadPin = previousPin == SessionState.GetBool(pin, true);
+            var codexCapabilityProbe = CodexHttpAuth.SupportsHeadersHelper;
             System.IO.Directory.CreateDirectory(directory);
             try
             {
+                CodexHttpAuth.SupportsHeadersHelper = () => true;
                 SessionState.EraseBool(pin);
                 EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
                 EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -340,9 +355,9 @@ namespace MCPForUnityTests.EditMode.Windows
                 WithReadySetup(
                     (window, _) =>
                     {
-                        var successful = new Client { Id = "successful" };
+                        var codex = new SetupCodexClient(originalCodexFile);
                         var http = new SetupHttpClient(configFile);
-                        var clients = new IMcpClientConfigurator[] { successful, http };
+                        var clients = new IMcpClientConfigurator[] { codex, http };
                         var calls = new Dictionary<string, int>();
                         int completed = 0,
                             opened = 0;
@@ -356,14 +371,17 @@ namespace MCPForUnityTests.EditMode.Windows
                                 c =>
                                 {
                                     calls[c.Id] = calls.TryGetValue(c.Id, out int count) ? count + 1 : 1;
-                                    if (c == http)
-                                        http.Configure();
+                                    c.Configure();
                                 }
                             )
                         );
                         Invoke(window, "ShowClientsStep");
                         Invoke(window, "OnConfigureSelectedClicked");
                         Assert.AreEqual(original, System.IO.File.ReadAllText(configFile));
+                        Assert.AreEqual(McpStatus.Configured, codex.Status);
+                        string originalCodexToml = System.IO.File.ReadAllText(originalCodexFile);
+                        Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(originalCodexToml, out _, out _, out var originalEndpoint));
+                        Assert.AreEqual("http://127.0.0.1:1/mcp", originalEndpoint);
                         var labels = window.rootVisualElement.Q("clients-list").Query<Label>(className: "help-text").ToList();
                         Assert.That(labels.Any(label => label.text.Contains(JsonFileMcpConfigurator.LocalServerRequiredReason)));
                         Assert.That(labels.Any(label => label.text.Contains("Start Server")));
@@ -374,10 +392,23 @@ namespace MCPForUnityTests.EditMode.Windows
                         Assert.AreEqual(1, opened);
                         // Simulate server launch by publishing only a synthetic token in our isolated directory.
                         System.IO.File.WriteAllText(tokenFile, "synthetic-private-launch-token");
+                        if (changed == "port")
+                            HttpEndpointUtility.SaveLocalBaseUrl("http://127.0.0.1:2");
+                        if (changed == "destination")
+                            codex.Destination = System.IO.Path.Combine(directory, "new-codex.toml");
+                        Invoke(window, "OnFocus");
+                        var codexToggle = window.rootVisualElement.Q("clients-list").Query<Toggle>().ToList()[0];
+                        Assert.AreEqual(changed != "unchanged", codexToggle.value);
+                        Assert.AreEqual(changed != "unchanged", codexToggle.enabledSelf);
                         Invoke(window, "OnConfigureSelectedClicked");
-                        Assert.AreEqual(1, calls[successful.Id]);
+                        Assert.AreEqual(changed == "unchanged" ? 1 : 2, calls[codex.Id]);
                         Assert.AreEqual(2, calls[http.Id]);
                         Assert.AreEqual(McpStatus.Configured, http.Status);
+                        Assert.AreEqual(McpStatus.Configured, codex.Status);
+                        Assert.IsTrue(CodexConfigHelper.TryParseCodexServer(System.IO.File.ReadAllText(codex.Destination), out _, out _, out var endpoint));
+                        Assert.AreEqual(changed == "port" ? "http://127.0.0.1:2/mcp" : originalEndpoint, endpoint);
+                        if (changed == "destination")
+                            Assert.AreEqual(originalCodexToml, System.IO.File.ReadAllText(originalCodexFile));
                         var written = JObject.Parse(System.IO.File.ReadAllText(configFile));
                         Assert.AreEqual("synthetic-private-launch-token", (string)written["mcpServers"]["unityMCP"]["headers"][AuthConstants.LocalTokenHeader]);
                         Assert.AreEqual(1, completed);
@@ -388,6 +419,7 @@ namespace MCPForUnityTests.EditMode.Windows
             }
             finally
             {
+                CodexHttpAuth.SupportsHeadersHelper = codexCapabilityProbe;
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN", previousToken);
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE", previousFile);
                 foreach (var pair in flags)
