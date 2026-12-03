@@ -610,8 +610,7 @@ class GraphStore:
         if provider.startswith("external:") and source[1] != observation.source_version:
             raise RevisionConflict("The external source grant changed before observation")
         if (
-            provider != "unity"
-            and not provider.startswith("runtime:")
+            provider == "code"
             and connection.execute("SELECT rules_revision FROM graph_meta").fetchone()[0]
             != observation.rules_revision
         ):
@@ -1157,7 +1156,7 @@ class GraphStore:
                 (identity, version, _json(payload)),
             )
             connection.execute(
-                "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE provider NOT IN ('manual','unity') AND provider NOT LIKE 'runtime:%' AND state<>'deleted'"
+                "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE provider='code' AND state<>'deleted'"
             )
             connection.execute("UPDATE graph_meta SET rules_revision=rules_revision+1")
             self._bump(connection)

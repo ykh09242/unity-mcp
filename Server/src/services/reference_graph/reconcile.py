@@ -47,7 +47,12 @@ from services.reference_graph.collection_protocol import (
     rows,
     text,
 )
-from services.reference_graph.external import ExternalSource, document_coverage, document_events
+from services.reference_graph.external import (
+    EXTERNAL_ANALYSIS_VERSION,
+    ExternalSource,
+    document_coverage,
+    document_events,
+)
 from services.reference_graph.external_changes import Batch, ExternalChanges, ScanPlan
 from services.reference_graph.ignore import rule_directory
 from services.reference_graph.store import (
@@ -1521,7 +1526,6 @@ class Reconciler:
         )
         catalog_revision = self._catalog_cache[0]
         catalog = self._catalog_cache[1]
-        rules = (await drained_thread(self.store.rules_state))["revision"]
         previous = await drained_thread(self.workspace.provider_status)
         for source in sources:
             await self.check()
@@ -1531,7 +1535,6 @@ class Reconciler:
                 "started_at": time.time(),
                 "last_verified_at": previous.get(source["provider"], {}).get("last_verified_at"),
                 "catalog_revision": catalog_revision,
-                "rules_revision": rules,
                 # Entering a scan or recording its failure must not erase the
                 # last completed work/timestamps used to explain fallback costs.
                 "watch": {
@@ -1552,7 +1555,6 @@ class Reconciler:
                     self._external_source,
                     source,
                     catalog,
-                    rules,
                     catalog_revision,
                     scan_pass,
                     external_mode == "tracked",
@@ -1627,7 +1629,6 @@ class Reconciler:
         self,
         source: dict,
         catalog: Catalog,
-        rules: int,
         catalog_revision: int,
         scan_pass: dict,
         tracked: bool,
@@ -1640,7 +1641,6 @@ class Reconciler:
                 return self._scan_external_source(
                     source,
                     catalog,
-                    rules,
                     catalog_revision,
                     scan_pass,
                     require_source,
@@ -1655,7 +1655,6 @@ class Reconciler:
         self,
         source: dict,
         catalog: Catalog,
-        rules: int,
         catalog_revision: int,
         scan_pass: dict,
         require_source: Callable[[], None],
@@ -1679,7 +1678,7 @@ class Reconciler:
         # the previous attempt, including files already verified in this pass.
         seen = pass_prefix + uuid.uuid4().hex
         analysis_key = _hash(
-            (ANALYSIS_VERSION, source["version"], policy["version"], rules, catalog_revision)
+            (EXTERNAL_ANALYSIS_VERSION, source["version"], policy["version"], catalog_revision)
         )
         check = partial(self._check_source, source, require_source)
         if tracked:
@@ -1814,7 +1813,6 @@ class Reconciler:
                             kind="external",
                             force=True,
                             source_version=source["version"],
-                            rules_revision=rules,
                             provenance=adapter.provenance(path, fingerprint, repository),
                         ),
                         stamp=stamp,
@@ -1858,7 +1856,6 @@ class Reconciler:
                         kind="external",
                         force=True,
                         source_version=source["version"],
-                        rules_revision=rules,
                     ),
                     stamp=stamp,
                     analysis_key=analysis_key,

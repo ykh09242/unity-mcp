@@ -73,6 +73,75 @@ def tracked(setup, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["full", "tracked"])
+async def test_wrapper_rule_change_does_not_reload_external_documents(
+    tracked, setup, monkeypatch, mode
+):
+    engine, workspace, provider, root, _, _ = tracked
+    store, _, editor, _ = setup
+    target = editor.add(1, "Assets/Icon.prefab")
+    for index in range(3):
+        (root / f"{index}.json").write_text(json.dumps({"asset": target[6:]}))
+    poll = partial(engine.reconcile, external_mode=mode)
+    assert await poll()
+    if mode == "tracked":
+        # Verify the watch after registration so its initial gap cannot trigger reads.
+        assert await poll()
+    before = store.query(target, direction="incoming")["edges"]
+    assert len(before) == 3
+    assert all(not edge["stale"] for edge in before)
+
+    def unexpected_external_work(*args, **kwargs):
+        pytest.fail(
+            "Unchanged external documents must not be read or republished after a wrapper edit"
+        )
+
+    monkeypatch.setattr(ExternalSource, "read", unexpected_external_work)
+    original_publish = workspace.publish_events
+
+    def publish(*args, **kwargs):
+        if kwargs.get("provider") == provider:
+            unexpected_external_work()
+        return original_publish(*args, **kwargs)
+
+    monkeypatch.setattr(workspace, "publish_events", publish)
+    store.put_rule(
+        "loader", {"call": "Custom.Loader.Load", "scheme": "resources"}, expected_version=0
+    )
+
+    assert workspace.provider_status()[provider]["state"] == "verified_at_scan"
+    assert store.query(target, direction="incoming")["edges"] == before
+    assert await poll()
+    assert store.query(target, direction="incoming")["edges"] == before
+
+
+@pytest.mark.asyncio
+async def test_wrapper_rule_change_during_external_read_keeps_the_scan_current(
+    tracked, setup, monkeypatch
+):
+    engine, workspace, provider, root, _, _ = tracked
+    store, _, editor, _ = setup
+    target = editor.add(1, "Assets/Icon.prefab")
+    (root / "icon.json").write_text(json.dumps({"asset": target[6:]}))
+    original = ExternalSource.read
+
+    def read(source, path):
+        document = original(source, path)
+        store.put_rule(
+            "loader", {"call": "Custom.Loader.Load", "scheme": "resources"}, expected_version=0
+        )
+        return document
+
+    monkeypatch.setattr(ExternalSource, "read", read)
+    assert await engine.reconcile(external_mode="tracked")
+    assert workspace.provider_status()[provider]["state"] == "verified_at_scan"
+    assert [
+        (edge["target"], edge["stale"])
+        for edge in store.query(target, direction="incoming")["edges"]
+    ] == [(target, False)]
+
+
+@pytest.mark.asyncio
 async def test_idle_delta_and_registration_gap(tracked, monkeypatch):
     engine, workspace, provider, root, producer, clock = tracked
     for i in range(16):

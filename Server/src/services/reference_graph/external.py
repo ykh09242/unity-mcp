@@ -34,6 +34,9 @@ from services.reference_graph.store import (
 from services.reference_graph.ignore import GitIgnoreRules
 from services.reference_graph.collection_protocol import CollectionBudget, CollectionLimits
 
+# Version of persisted external evidence, independent of the C# analyzer.
+EXTERNAL_ANALYSIS_VERSION = 1
+
 _CSV_LIMIT_LOCK = threading.Lock()
 # Match quoted spans without copying or unescaping them. Possessive runs also
 # keep malformed unterminated strings linear; json.loads owns syntax errors.
