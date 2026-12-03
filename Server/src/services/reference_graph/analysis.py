@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 34
+ANALYSIS_VERSION = 35
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -120,6 +120,7 @@ _LOADER_SYMBOLS = frozenset(
 )
 _IDENT = re.compile(r"@?[^\W\d]\w*", re.UNICODE)
 _GUID = re.compile(r"^[0-9a-fA-F]{32}$")
+_EXACT_ARGUMENT_TYPES = frozenset({"string", "int", "uint", "long", "ulong", "char", "bool"})
 _LAMBDA_PREFIXES = {"return", "async", "static", "=", "=>", "(", "[", "{", ",", "?", ":", "??"}
 _TYPE_ARGUMENT_SUFFIXES = frozenset("()[]{}.,;:?>=!&|^") | {"?.", "::"}
 _TYPE_PATTERN_PREFIXES = {"is", "as", "not", "case", "out", "ref", "in"}
@@ -410,6 +411,7 @@ class Method:
     parameter_types: tuple[str, ...] = ()
     defaults: tuple[Expr | None, ...] = ()
     type_parameters: tuple[str, ...] = ()
+    static_access: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,6 +468,7 @@ class Facts:
                         for expr in item.get("defaults", ())
                     ),
                     tuple(item.get("type_parameters", ())),
+                    item.get("static_access", ""),
                 )
                 for item in data["methods"]
             ),
@@ -1093,6 +1096,7 @@ def parse_csharp(
     delimiters = []
     initializer_bodies = set()
     modifiers = set()
+    static_access = {}
     for i in range(1, len(tokens) - 1):
         check()
         if class_bodies:
@@ -1107,13 +1111,22 @@ def parse_csharp(
         if body is not None:
             if tokens[i - 1].text in ("{", "}", ";"):
                 modifiers.clear()
-            if tokens[i].text in ("private", "protected", "internal", "public"):
+            if tokens[i].text in ("private", "protected", "internal", "public", "static"):
                 modifiers.add(tokens[i].text)
             if tokens[i].text in ("=", "=>"):
                 initializer_bodies.add(body)
             elif tokens[i].text in (";", ","):
                 initializer_bodies.discard(body)
             parameter_list = generic_ends.get(i + 1, i) + 1
+            if parameter_list in declarations and "static" in modifiers:
+                identity = declarations[parameter_list][0]
+                static_access[identity] = (
+                    "public"
+                    if "public" in modifiers
+                    else "internal"
+                    if "internal" in modifiers and "private" not in modifiers
+                    else "type"
+                )
             inherited_member = tokens[i].kind == "id" and (
                 tokens[i - 1].text in ("class", "struct", "record", "interface", "enum")
                 or parameter_list < len(tokens)
@@ -1271,7 +1284,17 @@ def parse_csharp(
         method_calls[identity].append(len(calls))
         calls.append(call)
     methods = tuple(
-        Method(m[0], m[1], m[2], tuple(method_calls[m[0]]), m[5], m[6], m[7]) for m in method_ranges
+        Method(
+            m[0],
+            m[1],
+            m[2],
+            tuple(method_calls[m[0]]),
+            m[5],
+            m[6],
+            m[7],
+            static_access.get(m[0], ""),
+        )
+        for m in method_ranges
     )
     check()
     return Facts(
@@ -2463,6 +2486,47 @@ class AnalysisIndex:
                 bound.append(self._expand(self.facts[owner], default, {}))
         return False if missing or constructed_inference else tuple(bound)
 
+    def _non_generic_winner(self, item: Facts, call: Call, matches: list) -> list:
+        # The non-generic tie-break applies after conversion ranking. Limit the
+        # proof to positional, fully supplied, exact built-in argument types.
+        plain = [row for row in matches if not row[1].type_parameters]
+        if (
+            len(plain) != 1
+            or any(call.argument_names)
+            or len(call.argument_types) != len(call.arguments)
+        ):
+            return matches
+        owner, method, _ = plain[0]
+        assembly = self.facts[owner].build.get("assembly")
+        if not (
+            method.static_access == "public"
+            or method.static_access == "internal"
+            and assembly
+            and assembly == item.build.get("assembly")
+            or method.static_access
+            and owner == item.owner
+            and call.scope == method.name.rpartition(".")[0]
+        ):
+            return matches
+        if any(
+            candidate.name != method.name
+            or self.facts[source].build.get("assembly") != assembly
+            or bindings is False
+            or len(candidate.parameter_types) != len(call.arguments)
+            or not all(
+                kind in _EXACT_ARGUMENT_TYPES or kind in candidate.type_parameters
+                for kind in candidate.parameter_types
+            )
+            for source, candidate, bindings in matches
+        ):
+            return matches
+        for argument, kind in zip(call.arguments, call.argument_types, strict=True):
+            if kind in _EXACT_ARGUMENT_TYPES:
+                continue
+            if kind or self._bound(item, argument, {}) == UNKNOWN:
+                return matches
+        return plain
+
     def _inherited_member(self, item: Facts, scope: str, type_id: str, receiver: str) -> str | None:
         """Return a qualified member, None for absence, or an empty name for uncertainty."""
         assembly = item.build.get("assembly", "")
@@ -2617,6 +2681,8 @@ class AnalysisIndex:
         ]
         if matches:
             self._depend(item.owner, (owner for owner, _, _ in matches))
+            if len(matches) > 1:
+                matches = self._non_generic_winner(item, call, matches)
             if len(matches) != 1:
                 return [], None, "ambiguous_call", ()
             owner, method, bindings = matches[0]

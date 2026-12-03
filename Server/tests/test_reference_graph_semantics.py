@@ -596,6 +596,33 @@ def test_unavailable_generic_inference_does_not_prove_a_competing_loader_overloa
     ]
 
 
+def test_identical_inferred_signature_prefers_non_generic_wrapper():
+    api = facts(
+        "api",
+        """class Api {
+        public static void Load(string key) { UnityEngine.Resources.Load(key); }
+        public static void Load<T>(T key) {}
+        private static void Hidden(string key) { UnityEngine.Resources.Load(key); }
+        public static void Hidden<T>(T key) {}
+        }""",
+    )
+    caller = facts(
+        "caller",
+        """class Caller { void Run() {
+        Api.Load("one");
+        Api.Load<string>("two");
+        Api.Load(Read());
+        Api.Hidden("three");
+        } }""",
+    )
+    result = AnalysisIndex([Facts.from_dict(asdict(api)), caller], catalog()).analyze("caller")
+    assert [edge.key for edge in result.edges] == ["one"]
+    assert [(issue["line"], issue["reason"]) for issue in result.unresolved] == [
+        (4, "ambiguous_call"),
+        (5, "ambiguous_call"),
+    ]
+
+
 @pytest.mark.parametrize(
     "literal",
     ["2147483648", "4_294_967_295", "0x80000000", "4294967296L", "18446744073709551615UL"],
