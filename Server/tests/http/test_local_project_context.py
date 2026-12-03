@@ -4,6 +4,7 @@ from tests.timing import watchdog_timeout
 
 import asyncio
 import json
+import shlex
 from importlib import import_module
 
 import anyio
@@ -106,6 +107,110 @@ def payload(root, target=A_HASH, command="owned_mutation", params=None):
         "unity_instance": target,
         "expected_project": {"root": str(root)},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action,output_format,pending",
+    [
+        ("list", "text", True),
+        ("list", "table", True),
+        ("search", "json", True),
+        ("list", "json", False),
+        ("search", "text", False),
+    ],
+)
+async def test_package_query_status_command_keeps_the_accepting_editor(
+    environment, monkeypatch, action, output_format, pending
+):
+    from click.testing import CliRunner
+
+    from cli.main import cli
+    from cli.utils import connection
+
+    # Given two Editors with the same name, and a server default initially pointing to A.
+    _, _, a, b, client = environment
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", A_HASH)
+    monkeypatch.delenv("UNITY_MCP_INSTANCE", raising=False)
+    operation = f"{action}_packages"
+    job_id = "c" * 32
+    complete = {
+        "success": True,
+        "data": {
+            "packages": [{"name": "com.fixture.owned"}],
+            "count": 1,
+            "job_id": job_id,
+            "operation": operation,
+            "status": "succeeded",
+        },
+    }
+    a.reply = (
+        {
+            "success": True,
+            "_mcp_status": "pending",
+            "data": {"job_id": job_id, "operation": operation, "status": "running"},
+        }
+        if pending
+        else complete
+    )
+    lost_reply = False
+
+    async def forward(request):
+        return await client.post(request.url.path, json=json.loads(request.content))
+
+    def wire(request):
+        nonlocal lost_reply
+        response = anyio.from_thread.run(forward, request)
+        if json.loads(request.content)["params"]["action"] == "status" and not lost_reply:
+            lost_reply = True
+            raise httpx.ReadTimeout("simulated lost status response", request=request)
+        return response
+
+    monkeypatch.setattr(
+        connection, "_http_client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(wire))
+    )
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    runner = CliRunner()
+
+    # When Click dispatches without an explicit instance.
+    args = [action, "fixture"] if action == "search" else [action]
+    start = await anyio.to_thread.run_sync(
+        runner.invoke, cli, ["--no-project-context", "--format", output_format, "packages", *args]
+    )
+
+    # Then immediate results keep their existing output; pending work exposes a definite owner.
+    assert start.exit_code == 0, start.output
+    assert [request["params"]["action"] for request in a.executes] == [operation]
+    assert not b.executes
+    if not pending:
+        assert "com.fixture.owned" in start.stdout
+        if output_format == "json":
+            assert json.loads(start.stdout) == complete
+        else:
+            assert "Poll with:" not in start.stdout
+        return
+
+    if output_format == "json":
+        command = json.loads(start.stdout)["next_command"]
+    else:
+        command = start.stdout.split("Poll with: ", 1)[1].splitlines()[0]
+    poll_args = shlex.split(command)[1:]
+    target = poll_args[poll_args.index("--instance") + 1]
+    assert target == A_HASH
+
+    # A new default and a lost status reply leave retries on the original job and Editor.
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", B_HASH)
+    timed_out = await anyio.to_thread.run_sync(runner.invoke, cli, poll_args)
+    assert timed_out.exit_code == 1
+    a.reply = complete
+    completed = await anyio.to_thread.run_sync(runner.invoke, cli, poll_args)
+    assert completed.exit_code == 0, completed.output
+    assert "com.fixture.owned" in completed.stdout
+    assert [request["params"] for request in a.executes[1:]] == [
+        {"action": "status", "job_id": job_id},
+        {"action": "status", "job_id": job_id},
+    ]
+    assert not b.executes
 
 
 @pytest.mark.asyncio

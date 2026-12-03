@@ -1,18 +1,80 @@
 """Package management CLI commands."""
 
-import click
+from dataclasses import replace
 from typing import Optional, Any
 
+import click
+
 from cli.utils.followup import followup_command
-from cli.utils.config import get_config
+from cli.utils.config import CLIConfig, get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
 from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.project_context import exact_hash
 
 
 @click.group()
 def packages():
     """Package management - install, remove, search, registries."""
     pass
+
+
+def _format_package_result(
+    result: dict[str, Any],
+    config: CLIConfig,
+    *,
+    detailed_lists: bool = False,
+    show_success_message: bool = False,
+) -> str:
+    data = result.get("data")
+    if (
+        config.format == "table"
+        and result.get("success") is True
+        and isinstance(data, dict)
+        and isinstance(rows := data.get("packages"), list)
+    ):
+        summary = format_output(
+            {key: value for key, value in data.items() if key != "packages"}, "table"
+        )
+        return f"{summary}\n\n{format_output(rows, 'table')}"
+    return format_output(
+        result,
+        config.format,
+        detailed_lists=detailed_lists,
+        show_success_message=show_success_message,
+    )
+
+
+def _show_query_result(
+    result: dict[str, Any], config: CLIConfig, *, detailed_lists: bool = False
+) -> None:
+    data = result.get("data")
+    job_id = data.get("job_id") if isinstance(data, dict) else None
+    guidance = None
+    if (
+        result.get("success") is True
+        and result.get("_mcp_status") == "pending"
+        and isinstance(job_id, str)
+        and job_id
+    ):
+        accepting = result.get("unity_instance")
+        instance = accepting if isinstance(accepting, str) else config.unity_instance
+        if exact_hash(instance) is not None:
+            key = "next_command"
+            next_step = followup_command(
+                replace(config, unity_instance=instance), ["packages", "status", job_id]
+            )
+            guidance = f"Poll with: {next_step}"
+        else:
+            key = "hint"
+            next_step = guidance = (
+                "Use packages status with this job ID and the accepting Editor's full "
+                "--instance hash. This server did not report that hash."
+            )
+        if config.format == "json":
+            result = {**result, key: next_step}
+    click.echo(_format_package_result(result, config, detailed_lists=detailed_lists))
+    if guidance and config.format != "json":
+        print_info(guidance)
 
 
 @packages.command("add")
@@ -79,7 +141,7 @@ def list_packages():
     """
     config = get_config()
     result = run_command("manage_packages", {"action": "list_packages"}, config)
-    click.echo(format_output(result, config.format, detailed_lists=True))
+    _show_query_result(result, config, detailed_lists=True)
 
 
 @packages.command("search")
@@ -95,7 +157,7 @@ def search_packages(query: str):
     """
     config = get_config()
     result = run_command("manage_packages", {"action": "search_packages", "query": query}, config)
-    click.echo(format_output(result, config.format))
+    _show_query_result(result, config)
 
 
 @packages.command("info")
@@ -131,7 +193,7 @@ def status(job_id: Optional[str]):
     if job_id:
         params["job_id"] = job_id
     result = run_command("manage_packages", params, config)
-    click.echo(format_output(result, config.format, show_success_message=True))
+    click.echo(_format_package_result(result, config, show_success_message=True))
 
 
 @packages.command("embed")

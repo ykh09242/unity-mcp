@@ -486,7 +486,17 @@ def install_http_routes(
                     ),
                     status_code=503,
                 )
-            return JSONResponse(bound_response(result))
+            headers = {}
+            if (
+                command_type == "manage_packages"
+                and params.get("action") in ("list_packages", "search_packages")
+                and session_details is not None
+                and (session_hash := session_details.hash)
+                and full_hash(session_hash) == session_hash.lower()
+            ):
+                # Capture the accepting Editor from the dispatch selection, not a later inventory.
+                headers["X-Unity-MCP-Accepting-Instance"] = session_hash
+            return JSONResponse(bound_response(result), headers=headers)
 
         @mcp.custom_route("/api/instances", methods=["GET", "POST"])
         async def cli_instances_route(request: Request) -> JSONResponse:

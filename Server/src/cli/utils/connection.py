@@ -384,6 +384,15 @@ async def send_command(
                     result = {**result, "execution_receipt": raw_result["execution_receipt"]}
             if source_admitted and isinstance(result, dict):
                 result["unity_instance"] = cfg.unity_instance
+            if (
+                native_command == "manage_packages"
+                and params.get("action") in ("list_packages", "search_packages")
+                and isinstance(result, dict)
+                and result.get("_mcp_status") == "pending"
+                and (accepting := response.headers.get("X-Unity-MCP-Accepting-Instance"))
+                and exact_hash(accepting) == accepting.lower()
+            ):
+                result = {**result, "unity_instance": accepting}
             return result
     except httpx.ConnectError as e:
         raise UnityConnectionError(

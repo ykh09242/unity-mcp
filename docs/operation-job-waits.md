@@ -1,19 +1,27 @@
 # Observing long-running operation jobs
 
-`wait_for_operation(kind, job_id, wait_timeout=30)` observes an existing build,
-package mutation/resolve, or single scenario job. Start the job using its domain
-tool, retain its ID, and then request an observation. `wait_timeout=0` makes one
-status query; positive values wait up to 60 seconds. This bounds the observation,
-not the native operation. Large builds, downloads and scenarios retain their
-original budgets and can outlive any number of explicitly requested waits.
+`wait_for_operation(kind, job_id, wait_timeout=30)` observes existing jobs of kind
+`build`, `package`, `scenario`, `recording`, `auditor`, or `test`. The `package`
+kind includes list/search queries, mutations, and resolve. The `scenario` kind
+covers individual jobs. Use the original Editor and job ID from the domain tool.
+`wait_timeout=0` makes one status query. Positive values bound the observation to
+at most 60 seconds. Native jobs retain their original deadlines and can outlive
+any number of explicitly requested waits.
+
+When `unity-mcp packages list` or `unity-mcp packages search` returns a pending
+receipt, use the printed `packages status` command to fetch the original job's
+result. The command retains the accepting Editor and the effective connection
+settings. JSON output supplies the command in `next_command` when the Editor's
+full instance hash is available. If a status request times out, run the same
+status command again.
 
 The result preserves the domain's job evidence under `data.job` and adds a shared
 `phase`: `waiting`, `running`, `finalizing`, `terminal`, or `unknown`. A failed or
 cancelled native job is still a successful status observation. `terminal` only
 means the owner has published its final outcome. Scenario evidence finalization
 remains nonterminal. Package resolve completion may be unobservable; `unknown`
-returns promptly and never becomes guessed success. Query-only package list/search
-jobs and scenario suites are outside this initial adapter.
+returns promptly and never becomes guessed success. Use
+`manage_play_scenario(action="suite_status", suite_id=...)` to observe a suite.
 
 A cancelled build batch remains `finalizing` and nonterminal while its native
 `current_build` is still running. Later status reads return the cancelled terminal
@@ -54,7 +62,9 @@ adapter does not invent progress while Unity cannot answer.
 
 When the existing bounded-wait Tasks feature is enabled, authenticated modern HTTP
 clients advertising `io.modelcontextprotocol/tasks` can receive a durable handle
-for this same bounded wait. The existing journal/admission limits and SDK gate are
+for a positive bounded wait of kind `build`, `package`, or `scenario`, or for an
+eligible `get_test_job` wait. The other `wait_for_operation` kinds use ordinary
+tool results. The existing journal/admission limits and SDK gate are
 unchanged. `tasks/get` returns its ordinary tool result; Task completion does not
 mean the native job completed. `tasks/cancel` uses a separate bounded slot so an
 owner can stop its observer while a retained result is being delivered. Legacy or
