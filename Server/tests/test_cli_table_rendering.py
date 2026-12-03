@@ -6,6 +6,7 @@ from click.testing import CliRunner
 import pytest
 
 from cli.main import cli
+from cli.commands import asset as asset_commands, gameobject as gameobject_commands
 from cli.utils.output import format_as_table
 
 
@@ -98,3 +99,138 @@ def test_search_table_has_full_route_identifiers(surfaces, query, kind, identifi
         identifier,
         group["representative"].get("operation", ""),
     ]
+
+
+@pytest.mark.parametrize("output_format", ["text", "table"])
+def test_gameobject_search_prints_every_handle_and_cursor_for_the_next_call(
+    monkeypatch, output_format
+):
+    handles = [f"mcp-oh-v2.{'1' * 32}_{index:032x}" for index in range(64)]
+    cursor = "d" * 32
+    calls = []
+
+    def find(command, params, _config):
+        calls.append((command, params))
+        if command == "get_gameobject_by_handle_v2":
+            return {"success": params["handle"] == handles[42]}
+        if params.get("cursor") == cursor:
+            return {"success": True, "data": {"instanceIDs": [64], "hasMore": False}}
+        return {
+            "success": True,
+            "data": {
+                "instanceIDs": list(range(64)),
+                "projection": [
+                    {"instanceID": index, "handle": handle} for index, handle in enumerate(handles)
+                ],
+                "hasMore": True,
+                "nextCursor": cursor,
+            },
+        }
+
+    monkeypatch.setattr(gameobject_commands, "run_command", find)
+    monkeypatch.setattr("cli.main.run_command", find)
+    runner = CliRunner()
+    global_args = ["--no-project-context", "--format", output_format]
+    args = [*global_args, "gameobject", "find", "Door"]
+    args += ["--scene-scope", "all_loaded", "--include-handle", "--limit", "64"]
+
+    page = runner.invoke(cli, args)
+    assert page.exit_code == 0, page.output
+    assert all(handle in page.output for handle in handles)
+    displayed_cursor = next(
+        line.split(": ", 1)[1]
+        for line in page.output.splitlines()
+        if line.startswith("nextCursor: ")
+    )
+    next_page = runner.invoke(cli, [*args, "--cursor", displayed_cursor])
+
+    assert next_page.exit_code == 0, next_page.output
+    assert calls[-1][0] == "find_gameobjects"
+    assert calls[-1][1]["cursor"] == cursor
+    displayed_handle = next(
+        line.split(": ", 1)[1]
+        for line in page.output.splitlines()
+        if line.startswith("Handle for 42: ")
+    )
+    lookup = runner.invoke(
+        cli,
+        [
+            *global_args,
+            "raw",
+            "get_gameobject_by_handle_v2",
+            json.dumps({"handle": displayed_handle}),
+        ],
+    )
+    assert lookup.exit_code == 0, lookup.output
+    assert calls[-1] == ("get_gameobject_by_handle_v2", {"handle": handles[42]})
+
+
+@pytest.mark.parametrize("scope", ["legacy", "all_loaded"])
+def test_gameobject_search_rejects_handle_pages_larger_than_the_native_projection(
+    monkeypatch, scope
+):
+    calls = []
+    monkeypatch.setattr(gameobject_commands, "run_command", lambda *args: calls.append(args))
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--no-project-context",
+            "gameobject",
+            "find",
+            "Door",
+            "--scene-scope",
+            scope,
+            "--include-handle",
+            "--limit",
+            "65",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "--limit" in result.output
+    assert "64" in result.output
+    assert not calls
+
+
+@pytest.mark.parametrize("output_format", ["text", "table"])
+def test_asset_search_prints_full_snapshot_for_the_next_page(monkeypatch, output_format):
+    token = f"mcp-as-v1_{'e' * 32}_{'f' * 32}"
+    calls = []
+
+    def search(command, params, _config):
+        calls.append((command, params))
+        return {
+            "success": True,
+            "data": {
+                "assets": [{"path": f"Assets/Door{params['pageNumber']}.prefab"}],
+                "hasMore": params["pageNumber"] == 1,
+                "searchSnapshot": token,
+            },
+        }
+
+    monkeypatch.setattr(asset_commands, "run_command", search)
+    runner = CliRunner()
+    args = [
+        "--no-project-context",
+        "--format",
+        output_format,
+        "asset",
+        "search",
+        "Door*",
+        "--metadata-only",
+    ]
+
+    page = runner.invoke(cli, args)
+    assert page.exit_code == 0, page.output
+    displayed_token = next(
+        line.split(": ", 1)[1]
+        for line in page.output.splitlines()
+        if line.startswith("searchSnapshot: ")
+    )
+    next_page = runner.invoke(cli, [*args, "--search-snapshot", displayed_token, "--page", "2"])
+
+    assert next_page.exit_code == 0, next_page.output
+    assert calls[-1][0] == "manage_asset"
+    assert calls[-1][1]["searchSnapshot"] == token
+    assert calls[-1][1]["pageNumber"] == 2

@@ -8,7 +8,7 @@ from cli.utils.parsers import admit_json_inputs
 from typing import Optional, Any
 
 from cli.utils.config import get_config
-from cli.utils.output import format_output, print_error, print_success
+from cli.utils.output import format_output, format_search_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_dict_or_exit
 from cli.utils.confirmation import confirm_destructive_action
@@ -181,7 +181,7 @@ def search(
         params["searchSnapshot"] = search_snapshot
 
     result = run_command("manage_asset", params, config)
-    click.echo(format_output(result, config.format))
+    click.echo(format_search_output(result, config.format, continuation="searchSnapshot"))
 
 
 @asset.command("info")

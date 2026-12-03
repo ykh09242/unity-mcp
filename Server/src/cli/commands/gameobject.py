@@ -7,7 +7,7 @@ import click
 from typing import Optional, Tuple, Any
 
 from cli.utils.config import get_config
-from cli.utils.output import format_output, print_error, print_success
+from cli.utils.output import format_output, format_search_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.constants import SEARCH_METHOD_CHOICE_FULL, SEARCH_METHOD_CHOICE_TAGGED
 from cli.utils.confirmation import confirm_destructive_action
@@ -37,7 +37,7 @@ def gameobject():
     "--scene-path", help="Exact loaded Assets/ or Packages/ scene path with --scene-scope exact."
 )
 @click.option(
-    "--include-handle", is_flag=True, help="Project session handles for the returned IDs."
+    "--include-handle", is_flag=True, help="Project session handles for up to 64 returned IDs."
 )
 @click.option(
     "--cursor",
@@ -84,6 +84,10 @@ def find(
     elif scene_path is not None:
         raise click.BadParameter("requires --scene-scope exact", param_hint="--scene-path")
     if include_handle:
+        if not 1 <= limit <= 64:
+            raise click.BadParameter(
+                "must be between 1 and 64 with --include-handle", param_hint="--limit"
+            )
         params["projection"] = ["handle"]
     if scene_scope == "legacy":
         params["cursor"] = click.INT.convert(cursor if cursor is not None else "0", None, None)
@@ -101,7 +105,11 @@ def find(
             params["cursor"] = cursor
     config = get_config()
     result = run_command("find_gameobjects", params, config)
-    click.echo(format_output(result, config.format))
+    click.echo(
+        format_search_output(
+            result, config.format, continuation="nextCursor", show_handles=include_handle
+        )
+    )
 
 
 @gameobject.command("create")

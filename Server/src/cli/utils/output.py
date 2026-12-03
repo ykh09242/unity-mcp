@@ -11,6 +11,32 @@ from unity_mcp_evidence.formatting import (
 )
 
 
+def format_search_output(
+    result: dict[str, Any], format_type: str, *, continuation: str, show_handles: bool = False
+) -> str:
+    """Keep follow-up arguments outside the bounded human-readable summaries."""
+    if (
+        format_type == "json"
+        or not result.get("success")
+        or not isinstance(result.get("data"), dict)
+    ):
+        return format_output(result, format_type)
+
+    data = dict(result["data"])
+    token = data.pop(continuation, None)
+    lines = []
+    if show_handles:
+        projection = data.pop("projection", [])
+        lines.extend(
+            f"Handle for {row['instanceID']}: {row.get('handle') or '(unavailable)'}"
+            for row in projection
+        )
+    if token is not None:
+        lines.append(f"{continuation}: {token}")
+    summary = format_output({**result, "data": data}, format_type)
+    return "\n".join([summary, *lines])
+
+
 def format_instance_line(instance: dict[str, Any]) -> str:
     """Show the full instance selector in human-readable discovery output."""
     project = instance.get("project", "Unknown")
