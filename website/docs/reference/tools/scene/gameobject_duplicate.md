@@ -24,7 +24,7 @@ Duplicate a GameObject with optional name, parent and position changes.
 | `target` | `str \| None` | — | GameObject identifier for modify, delete, duplicate, move_relative and look_at. Single-target actions require one match. ambiguous_target returns candidate instanceIDs and hierarchy paths; retry with the intended ID and search_method='by_id'. |
 | `search_method` | `Literal['by_id', 'by_name', 'by_path', 'by_tag', 'by_layer', 'by_component'] \| None` | — | How to resolve 'target'. If omitted, Unity infers: instance ID -> by_id, path (contains '/') -> by_path, otherwise by_name. Delete removes all matches, including inactive objects; use by_id with a current instance ID to delete one object. |
 | `name` | `str \| None` | — | GameObject name for 'create' (initial name) and 'modify' (rename) actions. |
-| `parent` | `str \| None` | — | Parent GameObject reference - used for both 'create' (initial parent) and 'modify' (change parent) |
+| `parent` | `str \| int \| None` | — | Parent name, path or exact integer instance ID for create, modify and duplicate. |
 | `position` | `list[float] \| dict[str, float] \| str \| None` | — | Position as [x, y, z] array, {x, y, z} object, or JSON string |
 | `new_name` | `str \| None` | — | New name for the duplicated object (default: SourceName_Copy) |
 | `offset` | `list[float] \| str \| None` | — | Offset from original/reference position as [x, y, z] array (list or JSON string) |

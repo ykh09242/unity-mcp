@@ -204,12 +204,12 @@ URI: mcpforunity://tests/{mode}
 
 **URI:** `mcpforunity://tests/page/{mode}/{cursor}`
 
-Reads a page of Unity tests for All, EditMode, or PlayMode. Follow next_uri to read another page using the same mode and returned nextCursor.
+Reads a page of Unity tests for All, EditMode, or PlayMode. Follow the returned next_uri to preserve its mode, offset and optional discovery snapshot.
 
 **Parameters:**
 
 - `mode` (`Literal['All', 'EditMode', 'PlayMode']`, required) — The test mode, or All for both modes.
-- `cursor` (`int`, required) — The previous nextCursor.
+- `cursor` (`str`, required) — Cursor segment from next_uri, either a decimal offset or offset.snapshot with a 32-character lowercase hexadecimal snapshot ID.
 
 ## `menu_items`
 

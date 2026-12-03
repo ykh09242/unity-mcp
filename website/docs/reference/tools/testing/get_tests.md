@@ -14,7 +14,7 @@ description: "Lists Unity tests without running them."
 
 ## Description
 
-Lists Unity tests without running them. Returns one page with totalCount, nextCursor, hasMore and partial; pass nextCursor as cursor to read further pages. Omit mode to discover both EditMode and PlayMode tests.
+Lists Unity tests without running them. Returns one page with totalCount, nextCursor, hasMore and partial; pass nextCursor as cursor and any returned snapshot with the same mode and name_pattern. Restart at cursor 0 if the snapshot expires. Omit mode to discover both EditMode and PlayMode tests.
 
 ## Parameters
 
@@ -25,6 +25,7 @@ Lists Unity tests without running them. Returns one page with totalCount, nextCu
 | `page_size` | `int` | — | Maximum tests per page (1..200). |
 | `cursor` | `int` | — | Zero-based offset; use the previous nextCursor. |
 | `timeout_seconds` | `int` | — | Total discovery observation budget in seconds, including both modes (default 300). |
+| `snapshot` | `str \| None` | — | Snapshot from a previous page for this mode and name_pattern. |
 | `unity_instance` | `str \| int \| None` | — | Target Unity instance for this call: Name@hash or hash prefix; an integer selects only that exact port over stdio and is rejected over HTTP. Read mcpforunity://instances for available targets. Omit to use the legacy active selection or the sole available instance. |
 
 ## Returns

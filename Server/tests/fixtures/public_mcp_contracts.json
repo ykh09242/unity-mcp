@@ -3767,6 +3767,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -4044,6 +4047,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -4279,6 +4285,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -4748,6 +4757,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -4802,6 +4814,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -6775,6 +6790,18 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "snapshot": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{32}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "timeout_seconds": {
                 "default": 300,
                 "maximum": 86400,
@@ -6826,6 +6853,17 @@
                       "items": {
                         "items": {
                           "properties": {
+                            "case_id": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null
+                            },
                             "full_name": {
                               "type": "string"
                             },
@@ -6877,6 +6915,18 @@
                       "partial": {
                         "readOnly": true,
                         "type": "boolean"
+                      },
+                      "snapshot": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[0-9a-f]{32}$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
                       },
                       "totalCount": {
                         "type": "integer"
@@ -10689,6 +10739,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -10754,6 +10807,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -10861,6 +10917,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -18628,6 +18687,21 @@
                   },
                   {
                     "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
                   },
                   {
                     "type": "null"
@@ -27196,6 +27270,21 @@
                     "type": "integer"
                   },
                   {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -27297,6 +27386,21 @@
                   },
                   {
                     "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
                   },
                   {
                     "type": "null"
@@ -27533,6 +27637,21 @@
                   },
                   {
                     "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
                   },
                   {
                     "type": "null"
@@ -35983,6 +36102,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -36260,6 +36382,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -36495,6 +36620,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -36964,6 +37092,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -37018,6 +37149,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -38991,6 +39125,18 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "snapshot": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{32}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "timeout_seconds": {
                 "default": 300,
                 "maximum": 86400,
@@ -39042,6 +39188,17 @@
                       "items": {
                         "items": {
                           "properties": {
+                            "case_id": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null
+                            },
                             "full_name": {
                               "type": "string"
                             },
@@ -39093,6 +39250,18 @@
                       "partial": {
                         "readOnly": true,
                         "type": "boolean"
+                      },
+                      "snapshot": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[0-9a-f]{32}$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
                       },
                       "totalCount": {
                         "type": "integer"
@@ -42905,6 +43074,9 @@
                     "type": "string"
                   },
                   {
+                    "type": "integer"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -42970,6 +43142,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -43077,6 +43252,9 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -50844,6 +51022,21 @@
                   },
                   {
                     "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
                   },
                   {
                     "type": "null"
@@ -59412,6 +59605,21 @@
                     "type": "integer"
                   },
                   {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
+                  },
+                  {
                     "type": "null"
                   }
                 ],
@@ -59513,6 +59721,21 @@
                   },
                   {
                     "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
                   },
                   {
                     "type": "null"
@@ -59749,6 +59972,21 @@
                   },
                   {
                     "type": "integer"
+                  },
+                  {
+                    "properties": {
+                      "hierarchyKey": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "hierarchyKey",
+                      "revision"
+                    ],
+                    "type": "object"
                   },
                   {
                     "type": "null"
