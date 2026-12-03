@@ -40,10 +40,10 @@ def _asset_path(value: str) -> bool:
         "or bounded Assets discovery. set_string_entry uses key_id for shared keys or key_name for early "
         "name-only tables. capabilities reports the native identity, Smart String support and fallback limit. "
         "Omit is_smart to preserve it. set_fallbacks replaces explicit fallbacks, refusing cycles. "
-        "Writes require the asset revision (tables[0].revision for a table) and save the exact asset with native Undo. Revision includes "
-        "loaded serialization and source bytes; external process races are not excluded. set_asset_entry explicitly "
-        "refuses: supported package authoring also changes Addressables groups/labels/shared metadata. "
-        "No asset/table/locale creation, key deletion or implicit Addressables changes."
+        "String/fallback writes require the inspected asset revision. For modern asset tables, preview_asset_entry "
+        "binds a key, main/subasset, Addressables settings and existing group. Pass its data.revision to "
+        "set_asset_entry. This adds the locale label and any needed registration/type metadata, preserves prior "
+        "registrations and labels, and saves affected assets. External process races are not excluded."
     ),
     annotations=ToolAnnotations(title="Manage Localization", destructiveHint=True),
 )
@@ -56,6 +56,7 @@ async def manage_localization(
             "list_tables",
             "inspect",
             "set_string_entry",
+            "preview_asset_entry",
             "set_asset_entry",
             "set_fallbacks",
         ],
@@ -74,9 +75,7 @@ async def manage_localization(
         "New string value, including an explicit empty value.",
     ] = None,
     is_smart: Annotated[StrictBool | None, "Explicit Smart String flag; omit to preserve."] = None,
-    asset_path: Annotated[
-        AssetPath | None, "Asset correction is refused because it requires Addressables authoring."
-    ] = None,
+    asset_path: Annotated[AssetPath | None, "Exact persistent localized asset path."] = None,
     argument_names: Annotated[
         list[Annotated[StrictStr, Field(min_length=1, max_length=128)]] | None,
         Field(max_length=128),
@@ -101,6 +100,15 @@ async def manage_localization(
     key_name: Annotated[
         StrictStr | None, Field(max_length=65536), "Exact existing key in a name-only string table."
     ] = None,
+    settings_path: Annotated[AssetPath | None, "Active Addressables settings asset."] = None,
+    group_guid: Annotated[
+        StrictStr | None, Field(pattern="^[a-f0-9]{32}$"), "Existing destination group GUID."
+    ] = None,
+    subasset_local_id: Annotated[
+        StrictStr | None,
+        Field(pattern=r"^-?[1-9][0-9]{0,18}$"),
+        "Exact signed local file ID for a uniquely named subasset; omit for the main asset.",
+    ] = None,
 ) -> dict[str, JsonValue]:
     """Validate corrections before dispatching to the selected Editor."""
     fields = {
@@ -113,11 +121,22 @@ async def manage_localization(
         "value": value,
         "is_smart": is_smart,
         "asset_path": asset_path,
+        "settings_path": settings_path,
+        "group_guid": group_guid,
+        "subasset_local_id": subasset_local_id,
         "argument_names": argument_names,
         "fallback_locale_paths": fallback_locale_paths,
         "expected_revision": expected_revision,
         "offset": offset,
         "limit": limit,
+    }
+    asset_fields = {
+        "table_path",
+        "key_id",
+        "asset_path",
+        "settings_path",
+        "group_guid",
+        "subasset_local_id",
     }
     allowed = {
         "capabilities": set(),
@@ -132,7 +151,8 @@ async def manage_localization(
             "is_smart",
             "expected_revision",
         },
-        "set_asset_entry": {"table_path", "key_id", "asset_path", "expected_revision"},
+        "preview_asset_entry": asset_fields,
+        "set_asset_entry": asset_fields | {"expected_revision"},
         "set_fallbacks": {"locale_path", "fallback_locale_paths", "expected_revision"},
     }
 
@@ -149,7 +169,7 @@ async def manage_localization(
             len(set(items)) != len(items) or any(not _asset_path(p) for p in items)
         ):
             return failure("Asset paths must be unique canonical paths under Assets/.")
-    for name in ("table_path", "locale_path", "asset_path"):
+    for name in ("table_path", "locale_path", "asset_path", "settings_path"):
         if fields[name] is not None and not _asset_path(fields[name]):
             return failure("Asset paths must be canonical paths under Assets/.")
     if action == "inspect" and not table_paths:
@@ -163,7 +183,7 @@ async def manage_localization(
         return failure("Discovery requires limit <= 100 and offset <= 100000.")
     if action.startswith("set_") and not expected_revision:
         return failure("Corrections require expected_revision from inspection.")
-    if action in ("set_string_entry", "set_asset_entry"):
+    if action in ("set_string_entry", "preview_asset_entry", "set_asset_entry"):
         if not table_path or (key_id is None) == (key_name is None):
             return failure("Correction requires table_path and exactly one native key identity.")
         if key_id is not None and (
@@ -172,10 +192,11 @@ async def manage_localization(
             return failure("Correction requires table_path and a positive Int64 key_id string.")
         if action == "set_string_entry" and value is None:
             return failure("set_string_entry requires value.")
-        if action == "set_asset_entry" and asset_path is None:
-            return failure(
-                "set_asset_entry requires asset_path; native authoring is explicitly unsupported."
-            )
+        if action.endswith("asset_entry"):
+            if not (asset_path and settings_path and group_guid):
+                return failure("An asset entry requires asset_path, settings_path and group_guid.")
+            if subasset_local_id is not None and not -(2**63) <= int(subasset_local_id) < 2**63:
+                return failure("subasset_local_id must fit a signed Int64.")
     if action == "set_fallbacks" and (not locale_path or fallback_locale_paths is None):
         return failure("set_fallbacks requires locale_path and explicit fallback_locale_paths.")
     params: dict[str, JsonValue] = {"action": action}

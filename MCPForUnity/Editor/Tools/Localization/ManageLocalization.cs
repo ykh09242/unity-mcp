@@ -215,8 +215,10 @@ namespace MCPForUnity.Editor.Tools.Localization
                 case "set_string_entry":
                     names = "table_path key_id key_name value is_smart expected_revision";
                     break;
+                case "preview_asset_entry":
                 case "set_asset_entry":
-                    names = "table_path key_id asset_path expected_revision";
+                    names =
+                        "table_path key_id asset_path subasset_local_id settings_path group_guid" + (action == "set_asset_entry" ? " expected_revision" : "");
                     break;
                 case "set_fallbacks":
                     names = "locale_path fallback_locale_paths expected_revision";
@@ -255,7 +257,7 @@ namespace MCPForUnity.Editor.Tools.Localization
                             max_fallback_locale_paths = HasSingleFallback ? 1
                             : Kind("Metadata.FallbackLocale") != null ? 32
                             : 0,
-                            asset_entry_authoring_supported = false,
+                            asset_entry_authoring_supported = HasAssetAuthoringApi,
                             smart_validation = "Default package parser and root selectors only; custom sources, formatters and runtime arguments are not evaluated.",
                             persistence = "Exact selected asset saved with native Undo; Undo persistence across reimport or Editor restart is not promised.",
                             concurrency = "Revision checks loaded serialization and source bytes. External process races are not excluded.",
@@ -277,10 +279,9 @@ namespace MCPForUnity.Editor.Tools.Localization
                         return SetString(p);
                     case "set_fallbacks":
                         return SetFallbacks(p);
+                    case "preview_asset_entry":
                     case "set_asset_entry":
-                        throw new InvalidOperationException(
-                            "asset_authoring_requires_addressables: Localization's supported AssetTableCollection API also updates Addressables groups/labels and shared metadata. This bounded tool does not perform those changes."
-                        );
+                        return EditAssetEntry(p, action == "preview_asset_entry", AssetDatabase.SaveAssetIfDirty);
                     default:
                         throw new ArgumentException("Unknown Localization action.");
                 }

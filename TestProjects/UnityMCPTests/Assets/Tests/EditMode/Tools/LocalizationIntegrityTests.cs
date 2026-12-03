@@ -639,7 +639,7 @@ namespace MCPForUnityTests.Editor.Tools
                 // Locale/table deletion callbacks must still see the owned settings,
                 // especially when the saved user configuration is legacy or absent.
                 if (ownsFolder)
-                    foreach (string name in new[] { "en", "fr", "English", "French", "AssetEnglish", "Shared", "AssetShared", "Icon" })
+                    foreach (string name in new[] { "en", "fr", "English", "French", "AssetEnglish", "AssetFrench", "Shared", "AssetShared", "Icon" })
                     {
                         string path = folder + "/" + name + ".asset";
                         if (!string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path)))
@@ -965,23 +965,131 @@ namespace MCPForUnityTests.Editor.Tools
             StringAssert.Contains("fallback_cycle", result.ToString());
         }
 
-        [Test]
-        public void AssetCorrectionRefusesImplicitAddressablesChanges()
+        private JObject AssetRequest(out Object group)
         {
-            string original = (string)Get(Entry(assetTable, 202), "Guid");
-            JObject result = Send(
-                "set_asset_entry",
-                new JObject
-                {
-                    ["table_path"] = PathOf(assetTable),
-                    ["key_id"] = "202",
-                    ["asset_path"] = PathOf(icon),
-                    ["expected_revision"] = Revision(assetTable),
-                }
+            Type bundled = addressableSettings.GetType().Assembly.GetType("UnityEditor.AddressableAssets.Settings.GroupSchemas.BundledAssetGroupSchema", true);
+            group = (Object)
+                addressableSettings
+                    .GetType()
+                    .GetMethod("CreateGroup")
+                    .Invoke(addressableSettings, new object[] { "Localized icons", false, false, false, null, new[] { bundled } });
+            foreach (Object schema in (IEnumerable)Get(group, "Schemas"))
+                AssetDatabase.SaveAssetIfDirty(schema);
+            AssetDatabase.SaveAssetIfDirty(group);
+            AssetDatabase.SaveAssetIfDirty(addressableSettings);
+            return new JObject
+            {
+                ["table_path"] = PathOf(assetTable),
+                ["key_id"] = "201",
+                ["asset_path"] = PathOf(icon),
+                ["settings_path"] = PathOf(addressableSettings),
+                ["group_guid"] = (string)Get(group, "Guid"),
+            };
+        }
+
+        private JObject AssetPreview(JObject request)
+        {
+            var preview = Send("preview_asset_entry", (JObject)request.DeepClone());
+            Assert.IsTrue((bool)preview["success"], preview.ToString());
+            return (JObject)preview["data"];
+        }
+
+        [Test]
+        public void AssetPreviewAndApplyPreserveOtherLocalesLabelsAndSubassetIdentity()
+        {
+            var request = AssetRequest(out var group);
+            var sub = new Texture2D(1, 1) { name = "Small icon" };
+            AssetDatabase.AddObjectToAsset(sub, icon);
+            AssetDatabase.SaveAssetIfDirty(icon);
+            AssetDatabase.ImportAsset(PathOf(icon), ImportAssetOptions.ForceSynchronousImport);
+            var small = AssetDatabase.LoadAllAssetRepresentationsAtPath(PathOf(icon)).Single(o => o.name == "Small icon");
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(small, out string guid, out long localId));
+
+            Object sibling = Create("Tables.AssetTable", "AssetFrench");
+            Set(sibling, "SharedData", Get(assetTable, "SharedData"));
+            Set(sibling, "LocaleIdentifier", Get(fr, "Identifier"));
+            Add(sibling, 201, guid);
+            EditorUtility.SetDirty(sibling);
+            AssetDatabase.SaveAssetIfDirty(sibling);
+            byte[] siblingBefore = System.IO.File.ReadAllBytes(PathOf(sibling));
+            var entry = Call(
+                addressableSettings,
+                "CreateOrMoveEntry",
+                new[] { typeof(string), group.GetType(), typeof(bool), typeof(bool) },
+                guid,
+                group,
+                false,
+                false
             );
-            Assert.IsFalse(result.Value<bool>("success"));
-            StringAssert.Contains("asset_authoring_requires_addressables", result.ToString());
-            Assert.AreEqual(original, Get(Entry(assetTable, 202), "Guid"));
+            Call(entry, "SetLabel", new[] { typeof(string), typeof(bool), typeof(bool), typeof(bool) }, "Keep", true, true, false);
+            AssetDatabase.SaveAssetIfDirty(addressableSettings);
+            AssetDatabase.SaveAssetIfDirty(group);
+            var preview = AssetPreview(request);
+            Assert.AreEqual("en", (string)preview["plan"]["locale"]);
+            Assert.AreEqual("Broken", (string)preview["plan"]["key"]);
+            Assert.AreEqual(guid, (string)preview["plan"]["value"]);
+            Assert.IsTrue((bool)preview["plan"]["add_locale_label"]);
+            Assert.IsFalse((bool)preview["plan"]["create_registration"]);
+            var original = (string)Get(Entry(assetTable, 201), "Address");
+            Assert.AreNotEqual(guid, original);
+            request["subasset_local_id"] = localId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            request["expected_revision"] = preview["revision"];
+            var stale = Send("set_asset_entry", request);
+            Assert.IsFalse((bool)stale["success"]);
+            StringAssert.Contains("stale_revision", stale.ToString());
+            Assert.AreEqual(original, (string)Get(Entry(assetTable, 201), "Address"));
+
+            request.Remove("expected_revision");
+            preview = AssetPreview(request);
+            string address = guid + "[Small icon]";
+            Assert.AreEqual(address, (string)preview["plan"]["value"]);
+            Assert.AreEqual(request["subasset_local_id"], preview["plan"]["local_id"]);
+            request["expected_revision"] = preview["revision"];
+            var applied = Send("set_asset_entry", request);
+            Assert.IsTrue((bool)applied["success"], applied.ToString());
+            string path = PathOf(assetTable);
+            foreach (string modified in new[] { PathOf(group), PathOf((Object)Get(assetTable, "SharedData")), path })
+                AssetDatabase.ImportAsset(modified, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            assetTable = AssetDatabase.LoadMainAssetAtPath(path);
+            Assert.AreEqual(address, (string)Get(Entry(assetTable, 201), "Address"));
+            Assert.AreEqual(guid, (string)Get(Entry(assetTable, 202), "Guid"));
+            CollectionAssert.AreEqual(siblingBefore, System.IO.File.ReadAllBytes(PathOf(sibling)));
+            request.Remove("expected_revision");
+            var observed = AssetPreview(request);
+            Assert.IsFalse((bool)observed["plan"]["add_locale_label"]);
+            Assert.IsFalse((bool)observed["plan"]["add_locale_type_metadata"]);
+            CollectionAssert.AreEquivalent(new[] { "Keep", "Locale-en" }, observed["plan"]["existing_labels"].Values<string>());
+        }
+
+        [Test]
+        public void PartialAssetSaveRecoversRegistrationMetadataAndTableThenAllowsRetry()
+        {
+            var request = AssetRequest(out var group);
+            var preview = AssetPreview(request);
+            Assert.IsTrue((bool)preview["plan"]["create_registration"]);
+            request["expected_revision"] = preview["revision"];
+            int saves = 0;
+            void FailSecondSave(Object target)
+            {
+                AssetDatabase.SaveAssetIfDirty(target);
+                if (++saves == 2)
+                    throw new System.IO.IOException("Simulated failure after two saves.");
+            }
+            var edit = typeof(MCPForUnity.Editor.Tools.Localization.ManageLocalization).GetMethod(
+                "EditAssetEntry",
+                BindingFlags.Static | BindingFlags.NonPublic
+            );
+            var failed = JObject.FromObject(edit.Invoke(null, new object[] { request, false, (Action<Object>)FailSecondSave }));
+            Assert.AreEqual(2, saves);
+            Assert.IsFalse((bool)failed["success"]);
+            Assert.IsTrue((bool)failed["data"]["restored"], failed.ToString());
+            request.Remove("expected_revision");
+            var recovered = AssetPreview(request);
+            Assert.IsTrue(JToken.DeepEquals(preview, recovered), recovered.ToString());
+            request["expected_revision"] = recovered["revision"];
+            var result = Send("set_asset_entry", request);
+            Assert.IsTrue((bool)result["success"], result.ToString());
+            Assert.AreEqual(AssetDatabase.AssetPathToGUID(PathOf(icon)), Get(Entry(assetTable, 201), "Guid"));
         }
     }
 }

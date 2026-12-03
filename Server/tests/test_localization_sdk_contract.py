@@ -48,7 +48,8 @@ def test_localization_sdk_read_and_explicit_mutation_contract(tmp_path):
                     ({"action": "inspect", "table_paths": ["Assets/en.asset", "Assets/fr.asset"], "argument_names": ["player"]}, "read"),
                     ({"action": "set_string_entry", "table_path": "Assets/fr.asset", "key_id": "101", "value": "Bonjour {player}", "expected_revision": "a"*64}, "write"),
                     ({"action": "set_string_entry", "table_path": "Assets/fr.asset", "key_name": "Greeting", "value": "Bonjour", "expected_revision": "a"*64}, "write"),
-                    ({"action": "set_asset_entry", "table_path": "Assets/fr.asset", "key_id": "201", "asset_path": "Assets/Icon.png", "expected_revision": "a"*64}, "write"),
+                    ({"action": "preview_asset_entry", "table_path": "Assets/fr.asset", "key_id": "201", "asset_path": "Assets/Icon.png", "settings_path": "Assets/Settings.asset", "group_guid": "c"*32, "subasset_local_id": "-42"}, "read"),
+                    ({"action": "set_asset_entry", "table_path": "Assets/fr.asset", "key_id": "201", "asset_path": "Assets/Icon.png", "settings_path": "Assets/Settings.asset", "group_guid": "c"*32, "expected_revision": "a"*64}, "write"),
                     ({"action": "set_fallbacks", "locale_path": "Assets/fr.asset", "fallback_locale_paths": [], "expected_revision": "a"*64}, "write"),
                 )
                 for args, route in requests:
