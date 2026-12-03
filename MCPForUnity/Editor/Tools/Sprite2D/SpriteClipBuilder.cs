@@ -77,45 +77,17 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 diagnostics.AddError("BAD_PARAM", dirError);
                 return created;
             }
-            foreach (JToken clipToken in clipsToken)
-            {
-                if (!SpriteClipDefinition.TryRead(clipToken, allSprites.Length, outputDir, diagnostics, out var definition))
-                    continue;
-                var (clipName, clipPath, startFrame, frameCount, fps, loop, duration) = definition;
+            var definitions = SpriteClipDefinition.ReadWritable(clipsToken, allSprites.Length, outputDir, overwrite, diagnostics);
+            if (diagnostics.HasErrors)
+                return created;
 
+            foreach (var (clipName, clipPath, startFrame, frameCount, fps, loop, duration) in definitions)
+            {
                 using var folders = new AssetFolderScope();
                 folders.EnsureFolder(outputDir);
-
-                string fullClipPath = AssetPathUtility.GetFullAssetPath(clipPath);
-                if (Directory.Exists(fullClipPath))
-                {
-                    diagnostics.AddWarning(
-                        "CLIP_BAD_PATH",
-                        $"Clip '{clipName}': '{clipPath}' is a folder - skipped.",
-                        "Choose a different clip name or output_dir."
-                    );
+                // Project import callbacks can change a destination after the batch preflight.
+                if (!SpriteClipDefinition.IsWritable(clipName, clipPath, overwrite, diagnostics))
                     continue;
-                }
-                if (
-                    !overwrite
-                    && (
-                        File.Exists(fullClipPath)
-                        || AssetDatabase.LoadMainAssetAtPath(clipPath) != null
-                        || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(clipPath, AssetPathToGUIDOptions.OnlyExistingAssets))
-                    )
-                )
-                {
-                    // Measured: an unrelated clip at this path was replaced by a request carrying
-                    // no overwrite field. Same policy as the controller builder: destruction
-                    // needs authorisation.
-                    diagnostics.AddWarning(
-                        "CLIP_EXISTS",
-                        $"Clip '{clipName}': an asset already exists at '{clipPath}' - skipped.",
-                        "Set overwrite=true to replace it.",
-                        "Choose a different clip name or output_dir."
-                    );
-                    continue;
-                }
 
                 var clip = new AnimationClip();
                 try

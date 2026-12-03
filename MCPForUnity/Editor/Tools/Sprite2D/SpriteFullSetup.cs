@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Helpers;
@@ -264,37 +263,13 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 return "setup_controller";
             }
 
-            var plannedPaths = new List<string>();
             var skippedClips = new SpriteDiagnosticBuilder();
-            int existingClips = 0;
-            int folderClips = 0;
-            foreach (var clip in clips)
+            var plannedPaths = SpriteClipDefinition.ReadWritable(clips, spriteCount, outputDir, overwrite, skippedClips).Select(clip => clip.path).ToList();
+            if (skippedClips.HasErrors)
             {
-                if (!SpriteClipDefinition.TryRead(clip, spriteCount, outputDir, skippedClips, out var definition))
-                    continue;
-                string name = definition.name;
-                string clipPath = definition.path;
-                if (Directory.Exists(AssetPathUtility.GetFullAssetPath(clipPath)))
-                {
-                    folderClips++;
-                    skippedClips.AddWarning(
-                        "CLIP_BAD_PATH",
-                        $"Clip '{name}': '{clipPath}' is a folder - skipped.",
-                        "Choose a different clip name or output_dir."
-                    );
-                    continue;
-                }
-                if (!overwrite && AssetExists(clipPath))
-                {
-                    existingClips++;
-                    skippedClips.AddWarning(
-                        "CLIP_EXISTS",
-                        $"Clip '{name}': an asset already exists at '{clipPath}' - skipped.",
-                        "Set overwrite=true to replace it."
-                    );
-                    continue;
-                }
-                plannedPaths.Add(clipPath);
+                foreach (var error in skippedClips.Build().Where(entry => entry.severity == "error"))
+                    diagnostics.AddError(error.code, error.message, error.fix_options);
+                return "setup_clips";
             }
             // A skipped destination can coexist with valid new clips. Preserve that successful
             // partial setup and let the builder emit its warnings exactly once at execution.
@@ -303,6 +278,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 var skippedDiagnostics = skippedClips.Build();
                 foreach (var skipped in skippedDiagnostics)
                     diagnostics.AddWarning(skipped.code, skipped.message, skipped.fix_options);
+                int existingClips = skippedDiagnostics.Count(entry => entry.code == "CLIP_EXISTS");
                 if (existingClips == clips.Count)
                     diagnostics.AddError(
                         "ALL_CLIPS_EXIST",
@@ -310,7 +286,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                         "Set overwrite=true to replace the clips and the controller.",
                         "Call setup_controller with the existing .anim paths, which the CLIP_EXISTS warnings name, and overwrite=true if the controller already exists."
                     );
-                else if (existingClips + folderClips == 0)
+                else if (existingClips == 0 && !skippedDiagnostics.Any(entry => entry.code == "CLIP_BAD_PATH"))
                 {
                     var refusal = skippedDiagnostics.Last();
                     diagnostics.AddError("NO_CLIPS", refusal.message, refusal.fix_options);

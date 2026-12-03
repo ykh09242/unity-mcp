@@ -1702,6 +1702,86 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(12f, after.frameRate, "an authorised overwrite must actually replace it");
         }
 
+        [TestCase("setup_clips", true, "walk")]
+        [TestCase("full_setup", true, "walk")]
+        [TestCase("setup_clips", false, "WALK")]
+        [TestCase("full_setup", false, "WALK")]
+        public void ClipSetup_DuplicateDestinationsPreserveSourceAndOutputs(string action, bool overwrite, string duplicateName)
+        {
+            string path = CreateSheet("duplicateClips", 4, 1);
+            Assert.IsTrue(Slice(path, action == "full_setup" ? 2 : 4, 1).Value<bool>("success"));
+            string metaPath = AssetPathUtility.GetFullAssetPath(path) + ".meta";
+            byte[] metaBefore = File.ReadAllBytes(metaPath);
+            var spritesBefore = SpritesOf(path);
+            string clipPath = $"{TempRoot}/walk.anim";
+            string clipFile = AssetPathUtility.GetFullAssetPath(clipPath);
+            string existingGuid = null;
+            byte[] existingClip = null;
+            if (overwrite)
+            {
+                var sentinel = new AnimationClip { frameRate = 99 };
+                AssetDatabase.CreateAsset(sentinel, clipPath);
+                AssetDatabase.SaveAssetIfDirty(sentinel);
+                existingGuid = AssetDatabase.AssetPathToGUID(clipPath);
+                existingClip = File.ReadAllBytes(clipFile);
+            }
+
+            string controllerPath = $"{TempRoot}/Duplicate.controller";
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["path"] = path,
+                ["output_dir"] = TempRoot,
+                ["overwrite"] = overwrite,
+                ["clips"] = new JArray
+                {
+                    new JObject { ["name"] = "idle", ["end_frame"] = 3 },
+                    new JObject
+                    {
+                        ["name"] = "walk",
+                        ["end_frame"] = 1,
+                        ["fps"] = 12,
+                    },
+                    new JObject
+                    {
+                        ["name"] = duplicateName,
+                        ["start_frame"] = 2,
+                        ["end_frame"] = 3,
+                        ["fps"] = 24,
+                    },
+                },
+            };
+            if (action == "full_setup")
+            {
+                request["cols"] = 4;
+                request["controller_path"] = controllerPath;
+            }
+
+            var refused = Run(request);
+
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            Assert.That(refused["diagnostics"].ToString(), Does.Contain("CLIP_DESTINATION_CONFLICT"));
+            if (action == "full_setup")
+                Assert.AreEqual("setup_clips", refused.Value<string>("step"));
+            CollectionAssert.AreEqual(metaBefore, File.ReadAllBytes(metaPath));
+            CollectionAssert.AreEqual(spritesBefore, SpritesOf(path));
+            Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath($"{TempRoot}/idle.anim")));
+            Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath(controllerPath)));
+            if (overwrite)
+            {
+                Assert.AreEqual(existingGuid, AssetDatabase.AssetPathToGUID(clipPath));
+                CollectionAssert.AreEqual(existingClip, File.ReadAllBytes(clipFile));
+            }
+            else
+                Assert.IsFalse(File.Exists(clipFile));
+
+            request["clips"] = OneClip("walk", 0, 3, fps: 18);
+            var applied = Run(request);
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreEqual(1, applied.Value<int>("clip_count"));
+            Assert.AreEqual(18f, AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath).frameRate);
+        }
+
         [Test]
         public void SetupClips_UnimportedDestinationWithoutOverwrite_IsLeftAlone()
         {

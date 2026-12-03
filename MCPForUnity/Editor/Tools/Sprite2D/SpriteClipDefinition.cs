@@ -1,11 +1,72 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
+using UnityEditor;
 
 namespace MCPForUnity.Editor.Tools.Sprite2D
 {
     /// <summary>Read-only clip eligibility shared by setup preflight and actual clip creation.</summary>
     internal static class SpriteClipDefinition
     {
-        internal static bool TryRead(
+        internal static List<(string name, string path, int startFrame, int frameCount, float fps, bool loop, float duration)> ReadWritable(
+            JArray clips,
+            int spriteCount,
+            string outputDir,
+            bool overwrite,
+            SpriteDiagnosticBuilder diagnostics
+        )
+        {
+            var planned = new List<(string name, string path, int startFrame, int frameCount, float fps, bool loop, float duration)>();
+            var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JToken clip in clips)
+            {
+                if (
+                    !TryRead(clip, spriteCount, outputDir, diagnostics, out var definition)
+                    || !IsWritable(definition.name, definition.path, overwrite, diagnostics)
+                )
+                    continue;
+                string path = definition.path;
+                if (!destinations.Add(path))
+                {
+                    diagnostics.AddError("CLIP_DESTINATION_CONFLICT", $"Multiple clip definitions resolve to '{path}'.", "Choose distinct clip names.");
+                    break;
+                }
+                planned.Add(definition);
+            }
+            return planned;
+        }
+
+        internal static bool IsWritable(string name, string path, bool overwrite, SpriteDiagnosticBuilder diagnostics)
+        {
+            string fullPath = AssetPathUtility.GetFullAssetPath(path);
+            if (Directory.Exists(fullPath))
+            {
+                diagnostics.AddWarning("CLIP_BAD_PATH", $"Clip '{name}': '{path}' is a folder - skipped.", "Choose a different clip name or output_dir.");
+                return false;
+            }
+            if (
+                !overwrite
+                && (
+                    File.Exists(fullPath)
+                    || AssetDatabase.LoadMainAssetAtPath(path) != null
+                    || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets))
+                )
+            )
+            {
+                diagnostics.AddWarning(
+                    "CLIP_EXISTS",
+                    $"Clip '{name}': an asset already exists at '{path}' - skipped.",
+                    "Set overwrite=true to replace it.",
+                    "Choose a different clip name or output_dir."
+                );
+                return false;
+            }
+            return true;
+        }
+
+        private static bool TryRead(
             JToken clipToken,
             int spriteCount,
             string outputDir,
