@@ -132,6 +132,64 @@ namespace MCPForUnityTests.Editor.Tools
             );
         }
 
+        [TestCase("class Box { void Reset() {} } class Box<T> { void Reset() {} }", true)]
+        [TestCase("partial class Box { partial void Tick(); } partial class Box { partial void Tick() {} }", true)]
+        [TestCase("#define ONE\nclass Box {\n#if ONE\nvoid Tick() {}\n#elif TWO\nvoid Tick() {}\n#else\nvoid Tick() {}\n#endif\n}", true)]
+        [TestCase("class Box { void Tick() {} void Tick() {} }", false)]
+        [TestCase("partial class Box { partial void Tick(); partial void Tick() {} partial void Tick() {} }", false)]
+        [TestCase("class Box {\n#if true\nvoid Tick() {} void Tick() {}\n#endif\n}", false)]
+        public void MethodIdentity_CreateAndStructuredEditEnforceTheSameDuplicates(string source, bool valid)
+        {
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("manage_script");
+            string folder = "Assets/MethodIdentity_" + Guid.NewGuid().ToString("N");
+            string path = folder + "/Box.cs";
+            var import = typeof(ManageScript).GetField("_createScriptImportForTests", BindingFlags.Static | BindingFlags.NonPublic);
+            object prior = import.GetValue(null);
+            const string original = "// placeholder";
+            try
+            {
+                AssetDatabase.CreateFolder("Assets", Path.GetFileName(folder));
+                import.SetValue(null, (Action<string>)(_ => { }));
+                var created = Create(path, source);
+                Assert.AreEqual(valid, created.Value<bool>("success"), created.ToString());
+                Assert.AreEqual(valid, File.Exists(path));
+                if (valid)
+                    Assert.AreEqual(source, File.ReadAllText(path));
+                else
+                    StringAssert.Contains("Duplicate method signature", created.ToString());
+
+                File.WriteAllText(path, original, new UTF8Encoding(false));
+                var edited = JObject.FromObject(
+                    ManageScript.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "edit",
+                            ["path"] = folder,
+                            ["name"] = "Box",
+                            ["edits"] = new JArray(
+                                new JObject
+                                {
+                                    ["mode"] = "anchor_replace",
+                                    ["anchor"] = original,
+                                    ["text"] = source,
+                                }
+                            ),
+                            ["options"] = new JObject { ["refresh"] = "deferred", ["validate"] = "basic" },
+                        }
+                    )
+                );
+                Assert.AreEqual(valid, edited.Value<bool>("success"), edited.ToString());
+                Assert.AreEqual(valid ? source : original, File.ReadAllText(path));
+                if (!valid)
+                    StringAssert.Contains("Duplicate method signature", edited.ToString());
+            }
+            finally
+            {
+                import.SetValue(null, prior);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void TextEditRefreshFailure_RetainsPublishedBytesAndAllowsRefreshOnlyRecovery(bool immediate)

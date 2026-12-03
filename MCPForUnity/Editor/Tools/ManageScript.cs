@@ -1645,9 +1645,11 @@ namespace MCPForUnity.Editor.Tools
             // Only the validation view calls this after observing a code '#' at line start.
             public void SkipDirectiveLine()
             {
-                while (_pos < _end && _text[_pos] != '\n')
+                while (_pos < _end && _text[_pos] != '\n' && _text[_pos] != '\r')
                     _pos++;
             }
+
+            public void ResumeAfterDisabledText(int position) => _pos = position;
 
             /// <summary>
             /// Advance to the next character, updating all state.
@@ -3874,7 +3876,7 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Directive message text is not C# code; retain offsets while masking it.
-            string structuralContents = context == null ? contents : ValidationDirectiveText(contents);
+            string structuralContents = ActiveStructuralSource(contents, context);
             // Basic structural validation: check balanced delimiters
             if (!CheckBalancedDelimiters(structuralContents, out int errLine, out char errExpected))
             {
@@ -3952,6 +3954,9 @@ namespace MCPForUnity.Editor.Tools
             internal int SourceFileCount = 0;
             internal readonly List<string> Limitations = new();
             internal readonly Dictionary<string, JObject> CompilerDiagnostics = new();
+#if !USE_ROSLYN
+            internal string[] Symbols = Array.Empty<string>();
+#endif
 #if USE_ROSLYN
             internal UnityEditor.Compilation.Assembly Assembly;
             internal CSharpParseOptions ParseOptions;
@@ -4560,6 +4565,160 @@ namespace MCPForUnity.Editor.Tools
             return new string(chars);
         }
 
+        // Keep offsets and line endings so selected declarations still index the original buffer.
+        private static string ActiveStructuralSource(string source, ScriptValidationContext context)
+        {
+            if (source.IndexOf('#') < 0)
+                return source;
+            var chars = source.ToCharArray();
+#if USE_ROSLYN
+            var root = CSharpSyntaxTree.ParseText(source, context?.ParseOptions).GetRoot();
+            foreach (var trivia in root.DescendantTrivia())
+                if (trivia.IsDirective || trivia.IsKind(SyntaxKind.DisabledTextTrivia))
+                    Mask(trivia.FullSpan.Start, trivia.FullSpan.End);
+#else
+            var symbols = new HashSet<string>(context?.Symbols ?? Array.Empty<string>(), StringComparer.Ordinal);
+            var branches = new Stack<(bool parent, bool taken)>();
+            bool active = true;
+            var lexer = new CSharpLexer(source);
+            while (lexer.Advance(out char c))
+            {
+                if (lexer.InNonCode || c != '#')
+                    continue;
+                int start = lexer.Position - 1;
+                if (WithLineIndent(source, start) == start && start > 0 && source[start - 1] != '\r' && source[start - 1] != '\n')
+                    continue;
+                lexer.SkipDirectiveLine();
+                string directive = source.Substring(start + 1, lexer.Position - start - 1).Split(new[] { "//" }, 2, StringSplitOptions.None)[0].Trim();
+                var rule = Regex.Match(directive, @"^(?<name>\w+)\b\s*(?<value>.*)$");
+                string value = rule.Groups["value"].Value.Trim();
+                switch (rule.Groups["name"].Value)
+                {
+                    case "if":
+                        bool test = active && PreprocessorCondition(value, symbols);
+                        branches.Push((active, test));
+                        active = test;
+                        break;
+                    case "elif":
+                    case "else":
+                        if (branches.Count > 0)
+                        {
+                            var arm = branches.Pop();
+                            active = arm.parent && !arm.taken && (rule.Groups["name"].Value == "else" || PreprocessorCondition(value, symbols));
+                            branches.Push((arm.parent, arm.taken || active));
+                        }
+                        break;
+                    case "endif":
+                        if (branches.Count > 0)
+                            active = branches.Pop().parent;
+                        break;
+                    case "define" when active:
+                        symbols.Add(value);
+                        break;
+                    case "undef" when active:
+                        symbols.Remove(value);
+                        break;
+                }
+                Mask(start, lexer.Position);
+                // Disabled text is not tokenized as C#. Its quotes and comments cannot hide the next directive.
+                if (!active)
+                {
+                    int next = lexer.Position;
+                    while (next < source.Length)
+                    {
+                        if (source[next] == '\n' || source[next] == '\r')
+                        {
+                            int first = next + 1;
+                            while (first < source.Length && (source[first] == ' ' || source[first] == '\t'))
+                                first++;
+                            if (first < source.Length && source[first] == '#')
+                            {
+                                next = first;
+                                break;
+                            }
+                        }
+                        next++;
+                    }
+                    Mask(lexer.Position, next);
+                    lexer.ResumeAfterDisabledText(next);
+                }
+            }
+#endif
+            return new string(chars);
+
+            void Mask(int first, int end)
+            {
+                for (int i = first; i < end; i++)
+                    if (chars[i] != '\r' && chars[i] != '\n')
+                        chars[i] = ' ';
+            }
+        }
+
+#if !USE_ROSLYN
+        private static bool PreprocessorCondition(string expression, HashSet<string> symbols)
+        {
+            var values = new Stack<bool>();
+            var operators = new Stack<string>();
+            foreach (Match match in Regex.Matches(expression, @"\w+|!=|==|&&|\|\||[^\s]"))
+            {
+                string token = match.Value;
+                if (token == "!" || token == "(")
+                    operators.Push(token);
+                else if (token == ")")
+                {
+                    while (operators.Count > 0 && operators.Peek() != "(")
+                        if (!Reduce())
+                            return false;
+                    if (operators.Count == 0)
+                        return false;
+                    operators.Pop();
+                }
+                else if (Precedence(token) > 0)
+                {
+                    while (operators.Count > 0 && Precedence(operators.Peek()) >= Precedence(token))
+                        if (!Reduce())
+                            return false;
+                    operators.Push(token);
+                }
+                else
+                    values.Push(token == "true" || (token != "false" && symbols.Contains(token)));
+            }
+            while (operators.Count > 0)
+                if (!Reduce())
+                    return false;
+            return values.Count == 1 && values.Pop();
+
+            bool Reduce()
+            {
+                string op = operators.Pop();
+                if (op == "(" || values.Count < (op == "!" ? 1 : 2))
+                    return false;
+                bool right = values.Pop();
+                values.Push(
+                    op switch
+                    {
+                        "!" => !right,
+                        "==" => values.Pop() == right,
+                        "!=" => values.Pop() != right,
+                        "&&" => values.Pop() && right,
+                        _ => values.Pop() || right,
+                    }
+                );
+                return true;
+            }
+
+            static int Precedence(string op) =>
+                op switch
+                {
+                    "!" => 4,
+                    "==" or "!=" => 3,
+                    "&&" => 2,
+                    "||" => 1,
+                    _ => 0,
+                };
+        }
+#endif
+
         private static string ValidationUpdateCode(string code)
         {
             var chars = new string(' ', code.Length).ToCharArray();
@@ -4635,7 +4794,10 @@ namespace MCPForUnity.Editor.Tools
 
             // Step 2: Build containing type name at each position via single pass
             var typePattern = new Regex(
-                NamespaceDeclaration + @"(?=\{)|\b(?:class|struct|interface|record)\s+(?<type>" + Identifier + ")",
+                NamespaceDeclaration
+                    + @"(?=\{)|\b(?:class|struct|interface|record(?:\s+(?:class|struct))?)\s+(?<type>"
+                    + Identifier
+                    + @")\s*(?:<(?<parameters>[^>{};]+)>)?",
                 RegexOptions.CultureInvariant,
                 TimeSpan.FromSeconds(2)
             );
@@ -4659,6 +4821,8 @@ namespace MCPForUnity.Editor.Tools
                             string tn = declaration.Groups["type"].Success
                                 ? declaration.Groups["type"].Value.TrimStart('@')
                                 : Regex.Replace(declaration.Groups["namespace"].Value, @"[\s@]+", "");
+                            if (declaration.Groups["parameters"].Success)
+                                tn += "`" + CountTopLevelParams(declaration.Groups["parameters"].Value);
                             string fn = preStack.Count > 0 ? preStack[preStack.Count - 1].name + "." + tn : tn;
                             typeBraceMap[bp] = fn;
                         }
@@ -4715,12 +4879,12 @@ namespace MCPForUnity.Editor.Tools
 
             // Step 3: Match method signatures on code-only text (includes => for expression-bodied)
             var methodSigPattern = new Regex(
-                @"(?:(?:public|private|protected|internal)\s+)?(?:(?:static|virtual|override|abstract|sealed|async|new)\s+)*(\S+)\s+(\w+)\s*\(([^)]*)\)\s*(?:where\s+\S+\s*:\s*\S+\s*)?(?:[{;]|=>)",
+                @"(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|new|(?<partial>partial))\s+)*(\S+)\s+(\w+)\s*\(([^)]*)\)\s*(?:where\s+\S+\s*:\s*\S+\s*)?(?<body>[{;]|=>)",
                 RegexOptions.Multiline | RegexOptions.CultureInvariant,
                 TimeSpan.FromSeconds(2)
             );
             var sigMatches = methodSigPattern.Matches(codeOnly);
-            var seen = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.Ordinal);
+            var seen = new Dictionary<string, (bool definition, bool implementation, bool ordinary)>(StringComparer.Ordinal);
             foreach (Match sm in sigMatches)
             {
                 string returnType = sm.Groups[1].Value;
@@ -4746,12 +4910,15 @@ namespace MCPForUnity.Editor.Tools
                 if (braceDepthArr[sm.Index] != typeMemberDepthArr[sm.Index])
                     continue;
                 string key = $"{containingType}/{methodName}/{paramCount}/{paramTypes}";
-                if (seen.TryGetValue(key, out _))
+                seen.TryGetValue(key, out var prior);
+                bool partial = sm.Groups["partial"].Success;
+                bool definition = partial && sm.Groups["body"].Value == ";";
+                bool implementation = partial && !definition;
+                if (prior.ordinary || (prior.definition && !implementation) || (prior.implementation && !definition))
                     errors.Add(
                         $"ERROR: Duplicate method signature detected: '{methodName}' with {paramCount} parameter(s). This may indicate a corrupted edit."
                     );
-                else
-                    seen[key] = 1;
+                seen[key] = (prior.definition || definition, prior.implementation || implementation, prior.ordinary || !partial);
             }
         }
 
