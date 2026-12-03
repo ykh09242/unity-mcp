@@ -161,7 +161,10 @@ async def test_agent_catalog_distinguishes_console_read_and_clear(observation_se
     async with Client(observation_server, mode="legacy", cache=False) as client:
         cards = await _agent_cards(client, query, ("tools", "tool", "read_console"))
     by_action = {card["action"]: card for card in cards}
-    assert by_action["get"]["invoke"] == {"tool": "read_console", "arguments": {"action": "get"}}
+    assert by_action["get"]["invoke"] == {
+        "tool": "read_console",
+        "arguments": {"action": "get", "format": "json", "page_size": 10},
+    }
     assert by_action["get"]["intent"] == "observe"
     assert by_action["clear"]["intent"] == "interact"
     assert by_action["get"]["purpose"] != by_action["clear"]["purpose"]
