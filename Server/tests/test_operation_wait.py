@@ -163,6 +163,58 @@ async def test_single_status_wait_retains_cancelled_batch_child_then_observes_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_id,evidence,summary",
+    [
+        (
+            "build",
+            {"error": "Reloaded", "native_completion": "unknown", "recovery_required": True},
+            {"error": "Reloaded", "native_completion": "unknown", "recovery_required": True},
+        ),
+        (
+            "batch",
+            {
+                "recovery_required": True,
+                "builds": [
+                    {"job_id": "finished", "result": "succeeded"},
+                    {
+                        "job_id": "interrupted",
+                        "result": "failed",
+                        "native_completion": "unknown",
+                        "recovery_required": True,
+                    },
+                ],
+            },
+            {"native_completion": "unknown", "recovery_required": True},
+        ),
+        ("build", {"error": "Compiler failure"}, {"error": "Compiler failure"}),
+        ("batch", {"builds": [{"job_id": "failed", "result": "failed"}]}, {}),
+    ],
+)
+async def test_compact_build_completion_preserves_native_recovery_evidence(
+    monkeypatch, job_id, evidence, summary
+):
+    from services import job_completion
+
+    target = object()
+    monkeypatch.setattr(wait_module, "capture_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(job_completion, "authorize_remote_operation", AsyncMock())
+    poll = AsyncMock(
+        return_value={"success": True, "data": {"job_id": job_id, "result": "failed", **evidence}}
+    )
+    monkeypatch.setattr(wait_module, "fetch_status", poll)
+    receipt = {"success": True, "data": {"job_id": job_id, "result": "pending"}}
+
+    result = await job_completion.complete_job(AsyncMock(), target, "build", receipt, 5)
+
+    completion = result["data"]["completion"]
+    assert completion["status"] == "failed"
+    assert completion["complete"] is True
+    assert completion["summary"] == summary
+    poll.assert_awaited_once_with(target, "build", job_id)
+
+
+@pytest.mark.asyncio
 async def test_wait_returns_finished_scenario_recovery_without_polling_again(monkeypatch):
     monkeypatch.setattr(wait_module, "capture_target", AsyncMock(return_value=object()))
     job_id = "a" * 32

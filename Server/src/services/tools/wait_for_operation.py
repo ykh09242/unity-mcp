@@ -293,6 +293,10 @@ def terminal_summary(data: dict, kind: JobKind | None = None) -> dict:
 
         return scenario_summary(data)
     summary = {}
+    if kind == "build" and data.get("recovery_required") is True:
+        # The build owner sets this flag when a single build or any batch
+        # child lost its native completion across reload. The job is terminal.
+        summary.update(recovery_required=True, native_completion="unknown")
     for key in (
         "error",
         "reason",
