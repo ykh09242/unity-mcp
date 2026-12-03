@@ -145,6 +145,11 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
         internal static ErrorResponse ResolveSecondaryTarget(JToken selector, string field, out GameObject target, bool preferNumericName = false)
         {
+            if (selector?.Type == JTokenType.Integer)
+            {
+                target = int.TryParse(selector.ToString(), out int instanceId) ? FindEligibleId(instanceId, true) : null;
+                return target != null ? null : new ErrorResponse($"GameObject instance ID '{selector}' for '{field}' not found.");
+            }
             // The look-at numeric-name compatibility search falls back to its usual ID lookup only on a miss.
             if (preferNumericName && selector?.Type == JTokenType.String && int.TryParse(selector.ToString(), out _))
             {

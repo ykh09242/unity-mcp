@@ -102,8 +102,8 @@ namespace MCPForUnityTests.EditMode.Tools
             var request = new JObject
             {
                 ["action"] = action,
-                ["target"] = subject.GetInstanceIDCompat(),
-                ["searchMethod"] = "by_id",
+                ["target"] = subject.name,
+                ["searchMethod"] = "by_name",
                 [field] = "Socket",
             };
             if (action == "create")
@@ -136,7 +136,24 @@ namespace MCPForUnityTests.EditMode.Tools
                 Assert.AreEqual(Vector3.zero, subject.transform.position);
                 Assert.AreEqual(Quaternion.identity, subject.transform.rotation);
 
-                request[field] = second.GetInstanceIDCompat();
+                JToken selectedId = candidates.Single(row => (int)row["instanceID"] == second.GetInstanceIDCompat())["instanceID"];
+                var expired = new GameObject("Expired");
+                int expiredId = expired.GetInstanceIDCompat();
+                UnityEngine.Object.DestroyImmediate(expired);
+                first.name = expiredId.ToString();
+                request[field] = expiredId;
+                var stale = JObject.FromObject(ManageGameObject.HandleCommand(request));
+                Assert.IsFalse(stale.Value<bool>("success"), stale.ToString());
+                StringAssert.Contains("not found", stale.Value<string>("error"));
+                Assert.AreEqual(group, Undo.GetCurrentGroup());
+                Assert.AreEqual(roots, ownedScene.rootCount);
+                Assert.AreEqual(descendants, root.GetComponentsInChildren<Transform>(true).Length);
+                Assert.AreEqual(root.transform, subject.transform.parent);
+                Assert.AreEqual(Vector3.zero, subject.transform.position);
+                Assert.AreEqual(Quaternion.identity, subject.transform.rotation);
+
+                first.name = selectedId.ToString();
+                request[field] = selectedId;
                 var retried = JObject.FromObject(ManageGameObject.HandleCommand(request));
                 Assert.IsTrue(retried.Value<bool>("success"), retried.ToString());
                 Assert.AreEqual(0, first.transform.childCount);

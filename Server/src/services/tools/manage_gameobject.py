@@ -2,6 +2,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
+from pydantic import StrictInt
 
 from services.registry.capability_adapter import capability_command
 from services.registry.action_contracts import used_by_actions
@@ -205,8 +206,8 @@ async def manage_gameobject(
     tag: Annotated[str, "Tag name - used for both 'create' (initial tag) and 'modify' (change tag)"]
     | None = None,
     parent: Annotated[
-        str,
-        "Parent GameObject reference - used for both 'create' (initial parent) and 'modify' (change parent)",
+        str | StrictInt,
+        "Parent name, path or exact integer instance ID for create, modify and duplicate.",
     ]
     | None = None,
     position: Annotated[
@@ -304,7 +305,7 @@ async def manage_gameobject(
     | None = None,
     # --- Parameters for 'move_relative' ---
     reference_object: Annotated[
-        str, "Reference object for relative movement (required for move_relative)"
+        str | StrictInt, "Reference name, path or exact integer instance ID for move_relative."
     ]
     | None = None,
     direction: Annotated[
@@ -321,7 +322,7 @@ async def manage_gameobject(
     | None = None,
     # --- Parameters for 'look_at' ---
     look_at_target: Annotated[
-        list[float] | str,
+        list[float] | str | StrictInt,
         "World position [x,y,z] or GameObject name/path/ID to look at (for look_at action).",
     ]
     | None = None,
@@ -364,7 +365,7 @@ async def manage_gameobject(
             return {"success": False, "message": f"{field} must be true or false."}
     world_position_stays = coerce_bool(world_position_stays)
     detach = coerce_bool(detach)
-    if detach and parent:
+    if detach and parent is not None and parent != "":
         return {"success": False, "message": "detach conflicts with a nonempty parent."}
     if sibling_index is not None and (
         isinstance(sibling_index, bool) or not isinstance(sibling_index, int) or sibling_index < 0
@@ -390,7 +391,7 @@ async def manage_gameobject(
         if not preview and not preview_token:
             return {"success": False, "message": "Placement apply requires preview_token."}
     if action == "move_relative":
-        if not reference_object:
+        if reference_object is None or reference_object == "":
             return {
                 "success": False,
                 "message": "Action 'move_relative' requires parameter 'reference_object'.",
@@ -407,7 +408,7 @@ async def manage_gameobject(
                 "message": "Action 'look_at' requires parameter 'look_at_target'.",
             }
         # Strings can also be GameObject names, including names resembling JSON.
-        if not isinstance(look_at_target, str):
+        if not isinstance(look_at_target, str) and type(look_at_target) is not int:
             _, look_error = normalize_vector3(look_at_target, "look_at_target")
             if look_error:
                 return {"success": False, "message": look_error}

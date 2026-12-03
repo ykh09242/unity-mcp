@@ -365,6 +365,26 @@ def test_gameobject_registered_sdk_vectors_flags_and_preflight(tmp_path):
                     check(not requests[before:], 'absent folder rejected before preflight ' + mode)
                     print('DOMAIN_WIRE', json.dumps({'surface': 'sdk', 'mode': mode,
                                                     'input': payload, 'wire': None}))
+                    for action, field in (('create', 'parent'), ('modify', 'parent'),
+                                          ('duplicate', 'parent'), ('move_relative', 'reference_object'),
+                                          ('look_at', 'look_at_target')):
+                        payload = {'action': action, field: 'Socket', 'search_method': 'by_name'}
+                        payload['name' if action == 'create' else 'target'] = 'Subject'
+                        if action == 'move_relative':
+                            payload['direction'] = 'right'
+                        raw = {'success': False, 'code': 'ambiguous_target', 'data': {'candidates': [
+                            {'instanceID': -31, 'path': 'Left/Socket'}, {'instanceID': -42, 'path': 'Right/Socket'}]}}
+                        ambiguous = await client.call_tool('manage_gameobject', payload)
+                        candidate = ambiguous.structured_content['data']['candidates'][1]['instanceID']
+                        check(type(candidate) is int, 'numeric candidate ' + action)
+                        payload[field] = candidate
+                        raw = {'success': True, 'message': 'Selected'}
+                        before = len(requests)
+                        selected = await client.call_tool('manage_gameobject', payload)
+                        edits = [row[2] for row in requests[before:] if row[1] == 'manage_gameobject']
+                        check(selected.structured_content['success'] and len(edits) == 1
+                              and type(edits[0][field]) is int and edits[0][field] == candidate
+                              and edits[0]['searchMethod'] == 'by_name', 'secondary ID transport ' + action + mode)
                     for payload, wire in cases:
                         for failed in (False, True):
                             for wrapped in (False, True):
@@ -409,6 +429,9 @@ def test_gameobject_registered_sdk_vectors_flags_and_preflight(tmp_path):
                         {'action': 'invalid'},
                         {'action': 'modify', 'target': {'instanceID': 321}},
                         {'action': 'modify', 'target': 321},
+                        {'action': 'modify', 'target': 'Subject', 'parent': True},
+                        {'action': 'move_relative', 'target': 'Subject', 'reference_object': False, 'direction': 'right'},
+                        {'action': 'look_at', 'target': 'Subject', 'look_at_target': 1.5},
                         {'action': 'modify', 'search_method': 'invalid'},
                     ):
                         before = len(requests)
