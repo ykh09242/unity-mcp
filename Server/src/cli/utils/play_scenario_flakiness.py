@@ -43,6 +43,11 @@ class Reproduction(BaseModel):
     source_revision: IdentityText | None = None
     build_id: IdentityText | None = None
     payload_hash: IdentityText | None = None
+    requested_replay_seed: Annotated[int, Field(strict=True, ge=-(2**31), lt=2**31)] | None = None
+    requested_start_delay_frames: Annotated[int, Field(strict=True, ge=0, le=120)] | None = None
+    replay_seed_applied: Annotated[bool, Field(strict=True)] | None = None
+    replay_seed: Annotated[int, Field(strict=True, ge=-(2**31), lt=2**31)] | None = None
+    start_delay_frames: Annotated[int, Field(strict=True, ge=0, le=120)] | None = None
     environment: RecordedEnvironment | None = None
 
 
@@ -54,6 +59,9 @@ class RunEvidence(BaseModel):
     status: Literal["succeeded", "failed", "timed_out", "cancelled", "running", "pending"]
     repeat_count: Annotated[int, Field(strict=True, ge=1, le=MAX_REPEATS)]
     execution_environment: Literal["editor", "player"] | None = None
+    timeout_seconds: Annotated[int, Field(strict=True, gt=0)] | None = None
+    started_unix_ms: Annotated[int, Field(strict=True)] | None = None
+    deadline_unix_ms: Annotated[int, Field(strict=True)] | None = None
     reproduction: Reproduction = Field(default_factory=Reproduction)
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
     scenario: dict[str, JsonValue] | None = None
@@ -137,9 +145,37 @@ def analyze_flakiness(sources: tuple[Path, ...]) -> FlakinessAnalysis:
             run = RunEvidence.model_validate(raw)
             counts = iteration_counts(raw, run.repeat_count)
             ledger = validate_iteration_results(raw, run.repeat_count)
+            timeout_ms = run.timeout_seconds * 1000 if run.timeout_seconds is not None else None
+            if (
+                timeout_ms is None
+                and run.started_unix_ms is not None
+                and run.deadline_unix_ms is not None
+            ):
+                timeout_ms = run.deadline_unix_ms - run.started_unix_ms
+            # Current ordinary Player runs record an explicit null seed and zero delay.
+            # Older seeded runs recorded effective values without the request fields.
+            replay_known = run.execution_environment == "editor" or (
+                run.reproduction.start_delay_frames is not None
+                and (
+                    "replay_seed" in run.reproduction.model_fields_set
+                    or run.reproduction.replay_seed_applied is False
+                )
+            )
+            reproduction = run.reproduction.model_dump(mode="json")
+            if (
+                run.reproduction.replay_seed is not None
+                and run.reproduction.replay_seed_applied is None
+            ):
+                # Older successful replays recorded only the applied controls.
+                reproduction.update(
+                    requested_replay_seed=run.reproduction.replay_seed,
+                    requested_start_delay_frames=run.reproduction.start_delay_frames,
+                    replay_seed_applied=True,
+                )
             compatibility = {
+                "timeout_ms": timeout_ms,
                 "execution_environment": run.execution_environment,
-                **run.reproduction.model_dump(mode="json"),
+                **reproduction,
                 "metadata_sha256": sha256(
                     json.dumps(run.metadata, sort_keys=True).encode("utf-8")
                 ).hexdigest(),
@@ -148,7 +184,10 @@ def analyze_flakiness(sources: tuple[Path, ...]) -> FlakinessAnalysis:
                 ).hexdigest(),
             }
             known = bool(
-                run.reproduction.definition_hash
+                timeout_ms is not None
+                and timeout_ms > 0
+                and replay_known
+                and run.reproduction.definition_hash
                 and run.execution_environment
                 and run.reproduction.unity_version
                 and run.reproduction.unity_version.strip()

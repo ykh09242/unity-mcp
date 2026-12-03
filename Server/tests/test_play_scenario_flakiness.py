@@ -43,6 +43,8 @@ def report(job_id="run-a", states=("passed",), **changes):
         "job_id": job_id,
         "status": "succeeded" if all(state == "passed" for state in states) else "failed",
         "repeat_count": len(states),
+        "started_unix_ms": 1,
+        "deadline_unix_ms": 60001,
         "execution_environment": "editor",
         "reproduction": {
             "definition_hash": "a" * 64,
@@ -225,3 +227,34 @@ def test_failure_codes_are_matched_to_native_step_identity(tmp_path):
         ("cleanup", 1): None,
     }
     assert result.groups[0].original_outcomes[0].cleanup_failures[0].code == "CLEANUP_QUERY_FAILED"
+
+
+@pytest.mark.parametrize("difference", ["timeout", "seed", "delay", "legacy", "same"])
+def test_player_settings_partition_history(tmp_path, difference):
+    first = report(states=("timed_out",), execution_environment="player", timeout_seconds=60)
+    second = report(job_id="pass", execution_environment="player", timeout_seconds=60)
+    for run in (first, second):
+        run["reproduction"].update(replay_seed=3, start_delay_frames=0)
+    if difference == "same":
+        second["reproduction"].update(
+            requested_replay_seed=3, requested_start_delay_frames=0, replay_seed_applied=True
+        )
+    elif difference == "timeout":
+        first["timeout_seconds"] = 1
+    elif difference == "seed":
+        first["reproduction"]["replay_seed"] = 4
+    elif difference == "delay":
+        first["reproduction"]["start_delay_frames"] = 1
+    elif difference == "legacy":
+        for run in (first, second):
+            del run["reproduction"]["replay_seed"]
+            del run["reproduction"]["start_delay_frames"]
+    result = analyze_flakiness(
+        (
+            write_json(tmp_path / "first.json", first),
+            write_json(tmp_path / "second.json", second),
+        )
+    )
+    assert len(result.groups) == (1 if difference == "same" else 2)
+    assert any(group.intermittent for group in result.groups) == (difference == "same")
+    assert result.status == ("incomplete" if difference == "legacy" else "analyzed")

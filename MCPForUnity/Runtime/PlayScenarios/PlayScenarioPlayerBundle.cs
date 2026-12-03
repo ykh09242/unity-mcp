@@ -401,6 +401,11 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 if (replaySeedApplied)
                     reproduction["replay_seed"] = ReplaySeed.Value;
             }
+            else
+            {
+                reproduction["replay_seed"] = JValue.CreateNull();
+                reproduction["start_delay_frames"] = 0;
+            }
             report["player_schema_version"] = SchemaVersion;
             if (bundle?.SuiteName != null)
                 report["player_suite"] = new JObject
