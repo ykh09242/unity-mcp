@@ -136,6 +136,12 @@ def _read_bundle() -> bytes:
         return stream.read(MAX_BUNDLE_BYTES + 1)
 
 
+def read_packaged_skill(uri: str) -> str | bytes:
+    """Read an exact URI from the validated package manifest without an MCP connection."""
+    contents, _, _ = _snapshot(_read_bundle())
+    return contents[uri][1]
+
+
 def _file_labels(uri: str, name: str, description: str) -> tuple[str, str | None]:
     return (name, description) if uri == SKILL_URI else (uri.removeprefix(PREFIX), None)
 

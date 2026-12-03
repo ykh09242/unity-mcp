@@ -179,6 +179,9 @@ def search(
         resources=get_registered_resources(),
     )
     config = get_config()
+    from cli.utils.resource_guidance import add_resource_guidance
+
+    add_resource_guidance(result, config)
     if selection == "agent":
         import json
         from cli.utils.followup import followup_command
@@ -278,8 +281,30 @@ def catalog(
         result = browse_catalog(request, get_registered_tools(), resources=resources)
     except ValueError as error:
         raise click.UsageError(str(error)) from error
+    from cli.utils.resource_guidance import add_resource_guidance
+
+    add_resource_guidance(result, get_config())
     # Catalog nesting and exact continuation offsets must survive text/table modes.
     click.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+@tool.command("read-skill")
+@click.argument("uri")
+def read_skill(uri: str) -> None:
+    """Print an offline packaged skill file by its exact skill:// URI."""
+    from transport.skills_extension import read_packaged_skill
+
+    try:
+        content = read_packaged_skill(uri)
+    except KeyError:
+        raise click.BadParameter(
+            "choose an exact URI from tool catalog --group skills", param_hint="URI"
+        ) from None
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise click.ClickException(
+            "The installed skill bundle is unavailable or invalid."
+        ) from None
+    click.echo(content.encode("utf-8") if isinstance(content, str) else content, nl=False)
 
 
 def _validate_name(_ctx, _param, value):

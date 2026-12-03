@@ -37,6 +37,30 @@ public catalog. Agents interpret the original language. The server uses no searc
 A plain `tool search QUERY` matches catalog words and exact identifiers. For a required
 read, `observation_source` and `required_values` select declarations that return those fields.
 
+## Read a discovered resource or packaged skill
+
+```bash
+unity-mcp --instance "MyGame@a1b2c3d4" tool catalog --group resource_templates
+unity-mcp tool catalog --group skills
+unity-mcp tool read-skill 'skill://unity-mcp-orchestrator/SKILL.md'
+```
+
+Each packaged-skill row includes a `read_command`. It prints the exact file from the
+installed package without connecting to Unity. Use the listed URI for a specific reference.
+
+For a live resource, send the row's `read_call` with an authorized MCP client connected
+to the indicated server. For `native_read_after_expansion`, expand `uri_template` using
+RFC 6570, supplying the required URI variables and the optional variables you need. Set
+`params.uri` to the expanded value and send `resources/read` with those parameters.
+For example, a Shader Graph at `Assets/Water.shadergraph` on page 1 gives
+`mcpforunity://shader/graph/Assets%2FWater.shadergraph?page_number=1`.
+
+Keep `params._meta.unity_instance` on the read request. When no instance was selected
+in the CLI, discover the intended `Name@hash` in the MCP client and supply it for
+Editor-scoped reads. If `read_target.expected_project_root` is present, confirm that
+root for the selected instance before reading. The MCP request does not enforce the
+CLI's `--expect-project` guard.
+
 ## Inspect and select
 
 ```bash

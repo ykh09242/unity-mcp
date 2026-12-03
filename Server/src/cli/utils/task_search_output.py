@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from cli.utils.followup import followup_command
@@ -26,6 +27,25 @@ def _route_target(route: SearchRoute) -> str:
     )
 
 
+def _resource_continuation(route: Mapping) -> list[str]:
+    call = route.get("read_call") or route.get("native_read_after_expansion")
+    if not call:
+        return []
+    target = route["read_target"]
+    lines = [
+        f"    In the authorized MCP client for {target['host']}:{target['port']}: "
+        + json.dumps(call, ensure_ascii=False)
+    ]
+    if root := target.get("expected_project_root"):
+        lines.append("    Expected project root: " + json.dumps(root, ensure_ascii=False))
+    for label, key in (("Required", "required_parameters"), ("Optional", "optional_parameters")):
+        if values := route.get(key):
+            lines.append(f"    {label} URI variables: " + ", ".join(values))
+    if guidance := route.get("read_guidance"):
+        lines.append("    " + guidance)
+    return lines
+
+
 def format_task_search(result: SearchResponse, config: CLIConfig) -> str:
     """Show useful suggestions without implying runtime availability or permission."""
     entries = result["results"]
@@ -36,10 +56,12 @@ def format_task_search(result: SearchResponse, config: CLIConfig) -> str:
     for group in groups:
         route = group["representative"]
         lines.append(f"  {route['kind']} {_route_target(route)} — {_summary(route['purpose'])}")
-        if route.get("evidence_limit"):
+        if route.get("evidence_limit") and route["kind"] != "resource_template":
             lines.append("    " + _summary(route["evidence_limit"]))
+        lines.extend(_resource_continuation(route))
         for alternative in group["alternatives"]:
             lines.append(f"    Alternative {alternative['kind']} {_route_target(alternative)}")
+            lines.extend(_resource_continuation(alternative))
     if diagnosis := result.get("no_match"):
         lines.append(
             f"No matching tools or resources ({diagnosis['reason']}). {diagnosis['explanation']}"
@@ -59,6 +81,7 @@ def format_task_search(result: SearchResponse, config: CLIConfig) -> str:
             if obs.get("conditions"):
                 lines.append("    " + obs["conditions"])
             lines.append("    Readiness: " + alternative["readiness"])
+            lines.extend(_resource_continuation(alternative))
         if diagnosis["alternatives_truncated"]:
             lines.append("  More declared alternatives exist within this scope.")
     elif not groups:
