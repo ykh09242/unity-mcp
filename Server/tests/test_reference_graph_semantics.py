@@ -569,6 +569,33 @@ def test_method_type_arguments_select_wrapper_arity_and_preserve_uncertain_overl
     ]
 
 
+def test_unavailable_generic_inference_does_not_prove_a_competing_loader_overload():
+    api = facts(
+        "api",
+        """class Api {
+        public static void Pick(int value, string key) { UnityEngine.Resources.Load(key); }
+        public static void Pick<T>(T value, string key) {}
+        public static void Only<T>(T value, string key) { UnityEngine.Resources.Load(key); }
+        public static void Items<T>(List<T> items, string key) { UnityEngine.Resources.Load(key); }
+        }""",
+    )
+    caller = facts(
+        "caller",
+        """class Caller { void Run() {
+        Api.Pick(Read(), "one");
+        Api.Only(Read(), "two");
+        Api.Items(Read(), "three");
+        } }""",
+    )
+    result = AnalysisIndex([api, caller], catalog()).analyze("caller")
+    assert not result.edges
+    assert [(issue["line"], issue["reason"]) for issue in result.unresolved] == [
+        (2, "ambiguous_call"),
+        (3, "unsupported_call_binding"),
+        (4, "unsupported_call_binding"),
+    ]
+
+
 @pytest.mark.parametrize(
     "literal",
     ["2147483648", "4_294_967_295", "0x80000000", "4294967296L", "18446744073709551615UL"],

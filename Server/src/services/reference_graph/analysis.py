@@ -19,7 +19,7 @@ from hashlib import sha256
 import re
 import threading
 from itertools import chain
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import yaml
 from yaml.events import (
@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 33
+ANALYSIS_VERSION = 34
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -2396,13 +2396,18 @@ class AnalysisIndex:
         # symbol dependencies needed to invalidate cached uncertainty later.
         return _compose(pieces())
 
-    def _bind(self, item: Facts, call: Call, owner: str, method: Method) -> tuple[Expr, ...] | None:
+    def _bind(
+        self, item: Facts, call: Call, owner: str, method: Method
+    ) -> tuple[Expr, ...] | Literal[False] | None:
+        """Return arguments for a match, False for uncertain inference, or None for a mismatch."""
         if len(call.arguments) > len(method.parameters):
             return None
         if call.type_arguments and len(call.type_arguments) != len(method.type_parameters):
             return None
         type_bindings = dict(zip(method.type_parameters, call.type_arguments))
         infer = set(method.type_parameters) - type_bindings.keys()
+        uncertain = set()
+        constructed_inference = False
         supplied = {}
         for index, expression in enumerate(call.arguments):
             name = call.argument_names[index] if call.argument_names else ""
@@ -2418,8 +2423,16 @@ class AnalysisIndex:
             if not argument_type and self._bound(item, expression, {}) != UNKNOWN:
                 argument_type = "string"
             parameter_type = method.parameter_types[target] if method.parameter_types else ""
-            if parameter_type in infer and argument_type:
-                type_bindings.setdefault(parameter_type, argument_type)
+            if parameter_type in infer:
+                if argument_type:
+                    type_bindings.setdefault(parameter_type, argument_type)
+                else:
+                    uncertain.add(parameter_type)
+            elif infer and (nested := infer.intersection(_IDENT.findall(parameter_type))):
+                # Inferring e.g. T from List<T> also requires type/conversion information.
+                uncertain.update(nested)
+                constructed_inference = True
+                parameter_type = ""
             parameter_type = type_bindings.get(parameter_type, parameter_type)
             canonical = {
                 "System.String": "string",
@@ -2435,8 +2448,9 @@ class AnalysisIndex:
             if argument_type and parameter_type and argument_type != parameter_type:
                 return None
             supplied[target] = expression
-        if infer - type_bindings.keys():
-            # No argument supplied a type for each method type parameter.
+        missing = infer - type_bindings.keys()
+        if missing - uncertain:
+            # A type parameter absent from every supplied parameter is not inferable.
             return None
         bound = []
         for index in range(len(method.parameters)):
@@ -2447,7 +2461,7 @@ class AnalysisIndex:
                 if default is None:
                     return None
                 bound.append(self._expand(self.facts[owner], default, {}))
-        return tuple(bound)
+        return False if missing or constructed_inference else tuple(bound)
 
     def _inherited_member(self, item: Facts, scope: str, type_id: str, receiver: str) -> str | None:
         """Return a qualified member, None for absence, or an empty name for uncertainty."""
@@ -2606,6 +2620,8 @@ class AnalysisIndex:
             if len(matches) != 1:
                 return [], None, "ambiguous_call", ()
             owner, method, bindings = matches[0]
+            if bindings is False:
+                return [], None, "unsupported_call_binding", ()
             self._depend(item.owner, (owner,))
             return [], method.identity, None, bindings
         if any(
