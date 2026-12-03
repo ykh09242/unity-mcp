@@ -39,7 +39,35 @@ def overrides(
         params["objectId"] = object_id
     if property_filter is not None:
         params["propertyFilter"] = property_filter
-    click.echo(format_output(run_command("manage_prefabs", params, config), config.format))
+    result = run_command("manage_prefabs", params, config)
+    click.echo(_format_override_page(result, config.format))
+
+
+def _format_override_page(result: dict, fmt: str) -> str:
+    response = result.get("result", result)
+    if fmt == "json" or not isinstance(response, dict) or response.get("success") is not True:
+        return format_output(result, fmt)
+    data = response.get("data")
+    if not isinstance(data, dict) or not isinstance(entries := data.get("entries"), list):
+        return format_output(result, fmt)
+
+    def fields(record):
+        for key, value in record.items():
+            if (
+                not isinstance(value, str)
+                or not value.isprintable()
+                or key in ("currentValue", "prefabValue")
+            ):
+                value = json.dumps(value)
+            yield f"{key:<29} | {value}" if fmt == "table" else f"{key}: {value}"
+
+    summary = {key: value for key, value in data.items() if key not in ("entries", "groups")}
+    lines = ["Field                         | Value"] if fmt == "table" else []
+    lines.extend(fields(summary))
+    lines.extend(("", f"Overrides on this page: {len(entries)}"))
+    for entry in entries:
+        lines.extend(("", *fields(entry)))
+    return "\n".join(lines)
 
 
 @prefab.command("revert-overrides")

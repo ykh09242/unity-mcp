@@ -76,6 +76,71 @@ def domain_transport(monkeypatch):
     return response, requests
 
 
+@pytest.mark.parametrize("fmt", ["text", "table"])
+def test_prefab_override_page_shows_full_copyable_review_guards(domain_transport, fmt):
+    response, requests = domain_transport
+    path = "custom.nested.items.Array.data[21]." + "veryLongPropertyName" * 4
+    override_id = f"property:-123456789:{path}"
+    fingerprint = "1a2b3c4d5e6f7890" * 2
+    response["data"] = {
+        "prefabPath": PREFAB,
+        "total": 28,
+        "offset": 10,
+        "pageSize": 1,
+        "nextOffset": 11,
+        "entries": [
+            {
+                "overrideId": override_id,
+                "kind": "property",
+                "propertyPath": path,
+                "currentValue": {"values": [1, 2, 3, 4, 5]},
+                "prefabValue": None,
+                "reviewFingerprint": fingerprint,
+            },
+        ],
+    }
+    runner = CliRunner()
+
+    listing = runner.invoke(
+        cli,
+        ["--format", fmt, "prefab", "overrides", "Player", "--offset", "10", "--page-size", "1"],
+    )
+
+    assert listing.exit_code == 0
+    separator = ":" if fmt == "text" else "|"
+    displayed = {
+        line.partition(separator)[0].strip(): line.partition(separator)[2].strip()
+        for line in listing.stdout.splitlines()
+        if separator in line
+    }
+    assert displayed["propertyPath"] == path
+    assert json.loads(displayed["currentValue"]) == {"values": [1, 2, 3, 4, 5]}
+    assert displayed["prefabValue"] == "null"
+    assert displayed["overrideId"] == override_id
+    assert displayed["reviewFingerprint"] == fingerprint
+    assert displayed["nextOffset"] == "11"
+    for command, extra in (
+        ("apply-overrides", ["--prefab-path", displayed["prefabPath"]]),
+        ("revert-overrides", []),
+    ):
+        result = runner.invoke(
+            cli,
+            [
+                "prefab",
+                command,
+                "Player",
+                "--override-id",
+                displayed["overrideId"],
+                "--expected-fingerprint",
+                displayed["overrideId"],
+                displayed["reviewFingerprint"],
+                *extra,
+            ],
+        )
+        assert result.exit_code == 0
+        assert requests[-1]["params"]["expectedFingerprints"] == {override_id: fingerprint}
+
+
 def test_prefab_component_preview_forwards_scope_without_saving(domain_transport):
     response, requests = domain_transport
     result = CliRunner().invoke(
