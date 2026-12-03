@@ -93,6 +93,53 @@ async def test_search_tool_arguments_reach_the_requested_editor(server, monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_catalog_card_keeps_selected_editor_after_disconnect(server, monkeypatch, mode):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from core.config import config
+    from mcp.shared.exceptions import MCPError
+    from transport.unity_instance_middleware import UnityInstanceMiddleware
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    router = UnityInstanceMiddleware()
+    editors = [
+        SimpleNamespace(id="Alpha@alpha", hash="alpha"),
+        SimpleNamespace(id="Beta@beta", hash="beta"),
+    ]
+    monkeypatch.setattr(router, "_discover_instances", AsyncMock(return_value=editors))
+    monkeypatch.setattr(router, "_maybe_autoselect_instance", AsyncMock(return_value="Beta@beta"))
+    server.add_middleware(router)
+    monkeypatch.setattr("services.tools.manage_scene.preflight", AsyncMock(return_value=None))
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr("services.tools.manage_scene.send_with_unity_instance", send)
+    request = {
+        "action": "catalog",
+        "tool": "scene_inspect",
+        "operation": "get_active",
+        "unity_instance": "alph",
+    }
+    async with Client(server, mode=mode, cache=False) as client:
+        calls = []
+        for filters in ({}, {"query": "get_active"}, {"intent": "observe"}):
+            page = await client.call_tool("manage_tools", {**request, **filters})
+            (card,) = page.structured_content["actions"]
+            call = card["invoke"]
+            calls.append(call)
+            assert call["arguments"]["unity_instance"] == "Alpha@alpha"
+            reply = await client.call_tool(call["tool"], call["arguments"])
+            assert reply.structured_content["success"]
+        assert [call.args[1] for call in send.await_args_list] == ["Alpha@alpha"] * len(calls)
+        editors.pop(0)
+        send.reset_mock()
+        for call in calls:
+            with pytest.raises(MCPError):
+                await client.call_tool(call["tool"], call["arguments"])
+        send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_catalog_selects_one_declared_operation_within_the_current_inventory(server, mode):
     async with Client(server, mode=mode) as client:
         before = {tool.name for tool in await client.list_tools()}

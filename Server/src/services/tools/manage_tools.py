@@ -1068,8 +1068,10 @@ async def manage_tools(
             page = browse_catalog(
                 request, list(entries.values()), visible_names=set(visible), resources=resources
             )
+            project = await _retry_project_binding(ctx)
+            for card in page.get("actions", ()):
+                _bind_tool_project(ctx, project, entries[card["tool"]], card["invoke"]["arguments"])
             if request.includes_resources:
-                project = await _retry_project_binding(ctx)
                 for group_name in ("resources", "resource_templates", "skills"):
                     branch = page.get(group_name)
                     if isinstance(branch, dict):
