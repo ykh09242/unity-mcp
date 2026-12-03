@@ -113,6 +113,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 "fail_on",
                 "impact",
                 "test_mode",
+                "scene_save_policy",
                 "test_names",
                 "assembly_names",
                 "category_names",
@@ -126,6 +127,9 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             Choice(profile, "diagnostic_scope", new[] { "all", "introduced" });
             Choice(profile, "impact", new[] { "off", "if_baseline", "required" });
             Choice(profile, "test_mode", new[] { "EditMode", "PlayMode" }, nullable: true);
+            Choice(profile, "scene_save_policy", new[] { "preserve", "save" }, nullable: true);
+            if ((string)profile["scene_save_policy"] != null && (string)profile["test_mode"] == null)
+                throw new ArgumentException("scene_save_policy_requires_test_mode");
             if (profile["analysis_required"] != null && profile["analysis_required"].Type != JTokenType.Boolean)
                 throw new ArgumentException("invalid_analysis_required");
             if (

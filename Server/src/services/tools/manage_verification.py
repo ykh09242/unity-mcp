@@ -20,7 +20,7 @@ from services.verification.service import VerificationService
         "observe_texture reads a texture .meta path, importer platform and direct material/scene references within search_folder. "
         "For scripts, prepare takes paths XOR change_set_id and optional profile_id, capture_baseline or baseline_id. "
         "For registered local standalone builds, prepare or run takes candidate_id with optional baseline_candidate_id and source_mode (current or frozen). "
-        "execute_selected_checks=true also runs mapped checks in the selected Editor, using selected_test_mode (EditMode by default or PlayMode). "
+        "execute_selected_checks=true also runs mapped checks in the selected Editor. Mapped tests accept selected_test_mode and selected_test_scene_save_policy. Mapped profiles use their own policy. "
         "It freezes selection and profile; poll status with preparation_id until ready before editing after a requested baseline. "
         "run takes preparation_id, or paths XOR change_set_id with an optional profile_id/baseline_id to prepare and start together. "
         "wait_seconds (0..5, default 0) observes the original run without canceling it on expiry. "
@@ -28,7 +28,8 @@ from services.verification.service import VerificationService
         "cancel and report take run_id. Cancellation intent does not prove child termination: inspect native_settled and retained child IDs. "
         "Defaults are script-check, editmode-check and playmode-check. Profiles allow refresh_policy, analysis_required, diagnostic_scope, "
         "fail_on severities, impact, test_mode and explicit test/assembly/category selectors plus bounded stage deadlines. "
-        "Saved scenarios may enter Play Mode and load their declared scenes. Script profiles preserve scene and focus. Unknown console loss prevents a clean pass. "
+        "Test profiles accept scene_save_policy: preserve refuses dirty scenes, save writes named dirty scenes and refuses untitled edits. Omission saves named dirty scenes and skips untitled scenes. "
+        "Saved scenarios may enter Play Mode and load their declared scenes. Unknown console loss prevents a clean pass. "
         "Reports last 30 minutes after settlement, bounded to 16 per owner/project and 64 shared; expired or restarted handles never rerun work."
     ),
     annotations=ToolAnnotations(title="Manage Verification", destructiveHint=True),

@@ -54,6 +54,75 @@ def analysis_service(service, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", [None, "preserve", "save"])
+async def test_project_test_profile_scene_policy_survives_write_and_run(
+    service, monkeypatch, policy
+):
+    from tests.test_verification_console import WindowIO
+    from tests.test_verification_runner import freshness
+
+    subject, ctx, _, native = service
+    window = WindowIO()
+    document = {"schema_version": 1, "profiles": {}}
+    scenes = [
+        {
+            "name": "First",
+            "path": "Assets/First.unity",
+            "outcome": "saved" if policy == "save" else "untouched",
+        }
+    ]
+    window.tests["scene_preparation"] = {"policy": policy or "legacy", "scenes": scenes}
+    window.tests["error"] = "Test preparation failed on a later scene."
+    window.tests["status"] = "failed"
+
+    async def dispatch(_send, _instance, command, params, **kwargs):
+        if command == "manage_verification":
+            if params["action"] == "set_profile":
+                document["profiles"][params["profile_id"]] = params["profile"]
+            return {"success": True, "data": {"byte_hash": "a" * 64, "document": document}}
+        if command == "get_project_info":
+            return {"success": True, "data": {}}
+        return await window.native(command, params, 0)
+
+    native.side_effect = dispatch
+    monkeypatch.setattr(
+        "services.verification.service.VerificationIO.freshness",
+        AsyncMock(return_value=freshness()),
+    )
+    profile = {
+        "test_mode": "EditMode",
+        "analysis_required": False,
+        "impact": "off",
+        "refresh_policy": "never",
+    }
+    if policy:
+        profile["scene_save_policy"] = policy
+        saved = await subject.execute(
+            ctx,
+            "set_profile",
+            {"profile_id": "local", "profile": profile, "expected_hash": "missing"},
+        )
+        assert saved["success"] and document["profiles"]["local"]["scene_save_policy"] == policy
+    else:
+        document["profiles"]["local"] = profile
+    report = (
+        await subject.execute(
+            ctx, "run", {"profile_id": "local", "paths": ["Assets/X.cs"], "wait_seconds": 5}
+        )
+    )["data"]
+    assert report["state"] == "failed"
+    start = next(params for command, params in window.calls if command == "run_tests")
+    assert start["mode"] == (
+        {"name": "EditMode", "scene_save_policy": policy} if policy else "EditMode"
+    )
+    if not policy:
+        assert "scene_save_policy" not in report["profile"]
+    evidence = next(stage["evidence"] for stage in report["stages"] if stage["name"] == "tests")
+    assert evidence["scene_preparation"] == window.tests["scene_preparation"]
+    assert evidence["error"] == window.tests["error"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["run", "prepare"])
 async def test_bound_stdio_queue_refusal_releases_verification_capacity(
     analysis_service, monkeypatch, action

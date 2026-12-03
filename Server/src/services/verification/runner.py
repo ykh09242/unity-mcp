@@ -6,6 +6,7 @@ from time import monotonic, time
 from core.verification_timing import interval
 from services.script_quality.pages import encoded_size
 from services.verification.console import ConsoleObservation
+from services.verification.profiles import run_mode_parameters
 from services.verification.reports import final_verdict, test_settled, test_verdict
 from transport.native_arbitration import VerifiedNotDispatched
 
@@ -15,10 +16,24 @@ class VerificationCanceled(Exception):
 
 
 class TestRecoveryRequired(Exception):
-    def __init__(self, recovery, action):
+    def __init__(self, recovery, action, admission):
         super().__init__(recovery.message)
         self.recovery = recovery
         self.action = action
+        self.admission = admission
+
+
+def test_admission_evidence(data):
+    evidence = {}
+    if isinstance(data.get("error"), str):
+        evidence["error"] = data["error"][:1024]
+    if isinstance(preparation := data.get("scene_preparation"), dict):
+        evidence["scene_preparation"] = (
+            preparation
+            if encoded_size(preparation) <= 32 * 1024
+            else {"reason": "read_scene_preparation_from_get_test_job"}
+        )
+    return evidence
 
 
 def source_summary(value):
@@ -328,7 +343,9 @@ class VerificationRunner:
 
                     settlement = native_test_settlement(data)
                     if settlement.requires_inspection:
-                        raise TestRecoveryRequired(settlement.recovery, settlement.action)
+                        raise TestRecoveryRequired(
+                            settlement.recovery, settlement.action, test_admission_evidence(data)
+                        )
             with interval("child_poll_sleep"):
                 await asyncio.sleep(min(0.1, max(0, deadline - monotonic())))
         raise TimeoutError()
@@ -410,7 +427,7 @@ class VerificationRunner:
         await self.check()
         deadline, started = self.until("tests"), int(time() * 1000)
         parameters = {
-            "mode": self.profile.test_mode,
+            **run_mode_parameters(self.profile),
             "source_token": source_token,
             "require_source_freshness": True,
             "runTimeoutMs": max(1, int((deadline - monotonic()) * 1000)),
@@ -500,6 +517,7 @@ class VerificationRunner:
             {
                 "job_id": child["job_id"],
                 "summary": summary,
+                **test_admission_evidence(data),
                 "result_availability": data.get("result_availability"),
                 **legacy_page,
                 "status": data.get("status"),
@@ -596,6 +614,7 @@ class VerificationRunner:
                     "job_id": error.recovery.job_id,
                     "recovery": error.recovery.model_dump(),
                     "recovery_action": error.action,
+                    **error.admission,
                 },
             )
         except VerificationCanceled:

@@ -149,7 +149,7 @@ async def test_selected_jobs_keep_independent_native_results_and_never_replay(ma
 @pytest.mark.parametrize("kind", ["test", "profile"])
 async def test_selected_check_reports_owned_test_recovery(registered, mapped, child, kind):
     subject, ctx, _, window, _, document = mapped
-    options = OPTIONS
+    options = {**OPTIONS, "selected_test_scene_save_policy": "preserve"}
     if kind == "profile":
         project, directory, candidate, paths = setup_inventory(registered, 257)
         candidate["broader_check"] = "project-wide"
@@ -161,6 +161,7 @@ async def test_selected_check_reports_owned_test_recovery(registered, mapped, ch
             "refresh_policy": "never",
             "impact": "off",
             "test_mode": "EditMode",
+            "scene_save_policy": "preserve",
         }
         options = {"candidate_id": "large", "execute_selected_checks": True}
 
@@ -175,15 +176,20 @@ async def test_selected_check_reports_owned_test_recovery(registered, mapped, ch
         "job_id": job_id,
     }
     window.tests["recovery"] = {**recovery, "unbounded_detail": "drop" * 2048}
+    preparation = {"policy": "preserve", "scenes": []}
+    window.tests["scene_preparation"] = preparation
     started = (await subject.execute(ctx, "run", options))["data"]
     await asyncio.wait_for(subject.tasks[started["run_id"]], 60)
     observations = [params for command, params in window.calls if command == "get_test_job"]
     assert observations == [{"job_id": job_id}]
+    (dispatch,) = [params for command, params in window.calls if command == "run_tests"]
+    assert dispatch["mode"] == {"name": "EditMode", "scene_save_policy": "preserve"}
     report = (await subject.execute(ctx, "report", {"run_id": started["run_id"]}))["data"]
     row = next(row for row in report["selected_check_results"] if row["kind"] == kind)
     assert row["state"] == "incomplete" and not report["native_settled"]
     assert row["evidence"]["reason"] == "owner_lost"
     assert row["evidence"]["recovery"] == recovery
+    assert row["evidence"]["scene_preparation"] == preparation
     assert row["evidence"]["recovery_action"] == "inspect_native_work_then_restart_editor"
     assert "test_result_gap" not in row["evidence"]
     owner = next(c for c in report["children"] if c["job_id"] == job_id)

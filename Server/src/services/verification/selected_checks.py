@@ -136,6 +136,7 @@ class SelectedChecks:
                 analysis_required=False,
                 impact="off",
                 test_mode=self.runner.selection["selected_test_mode"],
+                scene_save_policy=self.runner.selection.get("selected_test_scene_save_policy"),
                 test_names=[row["id"]],
             )
             selection = {"test_names": [row["id"]]}
@@ -202,6 +203,7 @@ class SelectedChecks:
             evidence.update(
                 mode=profile.test_mode,
                 status=test.get("status"),
+                **{key: test[key] for key in ("error", "scene_preparation") if key in test},
                 summary={
                     key: summary[key]
                     for key in ("total", "passed", "failed", "skipped", "inconclusive")

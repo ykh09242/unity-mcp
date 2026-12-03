@@ -53,10 +53,28 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("test_mode", "\"Everything\"")]
         [TestCase("deadlines", "{\"tests\":0}")]
         [TestCase("deadlines", "{\"tests\":601}")]
+        [TestCase("scene_save_policy", "\"discard\"")]
+        [TestCase("scene_save_policy", "\"preserve\"")]
         public void NativeBoundaryRejectsUnknownStagesAndInvalidProfiles(string field, string value)
         {
             Assert.Throws<ArgumentException>(() => VerificationProfileStore.Write(root, "bad", new JObject { [field] = JToken.Parse(value) }, "missing"));
             Assert.That(Directory.GetFileSystemEntries(root), Is.Empty);
+        }
+
+        [TestCase("save")]
+        [TestCase("preserve")]
+        public void ExplicitScenePolicyRoundTripsAlongsideLegacyTestProfile(string policy)
+        {
+            var legacy = VerificationProfileStore.Write(root, "legacy", new JObject { ["test_mode"] = "EditMode" }, "missing");
+            VerificationProfileStore.Write(
+                root,
+                "local",
+                new JObject { ["test_mode"] = "PlayMode", ["scene_save_policy"] = policy },
+                (string)legacy["byte_hash"]
+            );
+            var stored = VerificationProfileStore.Read(root)["document"]["profiles"];
+            Assert.AreEqual(policy, (string)stored["local"]["scene_save_policy"]);
+            Assert.IsNull(stored["legacy"]["scene_save_policy"]);
         }
     }
 }

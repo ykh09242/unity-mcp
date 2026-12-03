@@ -1,6 +1,7 @@
 """Code-defined defaults never create a project settings file."""
 
 from models.verification import VerificationProfile
+from services.test_selectors import native_run_mode
 
 
 def builtins():
@@ -52,6 +53,17 @@ def profile_operations(profile, *, include_impact=False):
         operations.append(("manage_reference_graph", {"action": "query"}))
     if profile.test_mode:
         operations.extend(
-            [("run_tests", {"mode": profile.test_mode}), ("read_console", {"action": "get"})]
+            [("run_tests", run_mode_parameters(profile)), ("read_console", {"action": "get"})]
         )
     return operations
+
+
+def run_mode_parameters(profile):
+    return {
+        "mode": native_run_mode(
+            profile.test_mode,
+            scene_save_policy=profile.scene_save_policy,
+            case_id=None,
+            snapshot=None,
+        )
+    }

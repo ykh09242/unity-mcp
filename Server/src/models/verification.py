@@ -8,6 +8,7 @@ from models.play_scenarios import ScenarioName
 from models.script_quality import QualityId, QualityOptions, ScriptSelection
 
 ProfileId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+SceneSavePolicy = Literal["preserve", "save"]
 Selectors = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=512)]], Field(max_length=128)
 ]
@@ -32,6 +33,9 @@ class VerificationProfile(QualityOptions):
     )
     impact: Literal["off", "if_baseline", "required"] = "if_baseline"
     test_mode: Literal["EditMode", "PlayMode"] | None = None
+    scene_save_policy: SceneSavePolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     test_names: Selectors = Field(default_factory=list)
     assembly_names: Selectors = Field(default_factory=list)
     category_names: Selectors = Field(default_factory=list)
@@ -39,6 +43,8 @@ class VerificationProfile(QualityOptions):
 
     @model_validator(mode="after")
     def consistent(self):
+        if self.scene_save_policy and self.test_mode is None:
+            raise ValueError("A scene save policy requires an explicit test mode")
         if self.test_mode is None and (
             self.test_names or self.assembly_names or self.category_names
         ):
@@ -86,6 +92,9 @@ class CandidateSelection(QualityOptions):
     source_mode: Literal["current", "frozen"] = "current"
     execute_selected_checks: bool = False
     selected_test_mode: Literal["EditMode", "PlayMode"] = "EditMode"
+    selected_test_scene_save_policy: SceneSavePolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class CandidateDirectRun(CandidateSelection):
