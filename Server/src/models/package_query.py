@@ -1,17 +1,17 @@
 """Correlate a Package Manager job across its transport attempts."""
 
 from uuid import uuid4
+from models.mutation_id import new_mutation_token
 
 
 def attach_package_job_id(params: dict) -> str | None:
     action = params["action"]
     if action in {"list_packages", "search_packages"}:
-        key, prefix = "query_id", "query"
+        key, job_id = "query_id", "query-" + uuid4().hex
     elif action in {"add_package", "remove_package", "embed_package", "resolve_packages"}:
-        key, prefix = "mutation_id", "package"
+        key, job_id = "mutation_id", "package-" + new_mutation_token()
     else:
         return None
-    job_id = f"{prefix}-{uuid4().hex}"
     params[key] = job_id
     return job_id
 

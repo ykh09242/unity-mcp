@@ -161,17 +161,20 @@ namespace MCPForUnity.Editor.Tools
                     if (rawId.Type != JTokenType.String || !Regex.IsMatch((string)rawId, @"\Apackage-[0-9a-f]{32}\z"))
                         return new ErrorResponse("Invalid package mutation_id.");
                     string id = (string)rawId;
+                    string operation = action.Substring(0, action.IndexOf('_'));
+                    string package = operation == "resolve" ? null : p.Get("package");
+                    string normalized = PackageRecoveryIdentity.Parse(package).Normalized ?? package;
+                    bool force = operation == "remove" && p.GetBool("force");
                     var existing = PackageJobManager.GetJob(id);
                     if (existing != null)
                     {
-                        string operation = action.Substring(0, action.IndexOf('_'));
-                        string package = operation == "resolve" ? null : p.Get("package");
-                        string normalized = PackageRecoveryIdentity.Parse(package).Normalized ?? package;
-                        bool force = operation == "remove" && p.GetBool("force");
                         if (existing.Operation != operation || existing.Package != normalized || existing.Force != force)
-                            return new ErrorResponse("The package mutation_id belongs to a different request.", new { reason = "job_id_conflict" });
+                            return MutationRejection(id, "job_id_conflict");
                         return GetStatus(new ToolParams(new JObject { ["job_id"] = id }));
                     }
+                    string rejection = PackageJobManager.MutationRejection(id, operation, normalized, force);
+                    if (rejection != null)
+                        return MutationRejection(id, rejection);
                 }
                 if (action is "list_packages" or "search_packages" && p.GetRaw("query_id") != null)
                 {
@@ -238,6 +241,28 @@ namespace MCPForUnity.Editor.Tools
             {
                 return new ErrorResponse(ex.Message, new { stackTrace = ex.StackTrace });
             }
+        }
+
+        private static ErrorResponse MutationRejection(string id, string reason)
+        {
+            string message = reason switch
+            {
+                "job_id_conflict" => "This mutation ID belongs to a different package request.",
+                "job_result_evicted" => "This package request was already admitted. Its detailed result has expired.",
+                "mutation_id_expired" => "This package mutation ID is outside the 24-hour retry horizon.",
+                "mutation_id_future" => "This package mutation ID exceeds the permitted clock skew.",
+                _ => "The package mutation receipt store is full. No native request was started.",
+            };
+            return new ErrorResponse(
+                message,
+                new
+                {
+                    reason,
+                    job_id = id,
+                    retry_horizon_seconds = PackageJobManager.MutationHorizonSeconds,
+                    persistence_scope = "editor_session",
+                }
+            );
         }
 
         // === add_package ===
@@ -359,7 +384,12 @@ namespace MCPForUnity.Editor.Tools
             {
                 job = PackageJobManager.GetJob(jobId);
                 if (job == null)
+                {
+                    string rejection = PackageJobManager.MutationRejection(jobId);
+                    if (rejection != null)
+                        return MutationRejection(jobId, rejection);
                     return new ErrorResponse($"No job found with ID '{jobId}'.");
+                }
             }
 
             // Unknown mutations may acquire new registration evidence without replaying a request.

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
@@ -132,10 +134,14 @@ namespace MCPForUnity.Editor.Services
     {
         private const string SessionKeyJobs = "MCPForUnity.PackageJobsV1";
         private const int MaxJobsToKeep = 10;
+        internal const int MutationHorizonSeconds = 24 * 60 * 60;
+        internal const int MaxMutationReceipts = 512;
 
         private static readonly object LockObj = new();
         private static readonly Dictionary<string, PackageJob> Jobs = new();
+        private static Dictionary<string, MutationReceipt> MutationReceipts = new();
 
+        internal static Func<long> MutationClock = () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         internal static Func<string> SessionReader = () => SessionState.GetString(SessionKeyJobs, string.Empty);
         internal static Action<string> SessionWriter = value => SessionState.SetString(SessionKeyJobs, value);
         internal static JObject ResolveRegistration = null;
@@ -149,9 +155,57 @@ namespace MCPForUnity.Editor.Services
         private sealed class PersistedState
         {
             public List<PersistedJob> jobs { get; set; }
+            public Dictionary<string, MutationReceipt> mutation_receipts { get; set; }
 
             [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
             public JToken resolve_registration { get; set; }
+        }
+
+        private sealed class MutationReceipt
+        {
+            public string command_hash { get; set; }
+            public long expires_unix_ms { get; set; }
+        }
+
+        private static string MutationHash(string operation, string package, bool force)
+        {
+            using var sha = SHA256.Create();
+            var command = new JArray(operation, package, force).ToString(Formatting.None);
+            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(command)));
+        }
+
+        private static long MutationExpiry(string id, long admitted)
+        {
+            long start = MutationIdentity.TryGetIssuedUnixMs(id.Substring("package-".Length), out var issued) ? issued : admitted;
+            return start + MutationHorizonSeconds * 1000L;
+        }
+
+        private static void RetireExpiredReceipts(long now)
+        {
+            foreach (string key in MutationReceipts.Where(pair => pair.Value == null || pair.Value.expires_unix_ms <= now).Select(pair => pair.Key).ToArray())
+                MutationReceipts.Remove(key);
+        }
+
+        // Call after looking for a detailed job. Receipts survive eviction of the larger payload.
+        internal static string MutationRejection(string id, string operation = null, string package = null, bool force = false)
+        {
+            if (id == null || !id.StartsWith("package-", StringComparison.Ordinal))
+                return null;
+            lock (LockObj)
+            {
+                long now = MutationClock();
+                RetireExpiredReceipts(now);
+                if (MutationReceipts.TryGetValue(id, out var receipt))
+                    return operation == null || receipt.command_hash == MutationHash(operation, package, force) ? "job_result_evicted" : "job_id_conflict";
+                if (MutationIdentity.TryGetIssuedUnixMs(id.Substring("package-".Length), out var issued))
+                {
+                    if (issued <= now - MutationHorizonSeconds * 1000L)
+                        return "mutation_id_expired";
+                    if (issued > now + MutationIdentity.FutureSkewMs)
+                        return "mutation_id_future";
+                }
+                return operation != null && MutationReceipts.Count >= MaxMutationReceipts ? "mutation_receipt_capacity" : null;
+            }
         }
 
         private sealed class PersistedJob
@@ -209,6 +263,9 @@ namespace MCPForUnity.Editor.Services
                 lock (LockObj)
                 {
                     Jobs.Clear();
+                    MutationReceipts = state.mutation_receipts ?? new Dictionary<string, MutationReceipt>();
+                    long mutationNow = MutationClock();
+                    RetireExpiredReceipts(mutationNow);
                     ResolveRegistration = NormalizeRegistration(state.resolve_registration as JObject);
                     long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     PackageInfo[] recoveryPackages = null;
@@ -246,6 +303,17 @@ namespace MCPForUnity.Editor.Services
                         }
 
                         Jobs[pj.job_id] = job;
+                        if (state.mutation_receipts == null && job.JobId.StartsWith("package-", StringComparison.Ordinal))
+                        {
+                            // Migrate retained jobs from Editors that stored the full result only.
+                            long expires = MutationExpiry(job.JobId, job.StartedUnixMs);
+                            if (expires > mutationNow)
+                                MutationReceipts[job.JobId] = new MutationReceipt
+                                {
+                                    command_hash = MutationHash(job.Operation, job.Package, job.Force),
+                                    expires_unix_ms = expires,
+                                };
+                        }
                     }
                 }
             }
@@ -399,7 +467,12 @@ namespace MCPForUnity.Editor.Services
                         })
                         .ToList();
 
-                    snapshot = new PersistedState { jobs = jobs, resolve_registration = ResolveRegistration };
+                    snapshot = new PersistedState
+                    {
+                        jobs = jobs,
+                        resolve_registration = ResolveRegistration,
+                        mutation_receipts = new Dictionary<string, MutationReceipt>(MutationReceipts),
+                    };
                 }
 
                 string serialized = JsonConvert.SerializeObject(snapshot);
@@ -505,10 +578,26 @@ namespace MCPForUnity.Editor.Services
             {
                 if (Jobs.ContainsKey(job.JobId))
                     return false;
+                bool identified = job.JobId.StartsWith("package-", StringComparison.Ordinal);
+                if (identified)
+                {
+                    if (MutationRejection(job.JobId, job.Operation, job.Package, job.Force) != null)
+                        return false;
+                    MutationReceipts.Add(
+                        job.JobId,
+                        new MutationReceipt
+                        {
+                            command_hash = MutationHash(job.Operation, job.Package, job.Force),
+                            expires_unix_ms = MutationExpiry(job.JobId, MutationClock()),
+                        }
+                    );
+                }
                 var previous = new Dictionary<string, PackageJob>(Jobs);
                 Jobs.Add(job.JobId, job);
                 if (TryPersistToSessionState(verify: true))
                     return true;
+                if (identified)
+                    MutationReceipts.Remove(job.JobId);
                 Jobs.Clear();
                 foreach (var entry in previous)
                     Jobs.Add(entry.Key, entry.Value);

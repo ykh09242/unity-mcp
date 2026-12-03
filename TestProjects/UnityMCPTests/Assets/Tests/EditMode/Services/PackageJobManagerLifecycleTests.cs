@@ -13,6 +13,8 @@ namespace MCPForUnityTests.Editor.Services
         private Dictionary<string, PackageJob> _originalJobs;
         private string _originalSession;
         private System.Func<UnityEditor.PackageManager.PackageInfo[]> _originalRegistrationReader;
+        private static readonly FieldInfo ReceiptField = typeof(PackageJobManager).GetField("MutationReceipts", BindingFlags.Static | BindingFlags.NonPublic);
+        private object _originalReceipts;
         private static Dictionary<string, PackageJob> Jobs =>
             (Dictionary<string, PackageJob>)typeof(PackageJobManager).GetField("Jobs", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
 
@@ -21,6 +23,8 @@ namespace MCPForUnityTests.Editor.Services
         {
             _originalJobs = new Dictionary<string, PackageJob>(Jobs);
             _originalSession = SessionState.GetString("MCPForUnity.PackageJobsV1", string.Empty);
+            _originalReceipts = ReceiptField.GetValue(null);
+            ReceiptField.SetValue(null, System.Activator.CreateInstance(ReceiptField.FieldType));
             Jobs.Clear();
             _originalRegistrationReader = PackageJobManager.RegisteredPackagesReader;
         }
@@ -32,6 +36,7 @@ namespace MCPForUnityTests.Editor.Services
             foreach (var pair in _originalJobs)
                 Jobs.Add(pair.Key, pair.Value);
             SessionState.SetString("MCPForUnity.PackageJobsV1", _originalSession);
+            ReceiptField.SetValue(null, _originalReceipts);
             PackageJobManager.RegisteredPackagesReader = _originalRegistrationReader;
         }
 

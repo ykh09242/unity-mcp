@@ -115,7 +115,8 @@ async def manage_packages(
     force: Annotated[Optional[bool], "Force removal even if other packages depend on it."] = None,
     query: Annotated[Optional[str], "Search query for search_packages."] = None,
     job_id: Annotated[
-        Optional[str], "Job ID for status. Package jobs allocate an ID before dispatch."
+        Optional[str],
+        "Job ID for status. Mutations retain identity for 24 hours in the accepting Editor session. After result eviction, status reports job_result_evicted.",
     ] = None,
     name: Annotated[Optional[str], "Registry name for add_registry/remove_registry."] = None,
     url: Annotated[Optional[str], "Registry URL for add_registry."] = None,

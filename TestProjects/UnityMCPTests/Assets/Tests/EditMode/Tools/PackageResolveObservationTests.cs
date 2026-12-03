@@ -46,6 +46,8 @@ namespace MCPForUnityTests.Editor.Tools
             Capture(typeof(PackageJobManager), "SessionReader");
             Capture(typeof(PackageJobManager), "SessionWriter");
             Capture(typeof(PackageJobManager), "ResolveRegistration");
+            Capture(typeof(PackageJobManager), "MutationClock");
+            Capture(typeof(PackageJobManager), "MutationReceipts");
             AssertReadPathHasNoDirectClientCalls();
             jobs = (Dictionary<string, PackageJob>)typeof(PackageJobManager).GetField("Jobs", Hidden).GetValue(null);
             priorJobs = new Dictionary<string, PackageJob>(jobs);
@@ -61,6 +63,9 @@ namespace MCPForUnityTests.Editor.Tools
             Set(typeof(ManagePackages), "ResolveHasPendingRequests", (Func<bool>)(() => false));
             Set(typeof(PackageJobManager), "SessionReader", (Func<string>)(() => session));
             Set(typeof(PackageJobManager), "SessionWriter", (Action<string>)(value => session = value));
+            Set(typeof(PackageJobManager), "MutationClock", (Func<long>)(() => clock));
+            var receipts = typeof(PackageJobManager).GetField("MutationReceipts", Hidden);
+            receipts.SetValue(null, Activator.CreateInstance(receipts.FieldType));
         }
 
         [TearDown]
@@ -125,6 +130,66 @@ namespace MCPForUnityTests.Editor.Tools
             );
             Assert.AreEqual("job_id_conflict", (string)conflict["data"]["reason"]);
             Assert.AreEqual(2, jobs.Count);
+        }
+
+        private static string TimedId(long issued, int sequence) => $"package-{issued:x12}70008000{sequence:x12}";
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void EvictedMutationRetainsBindingAcrossReloadAndTimedIdsExpire(bool legacy)
+        {
+            JObject Start(string id) => JObject.FromObject(ManagePackages.HandleCommand(new JObject { ["action"] = "resolve_packages", ["mutation_id"] = id }));
+            string first = legacy ? "package-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" : TimedId(clock, 0);
+            Assert.AreEqual(first, (string)Start(first)["data"]["job_id"]);
+            if (legacy)
+            {
+                var oldSession = JObject.Parse(session);
+                oldSession.Remove("mutation_receipts");
+                session = oldSession.ToString();
+                typeof(PackageJobManager).GetMethod("TryRestoreFromSessionState", Hidden).Invoke(null, null);
+            }
+            for (int i = 1; i <= 10; i++)
+                Assert.IsTrue((bool)Start(TimedId(++clock, i))["success"]);
+            Assert.IsNull(PackageJobManager.GetJob(first));
+            jobs.Clear();
+            typeof(PackageJobManager).GetMethod("TryRestoreFromSessionState", Hidden).Invoke(null, null);
+            Assert.AreEqual("job_result_evicted", (string)Start(first)["data"]["reason"]);
+            Assert.AreEqual("job_result_evicted", (string)Call("status", first)["data"]["reason"]);
+            var conflict = JObject.FromObject(
+                ManagePackages.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "add_package",
+                        ["package"] = "com.fixture.tool",
+                        ["mutation_id"] = first,
+                    }
+                )
+            );
+            Assert.AreEqual("job_id_conflict", (string)conflict["data"]["reason"]);
+            if (!legacy)
+            {
+                clock += PackageJobManager.MutationHorizonSeconds * 1000L;
+                Assert.AreEqual("mutation_id_expired", (string)Start(first)["data"]["reason"]);
+                Assert.AreEqual("mutation_id_future", (string)Start(TimedId(clock + 300_001, 19))["data"]["reason"]);
+            }
+            Assert.AreEqual(11, invocations);
+        }
+
+        [Test]
+        public void FullMutationReceiptWindowProtectsExistingBindingsWithoutStartingNewRequests()
+        {
+            var receipts = new JObject();
+            for (int i = 0; i < PackageJobManager.MaxMutationReceipts; i++)
+                receipts[TimedId(clock, i)] = new JObject { ["command_hash"] = "fixture", ["expires_unix_ms"] = clock + 1 };
+            session = new JObject { ["jobs"] = new JArray(), ["mutation_receipts"] = receipts }.ToString();
+            typeof(PackageJobManager).GetMethod("TryRestoreFromSessionState", Hidden).Invoke(null, null);
+            var request = new JObject { ["action"] = "resolve_packages", ["mutation_id"] = TimedId(clock, PackageJobManager.MaxMutationReceipts) };
+            Assert.AreEqual("mutation_receipt_capacity", (string)JObject.FromObject(ManagePackages.HandleCommand(request))["data"]["reason"]);
+            Assert.AreEqual(0, invocations);
+            clock++;
+            Assert.IsTrue((bool)JObject.FromObject(ManagePackages.HandleCommand(request))["success"]);
+            Assert.AreEqual(1, ((JObject)JObject.Parse(session)["mutation_receipts"]).Count);
+            Assert.AreEqual(1, invocations);
         }
 
         [Test]
