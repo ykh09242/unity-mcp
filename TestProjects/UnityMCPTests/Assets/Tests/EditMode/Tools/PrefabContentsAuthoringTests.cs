@@ -137,8 +137,7 @@ namespace MCPForUnityTests.Editor.Tools
             for (int index = 0; index < 80; index++)
                 fields["unknown" + index] = index;
             var requested = new JObject { ["componentProperties"] = new JObject { ["RectTransform"] = fields } };
-            var method = typeof(ManagePrefabs).GetMethod("SavedVerification", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            var result = (JObject)method.Invoke(null, new object[] { path, Array.Empty<int>(), Array.Empty<string>(), requested });
+            var result = ManagePrefabs.SavedVerification(path, Array.Empty<int>(), null, requested);
             Assert.IsFalse((bool)result["complete"], result.ToString());
             Assert.AreNotEqual("passed", (string)result["status"]);
             Assert.LessOrEqual(((JArray)result["observed_values"]).Count, 16);
@@ -186,6 +185,67 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 PrefabUtility.UnloadPrefabContents(contents);
             }
+        }
+
+        [Test]
+        public void SavedHierarchyKeyVerifiesOnlyTheSecondIdenticallyNamedSibling()
+        {
+            CreateAmbiguousHierarchy();
+            var listing = JObject.FromObject(ManagePrefabs.HandleCommand(new JObject { ["action"] = "get_hierarchy", ["prefabPath"] = path }));
+            var second = ((JArray)listing["data"]["items"]).Where(row => (string)row["name"] == "Branch").ElementAt(1);
+            var response = JObject.FromObject(
+                ManagePrefabs.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "modify_contents",
+                        ["prefabPath"] = path,
+                        ["target"] = new JObject { ["hierarchyKey"] = second["hierarchyKey"], ["revision"] = listing["data"]["revision"] },
+                        ["layer"] = "Ignore Raycast",
+                    }
+                )
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.IsTrue((bool)response["data"]["saved"]);
+            Assert.AreEqual("passed", (string)response["data"]["verification"]["status"], response.ToString());
+            Assert.IsTrue((bool)response["data"]["verification"]["gameobject_values"][0]["matches_requested"]);
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            Assert.AreEqual(0, asset.transform.GetChild(0).gameObject.layer);
+            Assert.AreEqual(LayerMask.NameToLayer("Ignore Raycast"), asset.transform.GetChild(1).gameObject.layer);
+        }
+
+        [Test]
+        public void SavedVerificationRejectsAReplacementAtTheSameNameAndIndex()
+        {
+            CreateAmbiguousHierarchy();
+            var original = AssetDatabase.LoadAssetAtPath<GameObject>(path).transform.GetChild(1);
+            var originalId = GlobalObjectId.GetGlobalObjectIdSlow(original.gameObject);
+            // Persist the removal first, so Unity cannot match the replacement to its old file ID by name.
+            var contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                Object.DestroyImmediate(contents.transform.GetChild(1).gameObject);
+                PrefabUtility.SaveAsPrefabAsset(contents, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+            contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                var replacement = new GameObject("Branch");
+                replacement.layer = LayerMask.NameToLayer("Ignore Raycast");
+                replacement.transform.SetParent(contents.transform, false);
+                replacement.transform.SetSiblingIndex(1);
+                PrefabUtility.SaveAsPrefabAsset(contents, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+            JObject result = ManagePrefabs.SavedVerification(path, new[] { 1 }, originalId, new JObject { ["layer"] = "Ignore Raycast" });
+            Assert.AreEqual("unavailable", (string)result["status"], result.ToString());
+            Assert.AreEqual("saved_target_identity_changed", (string)result["reason"]);
         }
 
         [TestCase("prefab")]

@@ -288,7 +288,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         componentCount = sourceObject.GetComponents<Component>().Length,
                         childCount = sourceObject.transform.childCount,
                         materialsPersisted = persistResult.count,
-                        verification = SavedVerification(finalPath, Array.Empty<int>(), Array.Empty<string>(), new JObject()),
+                        verification = SavedVerification(finalPath, Array.Empty<int>(), null, new JObject()),
                     }
                 );
                 return response;
@@ -1002,7 +1002,16 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     return new ErrorResponse($"Target {searchedFor} not found in prefab '{sanitizedPath}'.");
                 }
 
-                // Apply modifications
+                // Isolated contents have transient object IDs. Capture the original imported
+                // identity before the edit can rename or reparent the selected object.
+                GlobalObjectId? originalId = null;
+                if (!previewOnly)
+                {
+                    var sourceTarget = SavedTarget(sanitizedPath, HierarchyIndices(prefabContents.transform, targetGo.transform));
+                    if (sourceTarget != null)
+                        originalId = GlobalObjectId.GetGlobalObjectIdSlow(sourceTarget.gameObject);
+                }
+
                 var modifyResult = ApplyModificationsToPrefabObject(targetGo, @params, prefabContents, sanitizedPath);
                 if (modifyResult.error != null)
                 {
@@ -1043,15 +1052,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 }
 
                 // Save the prefab
-                var targetIndices = new List<int>();
-                var targetNames = new List<string>();
-                for (Transform current = targetGo.transform; current != prefabContents.transform && current != null; current = current.parent)
-                {
-                    targetIndices.Add(current.GetSiblingIndex());
-                    targetNames.Add(current.name);
-                }
-                targetIndices.Reverse();
-                targetNames.Reverse();
+                int[] targetIndices = HierarchyIndices(prefabContents.transform, targetGo.transform);
                 bool success;
                 sanitizedPath = AssetPathUtility.GetContainedAssetPath(sanitizedPath);
                 PrefabUtility.SaveAsPrefabAsset(prefabContents, sanitizedPath, out success);
@@ -1072,7 +1073,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         targetName = targetGo.name,
                         modified = modifyResult.modified,
                         saved = true,
-                        verification = SavedVerification(sanitizedPath, targetIndices.ToArray(), targetNames.ToArray(), @params),
+                        verification = SavedVerification(sanitizedPath, targetIndices, originalId, @params),
                         transform = new
                         {
                             position = new
@@ -2118,23 +2119,48 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             }
         }
 
-        internal static JObject SavedVerification(string path, int[] indices, string[] names, JObject requested)
+        private static int[] HierarchyIndices(Transform root, Transform target)
+        {
+            var indices = new Stack<int>();
+            for (Transform current = target; current != root; current = current.parent)
+            {
+                if (current == null || indices.Count >= 64)
+                    return null;
+                indices.Push(current.GetSiblingIndex());
+            }
+            return indices.ToArray();
+        }
+
+        private static Transform SavedTarget(string path, int[] indices)
+        {
+            if (indices == null || indices.Length > 64)
+                return null;
+            Transform selected = AssetDatabase.LoadAssetAtPath<GameObject>(path)?.transform;
+            foreach (int index in indices)
+            {
+                if (selected == null || index < 0 || index >= selected.childCount)
+                    return null;
+                selected = selected.GetChild(index);
+            }
+            return selected;
+        }
+
+        internal static JObject SavedVerification(string path, int[] indices, GlobalObjectId? originalId, JObject requested)
         {
             try
             {
-                GameObject root = AssetDatabase.LoadAssetAtPath<GameObject>(path);
-                if (root == null || indices.Length > 64)
+                Transform selected = SavedTarget(path, indices);
+                if (selected == null)
                     return PostEditVerification.Unavailable("saved_prefab_target", "saved_target_unavailable");
-                Transform selected = root.transform;
-                for (int depth = 0; depth < indices.Length; depth++)
-                {
-                    if (selected.childCount > 256 || indices[depth] >= selected.childCount)
-                        return PostEditVerification.Unavailable("saved_prefab_target", "saved_hierarchy_changed");
-                    Transform child = selected.GetChild(indices[depth]);
-                    if (child.name != names[depth] || selected.Cast<Transform>().Count(item => item.name == child.name) != 1)
-                        return PostEditVerification.Unavailable("saved_prefab_target", "ambiguous_or_changed_saved_hierarchy");
-                    selected = child;
-                }
+                if (
+                    (indices.Length > 0 || originalId.HasValue)
+                    && (
+                        !originalId.HasValue
+                        || originalId.Value.targetObjectId == 0
+                        || !originalId.Value.Equals(GlobalObjectId.GetGlobalObjectIdSlow(selected.gameObject))
+                    )
+                )
+                    return PostEditVerification.Unavailable("saved_prefab_target", "saved_target_identity_changed");
                 var observations = new PostEditVerification.Batch();
                 var transformValues = new Dictionary<string, JToken>();
                 var properties = requested["componentProperties"] as JObject ?? requested["component_properties"] as JObject;
@@ -2292,7 +2318,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         prefabPath,
                         saved = true,
                         stage_dirty = prefabStage.scene.isDirty,
-                        verification = SavedVerification(prefabPath, Array.Empty<int>(), Array.Empty<string>(), new JObject()),
+                        verification = SavedVerification(prefabPath, Array.Empty<int>(), null, new JObject()),
                     }
                 );
             }

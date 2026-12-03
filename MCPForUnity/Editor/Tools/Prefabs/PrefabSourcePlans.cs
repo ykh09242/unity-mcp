@@ -244,7 +244,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     unchanged_count = unchanged,
                     atomicity = "compare_before_save",
                     saved = true,
-                    verification = ManagePrefabs.SavedVerification(path, System.Array.Empty<int>(), System.Array.Empty<string>(), plan.Fields),
+                    verification = ManagePrefabs.SavedVerification(path, System.Array.Empty<int>(), null, plan.Fields),
                 }
             );
         }
