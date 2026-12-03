@@ -122,6 +122,75 @@ namespace MCPForUnityTests.EditMode.Tools
                 CollectionAssert.AreEqual(metaBefore, File.ReadAllBytes(Absolute(path) + ".meta"));
         }
 
+        [TestCase("color", false)]
+        [TestCase("array", false)]
+        [TestCase("base64", false)]
+        [TestCase("color", true)]
+        [TestCase("array", true)]
+        [TestCase("base64", true)]
+        public void JpegEditSavesOnlyWhenClippedPixelsChange(string payload, bool changePixel)
+        {
+            string path = _root + "/Commented.jpg";
+            WritePixelFixture(path, true);
+            string absolute = Absolute(path);
+            byte[] encoded = File.ReadAllBytes(absolute);
+            byte[] commentSegment = { 0xff, 0xfe, 0, 6, 77, 67, 80, 33 };
+            var before = new byte[encoded.Length + commentSegment.Length];
+            Array.Copy(encoded, before, 2);
+            Array.Copy(commentSegment, 0, before, 2, commentSegment.Length);
+            Array.Copy(encoded, 2, before, 2 + commentSegment.Length, encoded.Length - 2);
+            File.WriteAllBytes(absolute, before);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            string guid = AssetDatabase.AssetPathToGUID(path);
+
+            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                Assert.IsTrue(texture.LoadImage(before));
+                var beforePixels = texture.GetPixels32();
+                Color32 requested = changePixel ? new Color32(250, 250, 250, 255) : beforePixels[0];
+                var color = new JArray(requested.r, requested.g, requested.b, requested.a);
+                var region = new JObject { ["x"] = -1, ["width"] = 2 };
+                if (payload == "color")
+                    region["color"] = color;
+                else if (payload == "array")
+                    region["pixels"] = new JArray(new JArray(255, 0, 0, 255), color);
+                else
+                    region["pixels"] = "base64:" + Convert.ToBase64String(new byte[] { 255, 0, 0, 255, requested.r, requested.g, requested.b, requested.a });
+
+                var response = Send(
+                    "modify",
+                    new JObject
+                    {
+                        ["setPixels"] = region,
+                        ["importSettings"] = new JObject { ["filterMode"] = "Point" },
+                    },
+                    path
+                );
+
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                Assert.AreEqual(changePixel, response["data"].Value<bool>("source_saved"), response.ToString());
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+                Assert.AreEqual(FilterMode.Point, ((TextureImporter)AssetImporter.GetAtPath(path)).filterMode);
+                byte[] after = File.ReadAllBytes(absolute);
+                Assert.IsTrue(texture.LoadImage(after));
+                if (changePixel)
+                {
+                    CollectionAssert.AreNotEqual(before, after);
+                    Assert.Greater(texture.GetPixels32()[0].r, beforePixels[0].r + 64);
+                }
+                else
+                {
+                    CollectionAssert.AreEqual(before, after);
+                    CollectionAssert.AreEqual(beforePixels, texture.GetPixels32());
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(texture);
+            }
+        }
+
         [TestCase("{color:['invalid',2,3]}")]
         [TestCase("{pixels:[[1,2,3],['invalid',2,3]]}")]
         [TestCase("{pixels:'base64:!!!!!!!!!!!!'}")]

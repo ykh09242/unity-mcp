@@ -584,7 +584,7 @@ namespace MCPForUnity.Editor.Tools
                     else
                         return new ErrorResponse("setPixels requires 'color' or 'pixels'.");
                     // Inspect the file before asking Unity to load a possibly uncached texture.
-                    TextureOps.OutputExtension(fullPath);
+                    bool compareAlpha = TextureOps.OutputExtension(fullPath) == ".png";
                     if (!IsTextureMainAsset(fullPath) || !(AssetImporter.GetAtPath(fullPath) is TextureImporter))
                         return new ErrorResponse($"Pixel changes require an imported image texture: {fullPath}");
                     string absolutePath = GetAbsolutePath(fullPath);
@@ -610,9 +610,8 @@ namespace MCPForUnity.Editor.Tools
                     int startY = Mathf.Max(0, y);
                     int endX = (int)Math.Min((long)x + w, editableTexture.width);
                     int endY = (int)Math.Min((long)y + h, editableTexture.height);
-                    // The complete payload and image have been validated. An empty clipped edit
-                    // must not re-encode a lossy source or discard its embedded metadata.
-                    if (startX >= endX || startY >= endY)
+                    // Preserve the original encoding and metadata if all effective pixels match.
+                    if (!TextureOps.RegionHasPixelChanges(editableTexture, pixels, color, x, y, w, h, compareAlpha))
                     {
                         var report = hasImportSettings ? ApplyPreparedImportSettings(fullPath, applySettings) : null;
                         return ImportSettingsResponse(fullPath, report, false);

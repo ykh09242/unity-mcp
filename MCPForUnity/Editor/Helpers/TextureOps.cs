@@ -158,6 +158,33 @@ namespace MCPForUnity.Editor.Helpers
             throw new ArgumentException("Pixels must be an array of colors or a base64 RGBA32 string.");
         }
 
+        internal static bool RegionHasPixelChanges(
+            Texture2D texture,
+            PreparedPixelData pixels,
+            Color32 fillColor,
+            int offsetX,
+            int offsetY,
+            int regionWidth,
+            int regionHeight,
+            bool compareAlpha
+        )
+        {
+            int startX = Math.Max(0, offsetX);
+            int startY = Math.Max(0, offsetY);
+            int endX = (int)Math.Min((long)offsetX + regionWidth, texture.width);
+            int endY = (int)Math.Min((long)offsetY + regionHeight, texture.height);
+            for (int y = startY; y < endY; y++)
+            for (int x = startX; x < endX; x++)
+            {
+                int index = (int)(((long)y - offsetY) * regionWidth + ((long)x - offsetX));
+                Color32 current = texture.GetPixel(x, y);
+                Color32 requested = pixels == null ? fillColor : pixels[index];
+                if (current.r != requested.r || current.g != requested.g || current.b != requested.b || (compareAlpha && current.a != requested.a))
+                    return true;
+            }
+            return false;
+        }
+
         internal static void ApplyPreparedPixelDataToRegion(
             Texture2D texture,
             PreparedPixelData pixels,
