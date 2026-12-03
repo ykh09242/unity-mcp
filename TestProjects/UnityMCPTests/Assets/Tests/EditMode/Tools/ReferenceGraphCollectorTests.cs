@@ -1199,6 +1199,65 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public async Task GuardedDependencyPagesHashOnceAndRejectRevisionChanges()
+        {
+            string path = CreateText("guarded.txt", "before");
+            JObject status = Call("status");
+            var request = new JObject
+            {
+                ["action"] = "dependencies",
+                ["guid"] = AssetDatabase.AssetPathToGUID(path),
+                ["page_size"] = 1000,
+                ["asset_guard"] = new JObject
+                {
+                    ["path"] = path,
+                    ["epoch"] = status["epoch"],
+                    ["revision"] = status["revision"],
+                },
+            };
+            var hash = ReferenceGraphCollector.DependencyPageHash;
+            var cache = typeof(ReferenceGraphCollector).GetField("dependencies", BindingFlags.Static | BindingFlags.NonPublic);
+            int hashes = 0;
+            ReferenceGraphCollector.DependencyPageHash = target =>
+            {
+                hashes++;
+                return hash(target);
+            };
+            try
+            {
+                JObject cold = await ReferenceGraphCollector.HandleAsync(request, CancellationToken.None);
+                Assert.IsTrue(cold.Value<bool>("asset_guard_current"));
+                Assert.AreEqual(1, hashes, "Cold preparation must not build a throwaway response.");
+                var targets = Enumerable.Range(1, 1001).Select(i => i.ToString("x32")).ToArray();
+                // Seed the prepared snapshot to exercise the real paging path without importing 1,001 fixture assets.
+                cache.SetValue(null, targets);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                JObject first = await ReferenceGraphCollector.HandleAsync(request, CancellationToken.None);
+                CollectionAssert.AreEqual(targets.Take(1000), first["targets"].Values<string>());
+                Assert.AreEqual(1000, first.Value<int>("next_offset"));
+                Assert.AreEqual(2, hashes);
+                request["offset"] = first["next_offset"];
+                request["snapshot"] = first["snapshot"];
+                JObject last = await ReferenceGraphCollector.HandleAsync(request, CancellationToken.None);
+                CollectionAssert.AreEqual(targets.Skip(1000), last["targets"].Values<string>());
+                Assert.AreEqual(JTokenType.Null, last["next_offset"].Type);
+                Assert.AreEqual(3, hashes);
+                TestContext.Out.WriteLine($"Two guarded pages (1,001 prepared GUIDs): {watch.Elapsed.TotalMilliseconds:F3} ms");
+
+                CreateText("guarded.txt", "after");
+                JObject stale = await ReferenceGraphCollector.HandleAsync(request, CancellationToken.None);
+                Assert.IsFalse(stale.Value<bool>("asset_guard_current"));
+                Assert.IsNull(stale["targets"]);
+                Assert.AreEqual(3, hashes);
+            }
+            finally
+            {
+                cache.SetValue(null, null);
+                ReferenceGraphCollector.DependencyPageHash = hash;
+            }
+        }
+
+        [Test]
         public void InterleavedConsumersRetainInventoryAndDependencyContinuation()
         {
             string firstPath = CreateText("first.txt", "owned first");

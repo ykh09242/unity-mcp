@@ -30,6 +30,7 @@ namespace MCPForUnity.Editor.Tools
         private static string dependencyGuid;
         private static string dependencyToken;
         private static string[] dependencies;
+        internal static Func<string, Hash128> DependencyPageHash = AssetDatabase.GetAssetDependencyHash;
         private static string dependencyEpoch;
         private static long dependencyRevision;
         private static double dependencyUsed;
@@ -138,15 +139,27 @@ namespace MCPForUnity.Editor.Tools
             string action = request.Value<string>("action");
             if (action == "status" && request.Value<bool?>("validate_ignore_current") == true)
                 return await HandleWithStatusAsync(request, null, token);
-            if ((action == "source" || action == "dependencies") && request["asset_guard"] is JObject)
-                return await HandleGuardedAssetAsync(request, token);
-            if (action != "inventory" && action != "dependencies" && action != "ignore_rules")
+            var guard = request["asset_guard"] as JObject;
+            if (action != "inventory" && action != "dependencies" && action != "ignore_rules" && !(action == "source" && guard != null))
                 return Handle(request);
             // Establish ordinary observation/idle fences before any native census is queued.
             Handle(new JObject { ["action"] = "status" });
             if (EditorApplication.isCompiling || EditorApplication.isUpdating)
                 throw new InvalidOperationException("The Editor is importing or compiling; retry collection when idle.");
-            Integer(request, "page_size", 128, 1, 1000);
+            if (guard != null && (action == "dependencies" || action == "source"))
+            {
+                Func<bool> guardCurrent = await ValidateAssetGuardAsync(guard, ValidateGuid(request), token);
+                if (guardCurrent == null || !guardCurrent())
+                    return new JObject { ["asset_guard_current"] = false };
+                if (action == "source")
+                {
+                    JObject result = Source(request);
+                    token.ThrowIfCancellationRequested();
+                    result["asset_guard_current"] = true;
+                    return result;
+                }
+            }
+            int pageSize = Integer(request, "page_size", 128, 1, 1000);
             int offset = Integer(request, "offset", 0, 0, int.MaxValue);
             string epoch = ReferenceGraphJournal.Epoch;
             long revision = ReferenceGraphJournal.Revision;
@@ -228,16 +241,39 @@ namespace MCPForUnity.Editor.Tools
                 return Handle(page);
             }
             string guid = ValidateGuid(request);
-            JObject asset = Describe(guid);
+            await PrepareDependenciesAsync(request, guid, offset, epoch, revision, Current, token);
+            if (guard == null)
+                return Handle(request);
+            // Preparation can span Editor frames. Revalidate path, revision and ignore proof before building a page.
+            Func<bool> pageCurrent = await ValidateAssetGuardAsync(guard, guid, token);
+            if (pageCurrent == null || !pageCurrent())
+                return new JObject { ["asset_guard_current"] = false };
+            JObject pageResult = Dependencies(request, pageSize);
+            token.ThrowIfCancellationRequested();
+            pageResult["asset_guard_current"] = true;
+            return pageResult;
+        }
+
+        private static async Task PrepareDependenciesAsync(
+            JObject request,
+            string guid,
+            int offset,
+            string epoch,
+            long revision,
+            Func<bool> current,
+            CancellationToken token
+        )
+        {
+            string path = AssetDatabase.GUIDToAssetPath(guid);
             string currentToken = guid + ":" + epoch + ":" + revision;
             if (
-                !asset.Value<bool>("present")
+                !Admitted(path)
+                || AssetDatabase.IsValidFolder(path)
                 || (request["snapshot"] != null && request.Value<string>("snapshot") != currentToken)
                 || (request["snapshot"] == null && offset != 0)
                 || (dependencies != null && dependencyGuid == guid && dependencyToken == currentToken)
             )
-                return Handle(request);
-            string path = asset.Value<string>("path");
+                return;
             ReferenceGraphPreparation.Snapshot prepared = await ReferenceGraphPreparation.Acquire(
                 "dependencies:" + currentToken,
                 () =>
@@ -245,12 +281,12 @@ namespace MCPForUnity.Editor.Tools
                         "dependencies",
                         () => AssetDatabase.GetDependencies(path, false),
                         target => target != path && Admitted(target) ? AssetDatabase.AssetPathToGUID(target) : null,
-                        Current
+                        current
                     ),
                 token
             );
             token.ThrowIfCancellationRequested();
-            if (!Current())
+            if (!current())
                 throw new InvalidOperationException("Dependency source changed during preparation; restart this asset.");
             dependencies = prepared.Items;
             dependencyGuid = guid;
@@ -258,37 +294,6 @@ namespace MCPForUnity.Editor.Tools
             dependencyRevision = revision;
             dependencyToken = currentToken;
             dependencyUsed = EditorApplication.timeSinceStartup;
-            return Handle(request);
-        }
-
-        private static async Task<JObject> HandleGuardedAssetAsync(JObject request, CancellationToken token)
-        {
-            Handle(new JObject { ["action"] = "status" });
-            if (EditorApplication.isCompiling || EditorApplication.isUpdating)
-                throw new InvalidOperationException("The Editor is importing or compiling; retry collection when idle.");
-            string guid = ValidateGuid(request);
-            JObject guard = (JObject)request["asset_guard"];
-            Func<bool> guardCurrent = await ValidateAssetGuardAsync(guard, guid, token);
-            if (guardCurrent == null || !guardCurrent())
-                return new JObject { ["asset_guard_current"] = false };
-            var unguarded = (JObject)request.DeepClone();
-            unguarded.Remove("asset_guard");
-            JObject result;
-            if (request.Value<string>("action") == "dependencies")
-            {
-                // Preparation can span Editor frames. Revalidate the ignore digest after
-                // it settles, then deliver the bounded page without the synchronous guard.
-                await HandleAsync(unguarded, token);
-                guardCurrent = await ValidateAssetGuardAsync(guard, guid, token);
-                if (guardCurrent == null || !guardCurrent())
-                    return new JObject { ["asset_guard_current"] = false };
-                result = Dependencies(unguarded, Integer(request, "page_size", 128, 1, 1000));
-            }
-            else
-                result = Source(unguarded);
-            token.ThrowIfCancellationRequested();
-            result["asset_guard_current"] = true;
-            return result;
         }
 
         private static async Task<Func<bool>> ValidateAssetGuardAsync(JObject guard, string guid, CancellationToken token)
@@ -985,7 +990,7 @@ namespace MCPForUnity.Editor.Tools
             asset["snapshot"] = dependencyToken;
             asset["epoch"] = dependencyEpoch;
             asset["revision"] = dependencyRevision;
-            asset["fingerprint"] = AssetDatabase.GetAssetDependencyHash(path).ToString();
+            asset["fingerprint"] = DependencyPageHash(path).ToString();
             asset["file_stamp"] = FileStamp(path);
             if (ReferenceGraphImportWitness.Read(path) is JObject witness)
             {
