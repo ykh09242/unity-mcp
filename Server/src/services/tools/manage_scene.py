@@ -282,6 +282,19 @@ async def manage_scene(
     validation_options: dict[str, int | str] = {}
     try:
         if action == "validate":
+            for field, short_value, explicit_value in (
+                ("name", name, scene_name),
+                ("path", path, scene_path),
+            ):
+                for key, value in ((field, short_value), (f"scene_{field}", explicit_value)):
+                    if value is not None and (not isinstance(value, str) or not value.strip()):
+                        raise ValueError(f"{key} must be a nonempty scene selector.")
+                if (
+                    short_value is not None
+                    and explicit_value is not None
+                    and short_value != explicit_value
+                ):
+                    raise ValueError(f"{field} and scene_{field} must identify the same scene.")
             validation_options["maxObjects"] = page_integer(
                 max_objects, 1000, 1, 10000, "max_objects"
             )
