@@ -860,6 +860,48 @@ class Use { void Run() { UnityEngine.Resources.Load(Selected.Keys.Value); UnityE
     assert keys(AnalysisIndex([item], catalog())) == {"one", "two"}
 
 
+@pytest.mark.parametrize(
+    ("directive", "library"),
+    [
+        ("using Base = global::GlobalLib;", "namespace GlobalLib.Util { class Helper { BODY } }"),
+        (
+            "using GlobalLib;",
+            "namespace GlobalLib { class Base { public class Util { public class Helper { BODY } } } }",
+        ),
+    ],
+)
+def test_import_directive_uses_enclosing_alias_or_imported_type_before_global(directive, library):
+    caller = facts(
+        "caller",
+        f"""namespace Company {{ {directive} namespace Game {{
+        using API = Base.Util;
+        class Use {{ void Go() {{ API.Helper.Get("one"); }} }}
+    }} }}""",
+    )
+    body = "public static void Get(string value) { UnityEngine.Resources.Load(VALUE); }"
+    good = facts("good", library.replace("BODY", body.replace("VALUE", "value")))
+    global_type = facts(
+        "global",
+        "namespace Base.Util { class Helper { BODY } }".replace(
+            "BODY", body.replace("VALUE", '"two"')
+        ),
+    )
+    nearer = facts(
+        "nearer",
+        "namespace Company.Game.Base.Util { class Helper { BODY } }".replace(
+            "BODY", body.replace("VALUE", '"three"')
+        ),
+    )
+    initial = [caller, good, global_type]
+    index = AnalysisIndex(initial, catalog())
+    assert keys(index) == {"one"}
+    assert "caller" in index.update([nearer])
+    assert keys(index) == {"three"}
+    assert index.analyze("caller") == AnalysisIndex([*initial, nearer], catalog()).analyze("caller")
+    assert "caller" in index.update([], removed=["nearer"])
+    assert keys(index) == {"one"}
+
+
 def test_defaults_resolve_in_declaring_assembly_and_invalidate_callers():
     loader = facts(
         "loader",

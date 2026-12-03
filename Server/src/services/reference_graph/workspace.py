@@ -281,13 +281,13 @@ class GraphWorkspace:
             elif (
                 previous in range(7, 19)
                 and previous < version <= 19
-                or previous in range(23, 27)
-                and previous < version <= 27
+                or previous in range(23, 28)
+                and previous < version <= 28
             ):
                 # Known upgrades preserve proven YAML GUID/fileID observations.
                 # Version 17 can also recover BOM text previously classified as binary.
                 # Version 23 already captured local YAML references. Versions
-                # 24-27 change source binding and string-key catalog resolution.
+                # 24-28 change source binding and string-key catalog resolution.
                 affected = "json_extract(graph_assets.payload,'$.source_format')='csharp'"
                 if previous < 17 <= version:
                     affected += (

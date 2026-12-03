@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 27
+ANALYSIS_VERSION = 28
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1898,6 +1898,7 @@ class AnalysisIndex:
         self.lookups: dict[str, set[str]] = defaultdict(set)
         self.symbol_users: dict[str, set[str]] = defaultdict(set)
         self.constant_cache: dict[str, dict[tuple, Expr]] = defaultdict(dict)
+        self.import_cache: dict[str, dict[tuple, str | None]] = defaultdict(dict)
         self.resolutions: dict[str, tuple] = {}
         self.unknown_summaries: dict[str, tuple | None] = {}
         for item in facts:
@@ -2006,6 +2007,7 @@ class AnalysisIndex:
                 if not self.symbol_users[name]:
                     del self.symbol_users[name]
             self.constant_cache.pop(owner, None)
+            self.import_cache.pop(owner, None)
             self.resolutions.pop(owner, None)
         for owner in sorted(owners & self.facts.keys()):
             self.check()
@@ -2097,17 +2099,61 @@ class AnalysisIndex:
         self._prepare(affected)
         return affected
 
-    def _import_target(self, item: Facts, scope: str, target: str, lookup_owner: str) -> str:
+    def _import_target(
+        self, item: Facts, group: dict, target: str, lookup_owner: str, depth=0
+    ) -> str | None:
         if target.startswith("global::"):
             return target[len("global::") :]
-        first = target.partition(".")[0]
-        while scope:
-            candidate = scope + "." + first
+        scope = group.get("namespace", "")
+        if not scope:
+            return target
+        if depth >= 128:
+            return None
+        cache = self.import_cache[lookup_owner]
+        key = (item.owner, group.get("parent"), scope, target)
+        if key not in cache:
+            cache[key] = self._bind_import(item, group, target, lookup_owner, depth)
+        return cache[key]
+
+    def _bind_import(self, item, group, target, lookup_owner, depth):
+        # A directive cannot use its peers, but enclosing namespace bodies'
+        # aliases and imported types are in scope at its declaration site.
+        first, _, rest = target.replace("::", ".", 1).partition(".")
+        suffix = "." + rest if rest else ""
+        scope = group["namespace"]
+        parent = item.imports[group["parent"]]
+        while True:
+            self.check()
+            local = scope == parent.get("namespace", "")
+            if local and first in parent["aliases"]:
+                reference = self._import_target(
+                    item, parent, parent["aliases"][first], lookup_owner, depth + 1
+                )
+                return reference + suffix if reference is not None else None
+            prefix = scope + "." if scope else ""
+            candidate = prefix + first
             self._lookup_names(lookup_owner, [candidate])
             if self._declared(item, candidate):
-                return scope + "." + target
+                return candidate + suffix
+            if local:
+                matches = set()
+                for directive in chain(parent["usings"], parent.get("statics", ())):
+                    reference = self._import_target(
+                        item, parent, directive, lookup_owner, depth + 1
+                    )
+                    if reference is None:
+                        continue
+                    imported = reference + "." + first
+                    self._lookup_names(lookup_owner, [imported])
+                    if any(self._visible(item, owner) for owner in self.types.get(imported, ())):
+                        matches.add(imported + suffix)
+                if matches:
+                    return matches.pop() if len(matches) == 1 else None
+                if scope:
+                    parent = item.imports[parent["parent"]]
+            if not scope:
+                return target
             scope = scope.rpartition(".")[0]
-        return target
 
     def _names(
         self,
@@ -2133,7 +2179,9 @@ class AnalysisIndex:
             self._lookup_names(lookup_owner, [full, head])
             local_group = scope == group.get("namespace", "")
             if local_group and first in group["aliases"]:
-                target = self._import_target(item, scope, group["aliases"][first], lookup_owner)
+                target = self._import_target(item, group, group["aliases"][first], lookup_owner)
+                if target is None:
+                    return []
                 return self._lookup_names(lookup_owner, [target + ("." + rest if rest else "")])
             # Cross-file fields of this type were checked by exact assembly and type identity.
             # Rechecking constants here by their dotted names would merge unrelated types.
@@ -2145,7 +2193,10 @@ class AnalysisIndex:
             if local_group:
                 matches = []
                 for directive in chain(group["usings"], group.get("statics", ())):
-                    imported = self._import_target(item, scope, directive, lookup_owner) + "."
+                    target = self._import_target(item, group, directive, lookup_owner)
+                    if target is None:
+                        return []
+                    imported = target + "."
                     member, candidate = imported + first, imported + name
                     self._lookup_names(lookup_owner, [member, candidate])
                     candidates.append(candidate)
