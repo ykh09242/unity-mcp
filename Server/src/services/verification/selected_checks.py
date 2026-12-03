@@ -210,6 +210,15 @@ class SelectedChecks:
             )
             if row["kind"] == "test":
                 row["job_id"] = test.get("job_id")
+            if recovery := test.get("recovery"):
+                # VerificationRunner already validated and bounded this record for
+                # the owned test job, even when a profile owns several children.
+                evidence.update(
+                    reason=recovery["reason"],
+                    recovery=recovery,
+                    recovery_action=test["recovery_action"],
+                )
+            elif row["kind"] == "test":
                 case = await self.observed_case(row, evidence)
                 if case is None:
                     evidence["test_result_gap"] = "exact_test_case_unavailable"

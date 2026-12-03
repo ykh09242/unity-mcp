@@ -146,6 +146,51 @@ async def test_selected_jobs_keep_independent_native_results_and_never_replay(ma
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["test", "profile"])
+async def test_selected_check_reports_owned_test_recovery(registered, mapped, child, kind):
+    subject, ctx, _, window, _, document = mapped
+    options = OPTIONS
+    if kind == "profile":
+        project, directory, candidate, paths = setup_inventory(registered, 257)
+        candidate["broader_check"] = "project-wide"
+        publish_index(
+            project, directory, candidate, [paths[n : n + 128] for n in range(0, len(paths), 128)]
+        )
+        document["profiles"]["project-wide"] = {
+            "analysis_required": False,
+            "refresh_policy": "never",
+            "impact": "off",
+            "test_mode": "EditMode",
+        }
+        options = {"candidate_id": "large", "execute_selected_checks": True}
+
+    job_id = window.tests["job_id"]
+    window.tests["native_control"]["released"] = False
+    recovery = {
+        "source": "tests",
+        "phase": "cleanup",
+        "reason": "owner_lost",
+        "mode": "restart_required",
+        "message": "Inspect the native test run before restarting the Editor.",
+        "job_id": job_id,
+    }
+    window.tests["recovery"] = {**recovery, "unbounded_detail": "drop" * 2048}
+    started = (await subject.execute(ctx, "run", options))["data"]
+    await asyncio.wait_for(subject.tasks[started["run_id"]], 60)
+    observations = [params for command, params in window.calls if command == "get_test_job"]
+    assert observations == [{"job_id": job_id}]
+    report = (await subject.execute(ctx, "report", {"run_id": started["run_id"]}))["data"]
+    row = next(row for row in report["selected_check_results"] if row["kind"] == kind)
+    assert row["state"] == "incomplete" and not report["native_settled"]
+    assert row["evidence"]["reason"] == "owner_lost"
+    assert row["evidence"]["recovery"] == recovery
+    assert row["evidence"]["recovery_action"] == "inspect_native_work_then_restart_editor"
+    assert "test_result_gap" not in row["evidence"]
+    owner = next(c for c in report["children"] if c["job_id"] == job_id)
+    assert owner["check_id"] == row["id"] and not owner["settled"]
+
+
+@pytest.mark.asyncio
 async def test_foreign_retained_case_cannot_witness_the_selected_name(mapped, child):
     subject, ctx, _, window, _, _ = mapped
     window.tests["result_page"]["items"][0]["fullName"] = "Wind.Other"
