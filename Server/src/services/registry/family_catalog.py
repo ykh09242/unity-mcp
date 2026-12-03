@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 import hashlib
+from itertools import zip_longest
 import json
 from typing import Literal, NotRequired, TypedDict
 
@@ -9,6 +10,7 @@ from pydantic_core import to_jsonable_python
 
 from services.registry.action_catalog import (
     action_card,
+    action_guidance,
     concrete_resources,
     declared_actions,
     operation_owner,
@@ -48,6 +50,31 @@ def _summary(description):
     return (description or "").strip().partition("\n")[0].partition(". ")[0][:240]
 
 
+def _family_purpose(bindings):
+    if len(bindings) == 1:
+        entry, action = bindings[0]
+        guidance = action_guidance(entry, action)
+        if guidance and guidance.purpose:
+            return _summary(guidance.purpose)
+        return action.replace("_", " ") if action else _summary(tool_description(entry))
+
+    by_tool = defaultdict(list)
+    for entry, action in bindings:
+        name = entry["name"]
+        by_tool[name].append((action or name).replace("_", " "))
+    # Surface a visible capability from each facade before adding more of its actions.
+    labels = dict.fromkeys(
+        label for row in zip_longest(*by_tool.values()) for label in row if label is not None
+    )
+    summary = ""
+    for label in labels:
+        candidate = f"{summary}, {label}" if summary else label
+        if len(candidate) > 237:
+            return summary + "..."
+        summary = candidate
+    return summary
+
+
 def _family_directory(entries, resources, route_surfaces, *, visible_names, blocked):
     advertised = True if visible_names is not None else None
     directory = {}
@@ -59,12 +86,14 @@ def _family_directory(entries, resources, route_surfaces, *, visible_names, bloc
             name = entry["name"]
             if visible_names is not None and name not in visible_names:
                 continue
-            for action in sorted(set(declared_actions(entry))) or [None]:
+            for action in list(dict.fromkeys(declared_actions(entry))) or [None]:
                 if ("tool", name, action or "") not in blocked:
                     owners[operation_owner(name, action) if action else name].append(
                         (entry, action)
                     )
         for owner, bindings in owners.items():
+            purpose = _family_purpose(bindings)
+            bindings.sort(key=lambda binding: (binding[0]["name"], binding[1] or ""))
             source = next((e for e, _ in bindings if e["name"] == owner), None)
             entry, selector = bindings[0]
             # A public binding identifies the family even when its native owner is hidden.
@@ -73,7 +102,7 @@ def _family_directory(entries, resources, route_surfaces, *, visible_names, bloc
             directory[family] = {
                 "family": family,
                 "kind": "tool",
-                "purpose": _summary(tool_description(source or entry)),
+                "purpose": purpose,
                 "tools": list(dict.fromkeys(e["name"] for e, _ in bindings)),
                 "count": len(bindings),
             }

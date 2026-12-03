@@ -207,6 +207,7 @@ def test_visible_forwarders_share_a_family_with_hidden_owner_and_keep_distinct_w
 
     (family,) = run()["families"]
     assert "native_meter" not in str(family)
+    assert "status" in family["purpose"] and "calibrate" in family["purpose"]
     page = run(family=family["family"])
     assert [(r["tool"], r["action"]) for r in page["operations"]] == [
         ("meter_changes", "calibrate"),
@@ -218,6 +219,35 @@ def test_visible_forwarders_share_a_family_with_hidden_owner_and_keep_distinct_w
         ][0]["count"]
         == 1
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_first_family_page_surfaces_scene_saving_and_physics_queries(mode):
+    from fastmcp import Client, FastMCP
+    from services.tools import register_all_tools
+
+    server = FastMCP("family-purpose")
+    register_all_tools(server)
+    async with Client(server, mode=mode) as client:
+        args = {"selection": "agent", "limit": 20}
+        result = (await client.call_tool("search_unity_tools", args)).structured_content
+        purposes = {
+            tool: row["purpose"] for row in result["families"] for tool in row.get("tools", ())
+        }
+        for tool, keywords in {
+            "query_physics": ("raycast", "material", "joint", "force"),
+            "scene_lifecycle": ("save", "load"),
+        }.items():
+            assert all(word in purposes[tool].lower() for word in keywords), purposes[tool]
+
+        args["host_tool_names"] = ["apply_physics_force", "scene_inspect"]
+        restricted = (await client.call_tool("search_unity_tools", args)).structured_content
+        tool_purposes = " ".join(
+            row["purpose"] for row in restricted["families"] if row["kind"] == "tool"
+        ).lower()
+        assert "force" in tool_purposes
+        assert "raycast" not in tool_purposes and "save" not in tool_purposes
 
 
 def test_discriminated_wire_schema_preserves_declared_purposes_and_conditional_inputs():
