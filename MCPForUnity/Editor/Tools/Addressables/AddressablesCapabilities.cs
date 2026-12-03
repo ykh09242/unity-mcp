@@ -15,6 +15,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
             "set_address",
             "move_entry",
             "set_profile_value",
+            "preview_registration",
+            "register_existing",
             "preview_prefab",
             "create_prefab",
             "register_prefab",
@@ -101,13 +103,18 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 settings.Assembly.GetType(ns + "AddressableAssetGroup"),
                 settings.Assembly.GetType(ns + "AddressableAssetProfileSettings")
             );
-            if (action == "move_entry" || action == "set_address" || action == "set_profile_value")
+            if (AddressablesRegistration.IsAction(action))
+            {
+                AddressablesRegistration.PathValidator(settings);
+                Writer("set_address", settings, settings.Assembly.GetType(ns + "AddressableAssetEntry"), null, null);
+            }
+            if (action == "move_entry" || action == "set_address" || action == "set_profile_value" || AddressablesRegistration.IsAction(action))
                 AddressablesLookupCache.BindReset(settings, action);
         }
 
         internal static MethodInfo Writer(string action, Type settings, Type entry, Type group, Type profiles)
         {
-            if (action == "register_prefab" || action == "move_entry")
+            if (action == "register_prefab" || action == "move_entry" || AddressablesRegistration.IsAction(action))
                 return AddressablesCompatibility.RequireMethod(settings, action, "CreateOrMoveEntry", entry, typeof(string), group, typeof(bool), typeof(bool));
             if (action == "set_address")
                 return AddressablesCompatibility.RequireMethod(entry, action, "SetAddress", typeof(void), typeof(string), typeof(bool));

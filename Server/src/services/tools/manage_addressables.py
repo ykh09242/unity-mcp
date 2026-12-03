@@ -30,6 +30,8 @@ SETTINGS_AND_LAYOUT_ACTIONS = (
     "set_address",
     "move_entry",
     "set_profile_value",
+    "preview_registration",
+    "register_existing",
     "analyze_layout",
 )
 ALL_ACTIONS = ("capabilities",) + SETTINGS_AND_LAYOUT_ACTIONS + PREFAB_ACTIONS
@@ -62,7 +64,8 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
         or not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{64}", revision)
     ):
         return "expected_revision has the wrong format or scope."
-    write = action.startswith("set_") or action == "move_entry"
+    registration = action in ("preview_registration", "register_existing")
+    write = action.startswith("set_") or action in ("move_entry", "register_existing")
     if "include_preflight" in args:
         if not write or type(args["include_preflight"]) is not bool:
             return "include_preflight must be a boolean supplied only for metadata edits."
@@ -90,11 +93,15 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
         allowed.add("section")
         if args.get("section", "entries") not in ("entries", "groups", "profiles"):
             return "section must be entries, groups or profiles."
-    if action in ("set_address", "move_entry"):
+    if registration:
+        allowed.add("asset_path")
+        if not _path(args.get("asset_path"), ("Assets/",)):
+            return "asset_path must be the exact existing Assets path of the supplied GUID."
+    if registration or action in ("set_address", "move_entry"):
         allowed.add("entry_guid")
         if not isinstance(args.get("entry_guid"), str) or not _GUID.fullmatch(args["entry_guid"]):
-            return "entry_guid must identify an existing entry."
-    if action == "set_address":
+            return "entry_guid must be a lowercase 32-character asset GUID."
+    if action == "set_address" or (registration and "address" in args):
         allowed.add("address")
         if (
             not isinstance(args.get("address"), str)
@@ -105,7 +112,7 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
             return (
                 "address must contain1..512 characters and cannot contain both bracket characters."
             )
-    if action == "move_entry":
+    if registration or action == "move_entry":
         allowed.add("group_guid")
         if not isinstance(args.get("group_guid"), str) or not _GUID.fullmatch(args["group_guid"]):
             return "group_guid must identify an existing group."
@@ -138,6 +145,8 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
         "values are refused, including managed-reference data. Reads never create "
         "settings, evaluate arbitrary static profile properties or start content builds. "
         "Guarded set_address/move_entry/set_profile_value preserve existing GUIDs/labels. "
+        "preview_registration and register_existing add an existing asset by exact asset_path, entry_guid and group_guid. "
+        "The address defaults to asset_path. Apply against the preview revision. "
         "Supply explicit settings_path and exact expected_revision for edits/continuation pages. "
         "A receipt-protected prefab workflow previews copying a source prefab and registering its new GUID. "
         "Use the same operation_id for create_prefab, register_prefab, prefab_status or cancel_prefab. "
@@ -169,6 +178,7 @@ async def manage_addressables(
     prefab_path: str | None = None,
     previous_operation_id: str | None = None,
     expected_observation: str | None = None,
+    asset_path: str | None = None,
 ) -> dict[str, Any]:
     args = {
         k: v
@@ -192,6 +202,7 @@ async def manage_addressables(
             "prefab_path": prefab_path,
             "previous_operation_id": previous_operation_id,
             "expected_observation": expected_observation,
+            "asset_path": asset_path,
         }.items()
         if v is not None
     }

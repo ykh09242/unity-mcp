@@ -139,6 +139,20 @@ def test_reconcile_and_approve_derive_both_checkpoint_keys_from_current_receipt(
         ),
         ("move_entry", {"entry_guid": "b" * 32, "group_guid": "c" * 32, "expected_revision": REV}),
         (
+            "preview_registration",
+            {"entry_guid": "b" * 32, "group_guid": "c" * 32, "asset_path": "Assets/Logo.png"},
+        ),
+        (
+            "register_existing",
+            {
+                "entry_guid": "b" * 32,
+                "group_guid": "c" * 32,
+                "asset_path": "Assets/Logo.png",
+                "expected_revision": REV,
+                "address": "logo",
+            },
+        ),
+        (
             "set_profile_value",
             {
                 "profile_id": "c" * 32,
@@ -188,6 +202,14 @@ def test_invalid_read_refused_before_io(wire, extra):
         ("set_address", {"entry_guid": "bad", "address": "new"}),
         ("set_address", {"entry_guid": "b" * 32, "address": "[bad]", "expected_revision": REV}),
         ("move_entry", {"entry_guid": "b" * 32, "group_guid": "bad"}),
+        (
+            "preview_registration",
+            {"entry_guid": "b" * 32, "group_guid": "c" * 32, "asset_path": "Assets/../Other.asset"},
+        ),
+        (
+            "register_existing",
+            {"entry_guid": "b" * 32, "group_guid": "c" * 32, "asset_path": "Assets/Existing.asset"},
+        ),
         (
             "set_profile_value",
             {"profile_id": "c" * 32, "variable_name": "x", "value": "new", "expected_revision": ""},

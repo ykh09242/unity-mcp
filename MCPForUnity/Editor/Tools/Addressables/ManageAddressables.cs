@@ -24,6 +24,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 if (action == "analyze_layout")
                     return AddressablesLayout.Read(request);
                 AddressablesState state = AddressablesState.Capture(request);
+                if (AddressablesRegistration.IsAction(action))
+                    return AddressablesRegistration.Handle(state, request);
                 if (action == "inspect")
                     return state.Page(request, state.Rows(request.Value<string>("section") ?? "entries"));
                 if (action == "preflight")

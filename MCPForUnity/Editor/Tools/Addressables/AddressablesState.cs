@@ -248,7 +248,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             {
                 if (
                     request["include_preflight"].Type != JTokenType.Boolean
-                    || (action != "set_address" && action != "move_entry" && action != "set_profile_value")
+                    || (action != "set_address" && action != "move_entry" && action != "set_profile_value" && action != "register_existing")
                 )
                     Fail("invalid_addressables_request", "include_preflight is a boolean for metadata edits only.");
                 allowed.Add("include_preflight");
@@ -272,6 +272,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     break;
                 case "set_address":
                     allowed.AddRange(new[] { "settings_path", "entry_guid", "address" });
+                    break;
+                case "preview_registration":
+                case "register_existing":
+                    allowed.AddRange(new[] { "settings_path", "asset_path", "entry_guid", "group_guid", "address" });
                     break;
                 case "move_entry":
                     allowed.AddRange(new[] { "settings_path", "entry_guid", "group_guid" });
