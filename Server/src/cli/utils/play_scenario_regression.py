@@ -156,7 +156,7 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             RegressionGate(
                 name="execution",
                 status="failed" if native_exit not in (None, 0) else "unavailable",
-                detail={"error": str(exc)[:2048], "exit_code": native_exit},
+                detail={"error": str(exc)[:2048], "exit_code": native_exit, **replay_detail},
             )
         )
 

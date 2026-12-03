@@ -462,7 +462,7 @@ def write_player_artifacts(
         added_fields = native.keys() - raw.keys()
         if (
             not isinstance(job_id, str)
-            or not re.fullmatch(r"[a-f0-9]{32}", job_id)
+            or not job_id.strip()
             or added_fields.intersection(ReportEvidence.model_fields)
             or added_fields.intersection(PlayerFinalReport.model_fields)
             or any(

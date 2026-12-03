@@ -186,6 +186,7 @@ def test_candidate_capture_failure_stays_visible_alongside_semantic_checkpoint(
     assert visual.status == "unavailable"
     if damage == "replaced_report":
         assert "differs from the launched Player" in visual.detail["error"]
+        assert not (output / "execution" / "new-job" / "report.complete.json").exists()
     for name in ("regression.json", "report.html", "junit.xml"):
         text = (output / name).read_text()
         assert all(
