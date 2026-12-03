@@ -296,3 +296,15 @@ def test_authored_reference_resource_error_is_rejected(tmp_path, monkeypatch):
         module.test_agent_facing_markdown_references_resources_by_uri(
             {"get_tests": "mcpforunity://tests"}
         )
+
+
+def test_executed_pr_bridge_playmode_uses_blocking_harness_policy():
+    jobs = workflow("e2e-bridge.yml")["jobs"]
+    bridge = jobs["e2e-bridge"]
+    assert bridge["if"] == "needs.license.outputs.unity_ok == 'true'"
+    harness = next(step for step in bridge["steps"] if step.get("id") == "harness")
+    assert harness["env"]["STRICT_PLAYMODE"] == (
+        "${{ inputs.require_native || github.event_name == 'pull_request' }}"
+    )
+    assert 'if [ "$STRICT_PLAYMODE" = true ]; then' in harness["run"]
+    assert "args+=(--strict-playmode)" in harness["run"]

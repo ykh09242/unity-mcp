@@ -271,7 +271,7 @@ jobs:
         shell: bash
         env:
           UNITY_IMAGE: ${{ env.UNITY_IMAGE }}
-          REQUIRE_NATIVE: ${{ inputs.require_native }}
+          STRICT_PLAYMODE: ${{ inputs.require_native || github.event_name == 'pull_request' }}
         run: |
           set -euxo pipefail
           # In --ci mode the harness drives the DockerLauncher: it runs the same
@@ -279,7 +279,7 @@ jobs:
           # log redaction), waits on the status file, derives the instance, then
           # runs the smoke + EditMode + PlayMode legs over the bridge.
           args=()
-          if [ "$REQUIRE_NATIVE" = true ]; then
+          if [ "$STRICT_PLAYMODE" = true ]; then
             args+=(--strict-playmode)
           fi
           python3 tools/local_harness.py --ci \
