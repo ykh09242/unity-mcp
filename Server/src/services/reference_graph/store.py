@@ -476,7 +476,11 @@ class GraphStore:
         # Reopening a current store must not manufacture a header write or need
         # additional capacity merely to query legitimate saved work.
         with self._connect() as connection:
-            current = self._validate_identity(connection) and summary_clocks.installed(connection)
+            current = (
+                self._validate_identity(connection)
+                and summary_clocks.installed(connection)
+                and self._rule_guards_installed(connection)
+            )
         if current:
             self._ensure_wal()
             return
@@ -538,6 +542,8 @@ class GraphStore:
             )
             connection.execute("INSERT OR IGNORE INTO graph_cursor_state VALUES (1,0)")
             summary_clocks.initialize_store(connection)
+            if not self._rule_guards_installed(connection):
+                self._upgrade_rule_enablement(connection)
             connection.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
         self._ensure_wal()
 
@@ -1174,24 +1180,65 @@ class GraphStore:
             )
             if not payload.get("enabled", True) and not (old and old[2]):
                 return version, False
-            # A bare store predates workspace document metadata. Conservatively
-            # invalidate unclassified code observations but spare known YAML.
-            known_documents = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_documents'"
-            ).fetchone()
-            applicable = (
-                " AND NOT EXISTS (SELECT 1 FROM graph_documents d "
-                "WHERE d.owner=observations.owner AND d.format<>'csharp')"
-                if known_documents
-                else ""
-            )
-            connection.execute(
-                "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE provider='code' AND state<>'deleted'"
-                + applicable
-            )
-            connection.execute("UPDATE graph_meta SET rules_revision=rules_revision+1")
-            self._bump(connection)
+            self._invalidate_wrapper_analysis(connection)
             return version, True
+
+    @staticmethod
+    def _rule_guards_installed(connection):
+        return (
+            connection.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN "
+                "('graph_rule_boolean_insert','graph_rule_boolean_update')"
+            ).fetchone()[0]
+            == 2
+        )
+
+    def _upgrade_rule_enablement(self, connection):
+        # Old writers interpreted nonempty strings (even "false") as enabled.
+        # Disable non-booleans without copying stored configuration into Python.
+        malformed = "json_type(payload,'$.enabled') NOT IN ('true','false')"
+        after = None
+        while True:
+            seek = "rowid>? AND " if after is not None else ""
+            rows = connection.execute(
+                f"SELECT rowid FROM rules WHERE {seek}{malformed} ORDER BY rowid LIMIT 128",
+                (after,) if after is not None else (),
+            ).fetchall()
+            if not rows:
+                break
+            connection.executemany(
+                "UPDATE rules SET version=version+1,payload=json_set(payload,'$.enabled',json('false')) WHERE rowid=?",
+                rows,
+            )
+            after = rows[-1][0]
+        if after is not None:
+            self._invalidate_wrapper_analysis(connection)
+        # Keep older writers sharing the store from reintroducing the same data.
+        for name, event in (("insert", "INSERT"), ("update", "UPDATE OF payload")):
+            connection.execute(
+                f"CREATE TRIGGER IF NOT EXISTS graph_rule_boolean_{name} BEFORE {event} ON rules "
+                "WHEN json_type(NEW.payload,'$.enabled') NOT IN ('true','false') BEGIN "
+                "SELECT RAISE(ABORT,'Wrapper rule enabled must be a boolean'); END"
+            )
+
+    def _invalidate_wrapper_analysis(self, connection):
+        # A bare store predates workspace document metadata. Conservatively
+        # invalidate unclassified code observations but spare known YAML.
+        known_documents = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_documents'"
+        ).fetchone()
+        applicable = (
+            " AND NOT EXISTS (SELECT 1 FROM graph_documents d "
+            "WHERE d.owner=observations.owner AND d.format<>'csharp')"
+            if known_documents
+            else ""
+        )
+        connection.execute(
+            "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE provider='code' AND state<>'deleted'"
+            + applicable
+        )
+        connection.execute("UPDATE graph_meta SET rules_revision=rules_revision+1")
+        self._bump(connection)
 
     def rules(self) -> list[dict]:
         return self.rules_state()["rules"]

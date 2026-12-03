@@ -21,6 +21,13 @@ Saving a disabled rule or an equivalent enabled configuration preserves the grap
 revision and active snapshot cursors. Catalog changes replace catalog data at its
 revision boundary.
 
+On writable open, databases from older servers disable wrapper rules whose
+explicit `enabled` value was a string, number, null, array or object. The
+migration preserves the other fields and increments each affected rule's
+version. It marks previous C# publications stale in the same transaction, then
+the next analysis applies the remaining enabled rules. To reactivate a migrated
+rule, read its current version with `rules` and save a boolean `enabled: true`.
+
 Small analyses keep the existing grouped publication path. Large owners stream
 events into private SQLite staging in 256-row batches. Generation and worker
 fences protect every batch; an atomic final promotion replaces visible evidence.

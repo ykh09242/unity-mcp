@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import asdict
 import gc
 import json
+import sqlite3
 import threading
 import time
 import weakref
@@ -11,8 +12,9 @@ import weakref
 import pytest
 
 from services.reference_graph import analysis_cache, document_delta, serialized_documents
-from services.reference_graph.analysis import AnalysisIndex, Catalog, parse_csharp
+from services.reference_graph.analysis import ANALYSIS_VERSION, AnalysisIndex, Catalog, parse_csharp
 from services.reference_graph.reconcile import Reconciler
+from services.reference_graph.service import _observe_saved_status
 from services.reference_graph.store import GraphScope, GraphStore, Observation, RevisionConflict
 from services.reference_graph.workspace import GraphWorkspace
 from tests.test_reference_graph_reconcile import Editor, allowed
@@ -346,6 +348,89 @@ async def test_rebinding_after_same_identity_document_edits_and_removal(
         engine._analysis_used = time.monotonic() - 301
     await engine._analysis()
     assert targets() == ["asset:" + target["guid"]]
+
+
+@pytest.mark.asyncio
+async def test_legacy_nonboolean_wrappers_disable_once_and_reconcile_existing_edges(workspace):
+    engine = Reconciler(workspace, Editor(), allowed)
+    store, worker = workspace.store, engine.worker
+    assert workspace.acquire(worker)
+    target = {
+        "guid": "a" * 32,
+        "path": "Assets/Resources/Icon.prefab",
+        "keys": [{"scheme": "resources", "value": "Icon"}],
+    }
+    workspace.record_page(worker, [target], {}, "scan")
+    for name in ("Good", "Legacy"):
+        rule = {"call": f"Custom.{name}.Load", "scheme": "resources"}
+        store.put_rule(name, rule, expected_version=0)
+        save_csharp(
+            workspace,
+            worker,
+            name,
+            f'class {name}Caller {{ void Run() {{ Custom.{name}.Load("Icon"); }} }}',
+        )
+    await engine._analysis()
+    assert len(store.query("Good")["edges"]) == len(store.query("Legacy")["edges"]) == 1
+    cursor = workspace.queries().snapshot(limit=1)["next_cursor"]
+    assert cursor
+    workspace.release(worker)
+
+    # A pre-upgrade database accepted non-booleans, and the nonempty "false"
+    # contributed an edge to a completed analysis. Seed more than one repair page.
+    with store._connect(write=True) as db:
+        db.execute("DROP TRIGGER graph_rule_boolean_update")
+        db.execute("DROP TRIGGER graph_rule_boolean_insert")
+        workspace._set(db, "analysis_version", ANALYSIS_VERSION)
+        db.execute(
+            """UPDATE rules SET payload=json_set(payload,'$.enabled','false') WHERE id='Legacy'"""
+        )
+        db.executemany(
+            "INSERT INTO rules VALUES (?,2,?)",
+            (
+                (f"old-{i}", json.dumps({"enabled": [None, 0, 1, {}, []][i % 5]}))
+                for i in range(130)
+            ),
+        )
+    old_revision = store.revision()
+    assert _observe_saved_status(store.path.parent, store.scope, {})["analysis_pending"]
+    store = GraphStore(store.path, store.scope)
+    assert store.revision() == old_revision + 1
+    rules = store.rules_state()
+    assert rules["revision"] == 3
+    by_id = {row["id"]: row for row in rules["rules"]}
+    assert by_id["Good"]["version"] == 1 and "enabled" not in by_id["Good"]["config"]
+    assert by_id["Legacy"] == {
+        "id": "Legacy",
+        "version": 2,
+        "config": {"call": "Custom.Legacy.Load", "scheme": "resources", "enabled": False},
+    }
+    assert all(
+        by_id[f"old-{i}"]["version"] == 3 and by_id[f"old-{i}"]["config"]["enabled"] is False
+        for i in range(130)
+    )
+    assert store.query("Legacy")["edges"][0]["stale"]
+    with pytest.raises(RevisionConflict):
+        store.put_rule("Legacy", {"enabled": False}, expected_version=1)
+    workspace = GraphWorkspace(store)
+    with pytest.raises(RevisionConflict):
+        workspace.queries().snapshot(limit=1, cursor=cursor)
+    engine = Reconciler(workspace, Editor(), allowed)
+    assert workspace.acquire(engine.worker)
+    await engine._analysis()
+    assert not store.query("Legacy")["edges"]
+    assert not store.query("Good")["edges"][0]["stale"]
+    with store._connect(write=True) as db, pytest.raises(sqlite3.IntegrityError, match="boolean"):
+        db.execute("""UPDATE rules SET payload='{"enabled":"true"}' WHERE id='Legacy'""")
+    published = store.revision()
+    reopened = GraphStore(store.path, store.scope)
+    assert reopened.rules_state() == rules and reopened.revision() == published
+    assert (
+        reopened.put_rule(
+            "Legacy", {"call": "Custom.Legacy.Load", "scheme": "resources"}, expected_version=2
+        )
+        == 3
+    )
 
 
 @pytest.mark.asyncio

@@ -159,9 +159,11 @@ def _observe_saved_status(root: Path, scope: GraphScope, editor: dict) -> dict:
             providers = workspace.provider_status(bounded=True)
             progress = workspace.progress(bounded=True)
             admission_current = workspace.ignore_current(editor, bounded=True)
-            analysis_pending = workspace.state(
-                "analysis_version", bounded=True
-            ) != ANALYSIS_VERSION or workspace.state("analysis_dirty", False, bounded=True)
+            analysis_pending = (
+                workspace.state("analysis_version", bounded=True) != ANALYSIS_VERSION
+                or workspace.state("analysis_dirty", False, bounded=True)
+                or not store._rule_guards_installed(db)
+            )
             policy_pending = workspace.state("restart_policy_pending", False, bounded=True)
     except sqlite3.DatabaseError as error:
         raise RuntimeError("Stored graph status is unavailable") from error
