@@ -133,6 +133,12 @@ async def _listing(client, name, meta, deadline, state):
         state["failure"] = "listing_incomplete"
         state["evidence"]["tools_list"] = _evidence("listing_incomplete")
         return
+    if consistency == "unverified_multi_page":
+        # These pages can support an inventory preview, but neither a named
+        # descriptor nor the custom-tool fallback is known to remain callable.
+        state["failure"] = consistency
+        state["evidence"]["tools_list"] = _evidence(consistency)
+        return
     if (tool := listing.get(name)) is not None:
         raw = tool.model_dump(by_alias=True, exclude_none=True)
         _checked_json({key: raw.get(key) for key in ("inputSchema", "outputSchema")}, _SCHEMA_BYTES)
@@ -140,9 +146,7 @@ async def _listing(client, name, meta, deadline, state):
     state["advertised"] = tool is not None
     state["fallback_advertised"] = "execute_custom_tool" in listing
     state["listing_complete"] = True
-    state["evidence"]["tools_list"] = _evidence(
-        consistency, observed=consistency != "unverified_multi_page"
-    )
+    state["evidence"]["tools_list"] = _evidence(consistency, observed=True)
 
 
 async def _resource_uris(client, meta, deadline):
@@ -515,7 +519,7 @@ async def inspect_tool(config: CLIConfig, name: str, *, protocol="auto") -> Tool
         "advertised"
         if tool is not None
         else "project_declared_only"
-        if rich_declared
+        if rich_declared and state["failure"] != "unverified_multi_page"
         else state["failure"] or "not_advertised"
     )
     code = 0 if tool is not None else 3

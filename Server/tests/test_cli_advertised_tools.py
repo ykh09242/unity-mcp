@@ -279,6 +279,7 @@ async def test_advertised_list_restarts_when_the_sdk_observes_a_catalog_change(
     if command[0] != "list":
         assert change_count == 1
         assert payload["advertised"] is (mutation == "insert")
+        assert payload["evidence"]["tools_list"]["reason"] == "change_monitored"
         if mutation == "remove":
             assert payload["tool"] is None and payload["schema_source"] == "unavailable"
         else:
@@ -293,6 +294,75 @@ async def test_advertised_list_restarts_when_the_sdk_observes_a_catalog_change(
         assert [tool["name"] for tool in payload["tools"]] == ["alpha", "beta", "gamma"]
         if modern:
             assert payload["consistency"] == "change_monitored"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["describe", "schema"])
+@pytest.mark.parametrize("paginated", [False, True])
+async def test_named_inspection_requires_a_verified_inventory_to_publish_a_callable_schema(
+    command, paginated
+):
+    from cli.main import cli
+
+    server = FastMCP("legacy tool inventory without change notifications")
+    trace = []
+    catalog = ["requested_tool", "execute_custom_tool", "survivor"]
+    pages = []
+    target = "Fixture@aaaa111122223333"
+
+    async def page(request, _headers):
+        params = request["params"]
+        cursor = params.get("cursor")
+        pages.append((cursor, params.get("_meta", {}).get("unity_instance")))
+        if cursor is not None:
+            del catalog[:2]
+        offset = 2 if cursor is not None else 0
+        names = catalog[offset : offset + 2] if paginated else catalog
+        result = {
+            "tools": [
+                {"name": name, "inputSchema": {"type": "object", "required": ["selector"]}}
+                for name in names
+            ]
+        }
+        if paginated and cursor is None:
+            result["nextCursor"] = "offset-2"
+        return result
+
+    async with live_mcp(
+        server, trace, legacy_only=True, legacy_events=False, tool_page=page
+    ) as port:
+        result = await anyio.to_thread.run_sync(
+            CliRunner().invoke,
+            cli,
+            [
+                "--no-project-context",
+                "--port",
+                str(port),
+                "--instance",
+                target,
+                "--format",
+                "json",
+                "tool",
+                command,
+                "requested_tool",
+            ],
+        )
+
+    assert result.exit_code == (3 if paginated else 0), result.output
+    receipt = json.loads(result.stdout)
+    assert "tools/call" not in trace
+    if paginated:
+        assert pages == [(None, target), ("offset-2", target)]
+        assert receipt["advertised"] is receipt["fallback_advertised"] is receipt["tool"] is None
+        assert receipt["schema_source"] == "unavailable"
+        assert receipt["reason"] == "unverified_multi_page"
+        assert receipt["evidence"]["tools_list"]["status"] == "unknown"
+    else:
+        assert pages == [(None, target)]
+        assert receipt["advertised"] is receipt["fallback_advertised"] is True
+        assert receipt["tool"]["inputSchema"]["required"] == ["selector"]
+        assert receipt["reason"] == "advertised"
+        assert receipt["evidence"]["tools_list"]["reason"] == "single_page"
 
 
 @pytest.mark.asyncio
