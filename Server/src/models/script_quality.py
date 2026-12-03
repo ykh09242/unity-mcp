@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 QualityAction = Literal["capabilities", "capture_baseline", "analyze", "status", "cancel", "impact"]
 QualityId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$", min_length=32, max_length=32)]
+MAX_SELECTED_SCRIPTS = 256
 
 
 class QualityOptions(BaseModel):
@@ -16,7 +17,7 @@ class ScriptSelection(QualityOptions):
     paths: (
         Annotated[
             list[Annotated[str, Field(min_length=1, max_length=4096)]],
-            Field(min_length=1, max_length=256),
+            Field(min_length=1, max_length=MAX_SELECTED_SCRIPTS),
         ]
         | None
     ) = None

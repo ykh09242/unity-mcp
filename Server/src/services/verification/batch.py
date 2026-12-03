@@ -1,8 +1,51 @@
-"""Coalesce confirmed native source writes after a batch has returned."""
+"""Admit the script selection and coalesce its confirmed native writes."""
 
+from models.script_quality import MAX_SELECTED_SCRIPTS
 from services.verification.edits import complete_edit
 
 _SOURCE_WRITES = {"create", "update", "edit", "apply_text_edits", "delete"}
+
+
+def _write_action(command):
+    action = command["params"].get("action")
+    if command["tool"] == "manage_script" and isinstance(action, str):
+        action = action.lower()
+        if action in _SOURCE_WRITES:
+            return action
+    return None
+
+
+def _script_selector(params, index):
+    name, path = params.get("name"), params.get("path")
+    if not isinstance(name, str) or path is not None and not isinstance(path, str):
+        return index
+    path = path or ""
+    if path.lower().endswith(".cs"):
+        # The peer's Path.GetDirectoryName is platform-dependent for backslashes.
+        if "\\" in path:
+            return (name, path)
+        path = path.rpartition("/")[0]
+    directory = path.strip().replace("\\", "/").rstrip("/") or "Scripts"
+    if directory.lower() == "assets":
+        directory = ""
+    elif directory.lower().startswith("assets/"):
+        directory = directory[7:]
+    return (name, directory)
+
+
+def require_script_verification_capacity(commands):
+    if len(commands) <= MAX_SELECTED_SCRIPTS:
+        return
+    selectors = {
+        _script_selector(command["params"], index)
+        for index, command in enumerate(commands)
+        if _write_action(command)
+    }
+    if len(selectors) > MAX_SELECTED_SCRIPTS:
+        raise ValueError(
+            f"verification='scripts' supports at most {MAX_SELECTED_SCRIPTS} distinct script "
+            "targets per batch. Split the commands before submitting them."
+        )
 
 
 async def complete_batch(ctx, instance, response, commands):
@@ -18,9 +61,8 @@ async def complete_batch(ctx, instance, response, commands):
     selected_indices = []
     excluded = 0
     for index, command in enumerate(commands):
-        action = command.get("params", {}).get("action")
-        action = action.lower() if isinstance(action, str) else None
-        if command.get("tool") != "manage_script" or action not in _SOURCE_WRITES:
+        action = _write_action(command)
+        if action is None:
             excluded += 1
             continue
         if index >= len(results) or index >= len(outcomes):

@@ -32,6 +32,44 @@ async def test_large_batch_honors_selected_editor_capacity(batch_module, monkeyp
     assert len(sends[-1][2]["commands"]) == 300
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("distinct_scripts", "verification", "admitted"),
+    [(256, "scripts", True), (257, "scripts", False), (257, "off", True)],
+)
+async def test_script_verification_capacity_precedes_writes(
+    batch_module, monkeypatch, distinct_scripts, verification, admitted
+):
+    sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 1000})
+    commands = [
+        {"tool": "manage_script", "params": {"action": "Update", "name": f"Script{i}"}}
+        for i in range(distinct_scripts)
+    ]
+    commands.extend(
+        [
+            {"tool": "manage_script", "params": {"action": "delete", "name": "Script0"}},
+            {
+                "tool": "manage_script",
+                "params": {
+                    "action": "edit",
+                    "name": "Script0",
+                    "path": "Assets/Scripts/Script0.cs",
+                },
+            },
+            {"tool": "manage_script", "params": {"action": "read", "name": "Other"}},
+        ]
+    )
+    if admitted:
+        await batch_module.batch_execute(Context("A@hash-a"), commands, verification=verification)
+        assert sends[-1][1] == "batch_execute"
+    else:
+        with pytest.raises(ValueError, match="256 distinct script"):
+            await batch_module.batch_execute(
+                Context("A@hash-a"), commands, verification=verification
+            )
+        assert sends == []
+
+
 class Context:
     def __init__(self, instance, user="user-a"):
         self.instance = instance

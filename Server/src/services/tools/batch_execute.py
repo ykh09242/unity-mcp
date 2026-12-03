@@ -189,7 +189,7 @@ async def batch_execute(
     ] = None,
     verification: Annotated[
         Literal["off", "scripts"],
-        "scripts runs one final verification for confirmed source writes after the native batch settles.",
+        "scripts verifies confirmed writes after the batch settles and admits up to 256 distinct script targets.",
     ] = "off",
 ) -> dict[str, Any]:
     """Execute sequentially, or request a read-only action-name preview.
@@ -253,6 +253,10 @@ async def batch_execute(
 
     # The entire normalized batch is admitted before context/settings/preflight
     # work. A later forbidden member cannot leave earlier native side effects.
+    if verification == "scripts":
+        from services.verification.batch import require_script_verification_capacity
+
+        require_script_verification_capacity(normalized_commands)
     await authorize_remote_operation("batch_execute", {"commands": normalized_commands}, ctx=ctx)
     unity_instance = await get_unity_instance_from_context(ctx)
     try:
