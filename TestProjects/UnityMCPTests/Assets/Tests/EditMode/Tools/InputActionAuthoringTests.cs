@@ -610,6 +610,150 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ReadPagesReachTheLastBindingWithTheOriginalRevision()
+        {
+            string mapId = Guid.NewGuid().ToString("D");
+            var bindings = new JArray(
+                Enumerable
+                    .Range(0, 2199)
+                    .Select(index => new JObject
+                    {
+                        ["id"] = Guid.NewGuid().ToString("D"),
+                        ["action"] = "Jump",
+                        ["path"] = "<Keyboard>/space",
+                        ["groups"] = "Group" + index,
+                    })
+            );
+            var document = new JObject
+            {
+                ["name"] = "Controls",
+                ["maps"] = new JArray(
+                    new JObject
+                    {
+                        ["id"] = mapId,
+                        ["name"] = "Main",
+                        ["actions"] = new JArray(
+                            new JObject
+                            {
+                                ["id"] = Guid.NewGuid().ToString("D"),
+                                ["name"] = "Jump",
+                                ["type"] = "Button",
+                            }
+                        ),
+                        ["bindings"] = bindings,
+                    }
+                ),
+                ["controlSchemes"] = new JArray(),
+            };
+            File.WriteAllText(AssetPathUtility.GetFullAssetPath(path), document.ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+
+            JObject page = Succeed("read");
+            string revision = page.Value<string>("revision");
+            int count = page["rows"].Count();
+            while (page["next_cursor"].Type != JTokenType.Null)
+            {
+                int cursor = page.Value<int>("next_cursor");
+                Assert.AreEqual(count, cursor);
+                page = Succeed("read", new JObject { ["cursor"] = cursor, ["expected_revision"] = revision });
+                Assert.AreEqual(revision, page.Value<string>("revision"));
+                count += page["rows"].Count();
+            }
+
+            Assert.AreEqual(2201, page.Value<int>("total"));
+            Assert.AreEqual(2201, count);
+            Assert.AreEqual((string)bindings.Last["id"], (string)page["rows"].Last["id"]);
+        }
+
+        [Test]
+        public void ReadRoundTripsAuthoredActionOptionsAndDeviceRequirements()
+        {
+            Type actionType = assetType.Assembly.GetType(assetType.Namespace + ".InputAction");
+            if (actionType?.GetProperty("processors") == null || actionType.GetProperty("interactions") == null)
+                Assert.Ignore("This Input System generation has no action-level processors or interactions.");
+            string mapId = Guid.NewGuid().ToString("D");
+            var document = new JObject
+            {
+                ["name"] = "Controls",
+                ["maps"] = new JArray(
+                    new JObject
+                    {
+                        ["id"] = mapId,
+                        ["name"] = "Main",
+                        ["actions"] = new JArray(),
+                        ["bindings"] = new JArray(),
+                    }
+                ),
+                ["controlSchemes"] = new JArray(
+                    new JObject
+                    {
+                        ["name"] = "Desktop",
+                        ["bindingGroup"] = "Keyboard",
+                        ["devices"] = new JArray(
+                            new JObject
+                            {
+                                ["devicePath"] = "<Keyboard>",
+                                ["isOptional"] = false,
+                                ["isOR"] = false,
+                            }
+                        ),
+                    },
+                    new JObject
+                    {
+                        ["name"] = "Controller",
+                        ["bindingGroup"] = "Gamepad",
+                        ["devices"] = new JArray(
+                            new JObject
+                            {
+                                ["devicePath"] = "<Gamepad>",
+                                ["isOptional"] = false,
+                                ["isOR"] = false,
+                            },
+                            new JObject
+                            {
+                                ["devicePath"] = "<Joystick>",
+                                ["isOptional"] = true,
+                                ["isOR"] = true,
+                            }
+                        ),
+                    }
+                ),
+            };
+            File.WriteAllText(AssetPathUtility.GetFullAssetPath(path), document.ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+
+            const string processors = "scale(factor=2)";
+            const string interactions = "hold(duration=0.3)";
+            string id = Edit(
+                    "add_action",
+                    new JObject
+                    {
+                        ["map_id"] = mapId,
+                        ["name"] = "Charge",
+                        ["action_type"] = "Value",
+                        ["expected_control_type"] = "Axis",
+                        ["processors"] = processors,
+                        ["interactions"] = interactions,
+                    }
+                )
+                .Value<string>("created_id");
+            JToken[] rows = Succeed("read")["rows"].ToArray();
+
+            JToken action = rows.Single(row => (string)row["id"] == id);
+            Assert.AreEqual("Axis", (string)action["expected_control_type"]);
+            Assert.AreEqual(processors, (string)action["processors"]);
+            Assert.AreEqual(interactions, (string)action["interactions"]);
+            JToken[] schemes = rows.Where(row => (string)row["kind"] == "control_scheme").ToArray();
+            CollectionAssert.AreEqual(new[] { "Desktop", "Controller" }, schemes.Select(row => (string)row["name"]));
+            CollectionAssert.AreEqual(new[] { "Keyboard", "Gamepad" }, schemes.Select(row => (string)row["binding_group"]));
+            JToken[] devices = rows.Where(row => (string)row["kind"] == "device_requirement").ToArray();
+            CollectionAssert.AreEqual(new[] { "<Keyboard>", "<Gamepad>", "<Joystick>" }, devices.Select(row => (string)row["device_path"]));
+            CollectionAssert.AreEqual(new[] { 0, 1, 1 }, devices.Select(row => (int)row["scheme_index"]));
+            CollectionAssert.AreEqual(new[] { false, false, true }, devices.Select(row => (bool)row["is_optional"]));
+            CollectionAssert.AreEqual(new[] { false, false, true }, devices.Select(row => (bool)row["is_or"]));
+        }
+
+        [Test]
         public void Author_MapAndTwoBindings_ReimportPreservesNativeIds()
         {
             // Given an actual imported action asset and its first map/action/binding.

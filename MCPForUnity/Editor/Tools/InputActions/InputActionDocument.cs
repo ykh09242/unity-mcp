@@ -14,6 +14,13 @@ namespace MCPForUnity.Editor.Tools.InputActions
     internal static class InputActionDocument
     {
         internal const int MaxBytes = 16 * 1024 * 1024;
+        internal const int MaxMaps = 256;
+        internal const int MaxActions = 8192;
+        internal const int MaxBindings = 32768;
+        internal const int MaxControlSchemes = 256;
+
+        // Each projected row, including each device requirement, needs its own JSON object (at least two bytes).
+        internal const int MaxCursor = MaxBytes / 2;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
         internal static byte[] ReadBytes(string path)
@@ -104,8 +111,8 @@ namespace MCPForUnity.Editor.Tools.InputActions
             var ids = new HashSet<Guid>();
             var mapNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             JArray maps = Array(document, "maps");
-            if (maps.Count > 256 || Array(document, "controlSchemes").Count > 256)
-                throw new InvalidOperationException("InputAction maps/control schemes exceed 256.");
+            if (maps.Count > MaxMaps || Array(document, "controlSchemes").Count > MaxControlSchemes)
+                throw new InvalidOperationException($"InputAction exceeds {MaxMaps} maps or {MaxControlSchemes} control schemes.");
             int actions = 0,
                 bindings = 0;
             foreach (JObject map in Objects(maps))
@@ -131,8 +138,8 @@ namespace MCPForUnity.Editor.Tools.InputActions
                 }
             }
             if (
-                actions > 8192
-                || bindings > 32768
+                actions > MaxActions
+                || bindings > MaxBindings
                 || document.Descendants().OfType<JValue>().Any(value => value.Type == JTokenType.String && value.ToString().Length > 1024)
             )
                 throw new InvalidOperationException("InputAction document exceeds action/binding/string bounds.");
@@ -311,20 +318,31 @@ namespace MCPForUnity.Editor.Tools.InputActions
             return created;
         }
 
-        internal static List<JObject> Rows(JObject document)
+        internal static List<JObject> ReadPage(JObject document, int cursor, int size, out int total)
         {
-            var rows = new List<JObject>();
+            var rows = new List<JObject>(size);
+            int index = 0;
+            bool IncludeRow()
+            {
+                int rowIndex = index++;
+                return rowIndex >= cursor && rowIndex - cursor < size;
+            }
+
             foreach (JObject map in Objects(Array(document, "maps")))
             {
-                rows.Add(
-                    new JObject
-                    {
-                        ["kind"] = "map",
-                        ["id"] = map["id"],
-                        ["name"] = map["name"],
-                    }
-                );
+                if (IncludeRow())
+                    rows.Add(
+                        new JObject
+                        {
+                            ["kind"] = "map",
+                            ["id"] = map["id"],
+                            ["name"] = map["name"],
+                        }
+                    );
                 foreach (JObject action in Objects(Array(map, "actions")))
+                {
+                    if (!IncludeRow())
+                        continue;
                     rows.Add(
                         new JObject
                         {
@@ -338,10 +356,16 @@ namespace MCPForUnity.Editor.Tools.InputActions
                                     : action["initialStateCheck"] is JValue { Value: true } ? "Value"
                                     : null
                                 ),
+                            ["expected_control_type"] = StringValue(action["expectedControlType"]) ?? StringValue(action["expectedControlLayout"]),
+                            ["interactions"] = StringValue(action["interactions"]),
+                            ["processors"] = StringValue(action["processors"]),
                         }
                     );
+                }
                 foreach (var (binding, reference) in Bindings(map))
                 {
+                    if (!IncludeRow())
+                        continue;
                     var row = (JObject)binding.DeepClone();
                     row["kind"] = "binding";
                     row["map_id"] = map["id"];
@@ -349,8 +373,43 @@ namespace MCPForUnity.Editor.Tools.InputActions
                     rows.Add(row);
                 }
             }
+            int schemeIndex = 0;
+            foreach (JObject scheme in Array(document, "controlSchemes").OfType<JObject>())
+            {
+                int currentScheme = schemeIndex++;
+                if (IncludeRow())
+                    rows.Add(
+                        new JObject
+                        {
+                            ["kind"] = "control_scheme",
+                            ["scheme_index"] = currentScheme,
+                            ["name"] = StringValue(scheme["name"]),
+                            ["binding_group"] = StringValue(scheme["bindingGroup"]),
+                        }
+                    );
+                if (!(scheme["devices"] is JArray devices))
+                    continue;
+                foreach (JObject device in devices.OfType<JObject>())
+                {
+                    if (!IncludeRow())
+                        continue;
+                    rows.Add(
+                        new JObject
+                        {
+                            ["kind"] = "device_requirement",
+                            ["scheme_index"] = currentScheme,
+                            ["device_path"] = StringValue(device["devicePath"]),
+                            ["is_optional"] = device["isOptional"] is JValue { Value: true },
+                            ["is_or"] = device["isOR"] is JValue { Value: true },
+                        }
+                    );
+                }
+            }
+            total = index;
             return rows;
         }
+
+        private static JToken StringValue(JToken value) => value?.Type == JTokenType.String ? value : null;
 
         private static IEnumerable<string> Identities(JObject document)
         {

@@ -46,7 +46,8 @@ Text = Annotated[str, Field(strict=True, max_length=512)]
 Name = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 AssetPath = Annotated[str, Field(strict=True, min_length=1, max_length=2048)]
 PageSize = Annotated[int, Field(strict=True, ge=1, le=100)]
-Cursor = Annotated[int, Field(strict=True, ge=0, le=2048)]
+# Match InputActionDocument.MaxCursor: every row needs a JSON object in the 16 MiB source.
+Cursor = Annotated[int, Field(strict=True, ge=0, le=(16 * 1024 * 1024) // 2)]
 LocalSelector = Annotated[
     str,
     Field(
@@ -174,6 +175,8 @@ class InputActionRequest(BaseModel):
     description=(
         "Author optional Input System .inputactions assets in idle Edit Mode. capabilities/read "
         "are bounded reads; read returns stored GUIDs and a raw source revision. Legacy binding rows can lack IDs. "
+        "Reads include action options, control schemes and device requirements linked by scheme_index. "
+        "Follow next_cursor with the same expected_revision. "
         "create_asset requires an unoccupied Assets path and existing parent. add_map/add_action/"
         "add_binding/set_binding/remove_binding require expected_revision; exact GUID selectors avoid "
         "name ambiguity. edit accepts 1..64 ordered commands, validates the final candidate and imports once. "

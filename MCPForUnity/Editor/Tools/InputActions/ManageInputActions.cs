@@ -13,6 +13,7 @@ namespace MCPForUnity.Editor.Tools.InputActions
     [McpForUnityTool("manage_input_actions", AutoRegister = false, Group = "core")]
     public static class ManageInputActions
     {
+        private const int MaxPageSize = 100;
         internal static readonly Type AssetType = Type.GetType("UnityEngine.InputSystem.InputActionAsset, Unity.InputSystem")
             ?? Type.GetType("UnityEngine.Experimental.Input.InputActionAsset, Unity.InputSystem");
         internal static readonly MethodInfo FromJson = JsonMethod("FromJson", BindingFlags.Static, AssetType, typeof(string));
@@ -321,22 +322,22 @@ namespace MCPForUnity.Editor.Tools.InputActions
             string revision = InputActionDocument.Digest(bytes);
             JObject document = InputActionDocument.Parse(bytes);
             InputActionDocument.Validate(document);
-            int size = Integer(p, "page_size", 100, 1, 100),
-                cursor = Integer(p, "cursor", 0, 0, 2048);
+            int size = Integer(p, "page_size", MaxPageSize, 1, MaxPageSize),
+                cursor = Integer(p, "cursor", 0, 0, InputActionDocument.MaxCursor);
             string expected = Text(p, "expected_revision", false, 64);
             if ((cursor > 0 && expected == null) || (expected != null && expected != revision))
                 throw new InvalidOperationException("Paged continuation requires the unchanged source revision.");
-            var rows = InputActionDocument.Rows(document);
-            if (cursor > rows.Count)
+            var rows = InputActionDocument.ReadPage(document, cursor, size, out int total);
+            if (cursor > total)
                 throw new ArgumentException("cursor exceeds the available row count.");
             return new
             {
                 path,
                 asset_guid = AssetDatabase.AssetPathToGUID(path),
                 revision,
-                rows = rows.Skip(cursor).Take(size).ToArray(),
-                total = rows.Count,
-                next_cursor = cursor + size < rows.Count ? (int?)(cursor + size) : null,
+                rows,
+                total,
+                next_cursor = cursor + rows.Count < total ? (int?)(cursor + rows.Count) : null,
                 undo_status = InputActionFileUndo.Status(path),
                 creation_undo = false,
                 undo_scope = "current_editor_domain_conditional_file_restore",
@@ -370,10 +371,12 @@ namespace MCPForUnity.Editor.Tools.InputActions
                 max_edit_commands = 64,
                 local_selector_syntax = "$ref (earlier same-request creation of the matching kind)",
                 max_source_bytes = InputActionDocument.MaxBytes,
-                max_maps = 32,
-                max_actions = 256,
-                max_bindings = 1024,
-                max_page_size = 100,
+                max_maps = InputActionDocument.MaxMaps,
+                max_actions = InputActionDocument.MaxActions,
+                max_bindings = InputActionDocument.MaxBindings,
+                max_control_schemes = InputActionDocument.MaxControlSchemes,
+                max_cursor = InputActionDocument.MaxCursor,
+                max_page_size = MaxPageSize,
                 max_domain_undo_edits = 32,
                 simple_binding_authoring = CanAuthor && BindingIds,
                 creation_undo = false,
