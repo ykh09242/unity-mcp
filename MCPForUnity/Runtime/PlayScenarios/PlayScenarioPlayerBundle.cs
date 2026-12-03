@@ -391,6 +391,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             reproduction["build_id"] = buildId == null ? JValue.CreateNull() : new JValue(buildId);
             reproduction["build_source_revision"] = buildRevision == null ? JValue.CreateNull() : new JValue(buildRevision);
             reproduction["payload_hash"] = payloadHash == null ? JValue.CreateNull() : new JValue(payloadHash);
+            reproduction["batch_mode"] = Application.isBatchMode;
             reproduction["payload_verification"] = SchemaVersion == 2 ? "launcher_admission" : "unverified_legacy";
             if (ReplaySeed.HasValue)
             {

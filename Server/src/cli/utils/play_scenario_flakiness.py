@@ -43,6 +43,7 @@ class Reproduction(BaseModel):
     source_revision: IdentityText | None = None
     build_id: IdentityText | None = None
     payload_hash: IdentityText | None = None
+    batch_mode: Annotated[bool, Field(strict=True)] | None = None
     requested_replay_seed: Annotated[int, Field(strict=True, ge=-(2**31), lt=2**31)] | None = None
     requested_start_delay_frames: Annotated[int, Field(strict=True, ge=0, le=120)] | None = None
     replay_seed_applied: Annotated[bool, Field(strict=True)] | None = None
@@ -187,6 +188,9 @@ def analyze_flakiness(sources: tuple[Path, ...]) -> FlakinessAnalysis:
                 timeout_ms is not None
                 and timeout_ms > 0
                 and replay_known
+                and (
+                    run.execution_environment != "player" or run.reproduction.batch_mode is not None
+                )
                 and run.reproduction.definition_hash
                 and run.execution_environment
                 and run.reproduction.unity_version

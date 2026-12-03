@@ -229,12 +229,14 @@ def test_failure_codes_are_matched_to_native_step_identity(tmp_path):
     assert result.groups[0].original_outcomes[0].cleanup_failures[0].code == "CLEANUP_QUERY_FAILED"
 
 
-@pytest.mark.parametrize("difference", ["timeout", "seed", "delay", "legacy", "same"])
+@pytest.mark.parametrize(
+    "difference", ["timeout", "seed", "delay", "batch_mode", "legacy_mode", "legacy", "same"]
+)
 def test_player_settings_partition_history(tmp_path, difference):
     first = report(states=("timed_out",), execution_environment="player", timeout_seconds=60)
     second = report(job_id="pass", execution_environment="player", timeout_seconds=60)
     for run in (first, second):
-        run["reproduction"].update(replay_seed=3, start_delay_frames=0)
+        run["reproduction"].update(replay_seed=3, start_delay_frames=0, batch_mode=False)
     if difference == "same":
         second["reproduction"].update(
             requested_replay_seed=3, requested_start_delay_frames=0, replay_seed_applied=True
@@ -245,6 +247,11 @@ def test_player_settings_partition_history(tmp_path, difference):
         first["reproduction"]["replay_seed"] = 4
     elif difference == "delay":
         first["reproduction"]["start_delay_frames"] = 1
+    elif difference == "batch_mode":
+        first["reproduction"]["batch_mode"] = True
+    elif difference == "legacy_mode":
+        for run in (first, second):
+            del run["reproduction"]["batch_mode"]
     elif difference == "legacy":
         for run in (first, second):
             del run["reproduction"]["replay_seed"]
@@ -257,4 +264,6 @@ def test_player_settings_partition_history(tmp_path, difference):
     )
     assert len(result.groups) == (1 if difference == "same" else 2)
     assert any(group.intermittent for group in result.groups) == (difference == "same")
-    assert result.status == ("incomplete" if difference == "legacy" else "analyzed")
+    assert result.status == (
+        "incomplete" if difference in ("legacy", "legacy_mode") else "analyzed"
+    )

@@ -110,6 +110,7 @@ namespace MCPForUnityTests
             Assert.That(report["reproduction"]["build_source_revision"].Type, Is.EqualTo(JTokenType.Null));
             Assert.That(JObject.Parse(report.ToString())["reproduction"]["build_source_revision"].Type, Is.EqualTo(JTokenType.Null));
             Assert.That((string)report["reproduction"]["payload_verification"], Is.EqualTo("launcher_admission"));
+            Assert.That((bool?)report["reproduction"]["batch_mode"], Is.EqualTo(UnityEngine.Application.isBatchMode));
         }
 
         [Test]
@@ -140,6 +141,7 @@ namespace MCPForUnityTests
             var report = new JObject { ["reproduction"] = new JObject() };
             parsed.AddReproduction(report, bundle);
             Assert.That((string)report["reproduction"]["payload_verification"], Is.EqualTo("unverified_legacy"));
+            Assert.That((bool?)report["reproduction"]["batch_mode"], Is.EqualTo(UnityEngine.Application.isBatchMode));
             foreach (string field in new[] { "build_id", "build_source_revision", "payload_hash" })
             {
                 Assert.That(report["reproduction"][field].Type, Is.EqualTo(JTokenType.Null));
