@@ -11,9 +11,10 @@ namespace MCPForUnity.Editor.Helpers
     {
         internal static string PendingImporterEdits(AssetImporter importer)
         {
-            return importer != null && EditorUtility.IsDirty(importer)
-                ? $"Texture importer has pending unsaved edits. Save or discard them before reimporting '{importer.assetPath}'."
-                : null;
+            if (importer == null || !EditorUtility.IsDirty(importer))
+                return null;
+            string importerKind = importer is AudioImporter ? "Audio" : "Texture";
+            return $"{importerKind} importer has pending unsaved edits. Save or discard them before reimporting '{importer.assetPath}'.";
         }
 
         internal static string OutputExtension(string assetPath)

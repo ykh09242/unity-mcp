@@ -134,6 +134,42 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ImportPolicy_PendingImporterEditPreservesMemoryMetaAndDirtyFlag()
+        {
+            string path = Wav();
+            string metaPath = Path.Combine(Application.dataPath, path.Substring(7)) + ".meta";
+            byte[] metaBefore = File.ReadAllBytes(metaPath);
+            var importer = (AudioImporter)AssetImporter.GetAtPath(path);
+            bool pendingMono = !importer.forceToMono;
+            bool requestedBackground = !importer.loadInBackground;
+            importer.forceToMono = pendingMono;
+            EditorUtility.SetDirty(importer);
+            var request = new JObject
+            {
+                ["action"] = "apply_import_settings",
+                ["target"] = path,
+                ["settings"] = new JObject { ["load_in_background"] = requestedBackground },
+            };
+
+            var refused = Send(request);
+
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            Assert.That(refused.Value<string>("message"), Does.Contain("Audio importer has pending unsaved edits"));
+            importer = (AudioImporter)AssetImporter.GetAtPath(path);
+            Assert.IsTrue(EditorUtility.IsDirty(importer));
+            Assert.AreEqual(pendingMono, importer.forceToMono);
+            Assert.AreNotEqual(requestedBackground, importer.loadInBackground);
+            CollectionAssert.AreEqual(metaBefore, File.ReadAllBytes(metaPath));
+
+            importer.SaveAndReimport();
+            var applied = Send(request);
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            importer = (AudioImporter)AssetImporter.GetAtPath(path);
+            Assert.AreEqual(pendingMono, importer.forceToMono);
+            Assert.AreEqual(requestedBackground, importer.loadInBackground);
+        }
+
+        [Test]
         public void ImportPolicy_ApplyPlatformReadbackPreservesDefaultsGuidAndSceneReference()
         {
             // Given

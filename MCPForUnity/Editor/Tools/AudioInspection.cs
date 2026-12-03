@@ -447,6 +447,8 @@ namespace MCPForUnity.Editor.Tools
             if (preload.HasValue)
                 sample.preloadAudioData = preload.Value;
 #endif
+            if (TextureOps.PendingImporterEdits(importer) is string pending)
+                return new ErrorResponse(pending);
             object before = Snapshot(importer, platform, selector, out _);
             Undo.RegisterCompleteObjectUndo(importer, "Apply audio import settings");
             if (clear)

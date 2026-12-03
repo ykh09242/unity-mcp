@@ -325,6 +325,8 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             validateFrameCount?.Invoke(cols * rows);
             if (diagnostics.HasErrors)
                 return diagnostics.Fail();
+            if (TextureOps.PendingImporterEdits(importer) is string pending)
+                return diagnostics.Fail("IMPORTER_DIRTY", pending);
 
             var snapshot = new ImporterSnapshot(importer);
             try

@@ -812,6 +812,34 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void SliceSheet_PendingImporterEditPreservesMemoryMetaAndDirtyFlag()
+        {
+            string path = CreateSheet("dirtyImporter", 4, 1);
+            string metaPath = AssetPathUtility.GetFullAssetPath(path) + ".meta";
+            byte[] metaBefore = File.ReadAllBytes(metaPath);
+            string sliceSettingsBefore = ImportState(path);
+            var importer = (TextureImporter)AssetImporter.GetAtPath(path);
+            bool pendingReadable = !importer.isReadable;
+            importer.isReadable = pendingReadable;
+            EditorUtility.SetDirty(importer);
+
+            var refused = Slice(path, 4, 1);
+
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            Assert.That(refused["diagnostics"].ToString(), Does.Contain("IMPORTER_DIRTY"));
+            importer = (TextureImporter)AssetImporter.GetAtPath(path);
+            Assert.IsTrue(EditorUtility.IsDirty(importer));
+            Assert.AreEqual(pendingReadable, importer.isReadable);
+            Assert.AreEqual(sliceSettingsBefore, ImportState(path));
+            CollectionAssert.AreEqual(metaBefore, File.ReadAllBytes(metaPath));
+
+            importer.SaveAndReimport();
+            var applied = Slice(path, 4, 1);
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreEqual(pendingReadable, ((TextureImporter)AssetImporter.GetAtPath(path)).isReadable);
+        }
+
+        [Test]
         public void SliceSheet_ProducesOneSpritePerGridCell()
         {
             string path = CreateSheet("grid", 4, 2);
