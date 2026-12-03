@@ -19,6 +19,7 @@ namespace MCPForUnity.Editor.Tools.Build
     public class BuildJob
     {
         public string JobId { get; }
+        internal string RequestHash { get; set; }
         private BuildJobState state = BuildJobState.Pending;
         public BuildJobState State
         {

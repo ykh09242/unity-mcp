@@ -1,6 +1,7 @@
 """Build CLI settings and machine-readable pending responses."""
 
 import json
+import re
 import shlex
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ from click.testing import CliRunner
 
 from cli.commands.build import build
 from cli.utils.config import CLIConfig
+from cli.utils.connection import UnityCommandError
 
 
 @pytest.mark.parametrize(
@@ -134,7 +136,26 @@ def test_plan_cli_payload_and_terminal_json(args, expected):
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == reply
     assert send.call_count == 1
+    if expected["action"] in {"build", "build_from_plan"}:
+        build_id = send.call_args.args[1]["build_id"]
+        assert re.fullmatch("build-[0-9a-f]{32}", build_id)
+        expected = {**expected, "build_id": build_id}
     assert send.call_args.args[:2] == ("manage_build", expected)
+
+
+@pytest.mark.parametrize(
+    "args", [["run"], ["run", "--expected-plan", "a" * 64], ["batch", "--targets", "windows64"]]
+)
+def test_lost_start_reply_returns_only_its_targeted_status(args):
+    error = UnityCommandError({"success": False, "data": {"reason": "outcome_unknown"}})
+    with patch("cli.commands.build.run_command", side_effect=error) as send:
+        with patch("cli.utils.connection.get_config", return_value=CLIConfig(format="json")):
+            result = CliRunner().invoke(build, args)
+    assert result.exit_code == 1
+    job_id = send.call_args.args[1]["build_id"]
+    data = json.loads(result.output)["data"]
+    assert data["job_id"] == job_id
+    assert data["next_action"]["arguments"] == {"action": "status", "job_id": job_id}
 
 
 @pytest.mark.parametrize("value", ["", "a" * 63, "g" * 64, "a" * 65, " a" * 32])

@@ -170,11 +170,14 @@ namespace MCPForUnity.Editor.Tools.Build
             new BuildQueueTombstone
             {
                 Id = entry.Id,
+                RequestHash = entry.RequestHash,
                 ChildIds = entry.Children.Select(child => child.JobId).ToArray(),
                 DeadlineUnixMs = entry.DeadlineUnixMs,
             };
 
         internal bool ContainsRetainedId(string id) => history != null && history.Any(item => item.Id == id || item.ChildIds.Contains(id));
+
+        internal BuildQueueTombstone RetainedEntry(string id) => history?.FirstOrDefault(item => item.Id == id);
 
         private static void ValidateHistory(List<BuildQueueEntry> entries, List<BuildQueueTombstone> retained)
         {
@@ -198,7 +201,7 @@ namespace MCPForUnity.Editor.Tools.Build
             }
         }
 
-        private static string Hash(string value)
+        internal static string Hash(string value)
         {
             using (SHA256 hash = SHA256.Create())
                 return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", "").ToLowerInvariant();
@@ -250,6 +253,9 @@ namespace MCPForUnity.Editor.Tools.Build
     internal sealed class BuildQueueTombstone
     {
         public string Id;
+
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string RequestHash;
         public string[] ChildIds;
         public long DeadlineUnixMs;
     }
@@ -257,6 +263,9 @@ namespace MCPForUnity.Editor.Tools.Build
     internal sealed class BuildQueueEntry
     {
         public string Id;
+
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string RequestHash;
         public bool Batch;
         public bool Cancelled;
         public int CurrentIndex;
@@ -272,6 +281,7 @@ namespace MCPForUnity.Editor.Tools.Build
             new BuildQueueEntry
             {
                 Id = job.JobId,
+                RequestHash = job.RequestHash,
                 DeadlineUnixMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds(),
                 Children = new List<BuildQueueChild> { BuildQueueChild.Capture(job, options) },
             };
@@ -403,6 +413,27 @@ namespace MCPForUnity.Editor.Tools.Build
         }
 
         private static List<BuildQueueEntry> Entries => entries ??= Journal.Load();
+
+        internal static bool IsStartReplay(string id, string requestHash)
+        {
+            var entry = Entries.FirstOrDefault(item => item.Id == id);
+            var retained = Journal.RetainedEntry(id);
+            if (entry != null || retained != null)
+            {
+                if ((entry?.RequestHash ?? retained?.RequestHash) == requestHash)
+                    return true;
+                throw new InvalidOperationException("The build ID is already bound to a different command.");
+            }
+            // A legacy record, batch child or prior-session report cannot prove an identical start.
+            if (
+                BuildJobStore.GetBuildJob(id) != null
+                || BuildJobStore.GetBatchJob(id) != null
+                || Journal.ContainsRetainedId(id)
+                || BuildReportStore.FindStatus(id) != null
+            )
+                throw new InvalidOperationException("The build ID already exists. Observe the original job with status.");
+            return false;
+        }
 
         internal static void Enqueue(BuildQueueEntry entry, Action beforeBuild = null, IEnumerable<BuildJob> jobs = null, BatchJob batch = null)
         {

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
@@ -29,6 +30,26 @@ internal static class BuildPreflightHarness
 
     private static IDictionary Store(string name) =>
         (IDictionary)typeof(BuildJobStore).GetField(name, BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+
+    private static void CheckStartReplay(string action)
+    {
+        Reset();
+        string id = (action == "batch" ? "batch-" : "build-") + Guid.NewGuid().ToString("N");
+        var request = new JObject { ["action"] = action, ["build_id"] = id };
+        if (action == "batch")
+            request["targets"] = new JArray("windows64");
+        if (action == "build_from_plan")
+            request["expected_plan_sha256"] = PlanHash(new JObject { ["action"] = "plan" });
+        var first = Call(request);
+        Check(first.Value<bool>("success") && first.SelectToken("data.job_id")?.Value<string>() == id, "starts with preallocated ID " + action);
+        int count = Store("_buildJobs").Count;
+        var replay = Call(new JObject(request.Properties().Reverse()));
+        Check(replay.Value<bool>("success") && replay.SelectToken("data.job_id")?.Value<string>() == id, "identical retry observes " + action);
+        request["development"] = true;
+        var conflict = Call(request);
+        Check(!conflict.Value<bool>("success") && (conflict.Value<string>("error") ?? "").Contains("different command"), "rejects changed start " + action);
+        Check(Store("_buildJobs").Count == count && BuildPipeline.Builds == 0, "no new work on start recovery " + action);
+    }
 
     private static void Reset()
     {
@@ -408,6 +429,8 @@ internal static class BuildPreflightHarness
     private static int RunFixture(string[] args)
     {
         outputRoot = Path.Combine(Path.GetFullPath(args[0]), "never-created-output");
+        foreach (string action in new[] { "build", "batch", "build_from_plan" })
+            CheckStartReplay(action);
         LostBatchStatus();
         Reject(JObject.Parse("{action:'batch',targets:{invalid:true},profiles:['Assets/Valid.asset']}"), "targets");
         Reset();

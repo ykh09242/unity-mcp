@@ -5,6 +5,7 @@ from typing import Annotated, Any, Optional, Literal
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
+from models.build_job import new_build_id, recover_build_response
 
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
@@ -384,5 +385,10 @@ async def manage_build(
         if val is not None:
             params_dict[key] = val
 
+    is_start = action_lower in {"build", "build_from_plan", "batch"}
+    if is_start:
+        params_dict["build_id"] = new_build_id(action_lower)
     response = await _send_build_command(ctx, params_dict)
+    if is_start and response.get("success") is False:
+        response = recover_build_response(response, params_dict["build_id"])
     return await complete_job(ctx, observation_target, "build", response, wait_timeout)

@@ -1,6 +1,7 @@
 """Tests for manage_build MCP tool."""
 
 import asyncio
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -71,6 +72,7 @@ def test_build_forwards_params(mock_unity):
 def test_build_omits_none_params(mock_unity):
     asyncio.run(manage_build(SimpleNamespace(), action="build"))
     params = mock_unity["params"]
+    assert re.fullmatch("build-[0-9a-f]{32}", params.pop("build_id"))
     assert params == {"action": "build"}
 
 
@@ -257,6 +259,7 @@ def test_cancel_forwards_job_id(mock_unity):
 def test_batch_without_targets_sends_minimal_params(mock_unity):
     asyncio.run(manage_build(SimpleNamespace(), action="batch"))
     params = mock_unity["params"]
+    assert re.fullmatch("batch-[0-9a-f]{32}", params.pop("build_id"))
     assert params == {"action": "batch"}
 
 
@@ -378,6 +381,8 @@ def test_plan_actions_preserve_resolved_input_transport(action, mock_unity):
         )
     )
     assert result["success"] is True
+    if action == "build_from_plan":
+        assert re.fullmatch("build-[0-9a-f]{32}", mock_unity["params"].pop("build_id"))
     assert mock_unity["params"] == {
         "action": action,
         "target": "windows64",
@@ -439,3 +444,43 @@ def test_plan_input_validation_precedes_transport(action, extra, mock_unity):
     result = asyncio.run(manage_build(SimpleNamespace(), action=action, **kwargs, **extra))
     assert result["success"] is False
     assert "tool_name" not in mock_unity
+
+
+@pytest.mark.parametrize("action", ["build", "build_from_plan", "batch"])
+def test_lost_reply_identifies_original_build_among_concurrent_starts(action, monkeypatch):
+    async def exercise():
+        admitted = {}
+        second_started = asyncio.Event()
+        first_started = asyncio.Event()
+
+        async def send(ctx, params):
+            if params["action"] == "status":
+                return {"success": True, "data": {"original": admitted[params["job_id"]]}}
+            job_id = params["build_id"]
+            assert job_id not in admitted
+            admitted[job_id] = len(admitted) + 1
+            if len(admitted) == 1:
+                first_started.set()
+                await asyncio.wait_for(second_started.wait(), timeout=2)
+                return {
+                    "success": False,
+                    "data": {"dispatch": "dispatched", "phase": "result_delivery"},
+                }
+            second_started.set()
+            return {"success": True, "data": {"job_id": job_id}}
+
+        monkeypatch.setattr("services.tools.manage_build._send_build_command", send)
+        args = {"expected_plan_sha256": "a" * 64} if action == "build_from_plan" else {}
+        ctx = SimpleNamespace()
+        pending = asyncio.create_task(manage_build(ctx, action=action, **args))
+        await asyncio.wait_for(first_started.wait(), timeout=2)
+        second = await manage_build(ctx, action=action, **args)
+        first = await pending
+        assert not first["success"]
+        assert first["data"]["job_id"] != second["data"]["job_id"]
+        next_action = first["data"]["next_action"]
+        assert next_action["tool"] == "manage_build"
+        assert next_action["arguments"] == {"action": "status", "job_id": first["data"]["job_id"]}
+        assert (await manage_build(ctx, **next_action["arguments"]))["data"] == {"original": 1}
+
+    asyncio.run(exercise())

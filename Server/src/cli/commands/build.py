@@ -1,14 +1,22 @@
 """Build management CLI commands."""
 
 import re
+from json import JSONDecodeError
 
 import click
+import httpx
 from typing import Optional
 
 from cli.utils.followup import followup_command
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_info
-from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.connection import (
+    UnityCommandError,
+    UnityConnectionError,
+    run_command,
+    handle_unity_errors,
+)
+from models.build_job import new_build_id, recover_build_response
 
 
 @click.group()
@@ -47,6 +55,39 @@ def _expected_plan_hash(ctx, param, value):
             "must be exactly 64 hexadecimal characters from build plan", ctx=ctx, param=param
         )
     return value
+
+
+def _start_build(params: dict, config) -> dict:
+    build_id = new_build_id(params["action"])
+    try:
+        return run_command("manage_build", {**params, "build_id": build_id}, config)
+    except UnityCommandError as error:
+        response = recover_build_response(error.response, build_id)
+        if response is error.response:
+            raise
+    except UnityConnectionError as error:
+        if not isinstance(
+            error.__cause__ or error.__context__,
+            (
+                httpx.ReadTimeout,
+                httpx.WriteTimeout,
+                httpx.ReadError,
+                httpx.WriteError,
+                httpx.RemoteProtocolError,
+                httpx.DecodingError,
+                JSONDecodeError,
+            ),
+        ):
+            raise
+        response = recover_build_response(
+            {
+                "success": False,
+                "error": "Build reply unavailable.",
+                "data": {"reason": "outcome_unknown"},
+            },
+            build_id,
+        )
+    raise UnityCommandError(response)
 
 
 def _build_params(
@@ -170,7 +211,7 @@ def run_build(
     if expected_plan is not None:
         params["expected_plan_sha256"] = expected_plan
 
-    result = run_command("manage_build", params, config)
+    result = _start_build(params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
         job_id = (result.get("data") or {}).get("job_id")
@@ -326,7 +367,7 @@ def batch(targets, profile_paths, output_dir, development):
         params["output_dir"] = output_dir
     if development:
         params["development"] = True
-    result = run_command("manage_build", params, config)
+    result = _start_build(params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
         job_id = (result.get("data") or {}).get("job_id")

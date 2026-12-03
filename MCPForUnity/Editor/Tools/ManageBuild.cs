@@ -60,14 +60,34 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
+                string buildId = null;
+                string requestHash = null;
+                if ((action == "build" || action == "batch" || action == "build_from_plan") && @params.TryGetValue("build_id", out var idToken))
+                {
+                    buildId = idToken.Type == JTokenType.String ? (string)idToken : null;
+                    string prefix = action == "batch" ? "batch-" : "build-";
+                    if (
+                        buildId == null
+                        || buildId.Length != prefix.Length + 32
+                        || !buildId.StartsWith(prefix, StringComparison.Ordinal)
+                        || !Guid.TryParseExact(buildId.Substring(prefix.Length), "N", out var guid)
+                        || buildId != prefix + guid.ToString("N")
+                    )
+                        return new ErrorResponse("Invalid build_id for this start action.");
+                    var command = new JObject(@params.Properties().Where(prop => prop.Name != "build_id").OrderBy(prop => prop.Name, StringComparer.Ordinal));
+                    command["action"] = action;
+                    requestHash = BuildQueueJournal.Hash(command.ToString(Newtonsoft.Json.Formatting.None));
+                    if (BuildQueueCheckpoint.IsStartReplay(buildId, requestHash))
+                        return HandleStatus(new ToolParams(new JObject { ["job_id"] = buildId }));
+                }
                 switch (action)
                 {
                     case "plan":
                         return HandleBuildPlan(@params, apply: false);
                     case "build_from_plan":
-                        return HandleBuildPlan(@params, apply: true);
+                        return HandleBuildPlan(@params, apply: true, buildId, requestHash);
                     case "build":
-                        return HandleBuild(p);
+                        return HandleBuild(p, buildId, requestHash);
                     case "status":
                         return HandleStatus(p);
                     case "platform":
@@ -79,7 +99,7 @@ namespace MCPForUnity.Editor.Tools
                     case "profiles":
                         return HandleProfiles(p);
                     case "batch":
-                        return HandleBatch(p);
+                        return HandleBatch(p, buildId, requestHash);
                     case "cancel":
                         return HandleCancel(p);
                     case "clean_output":
@@ -104,7 +124,7 @@ namespace MCPForUnity.Editor.Tools
 
         // ── build ──────────────────────────────────────────────────────
 
-        private static object HandleBuild(ToolParams p)
+        private static object HandleBuild(ToolParams p, string buildId, string requestHash)
         {
             if (BuildPipeline.isBuildingPlayer)
                 return new ErrorResponse("A build is already in progress.");
@@ -146,19 +166,18 @@ namespace MCPForUnity.Editor.Tools
             }
 
             if (useProfile)
-                return HandleProfileBuild(p, profilePath, outputPath, buildOptions, scriptingImplementation);
+                return HandleProfileBuild(p, profilePath, outputPath, buildOptions, scriptingImplementation, buildId, requestHash);
 
             if (group != BuildTargetGroup.Standalone && subtarget == (int)StandaloneBuildSubtarget.Server)
                 return new ErrorResponse("'subtarget' server requires a Standalone target.");
 
             var options = BuildRunner.CreateBuildOptions(target, outputPath, scenes, buildOptions, subtarget);
 
-            string jobId = BuildJobStore.CreateJobId();
-            var job = new BuildJob(jobId, target, outputPath);
+            var job = new BuildJob(buildId ?? BuildJobStore.CreateJobId(), target, outputPath) { RequestHash = requestHash };
             return BuildRunner.SchedulePreparedBuild(job, options, scriptingImplementation);
         }
 
-        private static object HandleBuildPlan(JObject request, bool apply)
+        private static object HandleBuildPlan(JObject request, bool apply, string buildId = null, string requestHash = null)
         {
             var p = new ToolParams(request);
             string expected = p.Get("expected_plan_sha256");
@@ -171,9 +190,9 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("build_plan_scope_unsupported", new { message = "expected_plan_sha256 is supported only for build_from_plan." });
             try
             {
-                BuildPlan.ValidateRequestSize(request);
                 // Retain no caller-owned token/array references across the next-update boundary.
                 var detached = (JObject)request.DeepClone();
+                detached.Remove("build_id");
                 BuildPlan plan = BuildPlan.Capture(detached);
                 if (!apply)
                     return new SuccessResponse("Build plan observed. No settings or build effects were applied.", plan.ToData());
@@ -183,7 +202,7 @@ namespace MCPForUnity.Editor.Tools
                         new { message = "Build observations differ from the expected plan. Request a fresh plan before applying." }
                     );
                 BuildPlayerOptions options = plan.CopyOptions();
-                var job = new BuildJob(BuildJobStore.CreateJobId(), options.target, options.locationPathName);
+                var job = new BuildJob(buildId ?? BuildJobStore.CreateJobId(), options.target, options.locationPathName) { RequestHash = requestHash };
                 return BuildRunner.SchedulePreparedBuild(job, options, plan.RequestedBackend, detached, plan);
             }
             catch (BuildPlanException error)
@@ -292,7 +311,9 @@ namespace MCPForUnity.Editor.Tools
             string profilePath,
             string outputPath,
             BuildOptions buildOptions,
-            ScriptingImplementation? scriptingImplementation
+            ScriptingImplementation? scriptingImplementation,
+            string buildId,
+            string requestHash
         )
         {
             profilePath = AssetPathUtility.GetContainedAssetPath(profilePath);
@@ -322,8 +343,7 @@ namespace MCPForUnity.Editor.Tools
                 options = buildOptions,
             };
 
-            string jobId = BuildJobStore.CreateJobId();
-            var job = new BuildJob(jobId, target, outputPath);
+            var job = new BuildJob(buildId ?? BuildJobStore.CreateJobId(), target, outputPath) { RequestHash = requestHash };
             return BuildRunner.SchedulePreparedProfileBuild(job, profile, options, scriptingImplementation);
         }
 
@@ -628,7 +648,7 @@ namespace MCPForUnity.Editor.Tools
 
         // ── batch ──────────────────────────────────────────────────────
 
-        private static object HandleBatch(ToolParams p)
+        private static object HandleBatch(ToolParams p, string buildId, string requestHash)
         {
             if (BuildPipeline.isBuildingPlayer)
                 return new ErrorResponse("A build is already in progress.");
@@ -677,12 +697,13 @@ namespace MCPForUnity.Editor.Tools
                 if (collision != null)
                     return new ErrorResponse($"Batch builds have conflicting output locations: {collision}");
 
-                string batchId = BuildJobStore.CreateBatchId();
+                string batchId = buildId ?? BuildJobStore.CreateBatchId();
                 var batch = new BatchJob(batchId);
                 batch.State = BuildJobState.Building;
                 var checkpoint = new BuildQueueEntry
                 {
                     Id = batchId,
+                    RequestHash = requestHash,
                     Batch = true,
                     DeadlineUnixMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds(),
                 };
@@ -740,12 +761,13 @@ namespace MCPForUnity.Editor.Tools
                 if (collision != null)
                     return new ErrorResponse($"Batch builds have conflicting output locations: {collision}");
 
-                string batchId = BuildJobStore.CreateBatchId();
+                string batchId = buildId ?? BuildJobStore.CreateBatchId();
                 var batch = new BatchJob(batchId);
                 batch.State = BuildJobState.Building;
                 var checkpoint = new BuildQueueEntry
                 {
                     Id = batchId,
+                    RequestHash = requestHash,
                     Batch = true,
                     DeadlineUnixMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds(),
                 };

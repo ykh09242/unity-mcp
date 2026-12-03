@@ -119,6 +119,40 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void StartRetryAndTargetedStatusKeepSeparateOwnedIdsAcrossReload()
+        {
+            var first = new JObject
+            {
+                ["action"] = "build",
+                ["build_id"] = "build-" + Guid.NewGuid().ToString("N"),
+                ["scenes"] = new JArray(),
+            };
+            var second = (JObject)first.DeepClone();
+            second["build_id"] = "build-" + Guid.NewGuid().ToString("N");
+            foreach (var request in new[] { first, second })
+            {
+                var start = JObject.FromObject(ManageBuild.HandleCommand(request));
+                Assert.IsTrue(start.Value<bool>("success"), start.ToString());
+                Assert.AreEqual((string)request["build_id"], (string)start["data"]["job_id"]);
+            }
+            SimulateDomainLoss();
+            Restore();
+            foreach (var request in new[] { second, first })
+            {
+                var replay = JObject.FromObject(ManageBuild.HandleCommand(request));
+                Assert.AreEqual((string)request["build_id"], (string)replay["data"]["job_id"]);
+                var status = JObject.FromObject(ManageBuild.HandleCommand(new JObject { ["action"] = "status", ["job_id"] = request["build_id"] }));
+                Assert.AreEqual((string)request["build_id"], (string)status["data"]["job_id"]);
+            }
+            first["development"] = true;
+            var conflict = JObject.FromObject(ManageBuild.HandleCommand(first));
+            Assert.IsFalse(conflict.Value<bool>("success"), conflict.ToString());
+            StringAssert.Contains("different command", conflict.Value<string>("error"));
+            Assert.AreEqual(2, Entries.Count);
+            Assert.AreEqual(0, invocations);
+        }
+
+        [Test]
         public void PendingBuildRebindsOriginalIdAndFrozenOptionsAndInvokesOnce()
         {
             BuildJob original = Job();

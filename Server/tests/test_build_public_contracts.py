@@ -27,6 +27,7 @@ def _run(program, tmp_path):
 CLI_PROGRAM = r"""
 import copy
 import json
+import re
 import shlex
 import httpx
 from click.testing import CliRunner
@@ -99,6 +100,9 @@ for args, expected in cases:
         result = invoke(['--format', 'json', '--instance', 'Project@fixture', 'build', *args],
         )
         sent = requests[before:]
+        if expected['action'] in ('build', 'batch', 'build_from_plan') and len(sent) == 1:
+            prefix = 'batch' if expected['action'] == 'batch' else 'build'
+            check(re.fullmatch(prefix + '-[0-9a-f]{32}', sent[0]['params'].pop('build_id', '')), 'CLI preallocated identity')
         check(result.exit_code == (1 if failed else 0), 'CLI native failure exit ' + repr(args))
         check(sent == [{'type': 'manage_build', 'params': expected, 'unity_instance': 'Project@fixture'}],
               'CLI literal values/defaults ' + repr(args))
@@ -149,6 +153,7 @@ assert not failures, failures
 SDK_PROGRAM = r"""
 import copy
 import json
+import re
 from types import SimpleNamespace
 import anyio
 from fastmcp import Client, FastMCP
@@ -260,6 +265,9 @@ async def main():
                                 'data': {'development': False, 'count': 0, 'scenes': [], 'report': None}}
                     raw = {'status': 'success', 'result': response} if wrapped else response
                     result, sent = await invoke(client, 'manage_build', payload, mode)
+                    if expected['action'] in ('build', 'batch', 'build_from_plan') and len(sent) == 1:
+                        prefix = 'batch' if expected['action'] == 'batch' else 'build'
+                        check(re.fullmatch(prefix + '-[0-9a-f]{32}', sent[0][2].pop('build_id', '')), 'SDK preallocated identity')
                     check(sent == [('Project@fixture', 'manage_build', expected)], 'SDK parsed literal input ' + mode)
                     check(result.structured_content == response, 'opaque native result fidelity ' + mode)
             raw = {'success': True, 'data': {'schema_version': 'unity-mcp/build-plan@1', 'plan_sha256': 'a' * 64}}
