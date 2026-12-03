@@ -116,7 +116,10 @@ or invalid/oversized value becomes null without truncation or scenario failure. 
 and Editor readers use the same UTF-16 and control-character rules. Runtime version is
 reported API metadata, not an installed-framework patch assertion. No device IDs or
 installed paths are captured. The explicit offline budget gate requires a fully known,
-matching environment; diagnostic comparison can preserve unknown metadata as unverified.
+matching environment, including the native `reproduction.batch_mode` flag. A graphical
+run and a batch-mode run cannot share a budget comparison or a named baseline. Diagnostic
+comparison lists `batch_mode` as unknown for older reports that omit it. Budget checks
+require the flag in both runs.
 
 ## Unknown and interrupted evidence
 
