@@ -217,6 +217,16 @@ Windows result takes precedence. The workflow retains the public tag URL, commit
 qualification attempt, and actual Windows job ID and attempt for 30 days.
 Check that receipt before reporting that the published tag points to the qualified package.
 
+To recheck a stable tag, run **Verify published UPM tag** from the canonical repository's
+`beta` branch and enter the full `ykh09242-vX.Y.Z` tag. The read-only run takes a fresh
+GitHub release snapshot and checks the public Git tag, its qualification and the bytes
+of the current UPM and wheel against their committed sources. The Windows job also
+installs both archives. Its `current-release-...` artifact records the release ID,
+observation time, commit and asset digests separately from the release event's
+`published-...` receipts. A change from the retained first-attempt publication receipt
+fails the comparison. If that receipt has expired or was never produced, the current
+archive report records that historical comparison is unavailable.
+
 ### Update the stable install examples after publication
 
 Keep `website/current-stable-release.json` and its stable install links on the last verified

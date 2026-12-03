@@ -2,8 +2,12 @@
 
 import base64
 import json
+import sys
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
+import check_published_upm_tag as verifier
 import pytest
 import yaml
 from check_published_upm_tag import (
@@ -20,6 +24,152 @@ from tests.test_check_source_pin_drift import history as history  # noqa: PLC041
 from tests.test_update_source_pins import git, put
 
 COMPILE_VERSIONS = ("2021.3.45f2", "6000.0.86f1")
+
+
+def test_current_lookup_binds_exact_stable_tag_before_using_response():
+    tag = "ykh09242-v1.0.0"
+    release = dict(release_fixture(tag, "a" * 40), id=42, assets=[])
+
+    def fetch(endpoint):
+        assert endpoint == f"repos/{REPOSITORY}/releases/tags/{tag}"
+        return json.dumps(release).encode()
+
+    assert verifier.current_release(tag, fetch=fetch) == release
+    with pytest.raises(EvidenceError, match="stable fork release tag"):
+        verifier.current_release("../beta", fetch=fetch)
+    for changes in ({"tag_name": "ykh09242-v1.0.1"}, {"prerelease": True}, {"draft": True}):
+        with pytest.raises(EvidenceError, match="requested published stable release"):
+            verifier.current_release(
+                tag, fetch=lambda _, data=dict(release, **changes): json.dumps(data)
+            )
+
+
+def test_dispatch_archives_use_fresh_snapshot_and_preserve_published_event_receipt(
+    tmp_path, monkeypatch
+):
+    tag = "ykh09242-v1.0.0"
+    sha = "a" * 40
+    event_file = tmp_path / "event.json"
+    event = {"repository": {"full_name": REPOSITORY}, "inputs": {"tag": tag}}
+    event_file.write_text(json.dumps(event))
+    current = dict(release_fixture(tag, sha), id=42, assets=[{"name": "current wheel"}])
+    original = dict(current, assets=[{"name": "original wheel"}])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/beta")
+    monkeypatch.setattr(verifier, "current_release", lambda requested: {tag: current}[requested])
+    monkeypatch.setattr(verifier, "public_package", lambda release, remote: sha)
+    monkeypatch.setattr(
+        verifier, "verify_archives", lambda release, *_: {"assets": release["assets"]}
+    )
+    command = ["check_published_upm_tag.py"]
+    monkeypatch.setattr(sys, "argv", command + ["--capture-current"])
+    assert verifier.main() == 0
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        command + ["--archives", "--upm-resources", ".", "--unity-version", "6000.0.69f1"],
+    )
+    assert verifier.main() == 0
+    current_path = tmp_path / "current-archives.json"
+    observed = json.loads(current_path.read_bytes())
+    assert observed["assets"] == current["assets"] and observed["release_id"] == 42
+    assert observed["observation"] == "current published state"
+    event_file.write_text(json.dumps(dict(event, action="published", release=original)))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "release")
+    assert verifier.main() == 0
+    assert json.loads((tmp_path / "published-archives.json").read_bytes()) == {
+        "assets": original["assets"]
+    }
+    assert json.loads(current_path.read_bytes()) == observed
+
+
+@pytest.mark.parametrize("variant", ["matched", "changed", "expired", "other workflow"])
+def test_current_archive_comparison_uses_retained_publication_evidence(variant):
+    release = {"id": 42}
+    proof = {
+        "tag": "ykh09242-v1.0.0",
+        "package_commit": "a" * 40,
+        "server_commit": "b" * 40,
+        "sha256sums_digest": "c" * 64,
+        "assets": {"archive": {"sha256": "d" * 64, "bytes": 10}},
+    }
+    body = BytesIO()
+    with ZipFile(body, "w") as archive:
+        archive.writestr("published-archives.json", json.dumps(proof))
+    name = "published-archives-42-attempt-1"
+    api = f"repos/{REPOSITORY}/actions"
+    replies = {
+        f"{api}/artifacts?name={name}&per_page=100": json.dumps(
+            {
+                "total_count": 1,
+                "artifacts": [
+                    {
+                        "id": 12,
+                        "name": name,
+                        "expired": variant == "expired",
+                        "size_in_bytes": len(body.getvalue()),
+                        "workflow_run": {"id": 10},
+                    }
+                ],
+            }
+        ),
+    }
+    if variant != "expired":
+        replies[f"{api}/runs/10"] = json.dumps(
+            {
+                "event": "release",
+                "repository": {"full_name": REPOSITORY},
+                "path": ".github/workflows/"
+                + ("other.yml" if variant == "other workflow" else "published-upm-tag.yml"),
+            }
+        )
+    if variant in {"matched", "changed"}:
+        replies[f"{api}/artifacts/12/zip"] = body.getvalue()
+    if variant == "changed":
+        proof["sha256sums_digest"] = "e" * 64
+        with pytest.raises(
+            EvidenceError, match="sha256sums_digest differs from publication run 10"
+        ):
+            verifier.compare_publication_receipt(release, proof, fetch=replies.__getitem__)
+    else:
+        result = verifier.compare_publication_receipt(release, proof, fetch=replies.__getitem__)
+        if variant == "matched":
+            assert result == {"status": "matched", "run_id": 10, "artifact_id": 12}
+        else:
+            assert result == {"status": "first-attempt receipt unavailable"}
+
+
+def test_current_lookup_uses_beta_dispatch_without_replacing_event_evidence():
+    workflow = yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[2] / ".github/workflows/published-upm-tag.yml"
+        ).read_text()
+    )
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers["release"]["types"] == ["published"]
+    assert set(triggers["workflow_dispatch"]["inputs"]) == {"tag"}
+    job = workflow["jobs"]["archives"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert (
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/beta'" in job["if"]
+    )
+    assert (
+        job["steps"][0]["with"]["ref"]
+        == "${{ github.event_name == 'workflow_dispatch' && github.sha || 'refs/heads/beta' }}"
+    )
+    assert job["steps"][0]["with"]["persist-credentials"] is False
+    uploads = [step for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert len(uploads) == 2
+    current, publication = uploads
+    assert current["with"]["name"].startswith("current-release-")
+    assert publication["if"] == "github.event_name == 'release'"
+    assert (
+        publication["with"]["name"]
+        == "published-archives-${{ github.event.release.id }}-attempt-${{ github.run_attempt }}"
+    )
 
 
 def release_fixture(tag, commit):

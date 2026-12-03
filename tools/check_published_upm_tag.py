@@ -6,7 +6,10 @@ import json
 import os
 import re
 import subprocess
+from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 from check_release_evidence import (
     BASE,
@@ -20,7 +23,7 @@ from check_release_evidence import (
 )
 from ci_job_history import same_successful_execution
 from ci_test_performance import github_api
-from fork_release_tag import REMOTE, resolve_stable_tag
+from fork_release_tag import REMOTE, STABLE_TAG, resolve_stable_tag
 from published_archives import verify_archives
 from unity_ci import parse_manifest
 
@@ -238,6 +241,59 @@ def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> 
     }
 
 
+def current_release(tag, *, fetch=github_api):
+    require(
+        isinstance(tag, str) and STABLE_TAG.fullmatch(tag), "Expected a stable fork release tag"
+    )
+    release = json.loads(fetch(f"repos/{REPOSITORY}/releases/tags/{tag}"))
+    require(
+        release["tag_name"] == tag
+        and release["draft"] is False
+        and release["prerelease"] is False
+        and release["published_at"]
+        and type(release["id"]) is int
+        and release["id"] > 0,
+        "Expected the requested published stable release",
+    )
+    return release
+
+
+def compare_publication_receipt(release, proof, *, fetch=github_api):
+    """Compare to the original event's first-attempt archive receipt while GitHub retains it."""
+    api = f"repos/{REPOSITORY}/actions"
+    name = f"published-archives-{release['id']}-attempt-1"
+    inventory = json.loads(fetch(f"{api}/artifacts?name={name}&per_page=100"))
+    require(inventory["total_count"] == len(inventory["artifacts"]), "Incomplete receipt inventory")
+    comparison = {"status": "first-attempt receipt unavailable"}
+    for artifact in inventory["artifacts"]:
+        if artifact["name"] != name or artifact["expired"]:
+            continue
+        run_id = artifact["workflow_run"]["id"]
+        run = json.loads(fetch(f"{api}/runs/{run_id}"))
+        if (run["event"], run["path"].split("@")[0], run["repository"]["full_name"]) != (
+            "release",
+            ".github/workflows/published-upm-tag.yml",
+            REPOSITORY,
+        ):
+            continue
+        require(0 < artifact["size_in_bytes"] <= 1024**2, "Unexpected receipt archive size")
+        with ZipFile(BytesIO(fetch(f"{api}/artifacts/{artifact['id']}/zip"))) as archive:
+            [member] = archive.infolist()
+            require(
+                member.filename == "published-archives.json" and member.file_size <= 1024**2,
+                "Unexpected publication receipt",
+            )
+            original = json.loads(archive.read(member))
+        for field in ("tag", "package_commit", "server_commit", "sha256sums_digest", "assets"):
+            require(
+                original[field] == proof[field],
+                f"Current {field} differs from publication run {run_id}",
+            )
+        require(comparison["status"] != "matched", "Multiple publication receipts for this release")
+        comparison = {"status": "matched", "run_id": run_id, "artifact_id": artifact["id"]}
+    return comparison
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -249,17 +305,55 @@ def main() -> int:
     parser.add_argument(
         "--unity-version", help="Version of the installed Unity Package Manager's Editor"
     )
+    parser.add_argument(
+        "--capture-current", action="store_true", help="Read the dispatch tag from GitHub"
+    )
+    parser.add_argument(
+        "--compare-current",
+        action="store_true",
+        help="Compare current archives to retained publication evidence",
+    )
     args = parser.parse_args()
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-        require(event["action"] == "published", "Expected a published release event")
         require(event["repository"]["full_name"] == REPOSITORY, "Expected the canonical fork")
+        manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        if manual:
+            require(
+                os.environ["GITHUB_REF"] == "refs/heads/beta", "Dispatch the trusted beta workflow"
+            )
+            snapshot = Path(os.environ["RUNNER_TEMP"]) / "current-upm-release.json"
+            if args.capture_current:
+                release = current_release(event["inputs"]["tag"])
+                snapshot.write_text(json.dumps(release), encoding="utf-8")
+                return 0
+            release = json.loads(snapshot.read_bytes())
+            require(release["tag_name"] == event["inputs"]["tag"], "Current snapshot tag differs")
+            if args.compare_current:
+                path = Path("current-archives.json")
+                proof = json.loads(path.read_bytes())
+                try:
+                    proof["publication_comparison"] = compare_publication_receipt(release, proof)
+                except EvidenceError as error:
+                    proof["publication_comparison"] = {"status": "failed", "reason": str(error)}
+                    path.write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
+                    raise
+                path.write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
+                print(json.dumps(proof["publication_comparison"]))
+                return 0
+        else:
+            require(
+                event["action"] == "published"
+                and not (args.capture_current or args.compare_current),
+                "Expected a published release event",
+            )
+            release = event["release"]
+        prefix = "current" if manual else "published"
         if args.archives:
             require(
                 args.upm_resources and args.unity_version,
                 "Specify --upm-resources and --unity-version",
             )
-            release = event["release"]
             proof = verify_archives(
                 release,
                 Path.cwd(),
@@ -267,13 +361,20 @@ def main() -> int:
                 args.upm_resources.resolve(),
                 args.unity_version,
             )
-            payload = json.dumps(proof, indent=2) + "\n"
-            Path("published-archives.json").write_text(payload, encoding="utf-8")
-            print(payload, end="")
-            return 0
-        proof = verify_release(event["release"])
+        else:
+            proof = verify_release(release)
+        if manual:
+            proof.update(
+                observation="current published state",
+                release_id=release["id"],
+                observed_at=datetime.now(UTC).isoformat(),
+            )
         payload = json.dumps(proof, indent=2) + "\n"
-        Path("published-upm-tag.json").write_text(payload, encoding="utf-8")
+        output = "archives" if args.archives else "upm-tag"
+        Path(f"{prefix}-{output}.json").write_text(payload, encoding="utf-8")
+        print(payload, end="")
+        if args.archives:
+            return 0
         run = f"{BASE}/actions/runs/{proof['qualification_run_id']}"
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
             summary.write(
@@ -283,9 +384,9 @@ def main() -> int:
                 f"and [public Windows UPM job from attempt {proof['windows_upm_attempt']}]"
                 f"({run}/job/{proof['windows_upm_job_id']}).\n"
             )
-        print(payload, end="")
     except (
         EvidenceError,
+        BadZipFile,
         OSError,
         ValueError,
         KeyError,
