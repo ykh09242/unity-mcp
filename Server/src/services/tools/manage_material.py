@@ -61,7 +61,11 @@ async def manage_material(
     ] = None,
     property: Annotated[str, "Shader property name (e.g., _BaseColor, _MainTex)"] | None = None,
     # create
-    shader: Annotated[str, "Shader name (default: Standard)"] | None = None,
+    shader: Annotated[
+        str,
+        "Shader name or alias for create. Omit for the pipeline default. An unavailable name fails.",
+    ]
+    | None = None,
     properties: Annotated[dict[str, Any] | str, "Initial properties to set as {name: value} dict."]
     | None = None,
     # set_material_shader_property

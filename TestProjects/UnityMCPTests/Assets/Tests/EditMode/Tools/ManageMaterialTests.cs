@@ -290,6 +290,46 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [Test]
+        public void CreateMaterial_RejectsMissingShaderBeforeWriting()
+        {
+            string path = $"{TempRoot}/MissingShader.mat";
+            string shader = "Mcp/Missing_" + Guid.NewGuid().ToString("N");
+            var result = ToJObject(
+                ManageMaterial.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "create",
+                        ["materialPath"] = path,
+                        ["shader"] = shader,
+                    }
+                )
+            );
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(shader, result.Value<string>("error"));
+            Assert.IsFalse(File.Exists(path));
+            Assert.IsFalse(File.Exists(path + ".meta"));
+        }
+
+        [TestCase(null)]
+        [TestCase("unlit")]
+        [TestCase("Hidden/InternalErrorShader")]
+        public void CreateMaterial_ReportsSavedShader(string shader)
+        {
+            string path = $"{TempRoot}/ShaderReceipt.mat";
+            var request = new JObject { ["action"] = "create", ["materialPath"] = path };
+            if (shader != null)
+                request["shader"] = shader;
+            var result = ToJObject(ManageMaterial.HandleCommand(request));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            var saved = AssetDatabase.LoadAssetAtPath<Material>(path).shader;
+            Shader expected = shader == null ? RenderPipelineUtility.ResolveShader(null) : RenderPipelineUtility.ResolveRequestedShader(shader);
+            Assert.AreEqual(expected, saved);
+            Assert.AreEqual(saved.name, result["data"].Value<string>("shader"));
+            StringAssert.EndsWith("with shader " + saved.name, result.Value<string>("message"));
+        }
+
         [TestCase("unimported")]
         [TestCase("orphanMeta")]
         [TestCase("imported")]

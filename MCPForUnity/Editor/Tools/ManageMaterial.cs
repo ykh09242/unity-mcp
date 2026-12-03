@@ -821,7 +821,7 @@ namespace MCPForUnity.Editor.Tools
         {
             string materialPath = NormalizePath(@params["materialPath"]);
             JToken shaderToken = @params["shader"];
-            string shaderName = shaderToken?.ToString() ?? "Standard";
+            string shaderName = shaderToken?.ToString();
             JToken colorToken = @params["color"];
             string colorProperty = @params["property"]?.ToString();
 
@@ -859,7 +859,9 @@ namespace MCPForUnity.Editor.Tools
             if (shaderToken != null && shaderToken.Type != JTokenType.Null && shaderToken.Type != JTokenType.String)
                 return new ErrorResponse("'shader' must be a string or null.");
 
-            Shader shader = RenderPipelineUtility.ResolveShader(shaderName);
+            Shader shader = string.IsNullOrWhiteSpace(shaderName)
+                ? RenderPipelineUtility.ResolveShader(null)
+                : RenderPipelineUtility.ResolveRequestedShader(shaderName);
             if (shader == null)
             {
                 return new ErrorResponse($"Could not find shader: {shaderName}");
@@ -952,8 +954,8 @@ namespace MCPForUnity.Editor.Tools
                 AssetDatabase.SaveAssetIfDirty(material);
 
                 return new SuccessResponse(
-                    $"Created material at {materialPath} with shader {shaderName}",
-                    new { verification = RenderingObservation.Material(material, ColorProperties(material)) }
+                    $"Created material at {materialPath} with shader {material.shader.name}",
+                    new { shader = material.shader.name, verification = RenderingObservation.Material(material, ColorProperties(material)) }
                 );
             }
             finally
