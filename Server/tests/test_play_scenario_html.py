@@ -315,3 +315,61 @@ def test_suite_images_follow_matching_job_directories_and_share_the_attachment_b
     html = render_html(raw, artifact_root=tmp_path)
     assert html.count("data:image/png;base64,") == 16
     assert html.count("report attachment limit reached") == 2
+
+
+@pytest.mark.parametrize("legacy_pretty", [False, True])
+def test_large_standalone_suite_keeps_all_results_and_junit(tmp_path, legacy_pretty):
+    from xml.etree import ElementTree
+    from cli.utils.play_scenario_reports import write_suite_artifacts
+    from cli.utils.play_scenario_html import INPUT_LIMIT
+
+    cases = []
+    for index in range(48):
+        name = f"large-child-{index:02d}"
+        evidence = report()
+        evidence["logs"] = [{"message": "m" * 4096, "stack_trace": "s" * 4096}] * 50
+        cases.append({"name": name, "status": "failed", "report": evidence})
+    raw = {
+        "suite": {"name": "large suite"},
+        "scenarios": cases,
+        "status": "failed",
+        "client_error": "parent error after scenarios",
+    }
+    if legacy_pretty:
+        source = tmp_path / "legacy.json"
+        source.write_bytes((json.dumps(raw, indent=2) + "\n").encode())
+    else:
+        source, xml = write_suite_artifacts(raw, tmp_path)
+        assert json.loads(source.read_bytes()) == raw
+        assert ElementTree.parse(xml).getroot().attrib["failures"] == "48"
+    assert source.stat().st_size > INPUT_LIMIT
+    output = tmp_path / "report.html"
+    export_html(source, output)
+    html = output.read_text(encoding="utf-8")
+    assert all(case["name"] in html for case in cases)
+    assert html.count("<summary>Logs</summary>") == 48
+    assert "parent error after scenarios" in html
+    assert "consult the source JSON" in html
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        b'{"name":"x","status":"failed"},\n]}\n',
+        b'{"name":"x","status":"failed"}\n{"name":"y","status":"failed"}\n]}\n',
+        b'{"name":"x","name":"y","status":"failed"}\n]}\n',
+        b'{"name":"x","status":"failed","v":1e999}\n]}\n',
+        b'{"name":"x","status":"failed"}\n]}\nx',
+        (b'{"name":"x","status":"failed"},\n' * 64) + b'{"name":"y","status":"failed"}\n]}\n',
+    ],
+)
+def test_streamed_suite_rejects_invalid_rows_without_creating_html(tmp_path, monkeypatch, rows):
+    from cli.utils import play_scenario_html as renderer
+
+    monkeypatch.setattr(renderer, "INPUT_LIMIT", 16)
+    path = tmp_path / "suite.json"
+    path.write_bytes(b'{"suite":{"name":"s"},"scenarios":[\n' + rows)
+    output = tmp_path / "view.html"
+    with pytest.raises(HtmlReportError):
+        export_html(path, output)
+    assert not output.exists()

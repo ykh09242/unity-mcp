@@ -1,5 +1,7 @@
 """Render saved execution evidence as a standalone, script-free HTML report."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from html import escape
 import json
@@ -11,7 +13,9 @@ from typing import Final
 from pydantic import Field, JsonValue, ValidationError
 
 from cli.utils.play_scenario_html_assets import TOTAL_IMAGE_LIMIT, screenshot_html, unlinked
-from cli.utils.play_scenario_reports import ReportEvidence, SuiteReport, replay_context
+from cli.utils.play_scenario_reports import ReportEvidence, SuiteCase, SuiteReport, replay_context
+from cli.utils.play_scenario_analysis_io import open_artifact
+from cli.utils.play_scenario_suite_json import SUITE_BYTES, read_suite
 from cli.utils.play_scenario_soak import read_soak_json
 from cli.utils.play_scenario_soak_compare import compare_soak_metrics
 from cli.utils.play_scenario_soak_compare_evidence import read_saved_soak
@@ -298,6 +302,7 @@ def render_html(
     visual: dict[str, JsonValue] | None = None,
     visual_root: Path | None = None,
     baseline_samples: list[dict[str, JsonValue]] | None = None,
+    streamed_cases: Iterator[dict[str, JsonValue]] | None = None,
 ) -> str:
     """Render bounded saved values without scripts, network requests or arbitrary file links."""
     attachments = _Attachments(artifact_root)
@@ -310,14 +315,28 @@ def render_html(
                 if error:
                     content += f'<p class="error">{_text(error)}</p>'
             content += "</section>"
-            for case, source in zip(suite.scenarios, raw["scenarios"], strict=True):
+            # Leave space for all remaining case names, outcomes and the document shell.
+            remaining_detail = OUTPUT_LIMIT - 2 * 1024 * 1024
+            for source in streamed_cases if streamed_cases is not None else raw["scenarios"]:
+                case = SuiteCase.model_validate(source)
+                if streamed_cases is not None:
+                    _require_finite(source)
                 detail = source.get("report") if isinstance(source, dict) else None
                 body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
                 if isinstance(detail, dict):
                     attachments.root = _case_artifact_root(artifact_root, source, detail)
-                    body += _run(detail, "Execution details", attachments)
+                    rendered = _run(detail, "Execution details", attachments)
+                    size = len(rendered.encode("utf-8"))
+                    if size <= remaining_detail:
+                        body += rendered
+                        remaining_detail -= size
+                    else:
+                        body += "<p>Execution details exceed the HTML budget. Consult the source JSON.</p>"
                 else:
-                    body += f"<p>{_text(case.skip_reason)}</p>"
+                    reason = (
+                        case.skip_reason or source.get("client_error") or "Child report unavailable"
+                    )
+                    body += f"<p>{_text(reason)}</p>"
                 content += f"<article>{body}</article>"
         elif isinstance(raw.get("scenario"), dict) and isinstance(raw.get("status"), str):
             title = str(raw["scenario"].get("name", "Scenario run"))[:256]
@@ -372,6 +391,11 @@ def render_html(
 def _read(path: Path) -> dict[str, JsonValue]:
     unlinked(path.absolute())
     raw = read_soak_json(path, INPUT_LIMIT)
+    _require_finite(raw)
+    return raw
+
+
+def _require_finite(raw: dict[str, JsonValue]) -> None:
     pending = [raw]
     while pending:
         value = pending.pop()
@@ -381,7 +405,18 @@ def _read(path: Path) -> dict[str, JsonValue]:
             pending.extend(value)
         elif isinstance(value, float) and not math.isfinite(value):
             raise HtmlReportError("Saved input contains a non-finite JSON number")
-    return raw
+
+
+@contextmanager
+def _execution_source(path: Path):
+    unlinked(path.absolute())
+    if path.stat().st_size <= INPUT_LIMIT:
+        yield _read(path), None
+        return
+    with open_artifact(path, SUITE_BYTES) as (stream, _):
+        header, cases = read_suite(stream)
+        _require_finite(header)
+        yield header, cases
 
 
 def _soak_samples(directory: Path) -> list[dict[str, JsonValue]]:
@@ -415,26 +450,32 @@ def export_html(
             raise HtmlReportError(
                 "--baseline requires a saved soak directory and cannot combine with --comparison"
             )
-        raw = _read(source / "run.json" if source_is_directory else source)
-        baseline_samples = None
-        comparison_value = _read(comparison) if comparison is not None else None
-        if source_is_directory:
-            raw = {**raw, "metrics": _soak_samples(source)}
-        if baseline is not None:
-            unlinked(baseline.absolute())
-            baseline_samples = _soak_samples(baseline)
-            comparison_value = compare_soak_metrics(baseline, source).to_dict()
-            if comparison_value.get("status") != "compared":
-                raise HtmlReportError("Saved soak histories are not comparable")
-        html = render_html(
+        with _execution_source(source / "run.json" if source_is_directory else source) as (
             raw,
-            artifact_root=source.absolute() if source_is_directory else source.absolute().parent,
-            comparison=comparison_value,
-            analysis=_read(analysis) if analysis is not None else None,
-            visual=_read(visual) if visual is not None else None,
-            visual_root=visual.absolute().parent if visual is not None else None,
-            baseline_samples=baseline_samples,
-        )
+            cases,
+        ):
+            baseline_samples = None
+            comparison_value = _read(comparison) if comparison is not None else None
+            if source_is_directory:
+                raw = {**raw, "metrics": _soak_samples(source)}
+            if baseline is not None:
+                unlinked(baseline.absolute())
+                baseline_samples = _soak_samples(baseline)
+                comparison_value = compare_soak_metrics(baseline, source).to_dict()
+                if comparison_value.get("status") != "compared":
+                    raise HtmlReportError("Saved soak histories are not comparable")
+            html = render_html(
+                raw,
+                artifact_root=source.absolute()
+                if source_is_directory
+                else source.absolute().parent,
+                comparison=comparison_value,
+                analysis=_read(analysis) if analysis is not None else None,
+                visual=_read(visual) if visual is not None else None,
+                visual_root=visual.absolute().parent if visual is not None else None,
+                baseline_samples=baseline_samples,
+                streamed_cases=cases,
+            )
         unlinked(output.absolute().parent)
         with output.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(html)

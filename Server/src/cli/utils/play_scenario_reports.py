@@ -9,6 +9,7 @@ from typing import Annotated, Final
 from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from cli.utils.play_scenario_suite_json import encode_suite
 from cli.utils.play_scenario_iterations import iteration_counts
 from cli.utils.play_scenario_artifact_io import publish_reports, preflight_report_output
 
@@ -379,7 +380,7 @@ def write_suite_artifacts(raw: dict[str, JsonValue], directory: Path) -> tuple[P
     publish_reports(
         directory,
         {
-            "suite.json": (json.dumps(raw, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
+            "suite.json": encode_suite(raw),
             "junit.xml": xml,
         },
     )
