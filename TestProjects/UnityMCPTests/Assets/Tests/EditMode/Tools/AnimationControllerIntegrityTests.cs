@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Tools.Animation;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
@@ -75,14 +74,15 @@ namespace MCPForUnityTests.EditMode.Tools
             }.ToString(Newtonsoft.Json.Formatting.None);
         }
 
-        private void RejectWithoutMutation(string action, JObject properties, bool expectsErrorLog)
+        private void RejectWithoutMutation(string action, JObject properties, string expectedErrorField = null)
         {
             string before = Snapshot();
-            if (expectsErrorLog)
-                LogAssert.Expect(LogType.Error, new Regex(@"\[ManageAnimation\] Action 'controller_" + action + @"' failed:"));
             JObject response = Send(action, properties);
-            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(false, response.Value<bool?>("success"), response.ToString());
+            if (expectedErrorField != null)
+                StringAssert.Contains($"'{expectedErrorField}'", response.Value<string>("error"), response.ToString());
             Assert.AreEqual(before, Snapshot(), "Rejected input changed controller state, subassets, GUID or file bytes.");
+            LogAssert.NoUnexpectedReceived();
         }
 
         [Test]
@@ -111,8 +111,7 @@ namespace MCPForUnityTests.EditMode.Tools
             }
             else
                 properties[field] = token;
-            RejectWithoutMutation(action, properties, false);
-            LogAssert.NoUnexpectedReceived();
+            RejectWithoutMutation(action, properties);
         }
 
         [TestCase("parameter", "false")]
@@ -130,10 +129,8 @@ namespace MCPForUnityTests.EditMode.Tools
                     ["from_state"] = "From",
                     ["to_state"] = "To",
                     ["conditions"] = new JArray(new JObject { ["parameter"] = "First" }, later),
-                },
-                false
+                }
             );
-            LogAssert.NoUnexpectedReceived();
         }
 
         [Test]
@@ -185,18 +182,14 @@ namespace MCPForUnityTests.EditMode.Tools
         [TestCase("is_default")]
         public void InvalidLateStateValueDoesNotCreateStateOrSubasset(string property)
         {
-            RejectWithoutMutation("add_state", new JObject { ["state_name"] = "New", [property] = "bad" }, true);
+            RejectWithoutMutation("add_state", new JObject { ["state_name"] = "New", [property] = "bad" }, property == "is_default" ? "isDefault" : property);
         }
 
         [TestCase("Missing.anim")]
         [TestCase("../Missing.anim")]
         public void ExplicitUnresolvedClipDoesNotCreateState(string clip)
         {
-            RejectWithoutMutation(
-                "add_state",
-                new JObject { ["state_name"] = "New", ["clip_path"] = clip.StartsWith("..") ? clip : _root + "/" + clip },
-                false
-            );
+            RejectWithoutMutation("add_state", new JObject { ["state_name"] = "New", ["clip_path"] = clip.StartsWith("..") ? clip : _root + "/" + clip });
         }
 
         [TestCase("From")]
@@ -211,7 +204,7 @@ namespace MCPForUnityTests.EditMode.Tools
                     ["to_state"] = "To",
                     ["duration"] = "bad",
                 },
-                true
+                "duration"
             );
         }
 
@@ -240,8 +233,7 @@ namespace MCPForUnityTests.EditMode.Tools
                     ["from_state"] = from,
                     ["to_state"] = "To",
                     ["conditions"] = conditions,
-                },
-                false
+                }
             );
         }
 
@@ -285,7 +277,7 @@ namespace MCPForUnityTests.EditMode.Tools
                         new JObject { ["parameter"] = "Later", ["threshold"] = "bad" }
                     ),
                 },
-                true
+                "conditions[1].threshold"
             );
         }
 
@@ -302,14 +294,14 @@ namespace MCPForUnityTests.EditMode.Tools
                     ["parameter_type"] = type,
                     ["default_value"] = "bad",
                 },
-                true
+                "defaultValue"
             );
         }
 
         [Test]
         public void NullNumericParameterDefaultRemainsRejectedWithoutAddingParameter()
         {
-            RejectWithoutMutation("add_parameter", new JObject { ["parameter_name"] = "New", ["default_value"] = JValue.CreateNull() }, true);
+            RejectWithoutMutation("add_parameter", new JObject { ["parameter_name"] = "New", ["default_value"] = JValue.CreateNull() }, "defaultValue");
         }
 
         [Test]
@@ -490,7 +482,7 @@ namespace MCPForUnityTests.EditMode.Tools
         [Test]
         public void RemovingBaseLayerRemainsRejectedWithoutMutations()
         {
-            RejectWithoutMutation("remove_layer", new JObject { ["layer_index"] = 0 }, false);
+            RejectWithoutMutation("remove_layer", new JObject { ["layer_index"] = 0 });
         }
 
         [TestCase(false, BlendTreeType.Simple1D)]
@@ -570,8 +562,7 @@ namespace MCPForUnityTests.EditMode.Tools
                     ["blend_parameter"] = "Speed",
                     ["blend_parameter_x"] = "Speed",
                     ["blend_parameter_y"] = "Turn",
-                },
-                false
+                }
             );
         }
 
@@ -597,7 +588,7 @@ namespace MCPForUnityTests.EditMode.Tools
             if (action == "create_blend_tree_2d")
                 Assert.AreEqual("Turn", motion.blendParameterY);
 
-            RejectWithoutMutation(action, properties, false);
+            RejectWithoutMutation(action, properties);
             Assert.AreSame(motion, state.motion);
             Assert.AreEqual(3, _controller.layers[0].stateMachine.states.Length);
         }
