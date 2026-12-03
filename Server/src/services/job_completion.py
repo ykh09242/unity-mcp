@@ -24,7 +24,9 @@ async def prepare_wait(ctx, wait_timeout):
     if not wait_timeout:
         return None
     try:
-        return await asyncio.wait_for(capture_target(ctx), 3)
+        deadline = asyncio.get_running_loop().time() + min(wait_timeout, 3)
+        async with asyncio.timeout_at(deadline):
+            return await capture_target(ctx, deadline=deadline)
     except Exception:
         return None
 

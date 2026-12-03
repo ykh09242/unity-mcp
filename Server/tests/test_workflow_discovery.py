@@ -454,7 +454,7 @@ async def test_stdio_switch_captures_and_reads_only_selected_connection(monkeypa
     await ctx.set_state("unity_instance", "Old@aaaaaaaa", serializable=False)
     result = await selection.set_active_instance(ctx, target.id, include_context=True)
     assert result["data"]["context"]["status"] == "observed"
-    generation.assert_awaited_once_with(target.id)
+    generation.assert_awaited_once_with(target.id, deadline=None)
     send.assert_awaited_once_with(
         "get_editor_state",
         {},

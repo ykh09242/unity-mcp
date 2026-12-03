@@ -126,16 +126,19 @@ async def test_recording_stop_can_settle_start_before_its_wait_expires(boundary,
     async def unrelated(ctx):
         actions.append("edit")
 
-    async def capture(ctx):
+    async def capture(ctx, *, deadline):
         return target
+
+    async def record_operation(ctx, action, job_id, wait_timeout=0):
+        return await recording.manage_recording(ctx, action, job_id, wait_timeout=wait_timeout)
 
     monkeypatch.setattr(recording, "send_with_unity_instance", send)
     monkeypatch.setattr(job_completion, "capture_target", capture)
     monkeypatch.setattr(waiting, "capture_target", capture)
     monkeypatch.setattr(waiting, "fetch_status", status)
-    record = mod.wrap_tool(recording.manage_recording, "manage_recording", "manage_recording")
+    record = mod.wrap_tool(record_operation, "manage_recording", "manage_recording")
     start = asyncio.create_task(record(ctx, "start", job_id=job_id, wait_timeout=5))
-    await await_signal(start_entered, "recording start")
+    await await_signal(start_entered, "recording start", producers=[start])
     edit = asyncio.create_task(mod.wrap_tool(unrelated, "create_script", "manage_script")(ctx))
     try:
         async with asyncio.timeout(2):
@@ -143,7 +146,7 @@ async def test_recording_stop_can_settle_start_before_its_wait_expires(boundary,
                 await asyncio.sleep(0)
         assert actions == ["start"]
         acknowledge.set()
-        await await_signal(polling, "initial recording status")
+        await await_signal(polling, "initial recording status", producers=[start])
         await record(ctx, "stop", job_id=job_id)
         result = await start
         assert result["data"]["completion"]["complete"] is True

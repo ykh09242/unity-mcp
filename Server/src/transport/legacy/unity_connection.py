@@ -37,7 +37,7 @@ import struct
 import sys
 import threading
 import time
-from typing import Any, Callable, TYPE_CHECKING, TypeVar
+from typing import Any, Callable, Literal, TYPE_CHECKING, TypeVar
 import weakref
 
 from pydantic_core import from_json
@@ -2347,7 +2347,9 @@ def get_stdio_capability_snapshot(instance_id: str | None) -> CapabilityConnecti
         pool._pool_lock.release()
 
 
-async def get_authenticated_stdio_generation(instance_id: str | None) -> str | None:
+async def get_authenticated_stdio_generation(
+    instance_id: str | None, *, deadline: float | None = None
+) -> str | None:
     """Verify the selected socket before permitting an authenticated cache hit.
 
     Inspect only an already-selected connection using registered metadata. No
@@ -2364,35 +2366,58 @@ async def get_authenticated_stdio_generation(instance_id: str | None) -> str | N
         return None
     loop = asyncio.get_running_loop()
 
-    def inspect() -> str | None:
-        if not pool._pool_lock.acquire(timeout=0.1):
-            return None
-        try:
+    pinned = None
+
+    def inspect() -> str | None | Literal[False]:
+        nonlocal pinned
+        if pinned is None:
+            if not pool._pool_lock.acquire(timeout=0.1):
+                return None
             try:
                 target = pool._resolve_instance_id(
                     instance_id, list(pool._known_instances.values())
                 )
+                conn = pool._connections.get(target.id)
+                if conn is None or conn.sock is None or conn.session_generation is None:
+                    return None
+                pinned = (target.id, conn, conn.sock, conn.session_generation)
             except ConnectionError:
                 return None
-            conn = pool._connections.get(target.id)
-        finally:
-            pool._pool_lock.release()
-        if conn is None:
-            return None
-        if not conn._io_lock.acquire(timeout=0.1):
-            return None  # A running RPC owns this socket; no cache hit is safe.
+            finally:
+                pool._pool_lock.release()
+        target_id, conn, sock, generation = pinned
+        if not conn._io_lock.acquire(timeout=0.1 if deadline is None else 0):
+            return False  # Busy: only timed observations can wait for the same socket.
         try:
+            if (
+                pool is not _unity_connection_pool
+                or pool._connections.get(target_id) is not conn
+                or target_id not in pool._known_instances
+                or conn.sock is not sock
+                or conn.session_generation != generation
+            ):
+                return None
             conn._ensure_live_connection()
-            return conn.session_generation if conn.sock else None
+            return generation if conn.sock is sock else None
         finally:
             conn._io_lock.release()
 
-    future = submit_owned_executor(loop, None, inspect)
-    future.add_done_callback(_consume_async_exception)
     try:
-        async with asyncio.timeout(1.0):
-            return await asyncio.shield(future)
-    except (OSError, RuntimeError, TimeoutError):
+        async with asyncio.timeout_at(deadline if deadline is not None else loop.time() + 1):
+            while True:
+                future = submit_owned_executor(loop, None, inspect)
+                future.add_done_callback(_consume_async_exception)
+                generation = await asyncio.shield(future)
+                if generation is not False:
+                    return generation
+                if deadline is None:
+                    return None
+                await asyncio.sleep(0.05)
+    except TimeoutError:
+        if deadline is not None:
+            raise
+        return None
+    except (OSError, RuntimeError):
         return None
 
 

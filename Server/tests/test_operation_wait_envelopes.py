@@ -288,7 +288,7 @@ async def test_target_capture_uses_remaining_wait_budget_when_identity_read_is_s
     # Given: identity capture outlives the remaining Tasks/fallback observation budget.
     completed = []
 
-    async def slow_capture(_ctx):
+    async def slow_capture(_ctx, *, deadline):
         await asyncio.sleep(0.05)
         completed.append(True)
         return wait_module.ObservationTarget("Fixture@owned", "session", "one", None)

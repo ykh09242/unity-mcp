@@ -81,7 +81,9 @@ def unavailable(reason: str) -> dict:
     return response
 
 
-async def capture_target(ctx: Context) -> ObservationTarget | None:
+async def capture_target(
+    ctx: Context, *, deadline: float | None = None
+) -> ObservationTarget | None:
     instance = await get_unity_instance_from_context(ctx)
     if not isinstance(instance, str) or not instance:
         return None
@@ -90,7 +92,7 @@ async def capture_target(ctx: Context) -> ObservationTarget | None:
     session = (
         await ctx.get_state("unity_session_id") if config.transport_mode.lower() == "http" else None
     )
-    target = await capture_observation_target(instance, session, user_id)
+    target = await capture_observation_target(instance, session, user_id, deadline=deadline)
     if target is None or expected is not None and expected != target.generation:
         return None
     captured = operation_wait_target.get()
@@ -98,7 +100,7 @@ async def capture_target(ctx: Context) -> ObservationTarget | None:
 
 
 async def capture_observation_target(
-    instance: str, session: str | None, user_id: str | None
+    instance: str, session: str | None, user_id: str | None, *, deadline: float | None = None
 ) -> ObservationTarget | None:
     """Pin the authenticated generation for an already resolved instance and route."""
     if config.transport_mode.lower() == "http":
@@ -115,7 +117,7 @@ async def capture_observation_target(
         generation = identity.generation
     else:
         session = None
-        generation = await get_authenticated_stdio_generation(instance)
+        generation = await get_authenticated_stdio_generation(instance, deadline=deadline)
     if not isinstance(generation, str) or not generation:
         return None
     return ObservationTarget(instance, session, generation, user_id)
@@ -405,9 +407,9 @@ async def wait_for_operation(
     if deadline is None:
         deadline = loop.time() + wait_timeout
     try:
-        target = await asyncio.wait_for(
-            capture_target(ctx), max(0.0, deadline - loop.time()) if wait_timeout else None
-        )
+        capture_deadline = deadline if wait_timeout else None
+        async with asyncio.timeout_at(capture_deadline):
+            target = await capture_target(ctx, deadline=capture_deadline)
     except TimeoutError:
         return unavailable("observation_wait_expired_before_status")
     if target is None:

@@ -193,6 +193,71 @@ async def test_socket_fin_invalidates_authenticated_generation_without_sending_c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait_timeout,replace", [(5, False), (5, True), (0, False)])
+async def test_wait_for_operation_observes_only_the_original_busy_socket(
+    monkeypatch, wait_timeout, replace
+):
+    from services.tools import wait_for_operation as waiting
+
+    instance = "Owned@synthetic"
+    pool = connections.UnityConnectionPool()
+    conn = connections.UnityConnection(port=1111)
+    pool._known_instances[instance] = SimpleNamespace(id=instance)
+    pool._connections[instance] = conn
+    monkeypatch.setattr(connections, "_unity_connection_pool", pool)
+    monkeypatch.setattr(connections.config, "transport_mode", "stdio")
+    monkeypatch.setattr(connections.config, "http_remote_hosted", False)
+    monkeypatch.setattr(
+        waiting, "get_unity_instance_from_context", AsyncMock(return_value=instance)
+    )
+    poll = AsyncMock(
+        return_value={"success": True, "data": {"job_id": "job", "status": "succeeded"}}
+    )
+    monkeypatch.setattr(waiting, "async_send_command_with_retry", poll)
+    submit = connections.submit_owned_executor
+    probes = []
+    inspected = asyncio.Event()
+
+    def submit_probe(*args):
+        future = submit(*args)
+        probes.append(future)
+        future.add_done_callback(lambda _: inspected.set())
+        return future
+
+    monkeypatch.setattr(connections, "submit_owned_executor", submit_probe)
+    left, peer = socket.socketpair()
+    replacement, second_peer = socket.socketpair()
+    with left, peer, replacement, second_peer:
+        conn.sock = left
+        conn.session_generation = "original"
+        with conn._io_lock:
+            observation = asyncio.create_task(
+                waiting.wait_for_operation(context(), "package", "job", wait_timeout)
+            )
+            await await_signal(inspected, "first socket inspection", producers=[observation])
+            if wait_timeout:
+                await asyncio.sleep(0.15)
+                if replace:
+                    conn.sock = replacement
+                    conn.session_generation = "replacement"
+        result = await observation
+    if wait_timeout and not replace:
+        assert result["data"]["terminal"] is True
+        poll.assert_awaited_once_with(
+            "manage_packages",
+            {"action": "status", "job_id": "job"},
+            instance_id=instance,
+            retry_on_reload=False,
+            _expected_generation="original",
+        )
+    else:
+        assert result["error"] == "observation_connection_unavailable_or_changed"
+        poll.assert_not_awaited()
+    if not wait_timeout:
+        assert len(probes) == 1
+
+
+@pytest.mark.asyncio
 async def test_generation_probe_never_discovers_or_connects_and_rejects_ambiguous_alias(
     monkeypatch,
 ):
