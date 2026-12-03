@@ -105,3 +105,67 @@ async def test_package_completion_returns_bounded_observed_source_flags(monkeypa
         "assets": {"external_changes_dirty": False},
     }
     fetch.assert_awaited_once_with(target, "get_editor_state", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "native,phase,complete,action",
+    [
+        ({"native_owner_retained": True}, "finalizing", False, "inspect_native_work"),
+        (
+            {"reason": "domain_reload_observer_lost"},
+            "recovery_required",
+            False,
+            "inspect_native_work_then_restart_editor",
+        ),
+        (
+            {
+                "reason": "audit_invocation_failed",
+                "results_unavailable_reason": "audit_completion_unobserved",
+            },
+            "recovery_required",
+            False,
+            "inspect_native_work_then_restart_editor",
+        ),
+        (
+            {
+                "reason": "domain_reload_before_start",
+                "native_invoked": False,
+                "recovery_required": False,
+            },
+            "terminal",
+            True,
+            None,
+        ),
+        ({"state": "completed", "reason": None}, "terminal", True, "inspect_native_work"),
+    ],
+)
+async def test_compact_auditor_recovery_preserves_ownership(
+    monkeypatch, native, phase, complete, action
+):
+    from services.tools import wait_for_operation as waiting
+
+    audit_id = "a" * 32
+    target = waiting.ObservationTarget("Project@audit", None, "generation", None)
+    data = {
+        "audit_id": audit_id,
+        "state": "interrupted",
+        "reason": "play_mode_transition",
+        "native_invoked": True,
+        "native_owner_retained": False,
+        "recovery_required": True,
+        **native,
+    }
+    monkeypatch.setattr(waiting, "capture_target", AsyncMock(return_value=target))
+    poll = AsyncMock(return_value={"success": True, "data": data})
+    monkeypatch.setattr(waiting, "fetch_status", poll)
+    monkeypatch.setattr(module, "authorize_remote_operation", AsyncMock())
+    result = await module.complete_job(
+        None, target, "auditor", {"success": True, "data": {"audit_id": audit_id}}, 1
+    )
+    poll.assert_awaited_once_with(target, "auditor", audit_id)
+    completion = result["data"]["completion"]
+    assert completion["complete"] is complete
+    assert completion["phase"] == phase
+    assert completion["summary"].get("recovery_required", False) is bool(action)
+    assert completion["summary"].get("recovery_action") == action

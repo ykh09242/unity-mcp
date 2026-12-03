@@ -226,7 +226,17 @@ def project_observation(kind: JobKind, job_id: str, response) -> dict:
     batch_child_running = (
         kind == "build" and state == "cancelled" and bool(data.get("current_build"))
     )
-    if test_settlement and test_settlement.requires_inspection:
+    auditor_recovery = kind == "auditor" and data.get("recovery_required") is True
+    auditor_observer_lost = (
+        auditor_recovery
+        and data.get("native_invoked") is True
+        and data.get("native_owner_retained") is False
+        and (
+            data.get("reason") == "domain_reload_observer_lost"
+            or data.get("results_unavailable_reason") == "audit_completion_unobserved"
+        )
+    )
+    if test_settlement and test_settlement.requires_inspection or auditor_observer_lost:
         phase, terminal = "recovery_required", False
     elif (
         test_settlement
@@ -258,7 +268,16 @@ def project_observation(kind: JobKind, job_id: str, response) -> dict:
         phase, terminal = "unknown", False
     else:
         return unavailable("unsupported_job_observation")
-    summary = terminal_summary(data, kind) if terminal else None
+    summary = terminal_summary(data, kind) if terminal or auditor_recovery else None
+    if auditor_recovery:
+        # This flag applies to the Editor. Only this job's own observer-loss
+        # evidence establishes that it cannot settle without recovery.
+        summary.update(
+            recovery_required=True,
+            recovery_action="inspect_native_work_then_restart_editor"
+            if auditor_observer_lost
+            else "inspect_native_work",
+        )
     if test_settlement and test_settlement.requires_inspection:
         summary = {
             **terminal_summary(data, kind),
