@@ -320,6 +320,18 @@ namespace MCPForUnity.Editor.Clients
                             // Mark the mismatch before idempotent synchronous re-registration.
                             client.SetStatus(McpStatus.IncorrectPath);
                             Register(projectDir, claudePath, automatic.Transport, selected, automatic, expectedPackageSource);
+                            if (admitMigration != null)
+                            {
+                                var observed = ReadSelectedLocalRegistrations(projectDir);
+                                if (
+                                    observed.Count != 1
+                                    || !observed.TryGetValue("UnityMCP", out var finalEntry)
+                                    || (string)finalEntry["type"] != "stdio"
+                                    || !string.Equals(ExtractPackageSourceFromConfig(finalEntry), expectedPackageSource, StringComparison.Ordinal)
+                                    || !GeneratedClientConfigOwnership.Owns("Claude", OwnershipPath(projectDir), finalEntry.ToString(Formatting.None))
+                                )
+                                    client.SetStatus(McpStatus.IncorrectPath, "The updated local stdio registration could not be verified.");
+                            }
                             return client.status;
                         }
                         catch (Exception ex)

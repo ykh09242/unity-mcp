@@ -731,6 +731,48 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
         }
 
+        [Test]
+        public void ClaudeMigrationRetriesWhenRegistrationRevertsBeforeReadback()
+        {
+            var cli = new MemoryCli(directory);
+            var previousPaths = MCPServiceLocator.Paths;
+            string marker = cli.StdioMigrationReceiptKey + ".StdioUpgrade";
+            string path = Path.Combine(directory, ".claude.json");
+            try
+            {
+                MCPServiceLocator.Register(new SyntheticClientPaths { ClaudePath = "inert-cli", UvxPath = Path.Combine(directory, "uvx.exe") });
+                cli.Configure();
+                var initial = JObject.Parse(File.ReadAllText(path));
+                initial["projects"]["other"] = new JObject { ["mcpServers"] = new JObject { ["manual"] = new JObject { ["command"] = "wrapper" } } };
+                File.WriteAllText(path, initial.ToString());
+                RunMigration(cli);
+                string oldStamp = EditorPrefs.GetString(marker);
+                Assert.IsNotEmpty(oldStamp);
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
+                cli.AfterAdd = file => File.WriteAllText(file, initial.ToString());
+                int before = cli.Calls;
+                RunMigration(cli);
+                Assert.AreEqual(before + 2, cli.Calls);
+                Assert.AreEqual(oldStamp, EditorPrefs.GetString(marker));
+                Assert.IsTrue(JToken.DeepEquals(initial, JObject.Parse(File.ReadAllText(path))));
+
+                cli.AfterAdd = null;
+                RunMigration(cli);
+                Assert.AreEqual(before + 4, cli.Calls);
+                var observed = JObject.Parse(File.ReadAllText(path));
+                Assert.IsTrue(JToken.DeepEquals(initial["projects"]["other"], observed["projects"]["other"]));
+                StringAssert.Contains(NextSource, observed["projects"][directory].ToString());
+                Assert.AreNotEqual(oldStamp, EditorPrefs.GetString(marker));
+                RunMigration(cli);
+                Assert.AreEqual(before + 4, cli.Calls);
+            }
+            finally
+            {
+                EditorPrefs.DeleteKey(marker);
+                MCPServiceLocator.Register(previousPaths);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ClaudeOwnedAutomaticRefreshUsesRealRegistrationAndRetriesFailure(bool failFirst)
