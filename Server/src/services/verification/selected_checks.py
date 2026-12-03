@@ -226,8 +226,15 @@ class SelectedChecks:
                     evidence["test_result_gap"] = "exact_test_case_unavailable"
                 else:
                     evidence["test_result"] = case
-        row.update(state=result["state"], evidence=evidence)
-        if any(c.get("dispatch") == "acknowledged" for c in result["children"]):
+        state = result["state"]
+        if row["kind"] == "test" and state == "passed":
+            case_state = evidence.get("test_result", {}).get("state")
+            if case_state != "Passed":
+                state = "failed" if case_state == "Failed" else "incomplete"
+                evidence.setdefault("reason", "exact_test_case_not_passed")
+        row.update(state=state, evidence=evidence)
+        case_identified = row["kind"] != "test" or "test_result" in evidence
+        if case_identified and any(c.get("dispatch") == "acknowledged" for c in result["children"]):
             self.record_execution(row, evidence.get("status") or result["state"])
 
     async def observed_case(self, row, evidence):

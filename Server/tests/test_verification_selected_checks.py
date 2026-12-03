@@ -197,13 +197,24 @@ async def test_selected_check_reports_owned_test_recovery(registered, mapped, ch
 
 
 @pytest.mark.asyncio
-async def test_foreign_retained_case_cannot_witness_the_selected_name(mapped, child):
+@pytest.mark.parametrize("observed_names", [["Wind.Other"], [], ["Wind.Gust", "Wind.Other"]])
+async def test_unproven_retained_case_leaves_the_selected_name_outstanding(
+    mapped, child, observed_names
+):
     subject, ctx, _, window, _, _ = mapped
-    window.tests["result_page"]["items"][0]["fullName"] = "Wind.Other"
+    page = window.tests["result_page"]
+    page.update(
+        items=[{"fullName": name, "state": "Passed"} for name in observed_names],
+        total_count=len(observed_names),
+    )
     report = (await subject.execute(ctx, "run", {**OPTIONS, "wait_seconds": 5}))["data"]
     checked = next(row for row in report["selected_check_results"] if row["kind"] == "test")
     assert checked["evidence"]["test_result_gap"] == "exact_test_case_unavailable"
     assert "test_result" not in checked["evidence"]
+    assert checked["state"] == "incomplete"
+    assert checked["evidence"]["status"] == "succeeded"
+    assert {"kind": "test", "id": "Wind.Gust"} in report["additional_checks_outstanding"]
+    assert all(row["id"] != "Wind.Gust" for row in report["executed_checks"])
 
 
 @pytest.mark.asyncio
