@@ -8,6 +8,7 @@ using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.Prefabs;
 using MCPForUnity.Runtime.Helpers;
+using MCPForUnity.Runtime.PlayScenarios;
 using MCPForUnityTests.Editor.Helpers;
 using MCPForUnityTests.Editor.Tools.Fixtures;
 using Newtonsoft.Json;
@@ -325,6 +326,49 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(response.Value<bool>("success"), response.ToString());
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
             Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+        }
+
+        [Test]
+        public void SingletonComponentReplacementPreviewsAndPersistsNewInstanceSettings()
+        {
+            var source = Source();
+            var original = source.AddComponent<PlayScenarioTarget>();
+            original.TargetId = "original";
+            original.enabled = false;
+            string path = Seed(source, "SingletonReplacement");
+            string type = typeof(PlayScenarioTarget).FullName;
+            var properties = new JObject { ["TargetId"] = "replacement" };
+            var request = new JObject
+            {
+                ["prefabPath"] = path,
+                ["componentsToRemove"] = new JArray(type),
+                ["componentsToAdd"] = new JArray(new JObject { ["typeName"] = type, ["properties"] = properties }),
+                ["previewOnly"] = true,
+            };
+            byte[] before = Bytes(path);
+            var preview = Send("modify_contents", request);
+            Success(preview);
+            Assert.IsFalse((bool)preview["data"]["saved"]);
+            CollectionAssert.AreEqual(before, Bytes(path));
+            request.Remove("previewOnly");
+            properties["unknownReplacementField"] = 1;
+            Failure(Send("modify_contents", request));
+            CollectionAssert.AreEqual(before, Bytes(path));
+            Assert.AreEqual("original", AssetDatabase.LoadAssetAtPath<GameObject>(path).GetComponent<PlayScenarioTarget>().TargetId);
+            properties.Remove("unknownReplacementField");
+            Success(Send("modify_contents", request));
+            var contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                var components = contents.GetComponents<PlayScenarioTarget>();
+                Assert.AreEqual(1, components.Length);
+                Assert.AreEqual("replacement", components[0].TargetId);
+                Assert.IsTrue(components[0].enabled);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
         }
 
         [TestCase(false)]

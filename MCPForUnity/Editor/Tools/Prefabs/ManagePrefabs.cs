@@ -1316,7 +1316,16 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 modified = true;
             }
 
-            // Components to add
+            // Match preflight order so a replacement can occupy its original singleton slot.
+            foreach (Component component in removals)
+            {
+                string typeName = component.GetType().Name;
+                UnityEngine.Object.DestroyImmediate(component);
+                if (component != null)
+                    return (false, new ErrorResponse($"Unity did not remove component '{typeName}' from '{targetGo.name}'. No changes saved."));
+                modified = true;
+            }
+
             if (@params["componentsToAdd"] is JArray componentsToAdd)
             {
                 foreach (var compToken in componentsToAdd)
@@ -1326,16 +1335,6 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         return (false, error);
                     modified = true;
                 }
-            }
-
-            // Components to remove
-            foreach (Component component in removals)
-            {
-                string typeName = component.GetType().Name;
-                UnityEngine.Object.DestroyImmediate(component);
-                if (component != null)
-                    return (false, new ErrorResponse($"Unity did not remove component '{typeName}' from '{targetGo.name}'. No changes saved."));
-                modified = true;
             }
 
             // Create child GameObjects (supports single object or array)
