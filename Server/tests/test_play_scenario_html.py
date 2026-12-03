@@ -268,3 +268,50 @@ def test_direct_native_comparison_keeps_summary_values_visible():
     # Then the comparison table is visible as well as the expandable raw evidence.
     assert "managed_bytes / net_change</td><td>10</td><td>20</td><td>10</td>" in html
     assert "managed_bytes / slope_per_iteration</td><td>1.0</td><td>2.0</td><td>1.0</td>" in html
+
+
+def test_suite_images_follow_matching_job_directories_and_share_the_attachment_budget(tmp_path):
+    import base64
+    from hashlib import sha256
+    from PIL import Image
+
+    cases = []
+    expected = []
+    for char, color in (("a", "red"), ("b", "blue")):
+        job = char * 32
+        child = tmp_path / job
+        child.mkdir()
+        image = child / "checkpoint.png"
+        Image.new("RGBA", (2, 2), color).save(image)
+        image_bytes = image.read_bytes()
+        expected.append(base64.b64encode(image_bytes).decode("ascii"))
+        detail = report()
+        detail.update(job_id=job, execution_environment="player")
+        detail["steps"][0]["screenshot"] = {
+            "path": image.name,
+            "sha256": sha256(image_bytes).hexdigest(),
+            "width": 2,
+            "height": 2,
+        }
+        cases.append(
+            {
+                "name": color,
+                "status": "failed",
+                "job_id": job,
+                "report_directory": job,
+                "report": detail,
+            }
+        )
+    raw = {"suite": {"name": "captures"}, "scenarios": cases}
+    html = render_html(raw, artifact_root=tmp_path)
+    assert all(value in html for value in expected)
+    cases[1]["report_directory"] = cases[0]["job_id"]
+    assert expected[1] not in render_html(raw, artifact_root=tmp_path)
+    cases[1]["report_directory"] = cases[1]["job_id"]
+    cases[1]["report"]["job_id"] = cases[0]["job_id"]
+    assert expected[1] not in render_html(raw, artifact_root=tmp_path)
+    cases[1]["report"]["job_id"] = cases[1]["job_id"]
+    raw["scenarios"] = cases * 9
+    html = render_html(raw, artifact_root=tmp_path)
+    assert html.count("data:image/png;base64,") == 16
+    assert html.count("report attachment limit reached") == 2

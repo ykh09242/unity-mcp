@@ -5,6 +5,7 @@ from html import escape
 import json
 import math
 from pathlib import Path
+import re
 from typing import Final
 
 from pydantic import Field, JsonValue, ValidationError
@@ -271,6 +272,23 @@ def _analysis_table(value: dict[str, JsonValue]) -> str:
     )
 
 
+def _case_artifact_root(
+    root: Path | None, case: dict[str, JsonValue], report: dict[str, JsonValue]
+) -> Path | None:
+    """Resolve Player captures only inside the matching job's direct child directory."""
+    if root is None or "report_directory" not in case:
+        return root if report.get("execution_environment") != "player" else None
+    job = case.get("job_id")
+    if (
+        not isinstance(job, str)
+        or re.fullmatch(r"[a-f0-9]{32}", job) is None
+        or case["report_directory"] != job
+        or report.get("job_id") != job
+    ):
+        return None
+    return root / job
+
+
 def render_html(
     raw: dict[str, JsonValue],
     *,
@@ -296,6 +314,7 @@ def render_html(
                 detail = source.get("report") if isinstance(source, dict) else None
                 body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
                 if isinstance(detail, dict):
+                    attachments.root = _case_artifact_root(artifact_root, source, detail)
                     body += _run(detail, "Execution details", attachments)
                 else:
                     body += f"<p>{_text(case.skip_reason)}</p>"
