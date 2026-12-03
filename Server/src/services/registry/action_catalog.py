@@ -1176,6 +1176,23 @@ def _action_purpose(
     return action.replace("_", " ") if action else tool_description
 
 
+def observation_arguments(
+    entry: CatalogEntry, action: str | None, observation: Observation | None
+) -> dict:
+    """Copy fixed evidence inputs accepted by this binding; facades may supply others internally."""
+    arguments = {"action": action} if action is not None else {}
+    if not observation or not (fixed := observation.get("fixed_arguments")):
+        return arguments
+    schema = entry.get("input_schema")
+    if schema is not None and schema.get("additionalProperties") is False:
+        fixed = {key: value for key, value in fixed.items() if key in schema.get("properties", {})}
+    elif schema is None and (function := entry.get("func")):
+        parameters = inspect.signature(function).parameters
+        if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+            fixed = {key: value for key, value in fixed.items() if key in parameters}
+    return {**fixed, **arguments}
+
+
 def action_card(entry: CatalogEntry, action: str | None) -> dict:
     """Describe one declared operation, retaining conservative tool-wide effects."""
     declared = declared_actions(entry) or [None]
@@ -1259,7 +1276,12 @@ def action_card(entry: CatalogEntry, action: str | None) -> dict:
         "effects": effects,
         "effects_scope": "action" if guidance and guidance.effects else "tool",
         "maturity": tool["action_maturity"].get(action, tool["maturity"]),
-        "invoke": {"tool": entry["name"], "arguments": {"action": action} if action else {}},
+        "invoke": {
+            "tool": entry["name"],
+            "arguments": observation_arguments(
+                entry, action, guidance.observation if guidance else None
+            ),
+        },
     }
     if action is not None:
         optional = [

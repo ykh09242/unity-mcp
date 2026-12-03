@@ -46,9 +46,14 @@ def test_catalog_traversal_covers_every_registered_tool_and_action(entries):
                 assert key not in observed
                 observed.add(key)
                 assert action["purpose"]
+                fixed = action.get("observation", {}).get("fixed_arguments", {})
+                inputs = inspect.signature(entry["func"]).parameters
                 assert action["invoke"] == {
                     "tool": entry["name"],
-                    "arguments": {"action": action["action"]} if action["action"] else {},
+                    "arguments": {
+                        **{name: value for name, value in fixed.items() if name in inputs},
+                        **({"action": action["action"]} if action["action"] else {}),
+                    },
                 }
             offset = page["next_offset"]
     expected = {

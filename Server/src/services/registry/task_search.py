@@ -38,6 +38,7 @@ from services.registry.action_catalog import (
     action_intent,
     catalog_navigation,
     concrete_resources,
+    observation_arguments,
     resource_observation,
     resource_templates,
     tool_capability,
@@ -406,7 +407,7 @@ def _route_evidence(
 
 
 def _tool_route(
-    result: SearchResult, action: str | None, guidance: ActionGuidance | None
+    entry: SearchEntry, result: SearchResult, action: str | None, guidance: ActionGuidance | None
 ) -> SearchRoute:
     route: SearchRoute = {
         "kind": "tool",
@@ -424,10 +425,7 @@ def _tool_route(
     if guidance and guidance.observation:
         observation = guidance.observation
         route["observation"] = observation
-        route["arguments"] = {
-            **({"action": action} if action else {}),
-            **(observation.get("fixed_arguments", {}) if action else {}),
-        }
+        route["arguments"] = observation_arguments(entry, action, observation)
         route["required_parameters"] = list(
             observation.get("required_parameters", guidance.required)
         )
@@ -594,7 +592,7 @@ def search_catalog(
                 read = _READ_BY_ROUTE.get(key)
                 if read is None:
                     continue
-                route = _tool_route(result, action, action_guidance(entry, action))
+                route = _tool_route(entry, result, action, action_guidance(entry, action))
                 binding = _equivalent_binding(route, read)
                 if binding and read.allowed(unavailable_parents):
                     available_equivalents[key] = binding
@@ -604,7 +602,7 @@ def search_catalog(
                 guidance = action_guidance(entry, action)
                 if not guidance or not guidance.observation:
                     continue
-                route = _tool_route(result, action, guidance)
+                route = _tool_route(entry, result, action, guidance)
                 if request.intent and route["intent"] != request.intent:
                     continue
                 item = (0, name, action or "", route)
@@ -670,10 +668,10 @@ def search_catalog(
             ]
         for index, (weight, action, guidance) in enumerate(suggested_actions):
             ranked = routes if index < 3 else additional_routes
-            route = _tool_route(result, action, guidance)
+            route = _tool_route(entry, result, action, guidance)
             ranked.append((-(weight + score), name, action, route))
         if not action_matches:
-            route = _tool_route(result, None, action_guidance(entry, None))
+            route = _tool_route(entry, result, None, action_guidance(entry, None))
             routes.append((-score, name, "", route))
     for resource in [*available_resources, *available_templates]:
         description = resource.get("description") or ""

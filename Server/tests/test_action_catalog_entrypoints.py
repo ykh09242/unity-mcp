@@ -473,28 +473,37 @@ def test_catalog_permission_is_read_only():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 @pytest.mark.parametrize("registered", [False, True], ids=["sdk", "registry"])
+@pytest.mark.parametrize("actionless", [False, True], ids=["action", "actionless"])
 async def test_advertised_observation_matches_across_catalog_and_search(
-    server, mode, registered, monkeypatch
+    server, mode, registered, actionless, monkeypatch
 ):
     from mcp.types import ToolAnnotations
     from services.registry import tool_registry
-    from services.registry.action_catalog import ACTION_OBSERVATIONS_META
+    from services.registry.action_catalog import ACTION_OBSERVATIONS_META, OBSERVATION_META
     from services.tools import register_all_tools
 
     observation = {
         "source": "editor_live",
         "values": ["active_scene.name"],
         "wire_paths": {"active_scene.name": "name"},
+        "fixed_arguments": {"details": True},
     }
 
-    def scene_probe(action: Literal["sample"]):
-        return {"name": "TestScene"}
+    def read_scene(details: bool = False):
+        return {"name": "TestScene"} if details else {}
+
+    def sample_scene(action: Literal["sample"], details: bool = False):
+        return read_scene(details)
 
     metadata = {
+        "name": "scene_probe",
         "title": "Live scene probe",
         "annotations": ToolAnnotations(readOnlyHint=True),
-        "meta": {ACTION_OBSERVATIONS_META: {"sample": observation}},
+        "meta": {OBSERVATION_META: observation}
+        if actionless
+        else {ACTION_OBSERVATIONS_META: {"sample": observation}},
     }
+    scene_probe = read_scene if actionless else sample_scene
     if registered:
         monkeypatch.setattr(tool_registry, "_tool_registry", tool_registry.get_registered_tools())
         tool_registry.mcp_for_unity_tool(unity_target=None, **metadata)(scene_probe)
@@ -505,19 +514,22 @@ async def test_advertised_observation_matches_across_catalog_and_search(
 
     async with Client(server, mode=mode, cache=False) as client:
         public = next(t for t in await client.list_tools() if t.name == "scene_probe")
-        for filters in ({}, {"query": "sample"}):
+        calls = []
+        for filters in ({}, {"query": "scene probe"}):
             catalog = await client.call_tool(
                 "manage_tools", {"action": "catalog", "tool": public.name, **filters}
             )
             assert catalog.structured_content["tool"]["title"] == public.title
             (card,) = catalog.structured_content["actions"]
             assert card["observation"] == observation
+            calls.append(card["invoke"])
         scoped = {"host_tool_names": [public.name], "route_surfaces": "tools"}
         page = await client.call_tool(
             "search_unity_tools", {**scoped, "selection": "agent", "family": public.name}
         )
         (card,) = page.structured_content["operations"]
         assert card["observation"] == observation
+        calls.append(card["invoke"])
         ranked = await client.call_tool(
             "search_unity_tools",
             {
@@ -528,9 +540,11 @@ async def test_advertised_observation_matches_across_catalog_and_search(
         )
         (route,) = ranked.structured_content["routes"]
         assert route["observation"] == observation
-        assert card["invoke"] == {"tool": route["tool"], "arguments": route["arguments"]}
-        result = await client.call_tool(route["tool"], route["arguments"])
-        assert result.structured_content["name"] == "TestScene"
+        calls.append({"tool": route["tool"], "arguments": route["arguments"]})
+        for call in calls:
+            assert call["arguments"]["details"] is True
+            result = await client.call_tool(call["tool"], call["arguments"])
+            assert result.structured_content["name"] == "TestScene"
         missing = await client.call_tool(
             "search_unity_tools", {**scoped, "required_values": ["active_scene.path"]}
         )
