@@ -53,6 +53,7 @@ def test_timeline_exact_identity_and_zero_timing_survive_transport(wire):
     # Given an exact saved track/source identity and valid zero timing values.
     module, sender = wire()
     values = edit()
+    values["properties"]["save_policy"] = "save_all"
     # When the public authoring call crosses its boundary.
     result = asyncio.run(module.manage_timeline(SimpleNamespace(), **values))
     # Then all selectors/values survive unchanged.
@@ -147,6 +148,12 @@ def test_large_timeline_continuation_preserves_exact_page_selectors(wire, paging
     [
         edit(expected_revision=None),
         edit(file_id="0"),
+        {**edit(), "properties": {**edit()["properties"], "save_policy": True}},
+        {**edit(), "properties": {**edit()["properties"], "save_policy": "overwrite"}},
+        {
+            **edit(action="assign", target=1, scene_handle=2, expected_director_revision="fresh"),
+            "properties": {"save_policy": "save_all"},
+        },
         edit(
             properties={
                 "track_id": "1",

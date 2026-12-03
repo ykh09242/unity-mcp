@@ -289,16 +289,16 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
                 return track;
             }
 
-            internal string Revision() => Revision(out _, out _);
+            internal string Revision() => Revision(out _, out _, out _);
 
-            private string Revision(out int trackCount, out int clipCount)
+            private string Revision(out int trackCount, out int clipCount, out bool assetDirty)
             {
                 ValidateStructure();
                 string full = AssetPathUtility.GetFullAssetPath(Path);
                 trackCount = clipCount = 0;
                 using (var state = new RevisionHash(Token))
                 {
-                    state.Add("timeline-revision-v2");
+                    state.Add("timeline-revision-v3");
                     state.Add(AssetDatabase.GetAssetDependencyHash(Path).ToString());
                     state.File(full);
                     state.File(full + ".meta");
@@ -326,21 +326,27 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
                     }
                     // Include marker, infinite-clip and custom owned state, including unsaved edits.
                     // Unity exposes subasset enumeration as an array; never duplicate its serialized payload.
+                    assetDirty = EditorUtility.IsDirty(Asset);
                     foreach (Object value in AssetDatabase.LoadAllAssetsAtPath(Path))
+                    {
                         observe(value);
+                        assetDirty |= value != null && EditorUtility.IsDirty(value);
+                    }
+                    state.Add(assetDirty ? "dirty" : "clean");
                     ValidateStructure();
                     return state.Finish();
                 }
             }
 
-            internal void Guard(JObject request)
+            internal bool Guard(JObject request)
             {
                 if (
                     Text(request, "guid") != Reference(Asset).Value<string>("guid")
                     || Text(request, "file_id") != Id(Asset)
-                    || Text(request, "expected_revision") != Revision()
+                    || Text(request, "expected_revision") != Revision(out _, out _, out bool assetDirty)
                 )
                     throw new ArgumentException("Timeline identity/source revision drifted; read again before authoring or preview.");
+                return assetDirty;
             }
 
             internal JObject Read(JObject request)
@@ -355,7 +361,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
                 // Native duration normalizes serialized clip extrapolation fields. Hash afterwards
                 // so the first returned revision describes the state subsequent pages will observe.
                 double duration = Duration();
-                string revision = Revision(out int trackCount, out int clipCount);
+                string revision = Revision(out int trackCount, out int clipCount, out bool assetDirty);
                 if ((offset > 0 || clipOffset > 0 || request["expected_revision"] != null) && Text(request, "expected_revision") != revision)
                     throw new ArgumentException("Timeline continuation revision drifted; restart the read.");
                 if (offset > trackCount)
@@ -366,6 +372,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
                     ["path"] = Path,
                     ["reference"] = Reference(Asset),
                     ["revision"] = revision,
+                    ["asset_dirty"] = assetDirty,
                     ["duration"] = duration,
                     ["track_count"] = trackCount,
                     ["clip_count"] = clipCount,
@@ -711,12 +718,36 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
             }
         }
 
+        private static JObject BindingReference(Object value)
+        {
+            if (value == null)
+                return null;
+            GameObject gameObject = value as GameObject;
+            if (value is Component component)
+                gameObject = component.gameObject;
+            var binding = new JObject
+            {
+                ["kind"] =
+                    value is GameObject ? "game_object"
+                    : value is Component ? "component"
+                    : "object",
+                ["instance_id"] = value.GetInstanceIDCompat(),
+                ["name"] = Bounded(value.name),
+                ["type"] = Bounded(value.GetType().FullName),
+            };
+            if (gameObject != null && gameObject.scene.IsValid())
+                binding["scene_handle"] = SceneHandle(gameObject.scene);
+            if (EditorUtility.IsPersistent(value) && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(value, out string guid, out long id) && id != 0)
+                binding["reference"] = new JObject { ["guid"] = guid, ["file_id"] = id.ToString(CultureInfo.InvariantCulture) };
+            return binding;
+        }
+
         private static JObject BindingRow(Component director, ScriptableObject track) =>
             new JObject
             {
                 ["track_id"] = Id(track),
                 ["kind"] = Kind(track),
-                ["binding"] = (JToken)SceneReference(Call(director, "GetGenericBinding", track) as Object) ?? JValue.CreateNull(),
+                ["binding"] = (JToken)BindingReference(Call(director, "GetGenericBinding", track) as Object) ?? JValue.CreateNull(),
             };
 
         internal static JObject DirectorRead(Component director, JObject request = null, CancellationToken token = default)

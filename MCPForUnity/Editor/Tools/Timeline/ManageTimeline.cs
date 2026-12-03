@@ -130,16 +130,27 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
             return group;
         }
 
+        private static void GuardAssetSave(JObject request, TimelineAccess.Graph graph, JObject values)
+        {
+            string policy = values["save_policy"] == null ? "require_clean" : TimelineAccess.Text(values, "save_policy");
+            if (policy != "require_clean" && policy != "save_all")
+                throw new ArgumentException("Timeline save_policy must be require_clean or save_all.");
+            if (graph.Guard(request) && policy == "require_clean")
+                throw new ArgumentException(
+                    "The Timeline file has unsaved changes. Save it explicitly and read again, or pass save_policy=save_all to persist them with this addition."
+                );
+        }
+
         private static object AddTrack(JObject request, TimelineAccess.Graph graph, JObject values)
         {
-            Keys(values, "kind", "name");
+            Keys(values, "kind", "name", "save_policy");
             string kind = TimelineAccess.Text(values, "kind"),
                 name = TimelineAccess.Text(values, "name");
             if (kind != "animation" && kind != "audio")
                 throw new ArgumentException("Track kind must be animation or audio; arbitrary/custom tracks are unsupported.");
             if (graph.Tracks.Any(track => track.name == name))
                 throw new ArgumentException("Duplicate exact track name; no native automatic renaming.");
-            graph.Guard(request);
+            GuardAssetSave(request, graph, values);
             int group = Begin("Add Timeline track", graph.Asset);
             try
             {
@@ -169,7 +180,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
 
         private static object AddClip(JObject request, TimelineAccess.Graph graph, JObject values)
         {
-            Keys(values, "track_id", "source", "start", "duration", "clip_in", "time_scale", "display_name");
+            Keys(values, "track_id", "source", "start", "duration", "clip_in", "time_scale", "display_name", "save_policy");
             ScriptableObject track = graph.Select(TimelineAccess.Text(values, "track_id"));
             string kind = TimelineAccess.Kind(track);
             Object source = TimelineAccess.Resolve(values["source"], graph.Token);
@@ -187,7 +198,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
             if (start + duration > 86400 || clipIn + duration * speed > length + .00001)
                 throw new ArgumentException("Clip range must fit the source duration and86400-second Timeline bound; implicit looping is unsupported.");
             string display = values["display_name"] == null ? source.name : TimelineAccess.Text(values, "display_name");
-            graph.Guard(request);
+            GuardAssetSave(request, graph, values);
             int group = Begin("Add Timeline clip", graph.Asset, track);
             try
             {
@@ -302,6 +313,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
                 preview_available = type != null,
                 native_undo_scope = "track/clip/director binding authoring; asset creation excluded",
                 custom_tracks_supported = false,
+                asset_save_policies = new[] { "require_clean", "save_all" },
                 read_page_tracks = 32,
                 read_page_clips_per_track = 32,
                 read_page_bytes = 262144,

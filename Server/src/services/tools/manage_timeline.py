@@ -127,7 +127,7 @@ def _error(action: str, values: dict[str, Any]) -> str | None:
             return "This authoring action requires a properties object."
         allowed = {
             "create": {"name"},
-            "add_track": {"kind", "name"},
+            "add_track": {"kind", "name", "save_policy"},
             "add_clip": {
                 "track_id",
                 "source",
@@ -136,11 +136,14 @@ def _error(action: str, values: dict[str, Any]) -> str | None:
                 "clip_in",
                 "time_scale",
                 "display_name",
+                "save_policy",
             },
             "bind": {"track_id", "binding_target"},
         }[action]
         if set(props) - allowed:
             return "Unsupported Timeline property."
+        if "save_policy" in props and props["save_policy"] not in ("require_clean", "save_all"):
+            return "save_policy must be require_clean or save_all."
         for key in ("name", "display_name"):
             if key in props and (
                 type(props[key]) is not str or not props[key].strip() or len(props[key]) > 1024
@@ -181,6 +184,8 @@ def _error(action: str, values: dict[str, Any]) -> str | None:
         "Actions: capabilities, create, read, add_track, add_clip, assign, bind, read_director, preview_start, seek, preview_stop. "
         "Existing edits and preview require exact asset guid/file_id and expected_revision from read; director actions use target component instance ID, "
         "scene_handle and expected_director_revision from read_director. Clip sources use exact {guid,file_id}; timing is seconds. "
+        "Read reports asset_dirty for the owning Timeline file. Track/clip additions require a clean file by default; "
+        "properties.save_policy=save_all explicitly saves existing changes in that file with the addition. "
         "Track/clip/binding authoring uses native editor Undo; creating the asset does not promise Undo. No implicit overwrite, folders, packages or custom tracks. "
         "Manual preview supports bounded Transform-only nonhumanoid animation without events/object-reference curves and muted AudioSources. "
         "It refuses existing director graphs, external AnimationMode, custom/control tracks and markers; seek evaluates once, never starts realtime playback. "
@@ -203,7 +208,7 @@ async def manage_timeline(
     ] = None,
     properties: Annotated[
         dict[str, JsonValue] | None,
-        "create: name optional. add_track: kind(animation/audio),name. add_clip: track_id,source{guid,file_id},start,duration, optional clip_in(0),time_scale(1),display_name. bind: track_id,binding_target exact component ID.",
+        "create: name optional. add_track: kind(animation/audio),name. add_clip: track_id,source{guid,file_id},start,duration, optional clip_in(0),time_scale(1),display_name. add_track/add_clip: optional save_policy(require_clean default or save_all). bind: track_id,binding_target exact component ID.",
     ] = None,
     target: Annotated[StrictInt | None, "Exact PlayableDirector component instance ID."] = None,
     scene_handle: Annotated[StrictInt | None, "Exact loaded director scene handle."] = None,

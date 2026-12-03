@@ -327,6 +327,52 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void DirectorPageDistinguishesBoundGameObjectFromUnboundTrack()
+        {
+            NativeTrack("PreviousPage");
+            Type activationType = TimelineType.Assembly.GetType("UnityEngine.Timeline.ActivationTrack");
+            MethodInfo createTrack = TimelineType.GetMethod("CreateTrack", new[] { typeof(Type), activationType.BaseType, typeof(string) });
+            var bound = (ScriptableObject)createTrack.Invoke(timeline, new object[] { activationType, null, "BoundActivation" });
+            var unbound = (ScriptableObject)createTrack.Invoke(timeline, new object[] { activationType, null, "UnboundActivation" });
+            SaveTimeline();
+            GameObject target = animator.gameObject;
+            director.GetType().GetMethod("SetGenericBinding").Invoke(director, new Object[] { bound, target });
+
+            var first = Data(
+                Send(
+                    "read_director",
+                    new JObject
+                    {
+                        ["target"] = director.GetInstanceIDCompat(),
+                        ["scene_handle"] = SceneId(),
+                        ["page_size"] = 1,
+                    }
+                )
+            );
+            var page = Data(
+                Send(
+                    "read_director",
+                    new JObject
+                    {
+                        ["target"] = director.GetInstanceIDCompat(),
+                        ["scene_handle"] = SceneId(),
+                        ["page_size"] = 2,
+                        ["offset"] = first["next_offset"],
+                        ["expected_director_revision"] = first["director_revision"],
+                    }
+                )
+            );
+
+            Assert.AreEqual(2, page["bindings"].Count());
+            JToken boundRow = page["bindings"].Single(row => JToken.DeepEquals(Ref(bound)["file_id"], row["track_id"]));
+            Assert.AreEqual("game_object", (string)boundRow["binding"]["kind"]);
+            Assert.AreEqual(target.GetInstanceIDCompat(), (int)boundRow["binding"]["instance_id"]);
+            Assert.IsTrue(JToken.DeepEquals(SceneId(), boundRow["binding"]["scene_handle"]));
+            JToken unboundRow = page["bindings"].Single(row => JToken.DeepEquals(Ref(unbound)["file_id"], row["track_id"]));
+            Assert.AreEqual(JTokenType.Null, unboundRow["binding"].Type);
+        }
+
+        [Test]
         public void CreateAssign_ReadsPersistedIdentityAndUndoRestoresPreviousDirectorAsset()
         {
             // Given an absent owned destination and an existing director asset assignment.
@@ -521,6 +567,55 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(result.Value<bool>("success"), result.ToString());
             CollectionAssert.AreEqual(source, File.ReadAllBytes(Full(path)));
             Assert.AreEqual(count, AssetDatabase.LoadAllAssetsAtPath(path).Length);
+        }
+
+        [TestCase("add_track", false)]
+        [TestCase("add_track", true)]
+        [TestCase("add_clip", false)]
+        [TestCase("add_clip", true)]
+        public void AdditionsPersistEarlierUnsavedTrackEditsOnlyWithExplicitSavePolicy(string action, bool saveAll)
+        {
+            Assert.IsFalse(Read().Value<bool>("asset_dirty"));
+            JObject track = AddTrack("animation", "Original");
+            Assert.IsFalse(Read().Value<bool>("asset_dirty"));
+            var nativeTrack = AssetDatabase.LoadAllAssetsAtPath(path).Single(value => value.name == "Original");
+            byte[] original = File.ReadAllBytes(Full(path));
+            nativeTrack.name = "Unsaved";
+            EditorUtility.SetDirty(nativeTrack);
+            Assert.IsTrue(Read().Value<bool>("asset_dirty"));
+            JObject properties =
+                action == "add_track"
+                    ? new JObject { ["kind"] = "audio", ["name"] = "NewTrack" }
+                    : new JObject
+                    {
+                        ["track_id"] = track["track_id"],
+                        ["source"] = Ref(animation),
+                        ["start"] = 0,
+                        ["duration"] = 1,
+                    };
+            if (saveAll)
+                properties["save_policy"] = "save_all";
+
+            JObject result = Send(action, Guard(properties));
+
+            if (saveAll)
+            {
+                Assert.IsFalse(Data(result).Value<bool>("asset_dirty"));
+            }
+            else
+            {
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("unsaved changes", result.ToString());
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(Full(path)));
+                Assert.IsTrue(EditorUtility.IsDirty(nativeTrack));
+                Assert.AreEqual("Unsaved", nativeTrack.name);
+            }
+
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            JObject reopened = Read();
+            Assert.IsTrue(reopened["tracks"].Any(row => (string)row["name"] == (saveAll ? "Unsaved" : "Original")));
+            Assert.AreEqual(saveAll && action == "add_track" ? 2 : 1, reopened.Value<int>("track_count"));
+            Assert.AreEqual(saveAll && action == "add_clip" ? 1 : 0, reopened.Value<int>("clip_count"));
         }
 
         [Test]
