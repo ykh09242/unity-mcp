@@ -48,6 +48,9 @@ Select an item to populate its config and destination version, or paste a config
 and supply an explicit ID. Import updates one item using compare-and-swap: read
 the destination version first; version 0 means create. An exported source version
 does not authorize overwriting a destination. A stale version returns a conflict.
+Saving an enabled source checks the current operator grant each time. Saving
+the same settings and enabled state returns its existing version and preserves
+collected evidence and its watcher. A changed grant retires the previous evidence.
 
 Sources require the **Approve this source's read access for this account** checkbox. Enable
 the source only when its root/include/exclude/mappings are appropriate for the

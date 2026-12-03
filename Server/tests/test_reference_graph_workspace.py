@@ -609,7 +609,9 @@ def test_source_grant_cleanup_and_retirement_are_atomic(workspace):
     with pytest.raises(RevisionConflict):
         workspace.set_source("external:settings", {}, expected_version=0)
     assert workspace.diagnostics("owner")["issues"]
-    workspace.set_source("external:settings", {}, expected_version=1)
+    assert workspace.set_source("external:settings", {}, expected_version=1) == 1
+    assert workspace.diagnostics("owner")["issues"]
+    workspace.set_source("external:settings", {}, expected_version=1, enabled=False)
     assert workspace.diagnostics("owner")["issues"] == []
     assert workspace.store.status()["queue_idle"]
     with pytest.raises(RevisionConflict):

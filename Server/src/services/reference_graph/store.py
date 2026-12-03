@@ -133,6 +133,25 @@ def _hash(value: object) -> str:
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
 
 
+def _effective_source_config(config: dict) -> str:
+    """Compare authored configurations with the JSON/CSV adapter's documented defaults."""
+    effective = {
+        "exclude": [],
+        "mappings": [],
+        "git_revision": False,
+        "adapter": {"name": "json-csv", "version": 1},
+        **config,
+    }
+    if isinstance(effective["mappings"], list):
+        effective["mappings"] = [
+            {"mode": "single", "prefix": "", "suffix": "", "values": {}, **mapping}
+            if isinstance(mapping, dict)
+            else mapping
+            for mapping in effective["mappings"]
+        ]
+    return _json(effective)
+
+
 @dataclass(frozen=True, slots=True)
 class GraphScope:
     user_id: str
@@ -931,16 +950,22 @@ class GraphStore:
     def _set_source(self, connection, provider, config, expected_version, enabled) -> int:
         if not provider.startswith("external:") or provider == "external:":
             raise ValueError("Only named external sources can be configured")
-        payload = _json(config)
+        effective = _effective_source_config(config)
         old = connection.execute(
-            "SELECT version FROM sources WHERE provider=?", (provider,)
+            # All authored rows use compact sorted JSON. Adding defaults can only
+            # grow an equivalent row. Avoid loading a large unrelated legacy grant.
+            "SELECT version,enabled,CASE WHEN length(config)<=? THEN config END FROM sources WHERE provider=?",
+            (len(effective), provider),
         ).fetchone()
         if (old[0] if old else 0) != expected_version:
             raise RevisionConflict("Source configuration changed")
+        if old and old[1] == int(enabled) and old[2] is not None:
+            if _effective_source_config(json.loads(old[2])) == effective:
+                return expected_version
         version = expected_version + 1
         connection.execute(
             "INSERT INTO sources VALUES (?,?,?,?) ON CONFLICT(provider) DO UPDATE SET version=excluded.version,enabled=excluded.enabled,config=excluded.config",
-            (provider, version, int(enabled), payload),
+            (provider, version, int(enabled), _json(config)),
         )
         # A changed grant may narrow paths. Do not expose the previous grant's
         # cached data, even as stale evidence, while reconciliation runs.

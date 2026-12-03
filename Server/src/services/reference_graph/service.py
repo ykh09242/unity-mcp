@@ -1353,7 +1353,7 @@ class ReferenceGraphService:
                     opening = read_opening(None, False)
                 return fallback, current, version, opening, known
 
-        policy_changed = False
+        configuration_unchanged = False
         fallback = admission_current = False
         fallback_policy_version = opening = known_ignore = None
         if not replacing_policy:
@@ -1655,7 +1655,11 @@ class ReferenceGraphService:
                     enabled=enabled,
                 )
             }
-            await drained_thread(entry.engine.external_changes.close, "external:" + options["id"])
+            configuration_unchanged = data["version"] == options["expected_version"]
+            if not configuration_unchanged:
+                await drained_thread(
+                    entry.engine.external_changes.close, "external:" + options["id"]
+                )
         elif action == "rules":
             data = await drained_thread(store.rules_state, bounded=True)
         elif action == "set_rule":
@@ -1682,6 +1686,7 @@ class ReferenceGraphService:
                 expected_version=options["expected_version"],
             )
             data = {"version": version}
+            configuration_unchanged = not policy_changed
             if policy_changed:
                 await drained_thread(entry.engine.external_changes.close)
         elif action == "rebuild":
@@ -1773,7 +1778,7 @@ class ReferenceGraphService:
             if action == "watch" and not options["enabled"]:
                 entry.watching = False
             elif not policy_choice_required and (
-                action != "set_policy" or policy_changed or external_changed or ignore_changed
+                not configuration_unchanged or external_changed or ignore_changed
             ):
                 if (
                     action == "query"

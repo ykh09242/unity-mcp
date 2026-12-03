@@ -838,6 +838,8 @@ class GraphWorkspace:
             version = self.store._set_source(
                 connection, provider, config, expected_version, enabled
             )
+            if version == expected_version:
+                return version
             # Grant CAS, evidence retirement and worker fencing are one commit.
             # Old relative paths and diagnostics must never be reinterpreted under
             # a replacement root, even when both roots contain the same filename.
