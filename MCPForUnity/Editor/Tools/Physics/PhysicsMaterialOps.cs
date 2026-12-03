@@ -205,7 +205,7 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             string assetPath = AssetPathUtility.GetContainedAssetPath($"{folder}/{name}.physicMaterial");
 
-            if (AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(assetPath) != null)
+            if (AssetPathUtility.IsAssetDestinationOccupied(assetPath))
                 return new ErrorResponse($"A physics material already exists at '{assetPath}'. Use configure_physics_material to modify it.");
 
             using var folders = new AssetFolderScope();
@@ -289,7 +289,7 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             string assetPath = AssetPathUtility.GetContainedAssetPath($"{folder}/{name}.physicsMaterial2D");
 
-            if (AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(assetPath) != null)
+            if (AssetPathUtility.IsAssetDestinationOccupied(assetPath))
                 return new ErrorResponse($"A 2D physics material already exists at '{assetPath}'. Use configure_physics_material to modify it.");
 
             using var folders = new AssetFolderScope();

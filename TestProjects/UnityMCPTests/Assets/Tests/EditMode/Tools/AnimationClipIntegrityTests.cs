@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Tools.Animation;
 using Newtonsoft.Json.Linq;
@@ -160,6 +161,32 @@ namespace MCPForUnityTests.Editor.Tools
             ownsAssetRoot = AssetDatabase.IsValidFolder(assetRoot);
             Assert.IsFalse(result.Value<bool>("success"));
             Assert.IsFalse(ownsAssetRoot);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CreateClip_RejectsUnimportedOccupant(bool preset)
+        {
+            EnsureOwnedRoot();
+            string path = assetRoot + "/Fixture.anim";
+            byte[] bytes = { 10, 20, 30, 40 };
+            foreach (bool orphanMeta in new[] { false, true })
+            {
+                string occupied = orphanMeta ? path + ".meta" : path;
+                File.WriteAllBytes(occupied, bytes);
+                try
+                {
+                    JObject result = Call(CreateRequest(preset));
+                    Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                    StringAssert.Contains("already exists", result.Value<string>("message"));
+                    CollectionAssert.AreEqual(bytes, File.ReadAllBytes(occupied));
+                    Assert.IsFalse(File.Exists(orphanMeta ? path : path + ".meta"));
+                }
+                finally
+                {
+                    File.Delete(occupied);
+                }
+            }
         }
 
         [TestCase(false)]

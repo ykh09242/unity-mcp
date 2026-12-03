@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools.Physics;
@@ -85,6 +86,39 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         private static JObject Call(JObject parameters) => JObject.FromObject(ManagePhysics.HandleCommand(parameters));
+
+        [TestCase("3d", ".physicMaterial", false)]
+        [TestCase("3d", ".physicMaterial", true)]
+        [TestCase("2d", ".physicsMaterial2D", false)]
+        [TestCase("2d", ".physicsMaterial2D", true)]
+        public void CreateMaterial_RejectsUnimportedOccupant(string dimension, string extension, bool orphanMeta)
+        {
+            EnsureOwnedRoot();
+            string path = assetRoot + "/Fixture" + extension;
+            string occupied = orphanMeta ? path + ".meta" : path;
+            byte[] bytes = { 10, 20, 30, 40 };
+            File.WriteAllBytes(occupied, bytes);
+            try
+            {
+                JObject result = Call(
+                    new JObject
+                    {
+                        ["action"] = "create_physics_material",
+                        ["name"] = "Fixture",
+                        ["path"] = assetRoot,
+                        ["dimension"] = dimension,
+                    }
+                );
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("already exists", result.Value<string>("error"));
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(occupied));
+                Assert.IsFalse(File.Exists(orphanMeta ? path : path + ".meta"));
+            }
+            finally
+            {
+                File.Delete(occupied);
+            }
+        }
 
         [TestCase("3d", "dynamicFriction", 0.6f)]
         [TestCase("2d", "friction", 0.4f)]

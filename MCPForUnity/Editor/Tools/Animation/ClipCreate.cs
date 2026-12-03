@@ -32,8 +32,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             bool loop = @params["loop"]?.ReadScalar<bool?>() ?? false;
 
             // Check any existing asset before preparing directories or allocating a clip.
-            var existing = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(clipPath);
-            if (existing != null)
+            if (AssetPathUtility.IsAssetDestinationOccupied(clipPath))
                 return new { success = false, message = $"An asset already exists at '{clipPath}'. Delete it first or use a different path." };
 
             using var folders = new AssetFolderScope();

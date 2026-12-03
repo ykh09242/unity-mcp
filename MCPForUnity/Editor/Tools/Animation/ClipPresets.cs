@@ -71,8 +71,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 offset = new Vector3(offsetArray[0].ReadScalar<float>(), offsetArray[1].ReadScalar<float>(), offsetArray[2].ReadScalar<float>());
             }
 
-            var existing = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(clipPath);
-            if (existing != null)
+            if (AssetPathUtility.IsAssetDestinationOccupied(clipPath))
                 return new { success = false, message = $"An asset already exists at '{clipPath}'. Delete it first or use a different path." };
 
             using var folders = new AssetFolderScope();
