@@ -94,6 +94,34 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             Assert.Throws<ArgumentException>(() => Request());
         }
 
+        [TestCase(1, false)]
+        [TestCase(2, false)]
+        [TestCase(1, true)]
+        [TestCase(2, true)]
+        public void CheckpointsAreRetainedWithTheirIterationReports(int retain, bool failFirst)
+        {
+            requestJson["soak"]["retain_reports"] = retain;
+            requestJson["soak"]["iterations"] = 3;
+            long bytes = 0;
+            using var journal = Journal();
+            string unrelated = Path.Combine(directory, "checkpoint-1-1-main-0-foreign.png");
+            File.WriteAllText(unrelated, "unrelated");
+            var images = new string[3];
+            for (int iteration = 1; iteration <= 3; iteration++)
+            {
+                PlayScenarioRun run = Execute(iteration, new Host { Fail = failFirst && iteration == 1 });
+                run.Steps[0].Screenshot = new PlayScenarioScreenshotResult { Name = "capture" };
+                images[iteration - 1] = journal.SaveCheckpoint(run.Steps[0], new byte[] { 1 }, ref bytes);
+                journal.Append(run, Report(run));
+            }
+            for (int iteration = 1; iteration <= 3; iteration++)
+            {
+                bool keep = failFirst ? iteration == 1 || (retain == 2 && iteration == 3) : iteration > 3 - retain;
+                Assert.That(File.Exists(Path.Combine(directory, images[iteration - 1])), Is.EqualTo(keep));
+            }
+            Assert.That(File.ReadAllText(unrelated), Is.EqualTo("unrelated"));
+        }
+
         [TestCase(null)]
         [TestCase("fixture-build-revision")]
         public void NullableBuildRevisionSurvivesPersistedJournalRoundTrip(string revision)

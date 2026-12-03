@@ -242,12 +242,30 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             string jobId = Path.GetFileNameWithoutExtension(file);
             ValidateJobId(jobId);
-            string screenshot = Checked(Reports + "/" + jobId + ".png");
+            File.Delete(Checked(Reports + "/" + jobId + ".png"));
+            if (Directory.EnumerateFiles(Checked(Reports), jobId + "-*.png").Any())
+            {
+                PlayScenarioRun report = null;
+                try
+                {
+                    report = GetReport(jobId);
+                }
+                catch (Exception exception)
+                    when (exception is ArgumentException || exception is JsonException || exception is InvalidDataException || exception is OverflowException)
+                {
+                    // Unreadable legacy evidence cannot authorize removal of a checkpoint.
+                }
+                if (report?.ExecutionEnvironment == "editor")
+                {
+                    foreach (var step in report.Steps)
+                    {
+                        if (step.Screenshot?.Status == "captured")
+                            File.Delete(Checked(Reports + "/" + step.Screenshot.Path));
+                    }
+                }
+            }
+            // Keep the eviction discoverable if removing a locked image fails.
             File.Delete(Checked(file));
-            if (File.Exists(screenshot))
-                File.Delete(Checked(screenshot));
-            foreach (string checkpoint in Directory.GetFiles(Checked(Reports), jobId + "-*.png", SearchOption.TopDirectoryOnly))
-                File.Delete(Checked(checkpoint));
         }
 
         private string DefinitionPath(string name)

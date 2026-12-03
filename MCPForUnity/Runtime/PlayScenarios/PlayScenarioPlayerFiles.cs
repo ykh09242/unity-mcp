@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using MCPForUnity.Editor.Services.PlayScenarios;
 
 namespace MCPForUnity.Runtime.PlayScenarios
 {
@@ -18,6 +19,29 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Player paths cannot traverse symbolic links or reparse points.");
             return full;
+        }
+
+        internal static string WriteCheckpoint(string directory, int iteration, PlayScenarioStepResult step, byte[] png, ref long checkpointBytes)
+        {
+            PlayScenarioDefinition.ValidateName(step.Screenshot.Name);
+            if (step.Stage != "setup" && step.Stage != "main" && step.Stage != "cleanup")
+                throw new ArgumentException("Unknown checkpoint stage.");
+            string filename = "checkpoint-" + iteration + "-" + step.Iteration + "-" + step.Stage + "-" + step.StepIndex + "-" + step.Screenshot.Name + ".png";
+            string path = CheckedAbsolute(Path.Combine(directory, filename));
+            if (
+                png == null
+                || png.Length == 0
+                || png.Length > PlayScenarioScreenshotOptions.MaximumPngBytes
+                || checkpointBytes + png.Length > PlayScenarioScreenshotOptions.MaximumRunPngBytes
+            )
+                throw new IOException("Checkpoint PNG exceeds the 320-MiB image or 8-GiB session artifact budget.");
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(png, 0, png.Length);
+                stream.Flush(true);
+            }
+            checkpointBytes += png.Length;
+            return filename;
         }
 
         public static string Read(string path, int limit)

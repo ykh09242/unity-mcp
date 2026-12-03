@@ -565,6 +565,68 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             Assert.AreEqual(4, File.ReadAllBytes(Path.Combine(root, path)).Length);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void EvictionDeletesOnlyCapturedCheckpointsFromAnOwnedReport(bool tamper)
+        {
+            PlayScenarioDefinition definition = PlayScenarioDefinition.Parse(
+                JObject.Parse(
+                    "{'name':'capture','steps':[{'name':'load','action':'load_scene','scene':'Assets/Menu.unity','screenshot':{'name':'menu','width':1,'height':1}}]}"
+                )
+            );
+            var run = PlayScenarioEngine.Create(definition, Guid.NewGuid().ToString("N"), 1, 30, 1000);
+            var step = run.Steps[0];
+            step.Status = "passed";
+            step.Screenshot = new PlayScenarioScreenshotResult
+            {
+                Name = "menu",
+                Status = "captured",
+                RequestedWidth = 1,
+                RequestedHeight = 1,
+                Width = 1,
+                Height = 1,
+                Sha256 = new string('a', 64),
+            };
+            step.Screenshot.Path = store.SaveCheckpointScreenshot(run.JobId, step, new byte[] { 1 });
+            string file = Path.Combine(root, store.SaveReport(run));
+            string unrelated = Path.Combine(Reports, run.JobId + "-1-main-0-other.png");
+            File.WriteAllText(unrelated, "unrelated");
+            if (tamper)
+            {
+                JObject value = JObject.Parse(File.ReadAllText(file));
+                value["steps"][0]["screenshot"]["path"] = Path.GetFileName(unrelated);
+                File.WriteAllText(file, value.ToString());
+            }
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-1));
+            for (int i = 0; i < 20; i++)
+                store.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            Assert.That(File.Exists(file), Is.False);
+            Assert.That(File.Exists(Path.Combine(Reports, step.Screenshot.Path)), Is.EqualTo(tamper));
+            Assert.That(File.ReadAllText(unrelated), Is.EqualTo("unrelated"));
+        }
+
+        [Test]
+        [Platform("Win")]
+        public void LockedScreenshotLeavesItsReportForNextSaveToRetire()
+        {
+            var first = Run(Guid.NewGuid().ToString("N"));
+            string report = Path.Combine(root, store.SaveReport(first));
+            File.SetLastWriteTimeUtc(report, DateTime.UtcNow.AddDays(-1));
+            string image = Path.Combine(root, store.SaveFailureScreenshot(first.JobId, new byte[] { 1 }));
+            string unrelated = Path.Combine(Reports, first.JobId + "-1-main-0-unrelated.png");
+            File.WriteAllText(unrelated, "unrelated");
+            for (int i = 0; i < 19; i++)
+                store.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            using (File.Open(image, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Assert.Throws<IOException>(() => store.SaveReport(Run(Guid.NewGuid().ToString("N"))));
+                Assert.That(File.Exists(report), Is.True);
+            }
+            new PlayScenarioStore(root).SaveReport(Run(Guid.NewGuid().ToString("N")));
+            Assert.That(File.Exists(image) || File.Exists(report), Is.False);
+            Assert.That(File.ReadAllText(unrelated), Is.EqualTo("unrelated"));
+        }
+
         [Test]
         public void AdvancedReportShapeAndDiagnosticPathsRejectUnboundedOrCoercedValues()
         {

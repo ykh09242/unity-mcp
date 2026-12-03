@@ -25,6 +25,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
         private readonly PlayScenarioPlayerSoakOptions options;
         private readonly PlayScenarioPlayerSoakMetrics metrics;
         private readonly List<string> retained = new List<string>();
+        private readonly Dictionary<string, List<string>> checkpoints = new Dictionary<string, List<string>>();
         private long bytes;
         private int passed;
         private bool released = true;
@@ -99,6 +100,16 @@ namespace MCPForUnity.Runtime.PlayScenarios
         }
 
         public bool DeadlineReached(long now) => now >= DeadlineUnixMs;
+
+        internal string SaveCheckpoint(PlayScenarioStepResult step, byte[] png, ref long checkpointBytes)
+        {
+            string filename = PlayScenarioPlayerFiles.WriteCheckpoint(directory, CurrentIteration, step, png, ref checkpointBytes);
+            string report = Filename(CurrentIteration);
+            if (!checkpoints.TryGetValue(report, out var owned))
+                checkpoints.Add(report, owned = new List<string>());
+            owned.Add(filename);
+            return filename;
+        }
 
         public bool Append(PlayScenarioRun run, JObject report)
         {
@@ -181,7 +192,14 @@ namespace MCPForUnity.Runtime.PlayScenarios
             while (retained.Count > options.RetainReports)
             {
                 string remove = retained.First(name => name != SelectedReportFile);
-                Persistence.Execute("report_retention", iteration, () => File.Delete(PlayScenarioPlayerFiles.CheckedAbsolute(Path.Combine(directory, remove))));
+                Persistence.Execute("report_retention", iteration, () =>
+                {
+                    if (checkpoints.TryGetValue(remove, out var owned))
+                        foreach (string image in owned)
+                            File.Delete(PlayScenarioPlayerFiles.CheckedAbsolute(Path.Combine(directory, image)));
+                    File.Delete(PlayScenarioPlayerFiles.CheckedAbsolute(Path.Combine(directory, remove)));
+                    checkpoints.Remove(remove);
+                });
                 retained.Remove(remove);
             }
             Persistence.Execute("checkpoint_replace", iteration, () =>

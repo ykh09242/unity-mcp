@@ -174,37 +174,10 @@ namespace MCPForUnity.Runtime.PlayScenarios
             engine.EnteredPlayMode();
         }
 
-        private string SaveCheckpoint(PlayScenarioStepResult step, byte[] png)
-        {
-            PlayScenarioDefinition.ValidateName(step.Screenshot.Name);
-            string filename =
-                "checkpoint-"
-                + (soak?.CurrentIteration ?? 1)
-                + "-"
-                + step.Iteration
-                + "-"
-                + step.Stage
-                + "-"
-                + step.StepIndex
-                + "-"
-                + step.Screenshot.Name
-                + ".png";
-            string path = PlayScenarioPlayerFiles.CheckedAbsolute(Path.Combine(directory, filename));
-            if (
-                png == null
-                || png.Length == 0
-                || png.Length > PlayScenarioScreenshotOptions.MaximumPngBytes
-                || checkpointBytes + png.Length > PlayScenarioScreenshotOptions.MaximumRunPngBytes
-            )
-                throw new IOException("Checkpoint PNG exceeds the 320-MiB image or 8-GiB session artifact budget.");
-            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(png, 0, png.Length);
-                stream.Flush(true);
-            }
-            checkpointBytes += png.Length;
-            return filename;
-        }
+        private string SaveCheckpoint(PlayScenarioStepResult step, byte[] png) =>
+            soak == null
+                ? PlayScenarioPlayerFiles.WriteCheckpoint(directory, 1, step, png, ref checkpointBytes)
+                : soak.SaveCheckpoint(step, png, ref checkpointBytes);
 
         private void Drain() => PlayScenarioPlayerLogDrain.Apply(logs, run, engine, ref processedUnexpectedLogs, Now);
 
