@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.config import config
 from models import MCPResponse
+from models.native_recovery import NativeRecovery, RecoveryAction, parse_recovery, recovery_action
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.preflight import RefreshIfDirty, preflight
@@ -176,6 +177,8 @@ async def _update_job_nudge(
             state.task.cancel()
         return
     if data.get("status") != "running":
+        return
+    if native_test_settlement(data).requires_inspection:
         return
     progress = data.setdefault("progress", {}) or {}
     data["progress"] = progress
@@ -447,6 +450,10 @@ class GetTestJobData(BaseModel):
     native_control: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    recovery: NativeRecovery | None = Field(default=None, exclude_if=lambda value: value is None)
+    recovery_action: RecoveryAction | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     native_cleanup_pending: bool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -462,19 +469,47 @@ class GetTestJobResponse(MCPResponse):
     data: GetTestJobData | None = None
 
 
-def native_test_cleanup_pending(data: dict[str, Any]) -> bool | None:
+@dataclass(frozen=True, slots=True)
+class NativeTestSettlement:
+    cleanup_pending: bool | None
+    recovery: NativeRecovery | None = None
+    action: RecoveryAction | None = None
+
+    @property
+    def requires_inspection(self) -> bool:
+        return self.recovery is not None and self.recovery.mode != "recoverable"
+
+
+def native_test_settlement(data: dict[str, Any]) -> NativeTestSettlement:
     control = data.get("native_control")
     if not isinstance(control, dict) or not control:
-        return None  # Older packages do not expose native release evidence.
-    return control.get("released") is not True
+        return NativeTestSettlement(None)  # Older packages do not expose release evidence.
+    if control.get("released") is True:
+        return NativeTestSettlement(False)
+    pending = data.get("status") in TERMINAL_TEST_STATUSES
+    recovery = parse_recovery(data["recovery"]) if data.get("recovery") else None
+    if recovery is None or recovery.source != "tests" or recovery.job_id != data.get("job_id"):
+        return NativeTestSettlement(pending)
+    recoverable = recovery.mode == "recoverable"
+    action = recovery_action(
+        "native_job_active" if recoverable else "recovery_required",
+        recovery,
+        data.get("recovery_action"),
+    )
+    return NativeTestSettlement(pending and recoverable, recovery, action)
 
 
 def test_job_response(response: dict[str, Any]) -> GetTestJobResponse:
     data = dict(response.get("data") or {})
-    pending = native_test_cleanup_pending(data)
-    data["native_cleanup_pending"] = pending
+    settlement = native_test_settlement(data)
+    data["native_cleanup_pending"] = settlement.cleanup_pending
+    data["recovery"] = settlement.recovery
+    data["recovery_action"] = settlement.action
     payload = {**response, "data": data}
-    if pending and data.get("status") in TERMINAL_TEST_STATUSES:
+    if settlement.requires_inspection:
+        payload["hint"] = settlement.action
+        payload["message"] = settlement.recovery.message
+    elif settlement.cleanup_pending:
         payload["hint"] = "wait_for_native_cleanup"
         payload["message"] = (
             "Test results are available; Unity native cleanup is still pending. "
@@ -659,7 +694,7 @@ async def get_test_job(
         "Reduces polling frequency and avoids client-side loop detection. "
         "Recommended: 30-60 seconds, or 300+ for large projects. Transient reload failures "
         "are observed within this one wait budget without restarting the job. On expiry results remain available with "
-        "native_cleanup_pending and retry guidance. Older packages without release evidence "
+        "native_cleanup_pending and retry guidance. Native recovery requiring manual inspection returns immediately. Older packages without release evidence "
         "return on terminal test status.",
     ] = None,
     page_size: Annotated[
@@ -726,8 +761,6 @@ async def get_test_job(
     # No wait_timeout - return immediately (original behavior)
     response, observation_order = await _fetch_status()
     if isinstance(response, MCPResponse):
-        if response.success:
-            return response
         response = response.model_dump()
     if not isinstance(response, dict):
         return MCPResponse(success=False, error=str(response))

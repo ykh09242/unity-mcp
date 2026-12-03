@@ -24,6 +24,92 @@ def test_inconclusive_test_observation_is_terminal_after_native_cleanup():
             assert result["data"]["summary"]["counts"] == counts
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+async def test_test_job_status_and_wait_preserve_native_recovery(monkeypatch, mode):
+    from services.tools import run_tests as jobs
+
+    target = wait_module.ObservationTarget("Fixture@owned", None, "one", None)
+    send = AsyncMock()
+    monkeypatch.setattr(jobs.unity_transport, "send_job_observation", send)
+    monkeypatch.setattr(jobs, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(wait_module, "capture_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(wait_module, "fetch_status", send)
+    app = FastMCP("test-job-recovery")
+    app.tool(jobs.get_test_job)
+    app.tool(wait_module.wait_for_operation)
+    counts = {
+        "total": 1,
+        "passed": 0,
+        "failed": 1,
+        "skipped": 0,
+        "durationSeconds": 1,
+        "resultState": "Failed",
+    }
+    cases = [
+        ("running", False, None, None, "running"),
+        ("failed", False, None, None, "finalizing"),
+        ("failed", True, None, None, "terminal"),
+        ("failed", False, "recoverable", "test_final_witness_pending", "finalizing"),
+        ("failed", False, "restart_required", "test_ownership_evidence_lost", "recovery_required"),
+        (
+            "running",
+            False,
+            "restart_required",
+            "test_callback_attribution_ambiguous",
+            "recovery_required",
+        ),
+        ("failed", False, "unknown", "test_native_observer_unavailable", "recovery_required"),
+    ]
+    async with Client(app, mode=mode) as client:
+        for status, released, recovery_mode, reason, phase in cases:
+            data = {"job_id": JOB_ID, "status": status, "native_control": {"released": released}}
+            if status == "failed":
+                data["result"] = {"mode": "EditMode", "summary": counts}
+            if recovery_mode:
+                data["recovery"] = {
+                    "source": "tests",
+                    "phase": "native_cleanup",
+                    "job_id": JOB_ID,
+                    "reason": reason,
+                    "mode": recovery_mode,
+                    "message": "Native recovery evidence.",
+                }
+                data["recovery_action"] = {
+                    "recoverable": "wait_for_test_cleanup",
+                    "unknown": "inspect_native_work",
+                    "restart_required": "inspect_native_work_then_restart_editor",
+                }[recovery_mode]
+            requires_inspection = phase == "recovery_required"
+            args = {"job_id": JOB_ID, "wait_timeout": 30 if requires_inspection else 0}
+            send.reset_mock()
+            send.side_effect = [{"success": True, "data": data}, {"success": True, "data": data}]
+            direct = await client.call_tool("get_test_job", args)
+            common = await client.call_tool("wait_for_operation", {**args, "kind": "test"})
+            direct = json.loads(direct.content[0].text)
+            common = json.loads(common.content[0].text)["data"]
+            assert send.await_count == 2
+            assert direct["data"]["native_cleanup_pending"] is (phase == "finalizing")
+            assert direct["data"].get("recovery") == data.get("recovery")
+            assert common["phase"] == phase and common["terminal"] is (phase == "terminal")
+            assert common["job"]["status"] == status
+            if status == "failed":
+                assert (
+                    direct["data"]["result"]["summary"]
+                    == common["job"]["result"]["summary"]
+                    == counts
+                )
+            if requires_inspection:
+                assert (
+                    direct["hint"]
+                    == data["recovery_action"]
+                    == common["summary"]["recovery_action"]
+                )
+                assert common["summary"]["recovery"] == data["recovery"]
+            elif phase == "finalizing":
+                assert direct["hint"] == "wait_for_native_cleanup"
+
+
 def envelope(kind, state, **evidence):
     """Use the raw HTTP reply shape returned by PluginHub.send_command."""
     return {

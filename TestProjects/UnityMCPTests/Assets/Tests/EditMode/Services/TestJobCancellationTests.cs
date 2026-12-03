@@ -548,6 +548,19 @@ namespace MCPForUnityTests.Editor.Services
             var details = ((NativeTestRunControl)control).RecoveryDetails();
             Assert.AreEqual("restart_required", details.Mode);
             Assert.AreEqual(expectedReason, details.Reason);
+            var job = new TestJob
+            {
+                JobId = Job,
+                Status = TestJobStatus.Failed,
+                Mode = "EditMode",
+                NativeControl = State,
+                Control = (NativeTestRunControl)control,
+            };
+            var status = JObject.FromObject(TestJobManager.ToSerializable(job, false, false));
+            Assert.AreEqual(Job, (string)status["recovery"]["job_id"]);
+            Assert.AreEqual(expectedReason, (string)status["recovery"]["reason"]);
+            Assert.AreEqual("restart_required", (string)status["recovery"]["mode"]);
+            Assert.AreEqual("inspect_native_work_then_restart_editor", (string)status["recovery_action"]);
             Call("ObserveFinal", Guid);
             snapshot = Native(false);
             Call("NoteEditorUpdate");

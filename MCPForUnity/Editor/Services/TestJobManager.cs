@@ -1515,6 +1515,7 @@ namespace MCPForUnity.Editor.Services
                 }
             }
 
+            var recovery = job.Control?.RecoveryDetails();
             return new
             {
                 job_id = job.JobId,
@@ -1541,6 +1542,8 @@ namespace MCPForUnity.Editor.Services
                 error = job.Error,
                 result = resultPayload,
                 native_control = job.NativeControl,
+                recovery,
+                recovery_action = recovery?.Action,
                 native_cleanup_diagnostics = job.Control?.Diagnostics(),
                 no_throttle_diagnostics = TestRunnerNoThrottle.Diagnostics(),
                 result_truncated_count = (int?)job.ResultArtifact?["truncated_result_count"] ?? 0,

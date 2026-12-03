@@ -212,11 +212,11 @@ def project_observation(kind: JobKind, job_id: str, response) -> dict:
     if not isinstance(state, str):
         return unavailable("invalid_job_observation")
     state = state.lower()
-    test_cleanup_pending = False
+    test_settlement = None
     if kind == "test":
-        from services.tools.run_tests import native_test_cleanup_pending
+        from services.tools.run_tests import native_test_settlement
 
-        test_cleanup_pending = native_test_cleanup_pending(data)
+        test_settlement = native_test_settlement(data)
     scenario_cleanup_failed = (
         kind == "scenario"
         and data.get("phase") == "finished"
@@ -226,8 +226,11 @@ def project_observation(kind: JobKind, job_id: str, response) -> dict:
     batch_child_running = (
         kind == "build" and state == "cancelled" and bool(data.get("current_build"))
     )
-    if (
-        test_cleanup_pending
+    if test_settlement and test_settlement.requires_inspection:
+        phase, terminal = "recovery_required", False
+    elif (
+        test_settlement
+        and test_settlement.cleanup_pending
         or batch_child_running
         or data.get("phase") == "finalizing"
         or data.get("runner_resources_released") is False
@@ -256,6 +259,12 @@ def project_observation(kind: JobKind, job_id: str, response) -> dict:
     else:
         return unavailable("unsupported_job_observation")
     summary = terminal_summary(data, kind) if terminal else None
+    if test_settlement and test_settlement.requires_inspection:
+        summary = {
+            **terminal_summary(data, kind),
+            "recovery": test_settlement.recovery.model_dump(exclude_none=True),
+            "recovery_action": test_settlement.action,
+        }
     if scenario_cleanup_failed:
         # The native owner has finished finalization. Polling cannot release its
         # retained resources; preserve its outcome and existing recovery semantics.
@@ -281,7 +290,7 @@ def project_observation(kind: JobKind, job_id: str, response) -> dict:
             "job_status": state,
             "wait_status": "observed",
             "job": data,
-            **({"summary": summary} if terminal else {}),
+            **({"summary": summary} if summary is not None else {}),
         },
     }
 
@@ -351,7 +360,7 @@ def terminal_summary(data: dict, kind: JobKind | None = None) -> dict:
     unity_target=None,
     description="Observe an existing test, build, package query/mutation/resolve, single scenario, recording, or Project Auditor job. "
     "Never starts, retries or cancels native work. wait_timeout bounds only this observation (0 is one poll). "
-    "Reports waiting/running/finalizing/terminal/unknown with the original job evidence; a failed job is a valid observation. "
+    "Reports waiting/running/finalizing/recovery_required/terminal/unknown with the original job evidence; a failed job is a valid observation. "
     "An authenticated connection is captured once; reload/disconnect requires a fresh explicit observation. "
     "Opt-in modern HTTP Tasks can durably retain this bounded wait; other clients receive ordinary polling results.",
     annotations=ToolAnnotations(
@@ -399,7 +408,7 @@ async def wait_for_operation(
             if (
                 not response.get("success")
                 or not wait_timeout
-                or response["data"]["phase"] in {"terminal", "unknown"}
+                or response["data"]["phase"] in {"terminal", "unknown", "recovery_required"}
             ):
                 return response
             remaining = deadline - loop.time()
