@@ -593,17 +593,20 @@ remain separate; a skipped licensed job is not a passed game scenario.
 
 ## Validation limits
 
-- Names use `[a-z0-9][a-z0-9_-]{0,63}`. Main steps: 1-32; setup and cleanup: 0-16 each; total: at most 64.
-- Step names: 1-128 characters; step timeout: integer 1-120 seconds, default 30; poll interval:
-  integer 100-2,000 ms, default 250. `stable_for_ms`: 0-60,000, strictly below the step timeout.
-- Completion quiet window: 0-10,000 ms; cleanup timeout: 1-300 seconds, default 30.
+- Names use `[a-z0-9][a-z0-9_-]{0,63}`. A definition has 1–128 main steps and up to 32 steps each
+  for setup and cleanup, for a maximum of 192 steps per iteration.
+- Step names have 1–128 characters. Each step times out after 1–3,600 seconds (default 30)
+  and polls every 100–2,000 ms (default 250). `stable_for_ms` accepts 0–600,000 and must be below the step timeout.
+- The completion quiet window accepts 0–10,000 ms (default 250). Cleanup has its own timeout
+  of 1–1,800 seconds (default 30).
 - Scene paths must be canonical `Assets/... .unity` paths. Object paths are exact
   active-scene root-relative hierarchy paths, up to 4,096 characters and 128 segments. No traversal,
   empty segments, instance IDs or fuzzy selectors.
 - Object count: 0-10,000; component/property path: at most 256 characters; scalar string: at most 1,024.
   Allowed error messages: at most 32 unique nonempty strings of at most 1,024 characters.
-- Repeat count: 1-10; main run budget: 1-1,800 seconds. Metrics warmup: 0-9; consecutive increases: 2-9;
-  byte thresholds: 0-2,147,483,647; object-growth threshold: 0-10,000.
+- A run accepts 1–100 repetitions and a main run budget of 1–86,400 seconds. Metrics support 0–99
+  warmup iterations and 2–99 consecutive increases. Byte thresholds range from 0 to 2,147,483,647
+  and the object-growth threshold ranges from 0 to 10,000.
 - Unknown fields, explicit null optional fields, numeric coercion and action-incompatible arguments
   are rejected. New bounded component/property/error-message strings use UTF-16 length limits.
 

@@ -56,7 +56,7 @@ does not build a Player or infer a trusted revision. `expected_build_revision` a
 
 | Kind | Selected execution fields |
 | --- | --- |
-| `run` | Ordinary Player; `repeat_count` 1-10, default 1. |
+| `run` | Ordinary Player with `repeat_count` from 1 to 100, default 1. |
 | `soak` | One native Player process; required `soak` object with 2-1,000 iterations and existing soak options. |
 | `session` | Existing sequential session runner; `session_mode`, `iterations`, `batch_size`, `max_runtime_seconds`, `failure_policy`, `retain_reports`. |
 

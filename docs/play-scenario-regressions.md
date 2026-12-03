@@ -366,7 +366,8 @@ Create the redirection destination's parent first. `compare-visual` accepts only
 selected PNGs and reports their SHA-256 hashes; it does not infer scenario identity from filenames.
 `compare-visual-reports` additionally requires matching known definition/version/environment and
 step name/action, one exact stage/index/iteration, the requested checkpoint name, `captured` status,
-matching dimensions and bytes matching the reported SHA-256. Image paths must remain below each
+matching dimensions and bytes matching the reported SHA-256. Use `--step-index` 0–127 and
+`--iteration` 1–100 to select a checkpoint present in both reports. Image paths must remain below each
 selected report directory. It never chooses a latest or positional screenshot automatically.
 
 Both images must exactly match the policy dimensions. There is no resize or image alignment.
