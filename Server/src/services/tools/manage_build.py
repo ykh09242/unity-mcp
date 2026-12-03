@@ -352,7 +352,10 @@ async def manage_build(
                 "success": False,
                 "message": "options must contain supported BuildOptions names.",
             }
-    if action_lower in {"build", "platform", "plan", "build_from_plan"} and subtarget is not None:
+    if (
+        action_lower in {"build", "batch", "platform", "plan", "build_from_plan"}
+        and subtarget is not None
+    ):
         if not isinstance(subtarget, str) or subtarget.lower() not in {"player", "server"}:
             return {"success": False, "message": "subtarget must be player or server."}
     parsed_targets = parse_json_payload(targets) if targets else None

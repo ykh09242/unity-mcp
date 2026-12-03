@@ -76,8 +76,10 @@ internal static class BuildPreflightHarness
     private static void Reject(JObject request, string diagnostic)
     {
         Reset();
-        request["output_path"] = Path.Combine(outputRoot, "Game.exe");
-        request["output_dir"] = outputRoot;
+        if ((string)request["action"] == "batch")
+            request["output_dir"] = outputRoot;
+        else
+            request["output_path"] = Path.Combine(outputRoot, "Game.exe");
         var response = JObject.FromObject(ManageBuild.HandleCommand(request));
         string name = request.ToString(Newtonsoft.Json.Formatting.None);
         Check(!response.Value<bool>("success"), name + " rejects");
@@ -437,10 +439,14 @@ internal static class BuildPreflightHarness
             {
                 var request = JObject.Parse(json);
                 request["action"] = action;
-                request["target"] = "windows64";
-                request["targets"] = new JArray("windows64");
                 request["scenes"] = new JArray();
-                request["scripting_backend"] = "il2cpp";
+                if (action == "build")
+                {
+                    request["target"] = "windows64";
+                    request["scripting_backend"] = "il2cpp";
+                }
+                else
+                    request["targets"] = new JArray("windows64");
                 Reject(request, "options");
             }
 #if UNITY_6000_0_OR_NEWER
@@ -452,7 +458,6 @@ internal static class BuildPreflightHarness
                     request["profile"] = "Assets/Valid.asset";
                 else
                     request["profiles"] = new JArray("Assets/Valid.asset");
-                request["scripting_backend"] = "il2cpp";
                 Reject(request, "options");
             }
 #endif
@@ -534,14 +539,22 @@ internal static class BuildPreflightHarness
             Reset();
             var request = JObject.Parse(json);
             request["action"] = action;
-            request["target"] = "windows64";
-            request["targets"] = new JArray("windows64");
-            request["scenes"] = new JArray();
-            request["output_path"] = Path.Combine(outputRoot, "Game.exe");
-            request["output_dir"] = outputRoot;
+            if (action == "build")
+            {
+                request["target"] = "windows64";
+                request["output_path"] = Path.Combine(outputRoot, "Game.exe");
+            }
+            else
+            {
+                request["targets"] = new JArray("windows64");
+                request["output_dir"] = outputRoot;
+            }
+            request["scenes"] = new JArray("Assets/First.unity");
             request["subtarget"] = "SERVER";
             var response = JObject.FromObject(ManageBuild.HandleCommand(request));
             Check(response.Value<bool>("success") && response.Value<string>("_mcp_status") == "pending", "valid control schedules: " + action + json);
+            var effective = response.SelectToken(action == "build" ? "data.effective_options" : "data.effective_options[0]");
+            Check(effective?.Value<string>("subtarget") == "server" && (string)effective["scenes"][0] == "Assets/First.unity", "explicit selectors retained");
             Check(EditorApplication.update != null && Store("_buildJobs").Count == 1, "valid control registers/schedules");
             Check(!Directory.Exists(outputRoot) && BuildPipeline.Builds == 0, "valid control awaits update");
         }
@@ -549,18 +562,18 @@ internal static class BuildPreflightHarness
         foreach (string action in new[] { "build", "batch" })
         {
             Reset();
-            var request = new JObject
-            {
-                ["action"] = action,
-                ["options"] = new JArray("STRICT_MODE"),
-                ["output_path"] = Path.Combine(outputRoot, "Game.exe"),
-                ["output_dir"] = outputRoot,
-                ["scripting_backend"] = "il2cpp",
-            };
+            var request = new JObject { ["action"] = action, ["options"] = new JArray("STRICT_MODE") };
             if (action == "build")
+            {
                 request["profile"] = "Assets/Valid.asset";
+                request["output_path"] = Path.Combine(outputRoot, "Game.exe");
+                request["scripting_backend"] = "il2cpp";
+            }
             else
+            {
                 request["profiles"] = new JArray("Assets/Valid.asset");
+                request["output_dir"] = outputRoot;
+            }
             var response = JObject.FromObject(ManageBuild.HandleCommand(request));
             Check(response.Value<bool>("success") && response.Value<string>("_mcp_status") == "pending", "valid profile control schedules: " + response);
             Check(EditorApplication.update != null && Store("_buildJobs").Count == 1, "valid profile registers/schedules");

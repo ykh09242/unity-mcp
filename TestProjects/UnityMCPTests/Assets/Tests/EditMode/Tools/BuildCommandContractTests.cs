@@ -151,6 +151,40 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
 #if UNITY_6000_0_OR_NEWER
+        [TestCase("target", "android")]
+        [TestCase("subtarget", "server")]
+        [TestCase("scenes", "[]")]
+        public void ExplicitSelectorConflictsWithProfileBeforeAdmission(string selector, string value)
+        {
+            var profile = UnityEngine.ScriptableObject.CreateInstance<UnityEditor.Build.Profile.BuildProfile>();
+            string path = "Assets/__SelectorProfile_" + Guid.NewGuid().ToString("N") + ".asset";
+            try
+            {
+                using var serialized = new SerializedObject(profile);
+                serialized.FindProperty("m_BuildTarget").intValue = (int)BuildTarget.StandaloneWindows64;
+                serialized.FindProperty("m_Subtarget").intValue = (int)StandaloneBuildSubtarget.Player;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.CreateAsset(profile, path);
+                string checkpoint = SessionState.GetString(BuildQueueCheckpoint.StorageKey, "");
+                var request = new JObject
+                {
+                    ["action"] = "build",
+                    ["profile"] = path,
+                    [selector] = value,
+                };
+                var response = JObject.FromObject(ManageBuild.HandleCommand(request));
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains(selector, response.Value<string>("error"));
+                Assert.AreEqual(checkpoint, SessionState.GetString(BuildQueueCheckpoint.StorageKey, ""));
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(path);
+                if (profile != null)
+                    UnityEngine.Object.DestroyImmediate(profile);
+            }
+        }
+
         [Test]
         public void ProfileInspectionWorksWithoutTheBuildOverload()
         {

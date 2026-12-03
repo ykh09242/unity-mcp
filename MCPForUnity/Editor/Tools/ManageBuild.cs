@@ -110,6 +110,8 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("A build is already in progress.");
             if (p.GetStringArray("profiles", strict: true)?.Length > 0)
                 return new ErrorResponse("Use 'profile' for a single build or 'batch' with 'profiles'.");
+            if (p.GetStringArray("targets", strict: true)?.Length > 0 || p.Get("output_dir") != null)
+                return new ErrorResponse("Use 'targets' and 'output_dir' only with a batch build.");
 
             string targetName = p.Get("target");
             if (!BuildTargetMapping.TryResolveBuildTarget(targetName, out var target))
@@ -124,8 +126,7 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Platform '{target}' is not installed. Install it via Unity Hub.");
 
             string outputPath = p.Get("output_path") ?? (useProfile ? null : BuildTargetMapping.GetDefaultOutputPath(target, PlayerSettings.productName));
-            ValidateSceneArgument(p.GetRaw("scenes"));
-            string[] scenes = p.GetStringArray("scenes");
+            string[] scenes = ReadBuildScenes(p);
             bool development = p.GetBool("development");
             var buildOptions = BuildRunner.ParseBuildOptions(ReadBuildOptionNames(p.GetRaw("options")), development);
             int subtarget = ReadSubtarget(p);
@@ -145,7 +146,10 @@ namespace MCPForUnity.Editor.Tools
             }
 
             if (useProfile)
-                return HandleProfileBuild(profilePath, outputPath, buildOptions, scriptingImplementation);
+                return HandleProfileBuild(p, profilePath, outputPath, buildOptions, scriptingImplementation);
+
+            if (group != BuildTargetGroup.Standalone && subtarget == (int)StandaloneBuildSubtarget.Server)
+                return new ErrorResponse("'subtarget' server requires a Standalone target.");
 
             var options = BuildRunner.CreateBuildOptions(target, outputPath, scenes, buildOptions, subtarget);
 
@@ -238,6 +242,15 @@ namespace MCPForUnity.Editor.Tools
             return array.Select(item => item.Value<string>()).ToArray();
         }
 
+        private static string[] ReadBuildScenes(ToolParams p)
+        {
+            var raw = p.GetRaw("scenes");
+            if (raw == null || raw.Type == JTokenType.Null)
+                return null;
+            ValidateSceneArgument(raw);
+            return p.GetStringArray("scenes", strict: true) ?? Array.Empty<string>();
+        }
+
         internal static void ValidateSceneArgument(JToken token)
         {
             if (token == null || token.Type == JTokenType.Null)
@@ -275,6 +288,7 @@ namespace MCPForUnity.Editor.Tools
         }
 
         private static object HandleProfileBuild(
+            ToolParams p,
             string profilePath,
             string outputPath,
             BuildOptions buildOptions,
@@ -288,6 +302,12 @@ namespace MCPForUnity.Editor.Tools
 
             if (!TryGetProfileBuildTarget(profile, out var target, out var subtarget, out var targetError))
                 return new ErrorResponse(targetError);
+            if (p.Get("target") != null && BuildTargetMapping.TryResolveBuildTarget(p.Get("target"), out var requested) && requested != target)
+                return new ErrorResponse($"Requested target '{requested}' conflicts with profile target '{target}'.");
+            if (p.Get("subtarget") != null && (BuildTargetMapping.GetTargetGroup(target) != BuildTargetGroup.Standalone || ReadSubtarget(p) != (int)subtarget))
+                return new ErrorResponse($"Requested subtarget conflicts with the build profile '{profilePath}'.");
+            if (p.GetRaw("scenes") is JToken sceneToken && sceneToken.Type != JTokenType.Null)
+                return new ErrorResponse("The build profile supplies its scenes. Omit 'scenes' or build without a profile.");
             var targetGroup = BuildPipeline.GetBuildTargetGroup(target);
             if (!BuildPipeline.IsBuildTargetSupported(targetGroup, target))
                 return new ErrorResponse($"Platform '{target}' is not installed. Install it via Unity Hub.");
@@ -619,6 +639,10 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"A batch accepts at most {BuildQueueJournal.MaxChildren} targets or profiles.");
             if (!string.IsNullOrEmpty(p.Get("profile")))
                 return new ErrorResponse("Use 'profiles' for a batch or 'build' with 'profile'.");
+            if (p.Get("target") != null || p.Get("output_path") != null || p.Get("scripting_backend") != null)
+                return new ErrorResponse(
+                    "Batch builds use 'targets' or 'profiles' and 'output_dir'. An explicit target, output_path or scripting_backend is unsupported."
+                );
             string outputDir = p.Get("output_dir") ?? "Builds";
             bool development = p.GetBool("development");
             var buildOpts = BuildRunner.ParseBuildOptions(ReadBuildOptionNames(p.GetRaw("options")), development);
@@ -632,21 +656,24 @@ namespace MCPForUnity.Editor.Tools
             // Validate all targets/profiles upfront before creating store entries
             if (targets != null && targets.Length > 0)
             {
-                var resolvedTargets = new List<(BuildTarget bt, string path)>();
+                string[] scenes = ReadBuildScenes(p);
+                int subtarget = ReadSubtarget(p);
+                var resolvedTargets = new List<BuildPlayerOptions>();
                 foreach (var t in targets)
                 {
                     if (!BuildTargetMapping.TryResolveBuildTarget(t, out var bt))
                         return new ErrorResponse(BuildTargetMapping.GetUnknownBuildTargetMessage(t));
                     var btGroup = BuildTargetMapping.GetTargetGroup(bt);
+                    if (btGroup != BuildTargetGroup.Standalone && subtarget == (int)StandaloneBuildSubtarget.Server)
+                        return new ErrorResponse($"'subtarget' server requires Standalone targets; batch contains '{bt}'.");
                     if (!BuildPipeline.IsBuildTargetSupported(btGroup, bt))
                         return new ErrorResponse($"Platform '{bt}' is not installed. Install it via Unity Hub.");
                     string defaultPath = BuildTargetMapping.GetDefaultOutputPath(bt, PlayerSettings.productName);
                     string path = defaultPath.StartsWith("Builds/") ? $"{outputDir}/{defaultPath.Substring(7)}" : $"{outputDir}/{defaultPath}";
-                    BuildRunner.CreateBuildOptions(bt, path, null, BuildOptions.None, (int)StandaloneBuildSubtarget.Player);
-                    resolvedTargets.Add((bt, path));
+                    resolvedTargets.Add(BuildRunner.CreateBuildOptions(bt, path, scenes, buildOpts, subtarget));
                 }
 
-                string collision = FindBatchOutputCollision(resolvedTargets.Select(item => item.path));
+                string collision = FindBatchOutputCollision(resolvedTargets.Select(item => item.locationPathName));
                 if (collision != null)
                     return new ErrorResponse($"Batch builds have conflicting output locations: {collision}");
 
@@ -660,11 +687,10 @@ namespace MCPForUnity.Editor.Tools
                     DeadlineUnixMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds(),
                 };
 
-                foreach (var (bt, path) in resolvedTargets)
+                foreach (var options in resolvedTargets)
                 {
-                    var child = new BuildJob(BuildJobStore.CreateJobId(), bt, path);
+                    var child = new BuildJob(BuildJobStore.CreateJobId(), options.target, options.locationPathName);
                     batch.Children.Add(child);
-                    var options = BuildRunner.CreateBuildOptions(bt, path, null, buildOpts, (int)StandaloneBuildSubtarget.Player);
                     BuildQueueChild frozen = BuildQueueChild.Capture(child, options);
                     frozen.SwitchTarget = true;
                     checkpoint.Children.Add(frozen);
@@ -675,22 +701,29 @@ namespace MCPForUnity.Editor.Tools
                 return new PendingResponse(
                     $"Batch build started ({batch.Children.Count} builds).",
                     pollIntervalSeconds: 10.0,
-                    data: new { job_id = batchId, total = batch.Children.Count }
+                    data: new
+                    {
+                        job_id = batchId,
+                        total = batch.Children.Count,
+                        effective_options = checkpoint.Children.Select(child => child.AdmissionOptions()).ToArray(),
+                    }
                 );
             }
             if (profiles != null && profiles.Length > 0)
             {
+                if (p.Get("subtarget") != null || (p.GetRaw("scenes") is JToken sceneToken && sceneToken.Type != JTokenType.Null))
+                    return new ErrorResponse("Batch build profiles supply their scenes and subtargets. Omit 'scenes' and 'subtarget' or use 'targets'.");
                 BuildProfileApi.Installed.RequireBuild();
                 // Validate all profiles exist before creating any store entries
                 var loadedProfiles = new List<UnityEngine.Object>();
-                var profileTargets = new List<BuildTarget>();
+                var profileTargets = new List<(BuildTarget target, StandaloneBuildSubtarget subtarget)>();
                 var profilePaths = new List<string>();
                 foreach (var profilePath in profiles)
                 {
                     var profile = BuildProfileApi.Installed.Load(AssetPathUtility.GetContainedAssetPath(profilePath));
                     if (profile == null)
                         return new ErrorResponse($"Profile not found: {profilePath}");
-                    if (!TryGetProfileBuildTarget(profile, out var target, out _, out var targetError))
+                    if (!TryGetProfileBuildTarget(profile, out var target, out var subtarget, out var targetError))
                         return new ErrorResponse(targetError);
                     if (!BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(target), target))
                         return new ErrorResponse($"Platform '{target}' is not installed. Install it via Unity Hub.");
@@ -700,7 +733,7 @@ namespace MCPForUnity.Editor.Tools
                     BuildRunner.ValidateOutputPath(path);
                     profilePaths.Add(path);
                     loadedProfiles.Add(profile);
-                    profileTargets.Add(target);
+                    profileTargets.Add((target, subtarget));
                 }
 
                 string collision = FindBatchOutputCollision(profilePaths);
@@ -719,7 +752,7 @@ namespace MCPForUnity.Editor.Tools
 
                 for (int i = 0; i < profiles.Length; i++)
                 {
-                    var target = profileTargets[i];
+                    var (target, subtarget) = profileTargets[i];
                     string path = profilePaths[i];
                     var child = new BuildJob(BuildJobStore.CreateJobId(), target, path);
                     batch.Children.Add(child);
@@ -728,6 +761,7 @@ namespace MCPForUnity.Editor.Tools
                         new BuildPlayerOptions
                         {
                             target = target,
+                            subtarget = (int)subtarget,
                             locationPathName = path,
                             options = buildOpts,
                         }
@@ -741,7 +775,12 @@ namespace MCPForUnity.Editor.Tools
                 return new PendingResponse(
                     $"Batch build started ({batch.Children.Count} builds).",
                     pollIntervalSeconds: 10.0,
-                    data: new { job_id = batchId, total = batch.Children.Count }
+                    data: new
+                    {
+                        job_id = batchId,
+                        total = batch.Children.Count,
+                        effective_options = checkpoint.Children.Select(child => child.AdmissionOptions()).ToArray(),
+                    }
                 );
             }
 

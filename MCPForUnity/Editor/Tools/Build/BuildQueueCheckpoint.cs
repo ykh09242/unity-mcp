@@ -305,6 +305,21 @@ namespace MCPForUnity.Editor.Tools.Build
         public string PlanHash;
         public JObject PlanData;
 
+        internal object AdmissionOptions() =>
+            new
+            {
+                job_id = JobId,
+                target = Target.ToString(),
+                subtarget = BuildTargetMapping.GetTargetGroup(Target) == BuildTargetGroup.Standalone
+                    ? ((StandaloneBuildSubtarget)Options.subtarget).ToString().ToLowerInvariant()
+                    : "platform_default",
+                scenes = Options.scenes,
+                output_path = OutputPath,
+                options = Options.options.ToString(),
+                profile = ProfilePath,
+                requested_scripting_backend = Backend.HasValue ? ((ScriptingImplementation)Backend.Value).ToString() : null,
+            };
+
         internal static BuildQueueChild Capture(BuildJob job, BuildPlayerOptions options)
         {
             options.scenes =

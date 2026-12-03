@@ -75,7 +75,12 @@ namespace MCPForUnity.Editor.Tools.Build
             return new PendingResponse(
                 $"Build scheduled for {job.Target}. Polling for completion...",
                 pollIntervalSeconds: 5.0,
-                data: new { job_id = job.JobId, platform = job.Target.ToString() }
+                data: new
+                {
+                    job_id = job.JobId,
+                    platform = job.Target.ToString(),
+                    effective_options = child.AdmissionOptions(),
+                }
             );
         }
 
@@ -114,7 +119,12 @@ namespace MCPForUnity.Editor.Tools.Build
             return new PendingResponse(
                 $"Profile build scheduled for {job.Target}. Polling for completion...",
                 pollIntervalSeconds: 5.0,
-                data: new { job_id = job.JobId, platform = job.Target.ToString() }
+                data: new
+                {
+                    job_id = job.JobId,
+                    platform = job.Target.ToString(),
+                    effective_options = entry.Children[0].AdmissionOptions(),
+                }
             );
         }
 

@@ -306,7 +306,7 @@ def test_invalid_build_options_reject_before_transport(mock_unity, action, optio
     assert mock_unity == {}
 
 
-@pytest.mark.parametrize("action", ["build", "platform"])
+@pytest.mark.parametrize("action", ["build", "batch", "platform"])
 @pytest.mark.parametrize("subtarget", ["sevrer", "123", "", " ", 123, {}, ["player"]])
 def test_invalid_subtarget_rejects_before_transport(mock_unity, action, subtarget):
     result = asyncio.run(manage_build(SimpleNamespace(), action=action, subtarget=subtarget))

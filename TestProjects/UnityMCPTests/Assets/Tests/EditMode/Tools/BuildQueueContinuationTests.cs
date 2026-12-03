@@ -91,6 +91,34 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void DedicatedServerBatchReportsAndFreezesExplicitScenesAndSubtarget()
+        {
+            const string fixture = "Assets/Tests/EditMode/Tools/UIEditingEmptyScene.unity";
+            BuildTarget target = EditorUserBuildSettings.activeBuildTarget;
+            if (BuildTargetMapping.GetTargetGroup(target) != BuildTargetGroup.Standalone)
+                Assert.Ignore("Requires a standalone Editor target.");
+            var response = JObject.FromObject(
+                ManageBuild.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "batch",
+                        ["targets"] = new JArray(target.ToString()),
+                        ["subtarget"] = "server",
+                        ["scenes"] = new JArray(fixture),
+                    }
+                )
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            JToken reported = response["data"]["effective_options"][0];
+            Assert.AreEqual("server", (string)reported["subtarget"]);
+            CollectionAssert.AreEqual(new[] { fixture }, reported["scenes"].Values<string>());
+            var options = Entries.Single().Children.Single().Options;
+            Assert.AreEqual((int)StandaloneBuildSubtarget.Server, options.subtarget);
+            CollectionAssert.AreEqual(new[] { fixture }, options.scenes);
+            Assert.IsTrue(BuildQueueCheckpoint.Cancel((string)response["data"]["job_id"]));
+        }
+
+        [Test]
         public void PendingBuildRebindsOriginalIdAndFrozenOptionsAndInvokesOnce()
         {
             BuildJob original = Job();

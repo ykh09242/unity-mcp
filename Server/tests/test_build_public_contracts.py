@@ -215,7 +215,7 @@ cases = [
      {'action': 'scenes', 'scenes': [{'path': 'Assets/Scenes/First.unity', 'enabled': False}]}),
     ({'action': 'build', 'scenes': 'Assets/Scenes/First.unity, Assets/Scenes/Second.unity'},
      {'action': 'build', 'scenes': ['Assets/Scenes/First.unity', 'Assets/Scenes/Second.unity']}),
-    ({'action': 'scenes', 'scenes': ''}, {'action': 'scenes'}),
+    ({'action': 'scenes'}, {'action': 'scenes'}),
     *[({'action': 'settings', 'property': 'defines', 'value': value},
        {'action': 'settings', 'property': 'defines', **({'value': value} if value is not None else {})})
       for value in (None, '', '0', 'false')],
@@ -320,7 +320,7 @@ async def main():
                       and result.structured_content.get('error') == final.get('error'), 'terminal polling envelope')
                 check(original == {'action': 'batch', 'targets': ['windows64', 'android'], 'development': False},
                       'caller parameters unchanged')
-            for payload in ({'action': 'unknown'}, {'action': ' build '},
+            for payload in ({'action': 'unknown'}, {'action': ' build '}, {'action': 'scenes', 'scenes': ''},
                             {'action': 'build', 'scenes': []}, {'action': 'build', 'development': False},
                             *({'action': 'build', 'development': value} for value in ('0', '1', 'yes', 0, 1)),
                             *({'action': 'profiles', 'activate': value} for value in ('0', '1', 'yes', 0, 1))):
