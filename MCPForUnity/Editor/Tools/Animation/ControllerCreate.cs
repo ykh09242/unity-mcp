@@ -343,6 +343,8 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             // Convert the default before adding the parameter to the controller.
             JToken defaultValue = @params["defaultValue"];
+            if (defaultValue?.Type == JTokenType.Null && paramType != AnimatorControllerParameterType.Trigger)
+                throw new ArgumentException($"'defaultValue' cannot be null for {typeStr} parameters. Omit it to use the controller default.");
             float defaultFloat = 0f;
             int defaultInt = 0;
             bool defaultBool = false;

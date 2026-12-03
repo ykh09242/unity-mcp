@@ -304,6 +304,41 @@ namespace MCPForUnityTests.EditMode.Tools
             RejectWithoutMutation("add_parameter", new JObject { ["parameter_name"] = "New", ["default_value"] = JValue.CreateNull() }, "defaultValue");
         }
 
+        [TestCase("float")]
+        [TestCase("int")]
+        [TestCase("bool")]
+        public void ExplicitNullIsRejectedForTypedParameterDefaults(string type)
+        {
+            RejectWithoutMutation(
+                "add_parameter",
+                new JObject
+                {
+                    ["parameter_name"] = "New",
+                    ["parameter_type"] = type,
+                    ["default_value"] = JValue.CreateNull(),
+                },
+                "defaultValue"
+            );
+        }
+
+        [Test]
+        public void TriggerAcceptsAnUnusedNullDefault()
+        {
+            JObject response = Send(
+                "add_parameter",
+                new JObject
+                {
+                    ["parameter_name"] = "Fire",
+                    ["parameter_type"] = "trigger",
+                    ["default_value"] = JValue.CreateNull(),
+                }
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            var parameter = _controller.parameters.Single();
+            Assert.AreEqual("Fire", parameter.name);
+            Assert.AreEqual(AnimatorControllerParameterType.Trigger, parameter.type);
+        }
+
         [Test]
         public void ExistingNonControllerDestinationPreservesObjectGuidAndContents()
         {
