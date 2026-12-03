@@ -290,6 +290,39 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("unimported")]
+        [TestCase("orphanMeta")]
+        [TestCase("imported")]
+        public void CreateMaterial_PreservesOccupiedDestination(string occupant)
+        {
+            string path = occupant == "imported" ? _matPath : $"{TempRoot}/Unimported.mat";
+            AssetDatabase.DisallowAutoRefresh();
+            try
+            {
+                if (occupant == "unimported")
+                    File.Copy(_matPath, path);
+                if (occupant == "orphanMeta")
+                    File.WriteAllText(path + ".meta", $"fileFormatVersion: 2\nguid: {Guid.NewGuid():N}\n");
+
+                byte[] material = File.Exists(path) ? File.ReadAllBytes(path) : null;
+                byte[] meta = File.Exists(path + ".meta") ? File.ReadAllBytes(path + ".meta") : null;
+                string guid = AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets);
+                Assert.AreEqual(occupant == "imported", !string.IsNullOrEmpty(guid));
+
+                var result = ToJObject(ManageMaterial.HandleCommand(new JObject { ["action"] = "create", ["materialPath"] = path }));
+
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("already exists", result.Value<string>("error"));
+                Assert.AreEqual(material, File.Exists(path) ? File.ReadAllBytes(path) : null);
+                Assert.AreEqual(meta, File.Exists(path + ".meta") ? File.ReadAllBytes(path + ".meta") : null);
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets));
+            }
+            finally
+            {
+                AssetDatabase.AllowAutoRefresh();
+            }
+        }
+
         [TestCase("[1]")]
         [TestCase("5")]
         [TestCase("true")]

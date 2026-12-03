@@ -865,12 +865,6 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Could not find shader: {shaderName}");
             }
 
-            // Check for existing asset to avoid silent overwrite
-            if (AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(materialPath) != null)
-            {
-                return new ErrorResponse($"An asset already exists at {materialPath}");
-            }
-
             Material material = null;
             try
             {
@@ -948,7 +942,8 @@ namespace MCPForUnity.Editor.Tools
                     MaterialOps.ApplyProperties(material, properties, UnityJsonSerializer.Instance);
                 }
 
-                AssetPathUtility.GetFullAssetPath(materialPath);
+                if (AssetPathUtility.IsAssetDestinationOccupied(materialPath))
+                    return new ErrorResponse($"An asset already exists at {materialPath}");
                 AssetDatabase.CreateAsset(material, materialPath);
                 if (!AssetDatabase.Contains(material) || AssetDatabase.GetAssetPath(material) != materialPath)
                     return new ErrorResponse($"Failed to create material asset at {materialPath}");
