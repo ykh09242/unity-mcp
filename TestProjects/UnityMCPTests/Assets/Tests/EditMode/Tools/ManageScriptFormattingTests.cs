@@ -175,6 +175,36 @@ namespace MCPForUnityTests.Editor.Tools
             );
         }
 
+        [TestCase(true, "replace_class")]
+        [TestCase(false, "replace_class")]
+        [TestCase(true, "delete_class")]
+        [TestCase(false, "delete_class")]
+        public void ClassEdits_PreserveFileDirectivesAndSiblingBytes(bool first, string mode)
+        {
+            string prefix = "// Project license\r\n#nullable enable\r\n" + (first ? "" : "class Previous {}\r\n#pragma warning disable CS0618\r\n");
+            const string metadata = "/// <summary>Owned by the probe.</summary>\r\n[System.Obsolete]\r\n";
+            const string declaration = "public class FormattingProbe {}";
+            const string suffix = " // unrelated comment\r\n#pragma warning restore CS0618\r\nclass Next {}";
+            Write(prefix + metadata + declaration + suffix);
+            const string replacement = "public class FormattingProbe { int changed; }";
+            Edit(mode, replacement);
+            CollectionAssert.AreEqual(
+                Encoding.UTF8.GetBytes(prefix + (mode == "replace_class" ? metadata + replacement : "") + suffix),
+                File.ReadAllBytes(_path)
+            );
+        }
+
+        [Test]
+        public void ClassReplacement_ExplicitDocumentationAndAttributesReplaceOwnedMetadata()
+        {
+            const string prefix = "/* license */\n#pragma warning disable CS0618\n";
+            const string suffix = "\nclass Next {}\n";
+            Write(prefix + "/** Old documentation. */\n[System.Obsolete]\npublic class FormattingProbe {}" + suffix);
+            const string replacement = "/// New documentation.\n[System.Serializable]\npublic class FormattingProbe {}";
+            Edit("replace_class", replacement);
+            Assert.AreEqual(prefix + replacement + suffix, Read());
+        }
+
         [Test]
         public void BeforeInsertion_KeepsDocumentationAndAttributeWithAnchor()
         {

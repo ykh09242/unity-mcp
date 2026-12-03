@@ -2417,7 +2417,7 @@ namespace MCPForUnity.Editor.Tools
                             if (!ValidateClassSnippet(replacement, className, out var vErr))
                                 return new ErrorResponse($"Replacement snippet invalid: {vErr}");
 
-                            replacement = FormatStructuralReplacement(working, spanStart, spanLength, replacement);
+                            replacement = FormatClassReplacement(working, ref spanStart, ref spanLength, replacement);
 
                             if (applySequentially)
                             {
@@ -2440,6 +2440,9 @@ namespace MCPForUnity.Editor.Tools
                             if (!TryComputeClassSpan(working, className, ns, out var s, out var l, out var why))
                                 return new ErrorResponse($"delete_class failed: {why}");
 
+                            int docs = BeforeClassDocumentation(working, s);
+                            l += s - docs;
+                            s = docs;
                             if (applySequentially)
                             {
                                 working = working.Remove(s, l);
@@ -3340,9 +3343,8 @@ namespace MCPForUnity.Editor.Tools
                 }
 
                 var cls = list[0];
-                var span = cls.FullSpan; // includes attributes & leading trivia
-                start = span.Start;
-                length = span.Length;
+                start = WithLineIndent(source, cls.SpanStart);
+                length = cls.Span.End - start;
                 why = null;
                 return true;
             }
@@ -3403,6 +3405,59 @@ namespace MCPForUnity.Editor.Tools
             while (i > 0 && (source[i - 1] == ' ' || source[i - 1] == '\t'))
                 i--;
             return i == 0 || source[i - 1] == '\n' || source[i - 1] == '\r' ? i : start;
+        }
+
+        private static int BeforeClassDocumentation(string source, int start)
+        {
+            int position = start;
+            while (position > 0)
+            {
+                int end = position;
+                while (end > 0 && (source[end - 1] == ' ' || source[end - 1] == '\t'))
+                    end--;
+                if (end > 0 && source[end - 1] == '\n')
+                    end--;
+                if (end > 0 && source[end - 1] == '\r')
+                    end--;
+                int line = end;
+                while (line > 0 && source[line - 1] != '\r' && source[line - 1] != '\n')
+                    line--;
+                string previous = source.Substring(line, end - line).Trim();
+                if (previous.StartsWith("///", StringComparison.Ordinal) && !previous.StartsWith("////", StringComparison.Ordinal))
+                    position = line;
+                else if (previous.EndsWith("*/", StringComparison.Ordinal))
+                {
+                    int open = source.LastIndexOf("/*", end - 1, StringComparison.Ordinal);
+                    if (open < 0 || open + 3 >= end || source[open + 2] != '*' || source[open + 3] == '*')
+                        break;
+                    position = WithLineIndent(source, open);
+                }
+                else
+                    break;
+            }
+            return position;
+        }
+
+        private static string FormatClassReplacement(string source, ref int start, ref int length, string snippet)
+        {
+            string formatted = FormatStructuralReplacement(source, start, length, snippet);
+            string originalCode = StructuralCode(source.Substring(start, length));
+            int declaration = SkipWhitespace(originalCode, 0);
+            while (declaration < originalCode.Length && originalCode[declaration] == '[')
+                declaration = SkipWhitespace(originalCode, AfterDelimited(originalCode, declaration, ']'));
+            string newCode = StructuralCode(formatted);
+            int first = SkipWhitespace(newCode, 0);
+            int firstLine = WithLineIndent(formatted, first);
+            // Omitted metadata stays attached. A supplied attribute list or XML comment replaces its counterpart.
+            if (first < newCode.Length && newCode[first] != '[' && originalCode.TrimStart().StartsWith("[", StringComparison.Ordinal))
+                formatted = formatted.Insert(firstLine, source.Substring(start, WithLineIndent(originalCode, declaration)));
+            if (BeforeClassDocumentation(formatted, firstLine) < firstLine)
+            {
+                int docs = BeforeClassDocumentation(source, start);
+                length += start - docs;
+                start = docs;
+            }
+            return formatted;
         }
 
         private static int AfterDelimited(string code, int open, char close)
