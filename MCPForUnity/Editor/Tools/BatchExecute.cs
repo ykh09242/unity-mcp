@@ -647,6 +647,10 @@ namespace MCPForUnity.Editor.Tools
                 // These otherwise legacy handlers also have exact readers for selected fields.
                 bool exactKey =
                     toolName == "get_test_job" && property.Name == "page_size"
+                    || string.Equals(toolName, "get_compile_job", StringComparison.OrdinalIgnoreCase)
+                        && (property.Name == "compile_id" || property.Name == "observe_source")
+                    || string.Equals(toolName, "refresh_unity", StringComparison.OrdinalIgnoreCase)
+                        && (property.Name == "compile_id" || property.Name == "force_recompile")
                     || toolName == "capture_ui_snapshot" && (property.Name == "component_type" || property.Name == "identity_map")
                     || toolName == "manage_scene" && property.Name == "timeout_seconds"
                     || toolName == "manage_editor"

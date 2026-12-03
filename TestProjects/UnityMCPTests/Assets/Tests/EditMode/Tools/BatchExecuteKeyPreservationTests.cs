@@ -371,6 +371,10 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [TestCase("get_test_job", "page_size")]
+        [TestCase("get_compile_job", "compile_id")]
+        [TestCase("get_compile_job", "observe_source")]
+        [TestCase("refresh_unity", "compile_id")]
+        [TestCase("refresh_unity", "force_recompile")]
         [TestCase("capture_ui_snapshot", "component_type")]
         [TestCase("capture_ui_snapshot", "identity_map")]
         [TestCase("manage_scene", "timeout_seconds")]
@@ -465,6 +469,38 @@ namespace MCPForUnityTests.Editor.Tools
                     .GetResult()
             );
             Assert.IsFalse(envelope.Value<bool>("success"), envelope.ToString());
+            Assert.IsTrue(JToken.DeepEquals(expected, envelope.SelectToken("data.results[0].result")), envelope.ToString());
+        }
+
+        [Test]
+        public void CompileJobLookupPreservesTheRequestedIdThroughBatch()
+        {
+            using var availability = new MCPForUnityTests.Editor.Services.ScopedRegistryAvailabilityTestState(new[] { "get_compile_job" });
+            var id = System.Guid.NewGuid().ToString("N");
+            var request = new JObject { ["compile_id"] = id, ["observe_source"] = false };
+            var envelope = JObject.FromObject(
+                BatchExecute
+                    .HandleCommand(new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "get_compile_job", ["params"] = request }) })
+                    .GetAwaiter()
+                    .GetResult()
+            );
+            Assert.IsTrue(envelope.Value<bool>("success"), envelope.ToString());
+            Assert.AreEqual(id, (string)envelope.SelectToken("data.results[0].result.data.compile_id"), envelope.ToString());
+        }
+
+        [Test]
+        public void BatchedRefreshValidatesTheCleanCompilationFlag()
+        {
+            using var availability = new MCPForUnityTests.Editor.Services.ScopedRegistryAvailabilityTestState(new[] { "refresh_unity" });
+            var request = new JObject { ["scope"] = "assets", ["force_recompile"] = true };
+            var expected = JObject.FromObject(RefreshUnity.HandleCommand(request).GetAwaiter().GetResult());
+            var envelope = JObject.FromObject(
+                BatchExecute
+                    .HandleCommand(new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "refresh_unity", ["params"] = request }) })
+                    .GetAwaiter()
+                    .GetResult()
+            );
+            Assert.That(expected.Value<string>("error"), Does.Contain("force_recompile requires"));
             Assert.IsTrue(JToken.DeepEquals(expected, envelope.SelectToken("data.results[0].result")), envelope.ToString());
         }
 
