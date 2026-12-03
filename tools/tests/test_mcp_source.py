@@ -46,12 +46,20 @@ def git(repo, *args):
     return result.stdout.strip()
 
 
+def declare_package(repo, name):
+    package = repo / "MCPForUnity" / "package.json"
+    package.parent.mkdir(exist_ok=True)
+    package.write_text(json.dumps({"name": name}), encoding="utf-8")
+
+
 @pytest.fixture
 def repo(tmp_path, git_env):
     path = tmp_path / "checkout"
     path.mkdir()
     git(path, "init", "--initial-branch=topic")
-    git(path, "commit", "--allow-empty", "-m", "first")
+    declare_package(path, mcp_source.PKG_NAME)
+    git(path, "add", "MCPForUnity/package.json")
+    git(path, "commit", "-m", "first")
     return path
 
 
@@ -148,6 +156,8 @@ def test_nonremote_choices_work_without_git_metadata(repo, manifest, choice, git
     elif git_state == "absent":
         repo = repo.parent / "plain"
         repo.mkdir()
+    if git_state in {"unborn", "absent"} and choice == "4":
+        declare_package(repo, mcp_source.PKG_NAME)
     result = run_switch(repo, manifest, choice)
     assert result.returncode == 0, result.stderr
     expected = {
@@ -283,6 +293,8 @@ def test_switch_migrates_identity_and_testables_without_changing_other_packages(
 def test_remote_upstream_branch_keeps_upstream_package_identity(repo, manifest):
     # Given: the remote option explicitly names the original repository.
     git(repo, "remote", "add", "origin", "https://github.com/CoplayDev/unity-mcp.git")
+    declare_package(repo, mcp_source.UPSTREAM_PKG_NAME)
+    git(repo, "commit", "-am", "upstream package")
     # When: selecting its current topic branch.
     result = run_switch(repo, manifest, "3")
     # Then: the upstream manifest name is used even outside main/beta.
@@ -292,3 +304,44 @@ def test_remote_upstream_branch_keeps_upstream_package_identity(repo, manifest):
         "https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#topic",
         "com.coplaydev.unity-mcp",
     )
+
+
+@pytest.mark.parametrize("choice", ["3", "4"])
+def test_contributor_source_uses_the_selected_package_declaration(repo, manifest, choice):
+    git(repo, "remote", "add", "origin", "https://example.invalid/contributor.git")
+    declare_package(repo, mcp_source.UPSTREAM_PKG_NAME)
+    git(repo, "commit", "-am", "contributor upstream identity")
+    git(repo, "update-ref", "refs/remotes/origin/topic", "HEAD")
+    if choice == "3":
+        # Local work can be ahead of the branch Unity will resolve.
+        declare_package(repo, mcp_source.PKG_NAME)
+        git(repo, "commit", "-am", "unpublished rename")
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["testables"].append(mcp_source.PKG_NAME)
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    result = run_switch(repo, manifest, choice)
+
+    assert result.returncode == 0, result.stderr
+    actual = json.loads(manifest.read_text(encoding="utf-8"))
+    selected_source = (
+        "https://example.invalid/contributor.git?path=/MCPForUnity#topic"
+        if choice == "3"
+        else f"file:{(repo / 'MCPForUnity').as_posix()}"
+    )
+    assert actual["dependencies"] == {
+        "com.example.other": "1.2.3",
+        mcp_source.UPSTREAM_PKG_NAME: selected_source,
+    }
+    assert actual["testables"] == ["com.example.other", mcp_source.UPSTREAM_PKG_NAME]
+
+
+@pytest.mark.parametrize("choice", ["3", "4"])
+def test_unrecognized_source_package_preserves_project_manifest(repo, manifest, choice):
+    git(repo, "remote", "add", "origin", "https://example.invalid/contributor.git")
+    declare_package(repo, "com.example.unrelated")
+    git(repo, "commit", "-am", "different package")
+    original = manifest.read_bytes()
+    result = run_switch(repo, manifest, choice)
+    assert result.returncode == 1
+    assert manifest.read_bytes() == original

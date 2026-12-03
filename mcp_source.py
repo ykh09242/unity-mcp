@@ -20,7 +20,6 @@ import json
 import pathlib
 import subprocess
 import sys
-from urllib.parse import urlsplit
 
 PKG_NAME = "com.ykh09242.unity-mcp"
 UPSTREAM_PKG_NAME = "com.coplaydev.unity-mcp"
@@ -28,7 +27,7 @@ BRIDGE_SUBPATH = "MCPForUnity"
 
 
 def run_git(repo: pathlib.Path, *args: str) -> str:
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"git {' '.join(args)} failed")
     return result.stdout.strip()
@@ -132,6 +131,32 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def selected_package_name(
+    repo: pathlib.Path, choice: str, branch: str | None, origin: str | None
+) -> str:
+    if choice in {"1", "2"} or (choice == "3" and origin and is_local_origin(origin)):
+        return UPSTREAM_PKG_NAME
+
+    package_path = f"{BRIDGE_SUBPATH}/package.json"
+    if choice == "4":
+        declaration = (repo / package_path).read_text(encoding="utf-8-sig")
+    else:
+        # Prefer the known remote branch tip. A new origin may have no tracking
+        # ref yet, in which case the selected branch's commit is the local witness.
+        try:
+            revision = run_git(
+                repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"
+            )
+        except RuntimeError:
+            revision = "HEAD"
+        declaration = run_git(repo, "show", f"{revision}:{package_path}").removeprefix("\ufeff")
+    metadata = json.loads(declaration)
+    name = metadata.get("name") if isinstance(metadata, dict) else None
+    if name not in (PKG_NAME, UPSTREAM_PKG_NAME):
+        raise ValueError(f"{package_path} does not declare a supported MCP package name.")
+    return name
+
+
 def main() -> None:
     args = parse_args()
     try:
@@ -186,12 +211,11 @@ def main() -> None:
         print(f"Error: '{PKG_NAME}' not found in manifest dependencies.", file=sys.stderr)
         sys.exit(1)
 
-    parsed = urlsplit(chosen)
-    upstream = (
-        parsed.hostname == "github.com"
-        and parsed.path.removesuffix(".git").casefold() == "/coplaydev/unity-mcp"
-    )
-    selected_name = UPSTREAM_PKG_NAME if upstream else PKG_NAME
+    try:
+        selected_name = selected_package_name(repo_root, choice, branch, origin)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Error: cannot determine the selected package identity: {error}", file=sys.stderr)
+        sys.exit(1)
     print(f"\nUpdating {selected_name} → {chosen}")
     for name in package_names:
         deps.pop(name, None)
