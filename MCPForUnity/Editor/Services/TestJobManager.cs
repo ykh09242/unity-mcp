@@ -1422,6 +1422,8 @@ namespace MCPForUnity.Editor.Services
                     || (job.Status != TestJobStatus.Succeeded && job.Status != TestJobStatus.Failed && job.Status != TestJobStatus.Inconclusive)
                     || job.CompletionKind != "completed"
                     || job.ResultArtifact == null
+                    || job.RetainedSummary == null
+                    || (job.ResultAvailability != "available" && job.ResultAvailability != "legacy_unavailable")
                 )
                     return null;
                 return job;

@@ -131,22 +131,23 @@ namespace MCPForUnityTests.Editor.Services
             try
             {
                 object store = TestJobResultStoreTests.NewStore(root);
+                var result = TestJobResultStoreTests.Result(10);
                 JObject descriptor = (JObject)
                     TestJobResultStoreTests.Call(
                         store,
                         "Save",
                         TestJobResultStoreTests.JobId,
                         "EditMode",
-                        TestJobResultStoreTests.Result(10),
+                        result,
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                     );
                 Type exporter = typeof(TestJobManager).Assembly.GetType("MCPForUnity.Editor.Services.TestJobResultExport");
-                exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, "json", null });
+                exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, result.Summary, "json", null });
                 JObject restored = JObject.Parse(descriptor.ToString());
                 File.WriteAllText(Directory.GetFiles(root, "export.json", SearchOption.AllDirectories)[0], "{\"replaced\":true}");
                 store = TestJobResultStoreTests.NewStore(root);
                 var error = Assert.Throws<TargetInvocationException>(() =>
-                    exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, restored, "json", null })
+                    exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, restored, result.Summary, "json", null })
                 );
                 Assert.IsInstanceOf<InvalidDataException>(error.InnerException);
             }
@@ -157,6 +158,7 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [TestCase("clean")]
+        [TestCase("legacy")]
         [TestCase("contradictory")]
         [TestCase("malformed")]
         [TestCase("persistence_retry")]
@@ -189,13 +191,22 @@ namespace MCPForUnityTests.Editor.Services
                 );
                 manager.GetField("_currentJobId", flags).SetValue(null, TestJobResultStoreTests.JobId);
                 TestJobManager.FinalizeCurrentJobFromRunFinished(TestJobResultStoreTests.Result(10));
-                if (attribution == "malformed" || attribution == "contradictory")
+                if (attribution == "legacy" || attribution == "malformed" || attribution == "contradictory")
                 {
                     JObject saved = JObject.Parse(SessionState.GetString("MCPForUnity.TestJobsV1", ""));
-                    JToken artifact = saved["jobs"][0]["artifact"];
-                    artifact["status"] = attribution == "contradictory" ? new JValue("succeeded") : new JObject { ["bad"] = true };
-                    artifact["started_unix_ms"] = attribution == "contradictory" ? new JValue(999999) : new JValue("unknown");
-                    artifact["finished_unix_ms"] = attribution == "contradictory" ? new JValue(1) : new JArray("bad");
+                    var row = (JObject)saved["jobs"][0];
+                    if (attribution == "legacy")
+                    {
+                        row.Remove("result_availability");
+                        ((JObject)row["summary"]).Remove("Inconclusive");
+                    }
+                    else
+                    {
+                        JToken artifact = row["artifact"];
+                        artifact["status"] = attribution == "contradictory" ? new JValue("succeeded") : new JObject { ["bad"] = true };
+                        artifact["started_unix_ms"] = attribution == "contradictory" ? new JValue(999999) : new JValue("unknown");
+                        artifact["finished_unix_ms"] = attribution == "contradictory" ? new JValue(1) : new JArray("bad");
+                    }
                     SessionState.SetString("MCPForUnity.TestJobsV1", saved.ToString(Newtonsoft.Json.Formatting.None));
                     jobs.Clear();
                     manager.GetMethod("TryRestoreFromSessionState", flags).Invoke(null, null);
@@ -203,9 +214,8 @@ namespace MCPForUnityTests.Editor.Services
                 var parameters = new JObject { ["job_id"] = TestJobResultStoreTests.JobId, ["format"] = "json" };
                 if (attribution == "persistence_retry")
                 {
-                    var job = jobs[TestJobResultStoreTests.JobId];
-                    string availability = job.ResultAvailability;
-                    job.ResultAvailability = new string('x', 4097);
+                    var writeHistory = TestJobManager.WriteHistory;
+                    TestJobManager.WriteHistory = (_, _) => { };
                     try
                     {
                         for (int attempt = 0; attempt < 2; attempt++)
@@ -218,7 +228,7 @@ namespace MCPForUnityTests.Editor.Services
                     }
                     finally
                     {
-                        job.ResultAvailability = availability;
+                        TestJobManager.WriteHistory = writeHistory;
                     }
                 }
                 JObject first = JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(parameters));
@@ -266,7 +276,8 @@ namespace MCPForUnityTests.Editor.Services
             try
             {
                 var store = new TestJobResultStore(root, TestJobResultStoreTests.SessionId);
-                JObject descriptor = store.Save(job, "EditMode", TestJobResultStoreTests.Result(10), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                var result = TestJobResultStoreTests.Result(10);
+                JObject descriptor = store.Save(job, "EditMode", result, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 // A legacy SessionState descriptor contains only the original whole digest and byte length.
                 string source = new string('a', chunkBytes - 1) + "💠" + new string('b', 7 * chunkBytes);
                 byte[] original = Encoding.UTF8.GetBytes(source);
@@ -282,7 +293,7 @@ namespace MCPForUnityTests.Editor.Services
                 };
                 string path = store.ExportPath(job, descriptor, "json");
                 File.WriteAllBytes(path, original);
-                JObject Read(string cursor) => TestJobResultExport.Read(store, job, descriptor, "json", cursor);
+                JObject Read(string cursor) => TestJobResultExport.Read(store, job, descriptor, result.Summary, "json", cursor);
                 JObject first = Read(null);
                 string next = (string)first["next_cursor"];
                 Assert.AreEqual(new string('a', chunkBytes - 1), (string)first["content"]);
@@ -342,13 +353,14 @@ namespace MCPForUnityTests.Editor.Services
             try
             {
                 object store = TestJobResultStoreTests.NewStore(root);
+                var result = TestJobResultStoreTests.Result();
                 JObject descriptor = (JObject)
                     TestJobResultStoreTests.Call(
                         store,
                         "Save",
                         TestJobResultStoreTests.JobId,
                         "EditMode",
-                        TestJobResultStoreTests.Result(),
+                        result,
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                     );
                 string directory = Path.GetDirectoryName(Directory.GetFiles(root, "manifest.json", SearchOption.AllDirectories)[0]);
@@ -359,7 +371,7 @@ namespace MCPForUnityTests.Editor.Services
                     file.SetLength(32 * 1024 * 1024 - existing - remaining);
                 Type exporter = typeof(TestJobManager).Assembly.GetType("MCPForUnity.Editor.Services.TestJobResultExport");
                 var error = Assert.Throws<TargetInvocationException>(() =>
-                    exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, format, null })
+                    exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, result.Summary, format, null })
                 );
                 Assert.IsInstanceOf<InvalidDataException>(error.InnerException);
                 StringAssert.Contains(
@@ -408,7 +420,7 @@ namespace MCPForUnityTests.Editor.Services
                     );
                 Type exporter = typeof(TestJobManager).Assembly.GetType("MCPForUnity.Editor.Services.TestJobResultExport");
                 JObject chunk = (JObject)
-                    exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, "junit", null });
+                    exporter.GetMethod("Read").Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, result.Summary, "junit", null });
                 var document = new XmlDocument { XmlResolver = null };
                 document.LoadXml((string)chunk["content"]);
                 Assert.AreEqual("0", document.DocumentElement.GetAttribute("time"));
@@ -431,13 +443,14 @@ namespace MCPForUnityTests.Editor.Services
             try
             {
                 object store = TestJobResultStoreTests.NewStore(root);
+                var result = TestJobResultStoreTests.Result(1000, "< & > \" ' 한국어\n]]>\u0001");
                 JObject descriptor = (JObject)
                     TestJobResultStoreTests.Call(
                         store,
                         "Save",
                         TestJobResultStoreTests.JobId,
                         "EditMode",
-                        TestJobResultStoreTests.Result(1000, "< & > \" ' 한국어\n]]>\u0001"),
+                        result,
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                     );
                 descriptor["status"] = "failed";
@@ -454,7 +467,7 @@ namespace MCPForUnityTests.Editor.Services
                     JObject chunk = (JObject)
                         exporter
                             .GetMethod("Read", BindingFlags.Public | BindingFlags.Static)
-                            .Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, format, cursor });
+                            .Invoke(null, new object[] { store, TestJobResultStoreTests.JobId, descriptor, result.Summary, format, cursor });
                     Assert.LessOrEqual(Encoding.UTF8.GetByteCount((string)chunk["content"]), 65536);
                     digest ??= (string)chunk["sha256"];
                     Assert.AreEqual(digest, (string)chunk["sha256"]);
@@ -552,10 +565,10 @@ namespace MCPForUnityTests.Editor.Services
                 }
                 descriptor["exports"] = new JObject { ["junit"] = evidence };
                 string cursor = $"{jobId}:{(string)descriptor["generation"]}:junit:" + (legacyRevision == 1 ? "" : "v2:") + "1";
-                Assert.Throws<ArgumentException>(() => TestJobResultExport.Read(store, jobId, descriptor, "junit", cursor));
+                Assert.Throws<ArgumentException>(() => TestJobResultExport.Read(store, jobId, descriptor, result.Summary, "junit", cursor));
                 Assert.IsTrue(File.Exists(legacyPath));
 
-                JObject export = TestJobResultExport.Read(store, jobId, descriptor, "junit", null);
+                JObject export = TestJobResultExport.Read(store, jobId, descriptor, result.Summary, "junit", null);
                 Assert.AreEqual(3, (int)descriptor["exports"]["junit"]["revision"]);
                 Assert.IsFalse(File.Exists(legacyPath));
                 Assert.IsTrue(TestJobResultStore.ValidDescriptor(descriptor, jobId));
@@ -572,7 +585,7 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.NotNull(document.SelectSingleNode("/testsuite/testcase[@name='unknown']/error"));
 
                 store = (TestJobResultStore)TestJobResultStoreTests.NewStore(root);
-                JObject reopened = TestJobResultExport.Read(store, jobId, JObject.Parse(descriptor.ToString()), "junit", null);
+                JObject reopened = TestJobResultExport.Read(store, jobId, JObject.Parse(descriptor.ToString()), result.Summary, "junit", null);
                 Assert.AreEqual((string)export["sha256"], (string)reopened["sha256"]);
             }
             finally

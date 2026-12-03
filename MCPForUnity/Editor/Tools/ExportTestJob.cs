@@ -39,7 +39,14 @@ namespace MCPForUnity.Editor.Tools
                 JObject chunk;
                 try
                 {
-                    chunk = TestJobResultExport.Read(TestJobManager.ResultStore, job.JobId, job.ResultArtifact, format, (string)parameters["cursor"]);
+                    chunk = TestJobResultExport.Read(
+                        TestJobManager.ResultStore,
+                        job.JobId,
+                        job.ResultArtifact,
+                        job.RetainedSummary,
+                        format,
+                        (string)parameters["cursor"]
+                    );
                 }
                 finally
                 {

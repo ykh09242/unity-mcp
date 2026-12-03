@@ -1222,6 +1222,61 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(1, (int)JObject.FromObject(TestJobManager.Page(job, 100, null, false))["total_count"]);
         }
 
+        [TestCase("json")]
+        [TestCase("junit")]
+        public void PassingCheckpointCannotExportAfterFinalCaptureFails(string format)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var first = new ResultStub("Fixture.First", "Passed");
+            var second = new ResultStub("Fixture.Second", "Failed");
+            RestoreCallbacks().TestFinished(first);
+            var previous = TestJobManager.SnapshotResultsForCapture(job.JobId);
+            var terminal = TestRunResult.Create(
+                ResultStub.Suite(first, second),
+                Array.Empty<ITestResultAdaptor>(),
+                () => throw new InvalidDataException("quota_exceeded"),
+                job.JobId,
+                job.Mode
+            );
+            TestJobManager.FinalizeCurrentJobFromRunFinished(terminal, previous);
+            void Check()
+            {
+                Assert.AreEqual(TestJobStatus.Failed, job.Status);
+                Assert.AreEqual(1, job.RetainedSummary.Failed);
+                var page = JObject.FromObject(TestJobManager.Page(job, 100, null, false));
+                Assert.AreEqual(1, (int)page["total_count"]);
+                Assert.AreEqual("Passed", (string)page["items"][0]["state"]);
+                var args = new JObject { ["job_id"] = job.JobId, ["format"] = format };
+                Assert.IsFalse((bool)JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(args))["success"]);
+                Assert.IsNull(job.ResultArtifact["exports"]);
+                Assert.IsEmpty(Directory.GetFiles(_resultRoot, "export.*", SearchOption.AllDirectories));
+            }
+            Assert.AreEqual("quota_exceeded", job.ResultAvailability);
+            Check();
+            // A legacy row without the capture failure reason still points at the old manifest.
+            var history = JObject.Parse(SessionState.GetString(JobsKey, ""));
+            ((JObject)history["jobs"][0]).Remove("result_availability");
+            SessionState.SetString(JobsKey, history.ToString());
+            InvokeManager("TryRestoreFromSessionState");
+            job = _jobs[job.JobId];
+            Check();
+        }
+
+        [TestCase("json")]
+        [TestCase("junit")]
+        public void TerminalArtifactWithMissingLeafDetailsCannotExport(string format)
+        {
+            var job = AddJob();
+            var summary = new TestRunSummary(2, 2, 0, 0, 0.2, "Passed");
+            var first = new TestRunTestResult("First", "Fixture.First", "Passed", 0.1, null, null, null);
+            TestJobManager.FinalizeCurrentJobFromRunFinished(new TestRunResult(summary, new[] { first }));
+            Assert.AreEqual("available", job.ResultAvailability);
+            var args = new JObject { ["job_id"] = job.JobId, ["format"] = format };
+            Assert.IsFalse((bool)JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(args))["success"]);
+            Assert.IsNull(job.ResultArtifact["exports"]);
+        }
+
         [Test]
         public void NUnitSetupInconclusiveSurvivesPassingReplayAfterReload()
         {

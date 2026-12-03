@@ -34,7 +34,7 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        public static JObject Read(TestJobResultStore store, string jobId, JObject descriptor, string format, string cursor)
+        public static JObject Read(TestJobResultStore store, string jobId, JObject descriptor, TestRunSummary finalSummary, string format, string cursor)
         {
             if (format != "json" && format != "junit")
                 throw new ArgumentException("format must be json or junit.");
@@ -42,6 +42,20 @@ namespace MCPForUnity.Editor.Services
             {
                 JObject manifest = store.Manifest(jobId, descriptor);
                 var summary = manifest["summary"].ToObject<TestRunSummary>();
+                // Check the authenticated generation before accepting even a previously cached chunk.
+                // Older job histories may omit inconclusive when its value is zero.
+                if (
+                    summary.ResultState == "Partial"
+                    || (int)manifest["count"] != finalSummary.Total
+                    || summary.Total != finalSummary.Total
+                    || summary.Passed != finalSummary.Passed
+                    || summary.Failed != finalSummary.Failed
+                    || summary.Skipped != finalSummary.Skipped
+                    || summary.Inconclusive != finalSummary.Inconclusive
+                    || summary.ResultState != finalSummary.ResultState
+                    || !summary.DurationSeconds.Equals(finalSummary.DurationSeconds)
+                )
+                    throw new InvalidDataException("Test result details do not match the completed run.");
                 var states = (JObject)manifest["state_counts"];
                 int capturedFailures = (int)states["failed"] + (int)states["error"];
                 bool suiteOnlyFailure = capturedFailures == 0 && summary.Failed == 0 && TestJobManager.ClassifySummary(summary) == TestJobStatus.Failed;
