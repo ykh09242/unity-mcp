@@ -139,7 +139,10 @@ async def _browse(
 def _binding(card: dict) -> str:
     if card["kind"] == "tool":
         tool, action = card["tool"], card["action"]
-        assert card["invoke"] == {"tool": tool, "arguments": {"action": action} if action else {}}
+        expected = dict(card.get("observation", {}).get("fixed_arguments", {}))
+        if action is not None:
+            expected["action"] = action
+        assert card["invoke"] == {"tool": tool, "arguments": expected}, card
         return f"{tool}.{action}" if action else tool
     return card.get("uri") or card["uri_template"]
 
