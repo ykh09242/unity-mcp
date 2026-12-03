@@ -46,6 +46,14 @@ def _resource_continuation(route: Mapping) -> list[str]:
     return lines
 
 
+def _group_summary(result: SearchResponse) -> list[str]:
+    groups = result["route_groups"]
+    lines = [f"Route groups: {len(groups)} shown of {result['total_route_groups']} matches"]
+    if groups and result["recommended_action"] == "browse_catalog":
+        lines.append("Weak lexical evidence. Browse by purpose before choosing an action.")
+    return lines
+
+
 def format_task_search_table(result: SearchResponse, config: CLIConfig) -> str:
     """Render each route with identifiers that can be copied into the next call."""
     groups = result["route_groups"]
@@ -66,7 +74,7 @@ def format_task_search_table(result: SearchResponse, config: CLIConfig) -> str:
     ]
     widths = [max(map(len, column)) for column in zip(headings, *rows, strict=True)]
     lines = [
-        f"Route groups: {len(groups)} shown of {result['total_route_groups']} matches",
+        *_group_summary(result),
         " | ".join(
             cell.ljust(width) for cell, width in zip(headings, widths, strict=True)
         ).rstrip(),
@@ -76,6 +84,11 @@ def format_task_search_table(result: SearchResponse, config: CLIConfig) -> str:
         " | ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in rows
     )
+    for group in groups:
+        for route in (group["representative"], *group["alternatives"]):
+            continuation = _resource_continuation(route)
+            if continuation:
+                lines.extend(("", _route_target(route), *continuation))
     lines.extend(("", result["note"]))
     return "\n".join(lines)
 
@@ -84,9 +97,7 @@ def format_task_search(result: SearchResponse, config: CLIConfig) -> str:
     """Show useful suggestions without implying runtime availability or permission."""
     entries = result["results"]
     groups = result["route_groups"]
-    lines = [f"Route groups: {len(groups)} shown of {result['total_route_groups']} matches"]
-    if groups and result["recommended_action"] == "browse_catalog":
-        lines.append("Weak lexical evidence. Browse by purpose before choosing an action.")
+    lines = _group_summary(result)
     for group in groups:
         route = group["representative"]
         lines.append(f"  {route['kind']} {_route_target(route)} — {_summary(route['purpose'])}")

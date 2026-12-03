@@ -108,3 +108,43 @@ def test_cli_skill_read_refuses_uris_outside_the_manifest() -> None:
 
     assert read.exit_code == 2
     assert "tool catalog --group skills" in read.output
+
+
+def test_cli_resource_search_table_retains_the_selected_editor_and_weak_match_guidance() -> None:
+    instance = "Second Editor@bbbbbbbbbbbbbbbb"
+    args = [
+        "--no-project-context",
+        "--port",
+        "18080",
+        "--instance",
+        instance,
+        "tool",
+        "search",
+        "capabilities",
+        "--route-surfaces",
+        "resources",
+        "--limit",
+        "2",
+    ]
+    runner = CliRunner()
+
+    outputs = {
+        fmt: runner.invoke(cli, ["--format", fmt, *args]) for fmt in ("json", "text", "table")
+    }
+
+    assert all(result.exit_code == 0 for result in outputs.values())
+    receipt = json.loads(outputs["json"].stdout)
+    assert receipt["recommended_action"] == "browse_catalog"
+    calls = {}
+    for group in receipt["route_groups"]:
+        for row in (group["representative"], *group["alternatives"]):
+            call = row.get("read_call") or row.get("native_read_after_expansion")
+            calls[row["kind"]] = call
+            assert call["params"]["_meta"] == {"unity_instance": instance}
+    assert calls["resource"]["params"]["uri"] == "mcpforunity://capabilities"
+    assert calls["resource_template"]["set_param"] == "uri"
+    for fmt in ("text", "table"):
+        output = outputs[fmt].stdout
+        assert all(json.dumps(call) in output for call in calls.values())
+        assert "18080" in output
+        assert "Weak lexical evidence" in output
