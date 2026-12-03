@@ -131,8 +131,10 @@ def _sprite_image_result(result: dict[str, Any], image_base64: str) -> ToolResul
     group="animation",
     description=(
         "Slice 2D sprite sheets and build AnimationClips and an AnimatorController from the frames. "
-        "Actions: get_info returns a sheet's import settings and slices (paged with page_size / cursor) "
-        "and, for a PNG or JPEG source, the sheet as an image block for vision analysis; "
+        "Actions: get_info returns import settings and imported Sprite frames in clip order (paged with page_size / cursor). "
+        "Each row in slices has a zero-based frame_index and a persistent file_id string. Frame order uses natural name sorting, "
+        "then the exact ordinal name and numeric file ID to break ties. It also returns "
+        "the source sheet as an image block for PNG or JPEG sources; "
         "slice_sheet applies a grid, replacing the sheet's existing slices; "
         "setup_clips creates AnimationClips from the slices; "
         "setup_controller builds a controller from clip names (idle = default state, one walk/run "
@@ -188,7 +190,7 @@ async def manage_sprite(
     clips: Annotated[
         list[dict[str, Any]] | None,
         "Clip definitions: [{name, start_frame (default 0), end_frame (default the last frame), "
-        "fps (default 12), loop (default from the name)}]. "
+        "fps (default 12), loop (default from the name)}]. Use get_info's frame_index for inclusive frame bounds. "
         "For setup_controller: [{name, path}] where path is the .anim asset path.",
     ] = None,
     animation_name: Annotated[
@@ -254,7 +256,7 @@ async def manage_sprite(
     ] = None,
     cursor: Annotated[
         StrictInt | None,
-        "get_geometry requires expected_revision on continuation. get_info: index to start the 'slices' page at. Pass back the 'next_cursor' from "
+        "get_geometry requires expected_revision on continuation. get_info: frame index to start the 'slices' page at. Pass back the 'next_cursor' from "
         "the previous response; next_cursor is null on the last page. The image "
         "is returned only on the first page.",
     ] = None,

@@ -131,12 +131,13 @@ def set_geometry(
 @click.argument("path")
 @click.option("--page-size", type=int, default=None, help="Slices to list (1-4096, default 512).")
 @click.option(
-    "--cursor", type=int, default=None, help="Slice index to start at; pass back next_cursor."
+    "--cursor", type=int, default=None, help="Frame index to start at; pass back next_cursor."
 )
 @handle_unity_errors
 def info(path: str, page_size: Optional[int], cursor: Optional[int]):
-    """Show a sheet's import settings, size and slices.
+    """Show a sheet's import settings, size and frames in clip order.
 
+    Use the returned frame_index values for setup-clips.
     The tool also sends the sheet as a base64 image for a model to look at.
     The CLI leaves it out: the image is the file at PATH.
 

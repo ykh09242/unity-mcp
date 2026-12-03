@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -5,6 +6,7 @@ using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace MCPForUnity.Editor.Tools.Sprite2D
 {
@@ -62,9 +64,9 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
         {
             var created = new List<SpriteClipInfo>();
 
-            var allSprites = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Sprite>().OrderBy(s => NaturalSortKey(s.name)).ToArray();
+            var frames = LoadFrames(path);
 
-            if (allSprites.Length == 0)
+            if (frames.Length == 0)
             {
                 diagnostics.AddError("NOT_FOUND", $"No sprites found at '{path}'. Run slice_sheet first.");
                 return created;
@@ -77,7 +79,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 diagnostics.AddError("BAD_PARAM", dirError);
                 return created;
             }
-            var definitions = SpriteClipDefinition.ReadWritable(clipsToken, allSprites.Length, outputDir, overwrite, diagnostics);
+            var definitions = SpriteClipDefinition.ReadWritable(clipsToken, frames.Length, outputDir, overwrite, diagnostics);
             if (diagnostics.HasErrors)
                 return created;
 
@@ -104,7 +106,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     var keyframes = new ObjectReferenceKeyframe[frameCount];
                     for (int i = 0; i < frameCount; i++)
                     {
-                        keyframes[i] = new ObjectReferenceKeyframe { time = i / fps, value = allSprites[startFrame + i] };
+                        keyframes[i] = new ObjectReferenceKeyframe { time = i / fps, value = frames[startFrame + i].Sprite };
                     }
 
                     AnimationUtility.SetObjectReferenceCurve(clip, binding, keyframes);
@@ -150,6 +152,18 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             // CreateAsset serialized each owned clip before it entered the result list.
             return created;
         }
+
+        // Inspection and clip creation must index the same imported subassets. Names with
+        // leading zeros can have the same natural key, and names need not be unique.
+        internal static (Sprite Sprite, long? FileId)[] LoadFrames(string path) =>
+            AssetDatabase
+                .LoadAllAssetsAtPath(path)
+                .OfType<Sprite>()
+                .Select(sprite => (Sprite: sprite, FileId: AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out _, out long id) ? (long?)id : null))
+                .OrderBy(frame => NaturalSortKey(frame.Sprite.name), StringComparer.Ordinal)
+                .ThenBy(frame => frame.Sprite.name, StringComparer.Ordinal)
+                .ThenBy(frame => frame.FileId)
+                .ToArray();
 
         // Plain string sort puts hero_10 before hero_2, which reorders the animation.
         private static string NaturalSortKey(string name)

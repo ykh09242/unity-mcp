@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Helpers;
@@ -41,27 +42,47 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             if (pageSize < 1 || pageSize > MaxSlicePageSize)
                 return diagnostics.Fail("BAD_PARAM", $"'page_size' must be between 1 and {MaxSlicePageSize}; got {pageSize}.");
 
-            var spriteMetadata = importer.spritesheet;
-            int totalSlices = spriteMetadata.Length;
             if (!SpriteParams.TryReadWholeNumber(@params, "cursor", 0, out int cursor, out paramError))
                 return diagnostics.Fail("BAD_PARAM", paramError);
+            var frames = SpriteClipBuilder.LoadFrames(path);
+            int totalSlices = frames.Length;
             // Skip yields everything for a negative count rather than throwing, so a negative
             // cursor would return page one as a success. Landing exactly on totalSlices is
             // legal: it is the end, and cursor 0 on an unsliced sheet is that same case.
             if (cursor < 0 || cursor > totalSlices)
                 return diagnostics.Fail("BAD_PARAM", $"'cursor' must be between 0 and {totalSlices}; got {cursor}.");
 
-            var existingSlices = spriteMetadata
+            var sourceRects = importer.spritesheet.ToLookup(slice => slice.name, slice => slice.rect, StringComparer.Ordinal);
+            var importedTexture = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+            var sourceScale = importedTexture == null ? Vector2.one : new Vector2((float)w / importedTexture.width, (float)h / importedTexture.height);
+            var existingSlices = frames
                 .Skip(cursor)
                 .Take(pageSize)
-                .Select(s => new
-                {
-                    name = s.name,
-                    x = (int)s.rect.x,
-                    y = (int)s.rect.y,
-                    width = (int)s.rect.width,
-                    height = (int)s.rect.height,
-                })
+                .Select(
+                    (frame, offset) =>
+                    {
+                        Rect importedRect = frame.Sprite.rect;
+                        // Import resizing can scale Sprite.rect. Preserve the source-pixel bounds
+                        // from the importer, using the scaled rect to distinguish duplicate names.
+                        var estimatedRect = new Rect(Vector2.Scale(importedRect.position, sourceScale), Vector2.Scale(importedRect.size, sourceScale));
+                        Rect rect = sourceRects[frame.Sprite.name]
+                            .DefaultIfEmpty(estimatedRect)
+                            .OrderBy(candidate =>
+                                (candidate.position - estimatedRect.position).sqrMagnitude + (candidate.size - estimatedRect.size).sqrMagnitude
+                            )
+                            .First();
+                        return new
+                        {
+                            name = frame.Sprite.name,
+                            frame_index = cursor + offset,
+                            file_id = frame.FileId?.ToString(CultureInfo.InvariantCulture),
+                            x = (int)rect.x,
+                            y = (int)rect.y,
+                            width = (int)rect.width,
+                            height = (int)rect.height,
+                        };
+                    }
+                )
                 .ToArray();
 
             int nextIndex = cursor + existingSlices.Length;

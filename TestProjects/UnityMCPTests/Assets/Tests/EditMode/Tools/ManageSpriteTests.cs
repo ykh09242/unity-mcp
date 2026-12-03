@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Helpers;
@@ -557,6 +558,102 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsNull(cursor, "the walk has to terminate on its own");
             Assert.AreEqual(8, seen.Count, "no slice returned twice and none skipped");
             CollectionAssert.AllItemsAreUnique(seen);
+        }
+
+        [TestCase(32)]
+        [TestCase(2048)]
+        public void GetInfo_PagedFrameIndicesIdentifyTheSpritesInSavedClips(int maxSize)
+        {
+            string path = CreateSheet("manual_frame_order", 4, 1);
+            string[] importerOrder = { "hero_10", "hero_2", "hero_1", "hero_01" };
+            string[] frameOrder = { "hero_01", "hero_1", "hero_2", "hero_10" };
+            var importer = (TextureImporter)AssetImporter.GetAtPath(path);
+            importer.textureType = TextureImporterType.Sprite;
+            importer.spriteImportMode = SpriteImportMode.Multiple;
+            importer.npotScale = TextureImporterNPOTScale.None;
+            importer.maxTextureSize = maxSize;
+#pragma warning disable CS0618 // Configure a hand-sliced source sheet without the optional provider package.
+            importer.spritesheet = importerOrder.Select((name, i) => new SpriteMetaData { name = name, rect = new Rect(i * Cell, 0, Cell, Cell) }).ToArray();
+            EditorUtility.SetDirty(importer);
+            importer.SaveAndReimport();
+            CollectionAssert.AreEqual(importerOrder, ((TextureImporter)AssetImporter.GetAtPath(path)).spritesheet.Select(slice => slice.name));
+#pragma warning restore CS0618
+            Assert.AreEqual(Mathf.Min(maxSize, 4 * Cell), AssetDatabase.LoadAssetAtPath<Texture2D>(path).width);
+
+            int? cursor = 0;
+            var seenFileIds = new List<string>();
+            for (int i = 0; i < frameOrder.Length; i++)
+            {
+                Assert.AreEqual(i, cursor);
+                var page = Run(
+                    new JObject
+                    {
+                        ["action"] = "get_info",
+                        ["path"] = path,
+                        ["cursor"] = cursor.Value,
+                        ["page_size"] = 1,
+                    }
+                );
+                Assert.IsTrue(page.Value<bool>("success"), page.ToString());
+                Assert.AreEqual(frameOrder.Length, page.Value<int>("slice_count"));
+                var row = ((JArray)page["slices"]).Single();
+                Assert.AreEqual(i, row.Value<int>("frame_index"));
+                Assert.AreEqual(frameOrder[i], row.Value<string>("name"));
+                Assert.AreEqual((frameOrder.Length - 1 - i) * Cell, row.Value<int>("x"));
+                Assert.AreEqual(Cell, row.Value<int>("width"));
+                Assert.AreEqual(JTokenType.String, row["file_id"].Type);
+
+                string clipName = "page_" + i;
+                int index = row.Value<int>("frame_index");
+                var result = SetupClips(path, OneClip(clipName, index, index));
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                string clipPath = result["clips"][0].Value<string>("path");
+                AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+                var binding = AnimationUtility.GetObjectReferenceCurveBindings(clip).Single();
+                var frame = AnimationUtility.GetObjectReferenceCurve(clip, binding).Single().value;
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(frame, out string guid, out long fileId));
+                Assert.AreEqual(AssetDatabase.AssetPathToGUID(path), guid);
+                Assert.AreEqual(row.Value<string>("file_id"), fileId.ToString(CultureInfo.InvariantCulture));
+                seenFileIds.Add(row.Value<string>("file_id"));
+                cursor = page.Value<int?>("next_cursor");
+            }
+            Assert.IsNull(cursor);
+            CollectionAssert.AllItemsAreUnique(seenFileIds);
+        }
+
+        [Test]
+        public void SetupClips_IdenticalSpriteNamesUsePersistentFileIdOrder()
+        {
+            string path = $"{TempRoot}/tied_frames.asset";
+            var texture = new Texture2D(4, 2);
+            AssetDatabase.CreateAsset(texture, path);
+            var fileIds = new List<long>();
+            for (int i = 0; i < 2; i++)
+            {
+                var sprite = Sprite.Create(texture, new Rect(2 * i, 0, 2, 2), Vector2.zero);
+                sprite.name = "same_name";
+                AssetDatabase.AddObjectToAsset(sprite, path);
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out _, out long id));
+                fileIds.Add(id);
+            }
+            AssetDatabase.SaveAssetIfDirty(texture);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            CollectionAssert.AllItemsAreUnique(fileIds);
+            CollectionAssert.AreEqual(new[] { "same_name", "same_name" }, AssetDatabase.LoadAllAssetsAtPath(path).OfType<Sprite>().Select(s => s.name));
+
+            var result = SetupClips(path, OneClip("tied", 0, 1));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(result["clips"][0].Value<string>("path"));
+            var binding = AnimationUtility.GetObjectReferenceCurveBindings(clip).Single();
+            var actualIds = AnimationUtility
+                .GetObjectReferenceCurve(clip, binding)
+                .Select(frame =>
+                {
+                    Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(frame.value, out _, out long id));
+                    return id;
+                });
+            CollectionAssert.AreEqual(fileIds.OrderBy(id => id), actualIds);
         }
 
         [Test]
