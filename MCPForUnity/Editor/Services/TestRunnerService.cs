@@ -7,7 +7,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
+using Newtonsoft.Json;
 using UnityEditor;
+using UnityEditor.Compilation;
 using UnityEditor.SceneManagement;
 using UnityEditor.TestTools.TestRunner.Api;
 using UnityEngine;
@@ -15,6 +17,18 @@ using UnityEngine.SceneManagement;
 
 namespace MCPForUnity.Editor.Services
 {
+    internal sealed class TestDiscoveryPage : PaginationResponse<Dictionary<string, string>>
+    {
+        [JsonProperty("snapshot", NullValueHandling = NullValueHandling.Ignore)]
+        public string Snapshot { get; set; }
+    }
+
+    internal sealed class InvalidDiscoverySnapshotException : Exception
+    {
+        internal InvalidDiscoverySnapshotException()
+            : base("Test discovery changed or the snapshot expired. Restart at cursor 0 without a snapshot.") { }
+    }
+
     /// <summary>
     /// Concrete implementation of <see cref="ITestRunnerService"/>.
     /// Coordinates Unity Test Runner operations and produces structured results.
@@ -35,6 +49,8 @@ namespace MCPForUnity.Editor.Services
         private readonly SemaphoreSlim _operationLock = new SemaphoreSlim(1, 1);
         private readonly CancellationTokenSource _lifetimeCancellation = new CancellationTokenSource();
         private readonly CancellationTokenSource _discoveryLifetime = new CancellationTokenSource();
+        private readonly List<DiscoverySnapshot> _discoverySnapshots = new();
+        private int _discoveryRevision;
         private readonly List<ITestResultAdaptor> _leafResults = new List<ITestResultAdaptor>();
         private TaskCompletionSource<TestRunResult> _runCompletionSource;
         private string _trackedJobId;
@@ -164,6 +180,9 @@ namespace MCPForUnity.Editor.Services
             }
             AssemblyReloadEvents.beforeAssemblyReload += ReleaseApi;
             EditorApplication.quitting += ReleaseApi;
+            EditorApplication.projectChanged += InvalidateDiscovery;
+            EditorApplication.playModeStateChanged += OnDiscoveryPlayModeChanged;
+            CompilationPipeline.compilationStarted += OnDiscoveryCompilation;
         }
 
         internal void ResumeJobAfterReload(string jobId, string mode)
@@ -193,11 +212,12 @@ namespace MCPForUnity.Editor.Services
         public async Task<IReadOnlyList<Dictionary<string, string>>> GetTestsAsync(TestMode? mode, TimeSpan budget) =>
             (await GetTestPageAsync(mode, budget, new PaginationRequest { PageSize = int.MaxValue }, null).ConfigureAwait(true)).Items;
 
-        internal async Task<PaginationResponse<Dictionary<string, string>>> GetTestPageAsync(
+        internal async Task<TestDiscoveryPage> GetTestPageAsync(
             TestMode? mode,
             TimeSpan budget,
             PaginationRequest pagination,
-            string filter
+            string filter,
+            string snapshot = null
         )
         {
             if (budget <= TimeSpan.Zero || budget.TotalSeconds > OperationTimeouts.MaximumSeconds)
@@ -218,9 +238,21 @@ namespace MCPForUnity.Editor.Services
                 cancellationToken.ThrowIfCancellationRequested();
                 ThrowIfDisposed();
                 ThrowIfRetiredRunPending();
+                filter ??= string.Empty;
+                double now = EditorApplication.timeSinceStartup;
+                _discoverySnapshots.RemoveAll(entry => now >= entry.Expires);
+                if (snapshot != null)
+                {
+                    var cached = _discoverySnapshots.Find(entry => entry.Token == snapshot && entry.Matches(mode, filter));
+                    if (cached == null)
+                        throw new InvalidDiscoverySnapshotException();
+                    return cached.Page(pagination);
+                }
+                int revision = _discoveryRevision;
+                var candidate = pagination.Cursor == 0 && pagination.PageSize != int.MaxValue ? new DiscoverySnapshot(mode, filter) : null;
                 var modes = mode.HasValue ? new[] { mode.Value } : AllModes;
 
-                var results = new PaginationResponse<Dictionary<string, string>> { Cursor = Math.Max(pagination.Cursor, 0), PageSize = pagination.PageSize };
+                var results = new TestDiscoveryPage { Cursor = Math.Max(pagination.Cursor, 0), PageSize = pagination.PageSize };
 
                 foreach (var m in modes)
                 {
@@ -234,13 +266,28 @@ namespace MCPForUnity.Editor.Services
                     lifetime.ThrowIfCancellationRequested();
                     if (root != null)
                     {
-                        await CollectPageAsync(root, m, results, filter, lifetime, cancellationToken).ConfigureAwait(true);
+                        await CollectPageAsync(root, m, results, filter, lifetime, cancellationToken, candidate).ConfigureAwait(true);
                     }
                 }
 
                 results.Cursor = Math.Min(results.Cursor, results.TotalCount);
                 int end = results.Cursor + results.Items.Count;
                 results.NextCursor = end < results.TotalCount ? end : (int?)null;
+                if (candidate != null)
+                {
+                    if (revision != _discoveryRevision)
+                        throw new InvalidDiscoverySnapshotException();
+                    // A fresh first page observes dynamic cases even without an assembly reload.
+                    _discoverySnapshots.RemoveAll(entry => entry.Matches(mode, filter));
+                    if (results.HasMore && candidate.Rows != null)
+                    {
+                        if (_discoverySnapshots.Count >= 4)
+                            _discoverySnapshots.RemoveAt(0);
+                        candidate.Expires = EditorApplication.timeSinceStartup + 300;
+                        _discoverySnapshots.Add(candidate);
+                        results.Snapshot = candidate.Token;
+                    }
+                }
                 return results;
             }
             catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
@@ -458,6 +505,10 @@ namespace MCPForUnity.Editor.Services
             if (_apiReleased)
                 return;
             _apiReleased = true;
+            EditorApplication.projectChanged -= InvalidateDiscovery;
+            EditorApplication.playModeStateChanged -= OnDiscoveryPlayModeChanged;
+            CompilationPipeline.compilationStarted -= OnDiscoveryCompilation;
+            InvalidateDiscovery();
             _discoveryLifetime.Cancel();
 
             // Releasing the managed callback API is not proof that Unity stopped. Keep an
@@ -762,6 +813,61 @@ namespace MCPForUnity.Editor.Services
 
         #region Test list helpers
 
+        private void OnDiscoveryPlayModeChanged(PlayModeStateChange state) => InvalidateDiscovery();
+
+        private void OnDiscoveryCompilation(object context) => InvalidateDiscovery();
+
+        internal void InvalidateDiscovery()
+        {
+            _discoveryRevision++;
+            _discoverySnapshots.Clear();
+        }
+
+        private sealed class DiscoverySnapshot
+        {
+            private readonly TestMode? _mode;
+            private readonly string _filter;
+            private long _characters;
+            internal readonly string Token = Guid.NewGuid().ToString("N");
+            internal List<Dictionary<string, string>> Rows = new();
+            internal double Expires;
+
+            internal DiscoverySnapshot(TestMode? mode, string filter)
+            {
+                _mode = mode;
+                _filter = filter;
+            }
+
+            internal bool Matches(TestMode? mode, string filter) => _mode == mode && string.Equals(_filter, filter, StringComparison.OrdinalIgnoreCase);
+
+            internal void Add(Dictionary<string, string> row)
+            {
+                foreach (var value in row.Values)
+                    _characters += value.Length;
+                if (Rows.Count >= 8192 || _characters > 1024 * 1024)
+                    Rows = null;
+                else
+                    Rows.Add(row);
+            }
+
+            internal TestDiscoveryPage Page(PaginationRequest request)
+            {
+                int start = Math.Min(Math.Max(request.Cursor, 0), Rows.Count);
+                int count = Math.Min(request.PageSize, Rows.Count - start);
+                var page = new TestDiscoveryPage
+                {
+                    Cursor = start,
+                    PageSize = request.PageSize,
+                    TotalCount = Rows.Count,
+                    NextCursor = start + count < Rows.Count ? start + count : (int?)null,
+                    Snapshot = Token,
+                };
+                for (int i = start; i < start + count; i++)
+                    page.Items.Add(new Dictionary<string, string>(Rows[i]));
+                return page;
+            }
+        }
+
         private async Task<ITestAdaptor> RetrieveTestRootAsync(TestMode mode, CancellationToken cancellationToken, TimeSpan remaining)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -799,7 +905,8 @@ namespace MCPForUnity.Editor.Services
             PaginationResponse<Dictionary<string, string>> page,
             string filter,
             CancellationToken lifetime,
-            CancellationToken observation
+            CancellationToken observation,
+            DiscoverySnapshot candidate
         )
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -860,7 +967,15 @@ namespace MCPForUnity.Editor.Services
                     string fullName = current.FullName;
                     if (string.IsNullOrEmpty(fullName))
                         fullName = name;
-                    if (string.IsNullOrEmpty(fullName) || !seen.Add(fullName))
+                    if (string.IsNullOrEmpty(fullName))
+                        continue;
+                    string id = current.Id;
+                    string uniqueName = string.IsNullOrEmpty(id) ? current.UniqueName : null;
+                    string identity =
+                        !string.IsNullOrEmpty(id) ? "id:" + id
+                        : !string.IsNullOrEmpty(uniqueName) ? "unique:" + uniqueName
+                        : "name:" + fullName;
+                    if (!seen.Add(identity))
                         continue;
                     if (
                         !string.IsNullOrEmpty(filter)
@@ -868,20 +983,24 @@ namespace MCPForUnity.Editor.Services
                         && fullName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
                     )
                         continue;
-                    if (page.TotalCount++ < page.Cursor || page.Items.Count >= page.PageSize)
+                    bool onPage = page.TotalCount++ >= page.Cursor && page.Items.Count < page.PageSize;
+                    if (!onPage && candidate?.Rows == null)
                         continue;
                     bool namedLeaf = !string.IsNullOrEmpty(name);
                     if (namedLeaf)
                         path.Add(name);
-                    page.Items.Add(
-                        new Dictionary<string, string>
-                        {
-                            ["name"] = name ?? fullName,
-                            ["full_name"] = fullName,
-                            ["path"] = path.Count == 0 ? fullName : string.Join("/", path),
-                            ["mode"] = modeName,
-                        }
-                    );
+                    var row = new Dictionary<string, string>
+                    {
+                        ["name"] = name ?? fullName,
+                        ["full_name"] = fullName,
+                        ["path"] = path.Count == 0 ? fullName : string.Join("/", path),
+                        ["mode"] = modeName,
+                        ["case_id"] = identity,
+                    };
+                    if (candidate?.Rows != null)
+                        candidate.Add(row);
+                    if (onPage)
+                        page.Items.Add(candidate?.Rows != null ? new Dictionary<string, string>(row) : row);
                     if (namedLeaf)
                         path.RemoveAt(path.Count - 1);
                 }

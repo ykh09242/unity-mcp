@@ -52,7 +52,7 @@ def test_test_discovery_resource_preserves_native_path_and_pagination(tmp_path):
             resources.register_all_resources(mcp)
             tests.get_unity_instance_from_context = AsyncMock(return_value="Selected@hash")
             row = {"name": "Example", "full_name": "Fixture.Example", "mode": "EditMode",
-                "path": "Assembly/Fixture/Example"}
+                "path": "Assembly/Fixture/Example", "case_id": "id:123"}
             page = {"items": [row], "cursor": 0, "nextCursor": 1, "totalCount": 51,
                 "pageSize": 50, "hasMore": True}
             boundary = AsyncMock(return_value={"success": True, "data": page})
@@ -153,12 +153,15 @@ def test_test_discovery_resource_follows_advertised_pages_in_core_and_full(tmp_p
             mode = params.get("mode")
             assert command == ("get_tests_for_mode" if mode else "get_tests")
             cursor = params.get("cursor", 0)
+            token = "cd" * 16
+            pinned = mode != "PlayMode"
+            assert params.get("snapshot") == (token if cursor and pinned else None)
             name = f"{mode or 'All'}At{cursor}"
             item = {"name": name, "full_name": f"Fixture.{name}", "mode": mode or "EditMode"}
             next_cursor = cursor + 50 if cursor < 100 else None
             return {"success": True, "data": {"items": [item], "cursor": cursor,
                 "nextCursor": next_cursor, "totalCount": 101,
-                "pageSize": 50, "hasMore": next_cursor is not None}}
+                "pageSize": 50, "hasMore": next_cursor is not None, **({"snapshot": token} if pinned else {})}}
 
         async def scenario():
             socket.socket.connect = deny_outbound
@@ -194,7 +197,7 @@ def test_test_discovery_resource_follows_advertised_pages_in_core_and_full(tmp_p
                                 else:
                                     assert not page["data"]["hasMore"] and "next_uri" not in page
                         before = boundary.await_count
-                        for suffix in ("Unknown/50", "All/-1", "All/2147483648", "All/1.5"):
+                        for suffix in ("Unknown/50", "All/-1", "All/2147483648", "All/1.5", "All/50.invalid"):
                             try:
                                 await client.read_resource("mcpforunity://tests/page/" + suffix)
                             except MCPError:

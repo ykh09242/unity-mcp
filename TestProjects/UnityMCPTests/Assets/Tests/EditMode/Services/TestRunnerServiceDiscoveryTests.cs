@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Resources.Tests;
 using MCPForUnity.Editor.Services;
 using Newtonsoft.Json.Linq;
@@ -154,6 +155,131 @@ namespace MCPForUnityTests.Editor.Services
         {
             using var service = new TestRunnerService((_, complete) => complete(node), TimeSpan.FromMinutes(1));
             return await service.GetTestsAsync(TestMode.EditMode);
+        }
+
+        [Test]
+        public async Task ListPage_DistinguishesNativeIdsAndDeduplicatesRepeatedCase()
+        {
+            var left = Leaf("Same", "Fixture.Same");
+            var right = Leaf("Same", "Fixture.Same");
+            left.Id = "a";
+            right.Id = "b";
+            using var service = new TestRunnerService((_, complete) => complete(Suite("Root", left, left, right)), TimeSpan.FromMinutes(1));
+            var request = new PaginationRequest { PageSize = 1 };
+            var first = await service.GetTestPageAsync(TestMode.EditMode, TimeSpan.FromMinutes(1), request, null);
+            Assert.AreEqual(2, first.TotalCount);
+            Assert.AreEqual(1, first.NextCursor);
+            Assert.AreEqual("id:a", first.Items.Single()["case_id"]);
+            request.Cursor = first.NextCursor.Value;
+            var second = await service.GetTestPageAsync(TestMode.EditMode, TimeSpan.FromMinutes(1), request, null, first.Snapshot);
+            Assert.IsNull(second.NextCursor);
+            Assert.AreEqual("id:b", second.Items.Single()["case_id"]);
+            Assert.AreEqual(first.Items[0]["full_name"], second.Items[0]["full_name"]);
+        }
+
+        [Test]
+        public async Task SequentialPages_ReuseOneTraversalAndRejectInvalidatedRevision()
+        {
+            int reads = 0,
+                retrievals = 0;
+            var cases = Enumerable
+                .Range(0, 2000)
+                .Select(i =>
+                {
+                    var node = Leaf("Case" + i, "Fixture.Case" + i);
+                    node.Id = i.ToString();
+                    node.OnReadFullName = () => reads++;
+                    return node;
+                })
+                .ToArray();
+            var root = Suite("Assembly", cases);
+            using var service = new TestRunnerService(
+                (_, complete) =>
+                {
+                    retrievals++;
+                    complete(root);
+                },
+                TimeSpan.FromMinutes(1)
+            );
+            var field = typeof(MCPServiceLocator).GetField("_testRunnerService", BindingFlags.Static | BindingFlags.NonPublic);
+            object original = field.GetValue(null);
+            try
+            {
+                field.SetValue(null, service);
+                var parameters = new JObject { ["mode"] = "EditMode", ["filter"] = "case" };
+                for (int offset = 0; offset < 2000; offset += 50)
+                {
+                    var page = JObject.FromObject(await GetTests.HandleCommand(parameters))["data"];
+                    Assert.AreEqual(2000, page.Value<int>("totalCount"));
+                    Assert.AreEqual(offset, page.Value<int>("cursor"));
+                    CollectionAssert.AreEqual(Enumerable.Range(offset, 50).Select(i => "Case" + i), page["items"].Select(row => row.Value<string>("name")));
+                    Assert.IsNotNull(page.Value<string>("snapshot"));
+                    parameters["snapshot"] = page.Value<string>("snapshot");
+                    parameters["cursor"] = page["nextCursor"];
+                }
+                Assert.AreEqual(2000, reads);
+                Assert.AreEqual(1, retrievals);
+                TestContext.WriteLine($"discovery pages=40 cases=2000 native_retrievals={retrievals} leaf_full_name_reads={reads}");
+                parameters["cursor"] = 50;
+                foreach (
+                    var changed in new[]
+                    {
+                        new JObject(parameters) { ["mode"] = "PlayMode" },
+                        new JObject(parameters) { ["filter"] = "Other" },
+                    }
+                )
+                    Assert.AreEqual("test_discovery_snapshot_invalid", JObject.FromObject(await GetTestsForMode.HandleCommand(changed)).Value<string>("error"));
+                service.InvalidateDiscovery();
+                root = Suite("Updated", Leaf("NewCase", "Fixture.NewCase"));
+                Assert.AreEqual("test_discovery_snapshot_invalid", JObject.FromObject(await GetTests.HandleCommand(parameters)).Value<string>("error"));
+                Assert.AreEqual(1, retrievals);
+                parameters.Remove("snapshot");
+                parameters.Remove("cursor");
+                var fresh = JObject.FromObject(await GetTests.HandleCommand(parameters))["data"];
+                Assert.AreEqual(1, fresh.Value<int>("totalCount"));
+                Assert.AreEqual("NewCase", fresh["items"][0].Value<string>("name"));
+            }
+            finally
+            {
+                field.SetValue(null, original);
+            }
+        }
+
+        [Test]
+        public async Task ProjectAssetChange_InvalidatesDiscoveryContinuation()
+        {
+            var root = Suite("Cases", Leaf("One", null), Leaf("Two", null));
+            using var service = new TestRunnerService((_, complete) => complete(root), TimeSpan.FromMinutes(1));
+            var request = new PaginationRequest { PageSize = 1 };
+            var first = await service.GetTestPageAsync(TestMode.EditMode, TimeSpan.FromMinutes(1), request, null);
+            Assert.IsNotNull(first.Snapshot);
+            string folder = "MCPDiscoveryTests-" + Guid.NewGuid().ToString("N");
+            string createdGuid = null;
+            bool changed = false;
+            void OnChanged() => changed = true;
+            EditorApplication.projectChanged += OnChanged;
+            try
+            {
+                createdGuid = AssetDatabase.CreateFolder("Assets", folder);
+                Assert.AreEqual("Assets/" + folder, AssetDatabase.GUIDToAssetPath(createdGuid));
+                var elapsed = Stopwatch.StartNew();
+                while (!changed && elapsed.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    EditorApplication.QueuePlayerLoopUpdate();
+                    await Task.Yield();
+                }
+                Assert.IsTrue(changed, "Unity did not report the new project folder.");
+                request.Cursor = first.NextCursor.Value;
+                Assert.ThrowsAsync<InvalidDiscoverySnapshotException>(async () =>
+                    await service.GetTestPageAsync(TestMode.EditMode, TimeSpan.FromMinutes(1), request, null, first.Snapshot)
+                );
+            }
+            finally
+            {
+                EditorApplication.projectChanged -= OnChanged;
+                if (!string.IsNullOrEmpty(createdGuid) && AssetDatabase.GUIDToAssetPath(createdGuid) == "Assets/" + folder)
+                    AssetDatabase.DeleteAsset("Assets/" + folder);
+            }
         }
 
         [Test]
@@ -378,9 +504,19 @@ namespace MCPForUnityTests.Editor.Services
 
         private class TestNode : ITestAdaptor
         {
-            public string Id => UniqueName;
+            public string Id { get; set; }
             public string Name { get; set; }
-            public string FullName { get; set; }
+            public Action OnReadFullName;
+            private string _fullName;
+            public string FullName
+            {
+                get
+                {
+                    OnReadFullName?.Invoke();
+                    return _fullName;
+                }
+                set => _fullName = value;
+            }
             public int TestCaseCount => IsSuite ? Children?.Sum(child => child.TestCaseCount) ?? 0 : 1;
             public bool HasChildren => IsSuite && Children != null;
             public bool IsSuite { get; set; }

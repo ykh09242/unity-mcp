@@ -17,9 +17,15 @@ TestMode = Literal["EditMode", "PlayMode"]
 ResourceMode = Literal["All", "EditMode", "PlayMode"]
 _MAX_CURSOR = 2147483647
 _TEST_PAGE_URI = "mcpforunity://tests/page/{mode}/{cursor}"
+Snapshot = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 class TestItem(BaseModel):
+    case_id: str | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Case identity within this discovery mode.",
+    )
     name: Annotated[str, Field(description="The name of the test.")]
     full_name: Annotated[str, Field(description="The full name of the test.")]
     path: Annotated[str | None, Field(description="The hierarchical path of the test.")] = None
@@ -35,6 +41,11 @@ class PaginatedTestsData(BaseModel):
     totalCount: int = Field(description="Total number of tests across all pages")
     pageSize: int = Field(description="Number of items per page")
     hasMore: bool = Field(description="Whether there are more items after this page")
+    snapshot: Snapshot | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Pass with nextCursor to reuse this discovery.",
+    )
 
 
 class GetTestsResponse(MCPResponse):
@@ -48,8 +59,24 @@ class GetTestsResponse(MCPResponse):
     )
 
 
+def parse_discovery_page(response, response_type: type[MCPResponse], snapshot: str | None):
+    result = parse_resource_response(response, response_type)
+    if (
+        isinstance(result, response_type)
+        and snapshot is not None
+        and result.data.snapshot != snapshot
+    ):
+        # An older Editor may accept the new argument but return an unrelated fresh page.
+        return MCPResponse(
+            success=False,
+            error="test_discovery_snapshot_invalid",
+            message="Restart at cursor 0 without a snapshot on the selected Editor.",
+        )
+    return result
+
+
 async def _read_tests_page(
-    ctx: Context, mode: ResourceMode, cursor: int | None = None
+    ctx: Context, mode: ResourceMode, cursor: int | None = None, snapshot: str | None = None
 ) -> GetTestsResponse | MCPResponse:
     timeout_seconds = configured_wait_timeout("UNITY_MCP_TEST_DISCOVERY_TIMEOUT", 300) or 300
     extend_http_request_deadline(timeout_seconds + 5)
@@ -62,10 +89,12 @@ async def _read_tests_page(
         command = "get_tests_for_mode"
     if cursor is not None:
         params["cursor"] = cursor
+    if snapshot is not None:
+        params["snapshot"] = snapshot
     response = await send_with_unity_instance(
         async_send_command_with_retry, unity_instance, command, params
     )
-    result = parse_resource_response(response, GetTestsResponse)
+    result = parse_discovery_page(response, GetTestsResponse, snapshot)
     if isinstance(result, GetTestsResponse):
         page = result.data
         result.next_uri = None
@@ -74,7 +103,10 @@ async def _read_tests_page(
             and page.nextCursor is not None
             and max(page.cursor, cursor or 0) < page.nextCursor <= _MAX_CURSOR
         ):
-            result.next_uri = _TEST_PAGE_URI.format(mode=mode, cursor=page.nextCursor)
+            continuation = str(page.nextCursor)
+            if page.snapshot:
+                continuation += "." + page.snapshot
+            result.next_uri = _TEST_PAGE_URI.format(mode=mode, cursor=continuation)
     return result
 
 
@@ -115,7 +147,16 @@ async def get_tests_for_mode(
 async def get_tests_page(
     ctx: Context,
     mode: Annotated[ResourceMode, Field(description="The test mode, or All for both modes.")],
-    cursor: Annotated[int, Field(ge=0, le=_MAX_CURSOR, description="The previous nextCursor.")],
+    cursor: Annotated[
+        str,
+        Field(
+            pattern=r"^[0-9]{1,10}(?:\.[0-9a-f]{32})?$",
+            description="The cursor segment from next_uri.",
+        ),
+    ],
 ) -> GetTestsResponse | MCPResponse:
     """Read a continuation page without depending on the optional testing tool group."""
-    return await _read_tests_page(ctx, mode, cursor)
+    offset, _, snapshot = cursor.partition(".")
+    if int(offset) > _MAX_CURSOR:
+        raise ValueError("Test discovery cursor exceeds the maximum offset.")
+    return await _read_tests_page(ctx, mode, int(offset), snapshot or None)

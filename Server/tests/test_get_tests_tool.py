@@ -49,7 +49,7 @@ def test_get_tests_pages_filters_errors_and_validation(tmp_path):
                     assert listed.annotations.read_only_hint is True
                     assert listed.annotations.destructive_hint is False
                     schema = listed.input_schema["properties"]
-                    assert set(schema) == {"mode", "name_pattern", "page_size", "cursor", "timeout_seconds", "unity_instance"}
+                    assert set(schema) == {"mode", "name_pattern", "page_size", "cursor", "snapshot", "timeout_seconds", "unity_instance"}
                     collected = []
                     for cursor, count, next_cursor in ((0, 50, 50), (50, 50, 100), (100, 25, None), (125, 0, None)):
                         page = {"items": rows[cursor:cursor+50], "cursor": cursor,
@@ -69,6 +69,15 @@ def test_get_tests_pages_filters_errors_and_validation(tmp_path):
                         assert boundary.call_args.args == ("Selected@hash", "get_tests",
                             {"mode": "PlayMode", "filter": "Example", "page_size": 50, "cursor": cursor, "timeout_seconds": 300})
                     assert collected == rows
+                    token = "ab" * 16
+                    pinned = dict(page, snapshot=token, items=[dict(rows[0], case_id="id:17")])
+                    boundary.return_value = {"success": True, "data": pinned}
+                    result = await client.call_tool("get_tests", {"mode": "PlayMode", "cursor": 50, "snapshot": token})
+                    assert payload(result)["data"] == dict(pinned, partial=True)
+                    assert boundary.call_args.args[2]["snapshot"] == token
+                    boundary.return_value = {"success": True, "data": page}
+                    result = await client.call_tool("get_tests", {"cursor": 50, "snapshot": token})
+                    assert payload(result)["error"] == "test_discovery_snapshot_invalid"
                     boundary.return_value = {"success": True, "data": {"items": [], "cursor": 0,
                         "nextCursor": None, "totalCount": 0, "pageSize": 50, "hasMore": False}}
                     result = await client.call_tool("get_tests", {})
@@ -89,7 +98,7 @@ def test_get_tests_pages_filters_errors_and_validation(tmp_path):
                     for arguments in ({"page_size": 0}, {"page_size": -1}, {"page_size": 201},
                         {"page_size": True}, {"page_size": "50"}, {"page_size": 1.5},
                         {"cursor": -1}, {"cursor": 2147483648}, {"cursor": True},
-                        {"cursor": "50"}, {"cursor": 1.5}, {"mode": "invalid"}):
+                        {"cursor": "50"}, {"cursor": 1.5}, {"mode": "invalid"}, {"snapshot": "bad"}):
                         before = boundary.await_count
                         result = await client.call_tool("get_tests", arguments, raise_on_error=False)
                         assert result.is_error, arguments

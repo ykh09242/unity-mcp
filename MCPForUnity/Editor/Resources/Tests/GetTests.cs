@@ -36,8 +36,11 @@ namespace MCPForUnity.Editor.Resources.Tests
                 OperationTimeouts.ReadSeconds(parameters, OperationTimeouts.EnvironmentSeconds("UNITY_MCP_TEST_DISCOVERY_TIMEOUT", 300))
             );
             var service = MCPServiceLocator.Tests;
+            string snapshot = parameters?.Value<string>("snapshot");
             if (service is TestRunnerService native)
-                return await native.GetTestPageAsync(mode, budget, page, filter).ConfigureAwait(true);
+                return await native.GetTestPageAsync(mode, budget, page, filter, snapshot).ConfigureAwait(true);
+            if (snapshot != null)
+                throw new InvalidDiscoverySnapshotException();
 
             var tests = await (service is IBudgetedTestDiscovery timed ? timed.GetTestsAsync(mode, budget) : service.GetTestsAsync(mode)).ConfigureAwait(true);
             var rows = string.IsNullOrEmpty(filter)
@@ -73,6 +76,10 @@ namespace MCPForUnity.Editor.Resources.Tests
             try
             {
                 response = await RetrievePageAsync(modeFilter, nameFilter, @params).ConfigureAwait(true);
+            }
+            catch (InvalidDiscoverySnapshotException ex)
+            {
+                return new ErrorResponse("test_discovery_snapshot_invalid", new { hint = ex.Message });
             }
             catch (Exception ex)
             {
@@ -124,6 +131,10 @@ namespace MCPForUnity.Editor.Resources.Tests
             try
             {
                 response = await GetTests.RetrievePageAsync(parsedMode, nameFilter, @params).ConfigureAwait(true);
+            }
+            catch (InvalidDiscoverySnapshotException ex)
+            {
+                return new ErrorResponse("test_discovery_snapshot_invalid", new { hint = ex.Message });
             }
             catch (Exception ex)
             {

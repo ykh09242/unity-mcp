@@ -7,9 +7,8 @@ from mcp.types import ToolAnnotations
 from pydantic import Field, computed_field
 
 from models import MCPResponse
-from models.unity_response import parse_resource_response
 from services.registry import mcp_for_unity_tool
-from services.resources.tests import PaginatedTestsData
+from services.resources.tests import PaginatedTestsData, Snapshot, parse_discovery_page
 from services.tools import get_unity_instance_from_context
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.unity_transport import send_with_unity_instance
@@ -41,7 +40,8 @@ class TestDiscoveryResponse(MCPResponse):
     # Routing still authenticates the caller and resolves their selected instance.
     unity_target=None,
     description="Lists Unity tests without running them. Returns one page with totalCount, "
-    "nextCursor, hasMore and partial; pass nextCursor as cursor to read further pages. "
+    "nextCursor, hasMore and partial; pass nextCursor as cursor and any returned snapshot "
+    "with the same mode and name_pattern. Restart at cursor 0 if the snapshot expires. "
     "Omit mode to discover both EditMode and PlayMode tests.",
     annotations=ToolAnnotations(
         title="Get Tests",
@@ -77,6 +77,10 @@ async def get_tests(
             description="Total discovery observation budget in seconds, including both modes (default 300).",
         ),
     ] = 300,
+    snapshot: Annotated[
+        Snapshot | None,
+        Field(description="Snapshot from a previous page for this mode and name_pattern."),
+    ] = None,
 ) -> TestDiscoveryResponse | MCPResponse:
     """Forward a single page request to native discovery without enumerating tests in Python."""
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 86400:
@@ -90,7 +94,9 @@ async def get_tests(
         params["mode"] = mode
     if name_pattern is not None:
         params["filter"] = name_pattern
+    if snapshot is not None:
+        params["snapshot"] = snapshot
     response = await send_with_unity_instance(
         async_send_command_with_retry, unity_instance, "get_tests", params
     )
-    return parse_resource_response(response, TestDiscoveryResponse)
+    return parse_discovery_page(response, TestDiscoveryResponse, snapshot)
