@@ -1018,6 +1018,7 @@ class UnityConnection:
         _progress: ProgressSink | None = None,
         _resume: CommandResumeInvocation | None = None,
         _cancelled: threading.Event | None = None,
+        _structured_blender_loss: bool = False,
     ) -> dict[str, Any]:
         """Send a command with retry/backoff and port rediscovery. Pings only when requested.
 
@@ -1417,8 +1418,8 @@ class UnityConnection:
                             and not protocol_error
                         ):
                             raise CommandResumeInterrupted() from e
-                        if blender_timeout is not None:
-                            # Preserve the Blender bridge's existing exception contract.
+                        if blender_timeout is not None and not _structured_blender_loss:
+                            # Direct synchronous Blender callers consume the socket exception.
                             raise
                         # A lost reply cannot prove whether Unity applied a mutation.
                         # Do not silently dispatch the payload a second time.
@@ -2588,6 +2589,7 @@ def _send_command_with_retry(
     _progress: ProgressSink | None = None,
     _resume_owner: CommandResumeOwner | None = None,
     _cancelled: threading.Event | None = None,
+    _structured_blender_loss: bool = False,
 ) -> tuple[dict[str, Any] | MCPResponse, UnityConnection]:
     """Retain dispatch provenance for async completion without another lookup.
 
@@ -2644,10 +2646,12 @@ def _send_command_with_retry(
         retry_on_reload = False
     send_max_attempts = None if retry_on_reload else 0
 
+    blender_options = {"_structured_blender_loss": True} if _structured_blender_loss else {}
     response = conn.send_command(
         command_type,
         params,
         max_attempts=send_max_attempts,
+        **blender_options,
         deadline=deadline,
         **(
             {"_expected_generation": _expected_generation}
@@ -2707,6 +2711,7 @@ def _send_command_with_retry(
             command_type,
             params,
             deadline=deadline,
+            **blender_options,
             **({"_operation_guard": _operation_guard} if _operation_guard is not None else {}),
             **(
                 {"_expected_generation": _expected_generation}
@@ -3430,6 +3435,11 @@ async def _async_send_command_attempt(
                     _connection=conn,
                     _deadline=deadline,
                     _cancelled=state.cancelled,
+                    **(
+                        {"_structured_blender_loss": True}
+                        if command_type == "blender_bridge"
+                        else {}
+                    ),
                     **({"_resume_owner": _resume_owner} if _resume_owner is not None else {}),
                     **(
                         {"_expected_generation": _expected_generation}

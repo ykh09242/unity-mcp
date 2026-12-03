@@ -781,6 +781,29 @@ async def test_tcp_reconnect_retains_invocation_and_never_creates_a_new_command(
 
 
 @pytest.mark.asyncio
+async def test_blender_import_resumes_original_invocation_after_reply_loss(monkeypatch):
+    from services.tools import blender_bridge as bridge
+
+    with resume_peer("completed") as (port, commands, _, _):
+        connection = configure(monkeypatch, port)
+        monkeypatch.setattr(
+            bridge,
+            "get_unity_instance_from_context",
+            AsyncMock(return_value=connection.instance_id),
+        )
+        try:
+            result = await bridge.blender_bridge(None, action="import_model")
+            assert result == {"success": True, "data": {"applied": 1, "receipt": "original"}}
+            first, resumed = commands
+            assert first["type"] == resumed["type"] == "blender_bridge"
+            assert first["params"] == resumed["params"] == {"action": "import_model"}
+            assert first["resume"]["action"] == "new"
+            assert resumed["resume"] == {**first["resume"], "action": "resume"}
+        finally:
+            connection.disconnect()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["preflight", "completed", "executing"])
 async def test_mutation_reload_preflight_preserves_dispatched_invocation(monkeypatch, mode):
     from services.tools import refresh_unity

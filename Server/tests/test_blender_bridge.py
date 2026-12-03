@@ -455,6 +455,49 @@ class TestBlenderTimeouts:
 
 
 class TestBlenderLegacyTimeouts:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure_stage", ["before_send", "lost_reply", "response_timeout"])
+    async def test_public_import_classifies_only_post_send_loss(self, monkeypatch, failure_stage):
+        import transport.legacy.unity_connection as legacy
+
+        monkeypatch.setattr(legacy.config, "http_remote_hosted", False)
+        monkeypatch.setattr(legacy.config, "transport_mode", "stdio")
+        monkeypatch.setattr(legacy.config, "max_retries", 0)
+        sock = MagicMock()
+        sock.gettimeout.return_value = 30.0
+        conn = legacy.UnityConnection(port=6400, sock=sock, instance_id="Owned@deadbeef")
+        pool = legacy.UnityConnectionPool()
+        pool._connections[conn.instance_id] = conn
+        monkeypatch.setattr(legacy, "_unity_connection_pool", pool)
+        monkeypatch.setattr(legacy, "read_status_file", lambda *_: None)
+        monkeypatch.setattr(legacy, "get_unity_connection", lambda instance=None: conn)
+        monkeypatch.setattr(
+            mod, "get_unity_instance_from_context", AsyncMock(return_value=conn.instance_id)
+        )
+        ensure = MagicMock(
+            side_effect=ConnectionError("before send") if failure_stage == "before_send" else None
+        )
+        monkeypatch.setattr(conn, "_ensure_live_connection", ensure)
+        receive = MagicMock(
+            side_effect=TimeoutError("timed out")
+            if failure_stage == "response_timeout"
+            else ConnectionError("lost reply")
+        )
+        monkeypatch.setattr(conn, "receive_full_response", receive)
+
+        result = await blender_bridge(MagicMock(), action="import_model")
+
+        assert not result["success"]
+        if failure_stage == "before_send":
+            assert "before send" in result["error"]
+            assert result.get("hint") != "inspect_state_before_retry"
+            sock.sendall.assert_not_called()
+        else:
+            assert result["data"] == {"reason": "outcome_unknown", "command": COMMAND}
+            assert result["hint"] == "inspect_state_before_retry"
+            sock.sendall.assert_called_once()
+            receive.assert_called_once()
+
     @pytest.mark.parametrize("requested, expected", [(None, 210), (900, 930), (99999, 86430)])
     def test_blender_socket_budget_restores_timeout_and_does_not_change_other_commands(
         self,
