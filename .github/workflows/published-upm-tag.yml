@@ -45,7 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/check_published_upm_tag.py --capture-current
-      - name: Match current public tag to exact beta qualification
+      - name: Verify current public tag and applicable release provenance
         id: current_tag
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -53,7 +53,7 @@ jobs:
         run: python tools/check_published_upm_tag.py
       - name: Provision the signed Unity Package Manager and resolve the release tarball
         id: install
-        if: "!cancelled() && (success() || steps.snapshot.outcome == 'success')"
+        if: success() && (github.event_name == 'release' || (steps.current_tag.outcome == 'success' && steps.current_tag.outputs.archive_mode == 'install'))
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'release-upm'
@@ -62,8 +62,12 @@ jobs:
           $pin = Get-Content -Raw (Join-Path $root 'provision.json') | ConvertFrom-Json
           $resources = Join-Path $root 'installed/Editor/Data/Resources/PackageManager'
           uv run --no-project --no-config --python 3.11 --with packaging==26.4 python tools/check_published_upm_tag.py --archives --upm-resources $resources --unity-version $pin.unity_version
-      - name: Compare current assets with the retained first publication receipt
-        if: "!cancelled() && github.event_name == 'workflow_dispatch' && steps.install.outcome == 'success'"
+      - name: Inspect historical archive bytes without installation
+        id: inspect
+        if: success() && steps.current_tag.outcome == 'success' && steps.current_tag.outputs.archive_mode == 'inspect'
+        run: uv run --no-project --no-config --python 3.11 --with packaging==26.4 python tools/check_published_upm_tag.py --archives --inspect-only
+      - name: Compare current assets with the earliest retained publication receipt
+        if: "!cancelled() && github.event_name == 'workflow_dispatch' && (steps.install.outcome == 'success' || steps.inspect.outcome == 'success')"
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/check_published_upm_tag.py --compare-current

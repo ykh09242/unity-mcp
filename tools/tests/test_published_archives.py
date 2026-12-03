@@ -214,6 +214,8 @@ def test_staged_and_published_assets_bind_the_same_sources_and_bytes(tmp_path, m
     legacy = archives.verify_archives(historical, repo, revision, None, None)
     assert legacy["staging_verification"] == "not recorded before staging requirement"
     assert legacy["sha256sums_digest"] == digest and legacy["upm_install"] == "stubbed in this test"
+    inspection = archives.verify_archives(historical, repo, revision, None, None, inspect_only=True)
+    assert inspection["assets"] == legacy["assets"] and "upm_install" not in inspection
     assert wheel_probes == [next(stage.glob("*.whl")).name] * 2
     with pytest.raises(EvidenceError, match="one staged digest"):
         archives.verify_archives(

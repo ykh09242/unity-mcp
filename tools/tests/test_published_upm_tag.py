@@ -60,17 +60,26 @@ def test_dispatch_archives_use_fresh_snapshot_and_preserve_published_event_recei
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/beta")
     monkeypatch.setattr(verifier, "current_release", lambda requested: {tag: current}[requested])
-    monkeypatch.setattr(verifier, "public_package", lambda release, remote: sha)
+    monkeypatch.setattr(verifier, "public_package", lambda release, remote, **kwargs: sha)
     monkeypatch.setattr(
-        verifier, "verify_archives", lambda release, *_: {"assets": release["assets"]}
+        verifier, "verify_archives", lambda release, *_, **kwargs: {"assets": release["assets"]}
     )
     command = ["check_published_upm_tag.py"]
     monkeypatch.setattr(sys, "argv", command + ["--capture-current"])
     assert verifier.main() == 0
+    receipt = tmp_path / "current-upm-tag.json"
+    receipt.write_text(
+        json.dumps({"tag": tag, "release_id": 42, "package_commit": sha, "archive_mode": "inspect"})
+    )
     monkeypatch.setattr(
         sys,
         "argv",
         command + ["--archives", "--upm-resources", ".", "--unity-version", "6000.0.69f1"],
+    )
+    with pytest.raises(SystemExit, match="checked tag provenance"):
+        verifier.main()
+    receipt.write_text(
+        json.dumps({"tag": tag, "release_id": 42, "package_commit": sha, "archive_mode": "install"})
     )
     assert verifier.main() == 0
     current_path = tmp_path / "current-archives.json"
@@ -86,9 +95,20 @@ def test_dispatch_archives_use_fresh_snapshot_and_preserve_published_event_recei
     assert json.loads(current_path.read_bytes()) == observed
 
 
-@pytest.mark.parametrize("variant", ["matched", "changed", "expired", "other workflow"])
-def test_current_archive_comparison_uses_retained_publication_evidence(variant):
-    release = {"id": 42}
+@pytest.mark.parametrize(
+    "variant,expected_attempt",
+    [
+        ("both succeeded", 1),
+        ("first failed", 2),
+        ("first expired", 2),
+        ("changed on retry", 2),
+        ("only unrelated or expired", None),
+    ],
+)
+def test_current_archive_comparison_uses_earliest_successful_publication_receipt(
+    variant, expected_attempt
+):
+    release = {"id": 42, "published_at": "2026-12-01T00:00:00Z"}
     proof = {
         "tag": "ykh09242-v1.0.0",
         "package_commit": "a" * 40,
@@ -99,47 +119,84 @@ def test_current_archive_comparison_uses_retained_publication_evidence(variant):
     body = BytesIO()
     with ZipFile(body, "w") as archive:
         archive.writestr("published-archives.json", json.dumps(proof))
-    name = "published-archives-42-attempt-1"
     api = f"repos/{REPOSITORY}/actions"
+    workflow = "published-upm-tag.yml"
+    run = {
+        "id": 10,
+        "run_number": 2,
+        "event": "release",
+        "path": f".github/workflows/{workflow}",
+        "repository": {"full_name": REPOSITORY},
+        "head_sha": proof["package_commit"],
+    }
+    artifacts = [
+        {
+            "id": 20 + attempt,
+            "name": f"published-archives-42-attempt-{attempt}",
+            "expired": variant == "only unrelated or expired"
+            or (variant == "first expired" and attempt == 1),
+            "size_in_bytes": len(body.getvalue()),
+        }
+        for attempt in (2, 1)
+    ]
+    artifacts.append(
+        dict(artifacts[0], id=90, name="published-archives-43-attempt-1", expired=False)
+    )
+    runs = [
+        run,
+        dict(run, id=5, run_number=1, event="workflow_dispatch"),
+        dict(run, id=4, run_number=0, path=".github/workflows/other.yml"),
+    ]
     replies = {
-        f"{api}/artifacts?name={name}&per_page=100": json.dumps(
+        f"{api}/workflows/{workflow}/runs?event=release&created=%3E%3D2026-12-01&per_page=100&page=1": json.dumps(
+            {"total_count": len(runs), "workflow_runs": runs}
+        ),
+        f"{api}/runs/10/artifacts?per_page=100&page=1": json.dumps(
+            {"total_count": len(artifacts), "artifacts": artifacts}
+        ),
+    }
+    if expected_attempt:
+        jobs = [
             {
-                "total_count": 1,
-                "artifacts": [
+                "id": 50 + attempt,
+                "run_attempt": attempt,
+                "run_id": 10,
+                "head_sha": run["head_sha"],
+                "status": "completed",
+                "name": "Install and probe the exact uploaded UPM and wheel",
+                "conclusion": "failure"
+                if attempt == 1 and variant in {"first failed", "changed on retry"}
+                else "success",
+                "steps": [
                     {
-                        "id": 12,
-                        "name": name,
-                        "expired": variant == "expired",
-                        "size_in_bytes": len(body.getvalue()),
-                        "workflow_run": {"id": 10},
+                        "name": "Retain exact asset digests and installation proof",
+                        "conclusion": "success",
                     }
                 ],
             }
-        ),
-    }
-    if variant != "expired":
-        replies[f"{api}/runs/10"] = json.dumps(
-            {
-                "event": "release",
-                "repository": {"full_name": REPOSITORY},
-                "path": ".github/workflows/"
-                + ("other.yml" if variant == "other workflow" else "published-upm-tag.yml"),
-            }
+            for attempt in (1, 2)
+        ]
+        replies[f"{api}/runs/10/jobs?filter=all&per_page=10&page=1"] = json.dumps(
+            {"total_count": len(jobs), "jobs": jobs}
         )
-    if variant in {"matched", "changed"}:
-        replies[f"{api}/artifacts/12/zip"] = body.getvalue()
-    if variant == "changed":
+        replies[f"{api}/artifacts/{20 + expected_attempt}/zip"] = body.getvalue()
+    if variant == "changed on retry":
         proof["sha256sums_digest"] = "e" * 64
         with pytest.raises(
-            EvidenceError, match="sha256sums_digest differs from publication run 10"
+            EvidenceError, match="sha256sums_digest differs from publication run 10 attempt 2"
         ):
             verifier.compare_publication_receipt(release, proof, fetch=replies.__getitem__)
     else:
         result = verifier.compare_publication_receipt(release, proof, fetch=replies.__getitem__)
-        if variant == "matched":
-            assert result == {"status": "matched", "run_id": 10, "artifact_id": 12}
+        if expected_attempt:
+            assert result == {
+                "status": "matched",
+                "run_id": 10,
+                "attempt": expected_attempt,
+                "artifact_id": 20 + expected_attempt,
+            }
         else:
-            assert result == {"status": "first-attempt receipt unavailable"}
+            assert result == {"status": "publication receipt unavailable"}
 
 
 def test_current_lookup_uses_beta_dispatch_without_replacing_event_evidence():
@@ -161,6 +218,14 @@ def test_current_lookup_uses_beta_dispatch_without_replacing_event_evidence():
         == "${{ github.event_name == 'workflow_dispatch' && github.sha || 'refs/heads/beta' }}"
     )
     assert job["steps"][0]["with"]["persist-credentials"] is False
+    install = next(step for step in job["steps"] if step.get("id") == "install")
+    assert (
+        install["if"]
+        == "success() && (github.event_name == 'release' || (steps.current_tag.outcome == 'success' && steps.current_tag.outputs.archive_mode == 'install'))"
+    )
+    assert job["steps"].index(install) > next(
+        index for index, step in enumerate(job["steps"]) if step.get("id") == "current_tag"
+    )
     uploads = [step for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
     assert len(uploads) == 2
     current, publication = uploads
@@ -189,6 +254,65 @@ def release_fixture(tag, commit):
 <!-- release-evidence:end -->
 """,
     }
+
+
+def test_published_v270_against_actual_full_git_history():
+    repo = Path(__file__).resolve().parents[2]
+    if git(repo, "rev-parse", "--is-shallow-repository") == "true":
+        pytest.skip("This historical integration case needs the release verifier's full checkout")
+    tag = "ykh09242-v2.7.0"
+    revision = "a5137b80554abf8393429b4c62ee87e387134f88"
+    release = dict(release_fixture(tag, revision), published_at="2026-11-30T01:34:07Z")
+    proof = verify_release(
+        release,
+        remote=repo.as_uri(),
+        manual_repo=repo,
+        fetch=lambda _: pytest.fail("Unexpected modern qualification request"),
+    )
+    assert proof["archive_mode"] == "install"
+    assert proof["package_commit"] == revision
+    assert (
+        proof["trusted_selection"]
+        == f"f8da352c4a55b1ff09850678b9c36a71c3943357:{verifier.STABLE_SELECTION}"
+    )
+    assert "qualified_commit" not in proof
+
+
+def test_historical_manual_check_requires_a_trusted_selection_before_install(history, monkeypatch):
+    repo, _, old = history
+    tag = "ykh09242-v2.7.0"
+    git(repo, "tag", tag, old)
+    # The modern qualification contract begins after this published revision.
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-01T12:00:00Z")
+    put(repo, QUALIFICATION, "jobs:\n  compile:\n    runs-on: ubuntu-latest\n")
+    modern = commit(repo)
+    release = dict(release_fixture(tag, old), published_at="2026-11-30T01:34:07Z")
+
+    def verify(metadata):
+        return verify_release(
+            metadata, remote=repo.as_uri(), manual_repo=repo, fetch=provider(old, legacy=True)
+        )
+
+    assert verify(release)["archive_mode"] == "inspect"
+    put(repo, verifier.STABLE_SELECTION, json.dumps({"tag": tag, "package_commit": old}))
+    record = commit(repo)
+    verified = verify(release)
+    assert verified["archive_mode"] == "install"
+    assert verified["qualification_policy_commit"] == modern
+    assert verified["trusted_selection"] == f"{record}:{verifier.STABLE_SELECTION}"
+    assert "qualified_commit" not in verified
+    without_claim = verify(dict(release, body="Historical notes"))
+    assert without_claim["archive_mode"] == "inspect"
+    assert without_claim["release_evidence"] == "package claim not recorded"
+    with pytest.raises(EvidenceError, match="release evidence block"):
+        verify(dict(release, body="", published_at="2026-12-02T00:00:00Z"))
+    with pytest.raises(EvidenceError, match="public Windows UPM"):
+        verify(dict(release, published_at="2026-12-02T00:00:00Z"))
+    with pytest.raises(EvidenceError, match="public Windows UPM"):
+        verify_release(release, remote=repo.as_uri(), fetch=provider(old, legacy=True))
+    git(repo, "tag", "-f", tag, modern)
+    with pytest.raises(EvidenceError, match="recorded stable package"):
+        verify(dict(release_fixture(tag, modern), published_at=release["published_at"]))
 
 
 @pytest.mark.parametrize("annotated", [True, False])

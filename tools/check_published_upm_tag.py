@@ -17,10 +17,13 @@ from check_release_evidence import (
     END,
     START,
     EvidenceError,
+    committed,
+    git,
     link,
     require,
     table,
 )
+from check_stable_install import STABLE_SELECTION
 from ci_job_history import same_successful_execution
 from ci_test_performance import github_api
 from fork_release_tag import REMOTE, STABLE_TAG, resolve_stable_tag
@@ -207,14 +210,17 @@ def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int
     )
 
 
-def public_package(release: dict, remote: str) -> str:
+def public_package(release: dict, remote: str, *, allow_unrecorded=False) -> str:
     require(
         release["draft"] is False and release["prerelease"] is False and release["published_at"],
         "Expected a published stable release",
     )
     tag = release["tag_name"]
-    expected = claimed_package_commit(release["body"])
+    notes = release.get("body") or ""
     actual = resolve_stable_tag(tag, remote=remote)
+    if allow_unrecorded and START not in notes and END not in notes:
+        return actual
+    expected = claimed_package_commit(notes)
     require(
         actual == expected,
         f"Public Git tag {tag} resolves to {actual}, but release evidence specifies {expected}",
@@ -222,9 +228,85 @@ def public_package(release: dict, remote: str) -> str:
     return actual
 
 
-def verify_release(release: dict, *, remote: str = REMOTE, fetch=github_api) -> dict:
-    expected = public_package(release, remote)
+def legacy_observation(repo, release, revision):
     tag = release["tag_name"]
+    selection = None
+    records = (
+        git(
+            repo,
+            "log",
+            "--first-parent",
+            "--reverse",
+            "--diff-filter=AM",
+            "--format=%H",
+            "HEAD",
+            "--",
+            STABLE_SELECTION,
+        )
+        .decode()
+        .splitlines()
+    )
+    for commit in records:
+        record = json.loads(committed(repo, commit, STABLE_SELECTION))
+        if record["tag"] == tag:
+            require(
+                revision == record["package_commit"],
+                "Public tag differs from the recorded stable package",
+            )
+            selection = selection or f"{commit}:{STABLE_SELECTION}"
+    # The compile matrix was the last addition to the current release qualification contract.
+    history = (
+        git(
+            repo,
+            "log",
+            "--first-parent",
+            "--reverse",
+            "--format=%H %ct",
+            "-G",
+            "^  compile:$",
+            "HEAD",
+            "--",
+            QUALIFICATION,
+        )
+        .decode()
+        .splitlines()
+    )
+    require(history, "Missing beta qualification policy history")
+    boundary, timestamp = history[0].split()
+    if datetime.fromisoformat(release["published_at"]).timestamp() >= int(timestamp):
+        return None
+    if (
+        git(repo, "merge-base", boundary, revision).decode().strip() != revision
+        or boundary == revision
+    ):
+        return None
+
+    proof = {
+        "tag": tag,
+        "package_commit": revision,
+        "upm_url": f"{REMOTE}?path=/MCPForUnity#{tag}",
+        "qualification_status": "predates the current compile and public Windows UPM qualification contract",
+        "qualification_policy_commit": boundary,
+        "archive_mode": "inspect",
+    }
+    notes = release.get("body") or ""
+    if START not in notes and END not in notes:
+        proof["release_evidence"] = "package claim not recorded"
+    elif selection:
+        proof.update(trusted_selection=selection, archive_mode="install")
+    return proof
+
+
+def verify_release(
+    release: dict, *, remote: str = REMOTE, fetch=github_api, manual_repo: Path | None = None
+) -> dict:
+    expected = public_package(release, remote, allow_unrecorded=manual_repo is not None)
+    tag = release["tag_name"]
+    if manual_repo is not None:
+        legacy = legacy_observation(manual_repo, release, expected)
+        if legacy is not None:
+            return legacy
+        require(START in (release.get("body") or ""), "Expected a published release evidence block")
     run_id, attempt, windows_attempt, windows_job_id, compiled = qualification_run(
         expected, fetch=fetch
     )
@@ -258,46 +340,103 @@ def current_release(tag, *, fetch=github_api):
     return release
 
 
-def compare_publication_receipt(release, proof, *, fetch=github_api):
-    """Compare to the original event's first-attempt archive receipt while GitHub retains it."""
+def publication_inventory(endpoint, key, fetch):
+    items = []
+    separator = "&" if "?" in endpoint else "?"
+    for page in range(1, 11):
+        data = json.loads(fetch(f"{endpoint}{separator}per_page=100&page={page}"))
+        items.extend(data[key])
+        if len(items) == data["total_count"]:
+            require(
+                len({row["id"] for row in items}) == len(items), "Duplicate publication inventory"
+            )
+            return items
+        require(len(data[key]) == 100, "Incomplete publication inventory")
+    raise EvidenceError("Publication inventory exceeds limit")
+
+
+def retained_publication_receipt(release, fetch):
     api = f"repos/{REPOSITORY}/actions"
-    name = f"published-archives-{release['id']}-attempt-1"
-    inventory = json.loads(fetch(f"{api}/artifacts?name={name}&per_page=100"))
-    require(inventory["total_count"] == len(inventory["artifacts"]), "Incomplete receipt inventory")
-    comparison = {"status": "first-attempt receipt unavailable"}
-    for artifact in inventory["artifacts"]:
-        if artifact["name"] != name or artifact["expired"]:
-            continue
-        run_id = artifact["workflow_run"]["id"]
-        run = json.loads(fetch(f"{api}/runs/{run_id}"))
+    workflow = "published-upm-tag.yml"
+    day = datetime.fromisoformat(release["published_at"]).date().isoformat()
+    runs = publication_inventory(
+        f"{api}/workflows/{workflow}/runs?event=release&created=%3E%3D{day}", "workflow_runs", fetch
+    )
+    name = re.compile(rf"published-archives-{release['id']}-attempt-([1-9][0-9]*)")
+    for run in sorted(runs, key=lambda row: row["run_number"]):
         if (run["event"], run["path"].split("@")[0], run["repository"]["full_name"]) != (
             "release",
-            ".github/workflows/published-upm-tag.yml",
+            f".github/workflows/{workflow}",
             REPOSITORY,
         ):
             continue
-        require(0 < artifact["size_in_bytes"] <= 1024**2, "Unexpected receipt archive size")
-        with ZipFile(BytesIO(fetch(f"{api}/artifacts/{artifact['id']}/zip"))) as archive:
-            [member] = archive.infolist()
-            require(
-                member.filename == "published-archives.json" and member.file_size <= 1024**2,
-                "Unexpected publication receipt",
-            )
-            original = json.loads(archive.read(member))
-        for field in ("tag", "package_commit", "server_commit", "sha256sums_digest", "assets"):
-            require(
-                original[field] == proof[field],
-                f"Current {field} differs from publication run {run_id}",
-            )
-        require(comparison["status"] != "matched", "Multiple publication receipts for this release")
-        comparison = {"status": "matched", "run_id": run_id, "artifact_id": artifact["id"]}
-    return comparison
+        run_id = run["id"]
+        url = f"{api}/runs/{run_id}"
+        artifacts = publication_inventory(f"{url}/artifacts", "artifacts", fetch)
+        candidates = {}
+        for artifact in artifacts:
+            match = name.fullmatch(artifact["name"])
+            if match and not artifact["expired"]:
+                attempt = int(match[1])
+                require(
+                    attempt not in candidates,
+                    "Duplicate archive receipt for one publication attempt",
+                )
+                candidates[attempt] = artifact
+        if candidates:
+            jobs = all_run_jobs(url, fetch)
+            for attempt, artifact in sorted(candidates.items()):
+                if any(
+                    job["run_attempt"] == attempt
+                    and job["name"] == "Install and probe the exact uploaded UPM and wheel"
+                    and successful_job(
+                        job,
+                        run_id,
+                        run["head_sha"],
+                        {"Retain exact asset digests and installation proof"},
+                    )
+                    for job in jobs
+                ):
+                    return run_id, attempt, artifact
+    return None
+
+
+def compare_publication_receipt(release, proof, *, fetch=github_api):
+    retained = retained_publication_receipt(release, fetch)
+    if retained is None:
+        return {"status": "publication receipt unavailable"}
+    run_id, attempt, artifact = retained
+    require(0 < artifact["size_in_bytes"] <= 1024**2, "Unexpected receipt archive size")
+    url = f"repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip"
+    with ZipFile(BytesIO(fetch(url))) as archive:
+        members = archive.infolist()
+        require(len(members) == 1, "Expected one publication receipt file")
+        member = members[0]
+        require(
+            member.filename == "published-archives.json" and member.file_size <= 1024**2,
+            "Unexpected publication receipt",
+        )
+        original = json.loads(archive.read(member))
+    for field in ("tag", "package_commit", "server_commit", "sha256sums_digest", "assets"):
+        require(
+            original[field] == proof[field],
+            f"Current {field} differs from publication run {run_id} attempt {attempt}",
+        )
+    return {
+        "status": "matched",
+        "run_id": run_id,
+        "attempt": attempt,
+        "artifact_id": artifact["id"],
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--archives", action="store_true", help="Install and probe the public archives"
+    )
+    parser.add_argument(
+        "--inspect-only", action="store_true", help="Check archive bytes without installing"
     )
     parser.add_argument(
         "--upm-resources", type=Path, help="Unity Editor Data/Resources/PackageManager directory"
@@ -318,6 +457,10 @@ def main() -> int:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
         require(event["repository"]["full_name"] == REPOSITORY, "Expected the canonical fork")
         manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        require(
+            not args.inspect_only or (manual and args.archives),
+            "Archive inspection requires a current-state dispatch",
+        )
         if manual:
             require(
                 os.environ["GITHUB_REF"] == "refs/heads/beta", "Dispatch the trusted beta workflow"
@@ -351,18 +494,36 @@ def main() -> int:
         prefix = "current" if manual else "published"
         if args.archives:
             require(
-                args.upm_resources and args.unity_version,
+                (manual and args.inspect_only) or (args.upm_resources and args.unity_version),
                 "Specify --upm-resources and --unity-version",
             )
+            revision = public_package(release, REMOTE, allow_unrecorded=args.inspect_only)
+            if manual:
+                receipt = json.loads(Path("current-upm-tag.json").read_bytes())
+                require(
+                    receipt["tag"] == release["tag_name"]
+                    and receipt["release_id"] == release["id"]
+                    and receipt["package_commit"] == revision
+                    and (args.inspect_only or receipt.get("archive_mode", "install") == "install"),
+                    "Current archive request differs from the checked tag provenance",
+                )
             proof = verify_archives(
                 release,
                 Path.cwd(),
-                public_package(release, REMOTE),
-                args.upm_resources.resolve(),
+                revision,
+                None if args.inspect_only else args.upm_resources.resolve(),
                 args.unity_version,
+                inspect_only=args.inspect_only,
             )
+            if args.inspect_only:
+                proof["installation_status"] = (
+                    "not executed; historical release lacks complete trusted installation provenance"
+                )
         else:
-            proof = verify_release(release)
+            proof = verify_release(release, manual_repo=Path.cwd() if manual else None)
+            if manual:
+                with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                    output.write(f"archive_mode={proof.get('archive_mode', 'install')}\n")
         if manual:
             proof.update(
                 observation="current published state",
@@ -375,8 +536,14 @@ def main() -> int:
         print(payload, end="")
         if args.archives:
             return 0
-        run = f"{BASE}/actions/runs/{proof['qualification_run_id']}"
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+            if "qualification_status" in proof:
+                summary.write(
+                    f"Public tag `{proof['tag']}` resolves to `{proof['package_commit']}`. "
+                    f"This release {proof['qualification_status']}. Archive check: {proof['archive_mode']}.\n"
+                )
+                return 0
+            run = f"{BASE}/actions/runs/{proof['qualification_run_id']}"
             summary.write(
                 f"Public UPM tag `{proof['tag']}` resolves to qualified package commit "
                 f"`{proof['package_commit']}`. "

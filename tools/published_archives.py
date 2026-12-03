@@ -461,7 +461,7 @@ def staged_digest_for_publication(release):
     return matches[0]
 
 
-def verify_archives(release, repo, revision, resources, unity_version):
+def verify_archives(release, repo, revision, resources, unity_version, *, inspect_only=False):
     staged = staged_digest_for_publication(release)
     rows = {row["name"]: row for row in release["assets"]}
 
@@ -489,7 +489,7 @@ def verify_archives(release, repo, revision, resources, unity_version):
         [row["name"] for row in release["assets"]],
         read_asset,
         extra_digest if staged is not None else None,
-        install=(resources, unity_version),
+        install=None if inspect_only else (resources, unity_version),
     )
     proof["staging_verification"] = (
         "matched prepared digest"

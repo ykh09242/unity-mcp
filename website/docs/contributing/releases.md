@@ -223,9 +223,16 @@ GitHub release snapshot and checks the public Git tag, its qualification and the
 of the current UPM and wheel against their committed sources. The Windows job also
 installs both archives. Its `current-release-...` artifact records the release ID,
 observation time, commit and asset digests separately from the release event's
-`published-...` receipts. A change from the retained first-attempt publication receipt
-fails the comparison. If that receipt has expired or was never produced, the current
-archive report records that historical comparison is unavailable.
+`published-...` receipts. Before installation it requires the release's tag provenance.
+For releases published before the current qualification contract, it verifies that the
+tagged source predates the compile gate and checks the public tag and notes against
+the stable selections committed on the trusted beta lineage. It records the historical
+qualification limit. If the trusted selection or historical package claim is missing,
+the workflow compares archive bytes with Git and records that installation was not executed.
+Later publications require full qualification. The workflow compares the current bytes with the earliest retained
+successful archive receipt for that release, including receipts from reruns. A
+difference fails the check and names the publication run and attempt. If no receipt
+remains, the archive report records that historical comparison is unavailable.
 
 ### Update the stable install examples after publication
 
