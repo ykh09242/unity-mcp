@@ -185,33 +185,47 @@ def test_only_an_independent_licensed_push_can_delegate_compilation():
         ("pull_request", "MCPForUnity/Runtime/NewRuntimeConsumer.cs", True),
         ("pull_request", "MCPForUnity/Editor/Tools/NewOptionalConsumer.cs.meta", False),
         ("pull_request", "docs/feature-readiness.md", False),
+        ("pull_request", "MCPForUnity/Editor/Tools/검증.cs", True),
+        ("pull_request", "MCPForUnity/Runtime/Physics Check.cs", True),
+        ("pull_request", "docs/검증.md", False),
         ("push", "docs/feature-readiness.md", True),
     ],
 )
 def test_optional_module_ci_selection_follows_boundary_paths(tmp_path, event, path, expected):
-    bash = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else shutil.which("bash")
-    if not bash or not Path(bash).is_file():
-        pytest.skip("bash unavailable")
+    bash = bash_command()
     jobs = workflow("compile-check.yml")["jobs"]
     selection = next(step for step in jobs["matrix"]["steps"] if step.get("id") == "optional")
-    script = selection["run"].replace("$(git diff --name-only HEAD^ HEAD)", "$CHANGED_PATHS")
-    # Emulate the LF boundary input read by this workflow on its Linux runner.
-    # A Windows checkout may have CRLF while the parsed YAML script already has LF.
-    boundaries = tmp_path / "optional-module-paths.txt"
-    boundaries.write_bytes(
-        (ROOT / "tools/optional-module-paths.txt").read_bytes().replace(b"\r\n", b"\n")
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "--quiet")
+    git("config", "core.quotePath", "true")
+    boundaries = Path("tools/optional-module-paths.txt")
+    (tmp_path / boundaries).parent.mkdir()
+    (tmp_path / boundaries).write_text(
+        (ROOT / boundaries).read_text(encoding="utf-8"), encoding="utf-8", newline="\n"
     )
-    script = script.replace(
-        "done < tools/optional-module-paths.txt", f'done < "{boundaries.as_posix()}"'
-    )
+    git("add", "--", boundaries.as_posix())
+    git("commit", "--quiet", "-m", "baseline")
+    changed = tmp_path / path
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text("fixture", encoding="utf-8")
+    git("add", "--", path)
+    git("commit", "--quiet", "-m", "candidate")
     output = tmp_path / "selected.txt"
     result = subprocess.run(
-        [bash, "-c", script],
-        cwd=ROOT,
+        [*bash, selection["run"]],
+        cwd=tmp_path,
         env={
             **os.environ,
             "EVENT_NAME": event,
-            "CHANGED_PATHS": path,
+            "RUNNER_TEMP": tmp_path.as_posix(),
             "GITHUB_OUTPUT": output.as_posix(),
         },
         capture_output=True,
