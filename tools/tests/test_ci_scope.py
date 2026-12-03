@@ -3,10 +3,41 @@
 import json
 from pathlib import Path
 import subprocess
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from tools import ci_scope
+
+
+def workflow_run(sha, workflow, *, run_id, result="success", event="push"):
+    return {
+        "id": run_id,
+        "run_attempt": 2,
+        "head_sha": sha,
+        "head_branch": "beta",
+        "head_repository": {"full_name": "owner/repo"},
+        "path": f".github/workflows/{workflow}@refs/heads/beta",
+        "event": event,
+        "status": "in_progress" if result == "in_progress" else "completed",
+        "conclusion": None if result == "in_progress" else result,
+    }
+
+
+def workflow_job(run, name, steps, result="success"):
+    return {
+        "id": run["id"] * 10,
+        "run_id": run["id"],
+        "run_attempt": run["run_attempt"],
+        "head_sha": run["head_sha"],
+        "name": name,
+        "status": "completed",
+        "conclusion": result,
+        "steps": [
+            {"name": step, "status": "completed", "conclusion": conclusion}
+            for step, conclusion in steps
+        ],
+    }
 
 
 @pytest.mark.parametrize("path", sorted(ci_scope.TOOLS_ONLY))
@@ -97,22 +128,27 @@ def test_real_git_range_and_missing_base_fail_closed(tmp_path, monkeypatch, prio
     after = git("rev-parse", "HEAD")
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"before": before, "after": after}), encoding="utf-8")
-    run = {
-        "head_sha": before,
-        "head_branch": "beta",
-        "event": "push",
-        "status": "in_progress" if prior == "in_progress" else "completed",
-        "conclusion": prior,
-    }
+    run = workflow_run(before, "fork-beta-tools.yml", run_id=41, result=prior)
+    wrapper = workflow_job(
+        run,
+        "Selected validation",
+        [
+            ("Require selected checks", "success"),
+            ("Native validation delegated to release qualification", "skipped"),
+        ],
+    )
     real_run = subprocess.run
 
     def process(command, **kwargs):
         if command[0] != "gh":
             return real_run(command, **kwargs)
-        assert f"head_sha={before}" in command[-1]
-        return subprocess.CompletedProcess(
-            command, 0, json.dumps({"workflow_runs": [] if prior == "missing" else [run]}).encode()
-        )
+        if "/workflows/" in command[-1]:
+            assert f"head_sha={before}" in command[-1]
+            document = {"workflow_runs": [] if prior == "missing" else [run]}
+        else:
+            assert "/runs/41/attempts/2/jobs" in command[-1]
+            document = {"total_count": 1, "jobs": [wrapper]}
+        return subprocess.CompletedProcess(command, 0, json.dumps(document).encode())
 
     monkeypatch.setattr(ci_scope.subprocess, "run", process)
     assert ci_scope.select(event, tmp_path, "owner/repo")[0] == (
@@ -130,14 +166,7 @@ def test_real_git_range_and_missing_base_fail_closed(tmp_path, monkeypatch, prio
     [("head_sha", "b" * 40), ("head_branch", "other"), ("event", "workflow_dispatch")],
 )
 def test_other_validation_provenance_cannot_authorize_reduced_checks(monkeypatch, field, value):
-    run = {
-        "head_sha": "a" * 40,
-        "head_branch": "beta",
-        "event": "push",
-        "status": "completed",
-        "conclusion": "success",
-        field: value,
-    }
+    run = dict(workflow_run("a" * 40, "fork-beta-tools.yml", run_id=41), **{field: value})
     monkeypatch.setattr(
         ci_scope.subprocess,
         "run",
@@ -146,6 +175,77 @@ def test_other_validation_provenance_cannot_authorize_reduced_checks(monkeypatch
         ),
     )
     assert not ci_scope.validated_base("owner/repo", "a" * 40)
+
+
+@pytest.mark.parametrize(
+    "delegation,qualification,expected",
+    [
+        ("skipped", "no lookup", True),
+        (None, "no lookup", False),
+        ("success", "in_progress", False),
+        ("success", "failure", False),
+        ("success", "missing", False),
+        ("success", "wrong sha", False),
+        ("success", "wrong attempt", False),
+        ("success", "skipped gate", False),
+        ("success", "push", True),
+        ("success", "workflow_dispatch", True),
+    ],
+)
+def test_reduced_gate_requires_delegated_native_validation_at_the_predecessor(
+    monkeypatch, delegation, qualification, expected
+):
+    # Given: a successful wrapper with observable lane ownership and native evidence.
+    sha = "a" * 40
+    steps = [("Require selected checks", "success")]
+    if delegation is not None:
+        steps.append(("Native validation delegated to release qualification", delegation))
+    fork = workflow_run(sha, "fork-beta-tools.yml", run_id=41)
+    wrapper = workflow_job(fork, "Selected validation", steps)
+    result = qualification if qualification in {"in_progress", "failure"} else "success"
+    native = workflow_run(
+        "b" * 40 if qualification == "wrong sha" else sha,
+        "release-qualification.yml",
+        run_id=42,
+        result=result,
+        event="workflow_dispatch" if qualification == "workflow_dispatch" else "push",
+    )
+    gate = workflow_job(
+        native,
+        "Require complete release qualification",
+        [("Require every exact-SHA evidence job", "success")],
+        "skipped" if qualification == "skipped gate" else "success",
+    )
+    if qualification == "wrong attempt":
+        gate["run_attempt"] -= 1
+
+    def process(command, **_):
+        url = urlsplit(command[-1])
+        path = url.path.removeprefix("repos/owner/repo/actions/")
+        responses = {
+            "workflows/fork-beta-tools.yml/runs": {"workflow_runs": [fork]},
+            "runs/41/attempts/2/jobs": {"total_count": 1, "jobs": [wrapper]},
+        }
+        if qualification != "no lookup":
+            responses.update(
+                {
+                    "workflows/release-qualification.yml/runs": {
+                        "workflow_runs": [] if qualification == "missing" else [native],
+                    },
+                    "runs/42/attempts/2/jobs": {"total_count": 1, "jobs": [gate]},
+                }
+            )
+        if path.startswith("workflows/"):
+            assert parse_qs(url.query)["head_sha"] == [sha]
+        return subprocess.CompletedProcess(command, 0, json.dumps(responses[path]).encode())
+
+    monkeypatch.setattr(ci_scope.subprocess, "run", process)
+
+    # When: an allowlisted successor tries to skip Unity and Codex.
+    profile = "tools-only" if ci_scope.validated_base("owner/repo", sha) else "full"
+
+    # Then: the reduced gate passes only with complete predecessor evidence.
+    assert ci_scope.gate(profile, "success", "success", "skipped", "skipped") is expected
 
 
 def test_unavailable_event_selects_full_and_emits_output(tmp_path, monkeypatch):

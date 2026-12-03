@@ -44,7 +44,7 @@ jobs:
       actions: read
     outputs:
       profile: ${{ steps.scope.outputs.profile }}
-      qualification_selected: ${{ steps.scope.outputs.qualification_selected }}
+      qualification_owns_native: ${{ steps.scope.outputs.profile == 'full' && vars.UNITY_RUN_LICENSED_TESTS == 'true' && steps.scope.outputs.qualification_selected == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,9 +77,9 @@ jobs:
     uses: ./.github/workflows/unity-tests.yml
     with:
       ref: ${{ github.sha }}
-      qualification_owns_editor: ${{ vars.UNITY_RUN_LICENSED_TESTS == 'true' && needs.changes.outputs.qualification_selected == 'true' }}
-      qualification_owns_player: ${{ vars.UNITY_RUN_LICENSED_TESTS == 'true' && needs.changes.outputs.qualification_selected == 'true' }}
-      qualification_owns_upm: ${{ vars.UNITY_RUN_LICENSED_TESTS == 'true' && needs.changes.outputs.qualification_selected == 'true' }}
+      qualification_owns_editor: ${{ needs.changes.outputs.qualification_owns_native == 'true' }}
+      qualification_owns_player: ${{ needs.changes.outputs.qualification_owns_native == 'true' }}
+      qualification_owns_upm: ${{ needs.changes.outputs.qualification_owns_native == 'true' }}
     secrets:
       UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
       UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -127,3 +127,6 @@ jobs:
         run: |
           python3 tools/ci_scope.py check --profile "$PROFILE" --classification "$CLASSIFICATION" \
             --python "$PYTHON_RESULT" --unity "$UNITY_RESULT" --codex "$CODEX_RESULT"
+      - name: Native validation delegated to release qualification
+        if: needs.changes.outputs.qualification_owns_native == 'true'
+        run: echo 'The release qualification workflow owns native Editor, Player and UPM checks.' >> "$GITHUB_STEP_SUMMARY"

@@ -289,12 +289,22 @@ def test_fork_selection_matches_qualification_trigger():
     }
     call = fork["jobs"]["unity_tests"]
     assert call["with"]["ref"] == "${{ github.sha }}"
+    owner = fork["jobs"]["changes"]["outputs"]["qualification_owns_native"]
     assert (
-        call["with"]["qualification_owns_player"]
-        == "${{ vars.UNITY_RUN_LICENSED_TESTS == 'true' && needs.changes.outputs.qualification_selected == 'true' }}"
+        owner
+        == "${{ steps.scope.outputs.profile == 'full' && vars.UNITY_RUN_LICENSED_TESTS == 'true' && steps.scope.outputs.qualification_selected == 'true' }}"
     )
-    assert call["with"]["qualification_owns_editor"] == call["with"]["qualification_owns_player"]
-    assert call["with"]["qualification_owns_upm"] == call["with"]["qualification_owns_player"]
+    selection = "needs.changes.outputs.qualification_owns_native == 'true'"
+    assert all(
+        call["with"][f"qualification_owns_{lane}"] == "${{ " + selection + " }}"
+        for lane in ("editor", "player", "upm")
+    )
+    marker = next(
+        step
+        for step in fork["jobs"]["validation"]["steps"]
+        if step.get("name") == ci_scope.DELEGATED_NATIVE_STEP
+    )
+    assert marker["if"] == selection
 
 
 @pytest.mark.parametrize(

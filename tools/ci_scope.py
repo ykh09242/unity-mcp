@@ -1,11 +1,13 @@
 """Select a conservative fork-beta validation profile and verify its final gate."""
 
 import argparse
+from collections.abc import Iterator
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+from typing import NamedTuple
 from urllib.parse import urlencode
 
 
@@ -36,6 +38,25 @@ QUALIFICATION_PREFIXES = (
     ".github/actions/",
 )
 QUALIFICATION_FILES = frozenset({"manifest.json", "release-source-inputs.json"})
+
+
+class WorkflowGate(NamedTuple):
+    workflow: str
+    job: str
+    step: str
+    events: frozenset[str]
+
+
+FORK_BETA_GATE = WorkflowGate(
+    "fork-beta-tools.yml", "Selected validation", "Require selected checks", frozenset({"push"})
+)
+NATIVE_GATE = WorkflowGate(
+    "release-qualification.yml",
+    "Require complete release qualification",
+    "Require every exact-SHA evidence job",
+    frozenset({"push", "workflow_dispatch"}),
+)
+DELEGATED_NATIVE_STEP = "Native validation delegated to release qualification"
 
 
 def qualification_selected(changes: str) -> bool:
@@ -69,28 +90,76 @@ def classify(changes: str) -> str:
     )
 
 
-def validated_base(repository: str, sha: str) -> bool:
-    """A tooling push must not inherit failed or cancelled product validation."""
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
-        return False
-    query = urlencode(
-        {"branch": "beta", "event": "push", "head_sha": sha, "status": "success", "per_page": 5}
-    )
-    endpoint = f"repos/{repository}/actions/workflows/fork-beta-tools.yml/runs?{query}"
+def _github_get(endpoint: str) -> dict:
     result = subprocess.run(
         ["gh", "api", "--method", "GET", "-H", "X-GitHub-Api-Version: 2022-11-28", endpoint],
         capture_output=True,
         check=True,
         timeout=30,
     )
-    return any(
-        run["head_sha"] == sha
-        and run["head_branch"] == "beta"
-        and run["event"] == "push"
-        and run["status"] == "completed"
-        and run["conclusion"] == "success"
-        for run in json.loads(result.stdout)["workflow_runs"]
-    )
+    return json.loads(result.stdout)
+
+
+def _step_conclusion(steps: list[dict], name: str) -> str | None:
+    matches = [step for step in steps if step["name"] == name]
+    if len(matches) == 1 and matches[0]["status"] == "completed":
+        return matches[0]["conclusion"]
+    return None
+
+
+def _successful_gate_steps(repository: str, sha: str, gate: WorkflowGate) -> Iterator[list[dict]]:
+    actions = f"repos/{repository}/actions"
+    query = urlencode({"branch": "beta", "head_sha": sha, "status": "success", "per_page": 5})
+    runs = _github_get(f"{actions}/workflows/{gate.workflow}/runs?{query}")["workflow_runs"]
+    for run in runs:
+        if (
+            run["head_sha"] != sha
+            or run["head_branch"] != "beta"
+            or run["head_repository"]["full_name"] != repository
+            or run["path"].partition("@")[0] != f".github/workflows/{gate.workflow}"
+            or run["event"] not in gate.events
+            or run["status"] != "completed"
+            or run["conclusion"] != "success"
+        ):
+            continue
+        run_id, attempt = run["id"], run["run_attempt"]
+        if type(run_id) is not int or type(attempt) is not int or min(run_id, attempt) < 1:
+            continue
+        inventory = _github_get(f"{actions}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+        jobs = inventory["jobs"]
+        if inventory["total_count"] != len(jobs):
+            continue
+        matches = [job for job in jobs if job["name"] == gate.job]
+        if len(matches) != 1:
+            continue
+        job = matches[0]
+        if (
+            job["head_sha"] == sha
+            and job["run_id"] == run_id
+            and job["run_attempt"] == attempt
+            and job["status"] == "completed"
+            and job["conclusion"] == "success"
+            and _step_conclusion(job["steps"], gate.step) == "success"
+        ):
+            yield job["steps"]
+
+
+def validated_base(repository: str, sha: str) -> bool:
+    """Require the exact predecessor's successful wrapper and any delegated evidence."""
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
+        return False
+    try:
+        ownership = {
+            _step_conclusion(steps, DELEGATED_NATIVE_STEP)
+            for steps in _successful_gate_steps(repository, sha, FORK_BETA_GATE)
+        }
+        if ownership == {"skipped"}:
+            return True
+        if ownership == {"success"}:
+            return any(_successful_gate_steps(repository, sha, NATIVE_GATE))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return False
+    return False
 
 
 def select_scope(
@@ -126,7 +195,7 @@ def select_scope(
         profile = classify(changes)
         qualification = qualification_selected(changes)
         if profile == "tools-only" and not validated_base(github_repository, before):
-            return "full", "Previous commit has no verified successful fork-beta run", qualification
+            return "full", "Previous commit lacks complete fork-beta evidence", qualification
         return (
             profile,
             "Only allowlisted tooling changed"

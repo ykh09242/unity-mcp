@@ -327,8 +327,11 @@ bootstrap, Unity and Codex interoperability. It does not filter individual test 
 Product changes, shared fixtures, dependencies, CI definitions, unknown or mixed paths,
 file additions/deletions/renames, missing history and unverifiable ranges select `full`.
 Reduced validation also requires a completed successful fork-beta push run for the exact
-previous commit. Pending, failed, cancelled or unavailable predecessor results fall back
-to full validation, so a newer tooling push cannot cancel and bypass product verification.
+previous commit. The wrapper's `Selected validation` gate records whether it delegated
+native Editor, Player and UPM checks. When it delegated, the previous commit also needs
+a successful `Require complete release qualification` gate on beta at that exact SHA.
+Pending, failed, cancelled or unavailable predecessor results and wrapper attempts
+without a recorded ownership decision fall back to full validation.
 The existing push trigger also includes CustomTools and tool-reference documentation,
 which are consumed by server regression tests. Unrelated documentation-only pushes
 retain the existing workflow path filters.
