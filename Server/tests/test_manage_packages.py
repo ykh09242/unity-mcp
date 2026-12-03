@@ -134,6 +134,32 @@ class TestManagePackagesToolValidation:
         with patch("services.tools.manage_packages._send_packages_command", side_effect=send):
             asyncio.run(observe())
 
+    @pytest.mark.parametrize("action", ["list_packages", "search_packages"])
+    @pytest.mark.parametrize("dispatched", [False, True])
+    def test_query_id_survives_result_delivery_limit(self, action, dispatched):
+        from services.tools.manage_packages import manage_packages
+        from transport.plugin_hub import _result_limit_response
+
+        response = _result_limit_response(
+            "result_capacity",
+            phase="result_delivery" if dispatched else "readiness",
+            command_id="fixture" if dispatched else None,
+        )
+        with patch(
+            "services.tools.manage_packages._send_packages_command", return_value=response
+        ) as send:
+            result = asyncio.run(manage_packages(MagicMock(), action=action, query="fixture"))
+        if dispatched:
+            assert result["error"] == response["error"]
+            assert result["data"] == {
+                **response["data"],
+                "job_id": send.call_args.args[1]["query_id"],
+            }
+            if response.get("message"):
+                assert response["message"] in result["message"]
+        else:
+            assert result is response
+
     @pytest.mark.parametrize(
         "response",
         [

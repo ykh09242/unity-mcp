@@ -44,6 +44,32 @@ def test_query_recovery_only_reports_id_for_uncertain_dispatch(failure):
         assert job_id is None
 
 
+@pytest.mark.parametrize("args", [["list"], ["search", "fixture"]])
+@pytest.mark.parametrize("dispatched", [False, True])
+def test_result_capacity_identifies_only_dispatched_cli_query(args, dispatched):
+    from transport.plugin_hub import _result_limit_response
+
+    receipt = _result_limit_response(
+        "result_capacity",
+        phase="result_delivery" if dispatched else "readiness",
+        command_id="fixture" if dispatched else None,
+    )
+    config = CLIConfig(format="json")
+    with (
+        patch("cli.commands.packages.get_config", return_value=config),
+        patch("cli.utils.connection.get_config", return_value=config),
+        patch("cli.commands.packages.run_command", side_effect=UnityCommandError(receipt)) as send,
+    ):
+        result = CliRunner().invoke(packages, args)
+    assert result.exit_code == 1
+    response = json.loads(result.output)
+    if dispatched:
+        assert response["error"] == receipt["error"]
+        assert response["data"] == {**receipt["data"], "job_id": send.call_args.args[1]["query_id"]}
+    else:
+        assert response == receipt
+
+
 @pytest.mark.parametrize("count", [2, 12])
 @pytest.mark.parametrize("format_type", ["text", "json"])
 @pytest.mark.parametrize("command", ["list", "info"])
