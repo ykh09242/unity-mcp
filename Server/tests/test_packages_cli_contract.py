@@ -3,12 +3,45 @@
 import json
 import shlex
 from unittest.mock import patch
+import re
 
 import pytest
 from click.testing import CliRunner
 
 from cli.commands.packages import packages
 from cli.utils.config import CLIConfig
+from cli.utils.connection import UnityCommandError, UnityCommandTimeoutError
+import httpx
+
+
+@pytest.mark.parametrize(
+    "failure", ["read_timeout", "lost_editor_reply", "rejected", "connect_timeout"]
+)
+def test_query_recovery_only_reports_id_for_uncertain_dispatch(failure):
+    config = CLIConfig(format="json")
+
+    def send(*args):
+        if failure in {"read_timeout", "connect_timeout"}:
+            cause = httpx.ReadTimeout("") if failure == "read_timeout" else httpx.ConnectTimeout("")
+            raise UnityCommandTimeoutError("timeout") from cause
+        reason = "outcome_unknown" if failure == "lost_editor_reply" else "command_not_dispatched"
+        raise UnityCommandError({"success": False, "data": {"reason": reason}})
+
+    with (
+        patch("cli.commands.packages.get_config", return_value=config),
+        patch("cli.utils.config.get_config", return_value=config),
+        patch("cli.utils.connection.get_config", return_value=config),
+        patch("cli.commands.packages.run_command", side_effect=send) as command,
+    ):
+        result = CliRunner().invoke(packages, ["search", "fixture"])
+    assert result.exit_code == 1
+    response = json.loads(result.output)
+    job_id = response.get("data", {}).get("job_id")
+    if failure in {"read_timeout", "lost_editor_reply"}:
+        assert job_id == command.call_args.args[1]["query_id"]
+        assert job_id in response["message"]
+    else:
+        assert job_id is None
 
 
 @pytest.mark.parametrize("count", [2, 12])
@@ -41,6 +74,10 @@ def test_package_reads_keep_versions_and_bounded_details(count, format_type, com
         with patch("cli.commands.packages.run_command", return_value=response) as send:
             result = CliRunner().invoke(packages, args)
     assert result.exit_code == 0, result.output
+    if command == "list":
+        query_id = send.call_args.args[1]["query_id"]
+        assert re.fullmatch(r"query-[0-9a-f]{32}", query_id)
+        expected["query_id"] = query_id
     assert send.call_args.args[:2] == ("manage_packages", expected)
     if format_type == "json":
         assert json.loads(result.output) == response

@@ -27,6 +27,7 @@ def _run(program, tmp_path):
 CLI_PROGRAM = r'''
 import copy
 import json
+import re
 import shlex
 import httpx
 from click.testing import CliRunner
@@ -91,8 +92,13 @@ for args, expected in cases:
             cli, ['--format', 'json', '--instance', 'Project@fixture', 'packages', *args],
         )
         sent = requests[before:]
+        wire_expected = expected
+        if expected['action'] in ('list_packages', 'search_packages'):
+            query_id = sent[0]['params']['query_id']
+            check(bool(re.fullmatch(r'query-[0-9a-f]{32}', query_id)), 'CLI query identity')
+            wire_expected = {**expected, 'query_id': query_id}
         check(result.exit_code == (1 if failed else 0), 'native diagnostic exit ' + repr(args))
-        check(sent == [{'type': 'manage_packages', 'params': expected, 'unity_instance': 'Project@fixture'}],
+        check(sent == [{'type': 'manage_packages', 'params': wire_expected, 'unity_instance': 'Project@fixture'}],
               'literal CLI values/defaults ' + repr(args))
         check(json.loads(result.output) == reply, 'one JSON document/falsey response ' + repr(args))
         print('CLI_WIRE', json.dumps({'args': args, 'requests': sent, 'response': reply}))
@@ -274,7 +280,12 @@ async def main():
                                 'data': {'force': False, 'count': 0, 'packages': [], 'warning': None}}
                     raw = {'status': 'success', 'result': response} if wrapped else response
                     result, sent = await invoke(client, 'manage_packages', payload, mode)
-                    check(sent == [('Project@fixture', 'manage_packages', expected)], 'literal SDK values/defaults')
+                    wire_expected = expected
+                    if expected['action'] in ('list_packages', 'search_packages'):
+                        query_id = sent[0][2]['query_id']
+                        check(len(query_id) == 38 and query_id.startswith('query-'), 'SDK query identity')
+                        wire_expected = {**expected, 'query_id': query_id}
+                    check(sent == [('Project@fixture', 'manage_packages', wire_expected)], 'literal SDK values/defaults')
                     check(result.structured_content == response, 'opaque native result fidelity')
             for phase in ('running', 'succeeded', 'failed'):
                 raw = {'success': True, 'data': {'job_id': 'package-owned', 'status': phase, 'error': None}}

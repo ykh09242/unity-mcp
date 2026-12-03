@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
@@ -25,16 +26,33 @@ namespace MCPForUnity.Editor.Services
 
         static PackageQueryJobStore() => Restore();
 
-        internal static string Begin(string operation)
+        internal static bool Has(string id) => id != null && Receipts.ContainsKey(id);
+
+        // Store a bounded identity even when a search term is long or contains private text.
+        private static string ArgumentsHash(string query)
+        {
+            using var sha = SHA256.Create();
+            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(query ?? string.Empty)));
+        }
+
+        internal static bool Matches(string id, string operation, string query) =>
+            Receipts.TryGetValue(id, out var receipt)
+            && (string)receipt["data"]?["operation"] == operation
+            && (string)receipt["arguments_hash"] == ArgumentsHash(operation == "search_packages" ? query : null);
+
+        internal static string Begin(string operation, string id = null, string query = null)
         {
             if (
                 operation is not ("list_packages" or "search_packages")
                 || Receipts.Values.Count(r => (string)r["data"]?["status"] is "running" or "unknown") >= MaxPending
             )
                 return null;
-            string id = Guid.NewGuid().ToString("N");
+            id ??= Guid.NewGuid().ToString("N");
+            if (Has(id))
+                return null;
             Receipts[id] = new JObject
             {
+                ["arguments_hash"] = ArgumentsHash(operation == "search_packages" ? query : null),
                 ["success"] = true,
                 ["message"] = "Package query admitted.",
                 ["data"] = new JObject
@@ -55,14 +73,17 @@ namespace MCPForUnity.Editor.Services
 
         internal static JObject LoseRequest(string id)
         {
-            Receipts[id] = Unknown(Receipts[id]["data"], "native_request_unobserved");
+            Receipts[id] = Unknown(Receipts[id], "native_request_unobserved");
             Persist();
             return Get(id);
         }
 
-        private static JObject Unknown(JToken data, string reason) =>
-            new JObject
+        private static JObject Unknown(JObject previous, string reason)
+        {
+            var data = previous["data"];
+            return new JObject
             {
+                ["arguments_hash"] = previous["arguments_hash"],
                 ["success"] = true,
                 ["message"] = "Package query completion is unknown after losing the native request; it was not replayed.",
                 ["data"] = new JObject
@@ -79,10 +100,12 @@ namespace MCPForUnity.Editor.Services
                     },
                 },
             };
+        }
 
         private static JObject Project(JObject receipt)
         {
             var result = (JObject)receipt.DeepClone();
+            result.Remove("arguments_hash");
             (result["data"] as JObject)?.Remove("retention_sequence");
             return result;
         }
@@ -99,6 +122,7 @@ namespace MCPForUnity.Editor.Services
             data["retention_sequence"] = ++sequence;
             data["result_availability"] = "available";
             result["data"] = data;
+            result["arguments_hash"] = previous?["arguments_hash"];
             // Discard oversized native payloads before scanning their strings for credentials.
             bool oversized = Encoding.UTF8.GetByteCount(result.ToString(Formatting.None)) > MaxResultBytes;
             if (!oversized)
@@ -108,6 +132,7 @@ namespace MCPForUnity.Editor.Services
                 // Completion is proved even when its result exceeds bounded retention.
                 result = new JObject
                 {
+                    ["arguments_hash"] = previous?["arguments_hash"],
                     ["success"] = result["success"],
                     ["message"] = "Package query completed; its result exceeded the retention limit.",
                     ["data"] = new JObject
@@ -212,7 +237,7 @@ namespace MCPForUnity.Editor.Services
                         if (Encoding.UTF8.GetByteCount(receipt.ToString(Formatting.None)) > 2048)
                             return;
                         receipt = Unknown(
-                            data,
+                            receipt,
                             (string)data["recovery"]?["reason"] == "native_request_unobserved" ? "native_request_unobserved" : "request_lost_after_reload"
                         );
                     }

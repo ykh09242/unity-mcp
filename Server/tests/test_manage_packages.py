@@ -101,6 +101,52 @@ class TestActionLists:
 class TestManagePackagesToolValidation:
     """Test action validation in the manage_packages tool function."""
 
+    def test_lost_query_replies_keep_distinct_ids_and_status_targets(self):
+        from services.tools.manage_packages import manage_packages
+
+        receipts = {}
+
+        async def send(_ctx, params):
+            if params["action"] == "status":
+                return {"success": True, "data": receipts[params["job_id"]]}
+            receipts[params["query_id"]] = {
+                "operation": params["action"],
+                "query": params.get("query"),
+            }
+            return {"success": False, "data": {"reason": "outcome_unknown"}}
+
+        async def observe():
+            ctx = MagicMock()
+            first, second = await asyncio.gather(
+                manage_packages(ctx, action="list_packages"),
+                manage_packages(ctx, action="search_packages", query="fixture"),
+            )
+            ids = [reply["data"]["job_id"] for reply in (first, second)]
+            assert ids[0] != ids[1]
+            statuses = [await manage_packages(ctx, action="status", job_id=id_) for id_ in ids]
+            assert [s["data"]["operation"] for s in statuses] == [
+                "list_packages",
+                "search_packages",
+            ]
+            assert statuses[1]["data"]["query"] == "fixture"
+            assert len(receipts) == 2
+
+        with patch("services.tools.manage_packages._send_packages_command", side_effect=send):
+            asyncio.run(observe())
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            {"success": False, "data": {"reason": "command_not_dispatched"}},
+            {"success": True, "data": {"job_id": "legacy-editor-id"}},
+        ],
+    )
+    def test_query_keeps_rejection_and_legacy_peer_id(self, response):
+        from services.tools.manage_packages import manage_packages
+
+        with patch("services.tools.manage_packages._send_packages_command", return_value=response):
+            assert asyncio.run(manage_packages(MagicMock(), action="list_packages")) is response
+
     @pytest.mark.parametrize(
         "url",
         [

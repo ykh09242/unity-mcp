@@ -155,6 +155,19 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
+                if (action is "list_packages" or "search_packages" && p.GetRaw("query_id") != null)
+                {
+                    var rawId = p.GetRaw("query_id");
+                    if (rawId.Type != JTokenType.String || !Regex.IsMatch((string)rawId, @"\Aquery-[0-9a-f]{32}\z"))
+                        return new ErrorResponse("Invalid package query_id.");
+                    string id = (string)rawId;
+                    if (PackageQueryJobStore.Has(id))
+                    {
+                        if (!PackageQueryJobStore.Matches(id, action, p.Get("query")))
+                            return new ErrorResponse("The package query_id belongs to a different request.");
+                        return GetStatus(new ToolParams(new JObject { ["job_id"] = id }));
+                    }
+                }
                 if (
                     action
                     is "add_package"
@@ -384,7 +397,7 @@ namespace MCPForUnity.Editor.Tools
         {
             try
             {
-                string jobId = PackageQueryJobStore.Begin("list_packages");
+                string jobId = PackageQueryJobStore.Begin("list_packages", p.Get("query_id"));
                 if (jobId == null)
                     return new ErrorResponse("Cannot retain another package query receipt; no native query was started.");
                 if (!TryInvokeRequest(jobId, PendingListRequests, ListInvoker, false, out ListRequest request, out object error))
@@ -463,7 +476,7 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
-                string jobId = PackageQueryJobStore.Begin("search_packages");
+                string jobId = PackageQueryJobStore.Begin("search_packages", p.Get("query_id"), queryResult.Value);
                 if (jobId == null)
                     return new ErrorResponse("Cannot retain another package query receipt; no native query was started.");
                 if (!TryInvokeRequest(jobId, PendingSearchRequests, () => SearchInvoker(queryResult.Value), false, out SearchRequest request, out object error))

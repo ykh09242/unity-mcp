@@ -1,15 +1,23 @@
 """Package management CLI commands."""
 
 from dataclasses import replace
+from json import JSONDecodeError
 from typing import Optional, Any
 
 import click
+import httpx
 
 from cli.utils.followup import followup_command
 from cli.utils.config import CLIConfig, get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
-from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.connection import (
+    UnityCommandError,
+    UnityConnectionError,
+    run_command,
+    handle_unity_errors,
+)
 from cli.utils.project_context import exact_hash
+from models.package_query import new_query_id, recover_query_response
 
 
 @click.group()
@@ -42,6 +50,40 @@ def _format_package_result(
         detailed_lists=detailed_lists,
         show_success_message=show_success_message,
     )
+
+
+def _run_query(params: dict, config: CLIConfig) -> dict:
+    query_id = new_query_id()
+    try:
+        return run_command("manage_packages", {**params, "query_id": query_id}, config)
+    except UnityCommandError as error:
+        response = recover_query_response(error.response, query_id)
+        if response is error.response:
+            raise
+    except UnityConnectionError as error:
+        # Only a failed write/read after connecting could have lost an admitted query.
+        if not isinstance(
+            error.__cause__ or error.__context__,
+            (
+                httpx.ReadTimeout,
+                httpx.WriteTimeout,
+                httpx.ReadError,
+                httpx.WriteError,
+                httpx.RemoteProtocolError,
+                httpx.DecodingError,
+                JSONDecodeError,
+            ),
+        ):
+            raise
+        response = recover_query_response(
+            {
+                "success": False,
+                "error": "Package query reply unavailable.",
+                "data": {"reason": "outcome_unknown"},
+            },
+            query_id,
+        )
+    raise UnityCommandError(response)
 
 
 def _show_query_result(
@@ -140,7 +182,7 @@ def list_packages():
         unity-mcp packages list
     """
     config = get_config()
-    result = run_command("manage_packages", {"action": "list_packages"}, config)
+    result = _run_query({"action": "list_packages"}, config)
     _show_query_result(result, config, detailed_lists=True)
 
 
@@ -156,7 +198,7 @@ def search_packages(query: str):
         unity-mcp packages search xr
     """
     config = get_config()
-    result = run_command("manage_packages", {"action": "search_packages", "query": query}, config)
+    result = _run_query({"action": "search_packages", "query": query}, config)
     _show_query_result(result, config)
 
 

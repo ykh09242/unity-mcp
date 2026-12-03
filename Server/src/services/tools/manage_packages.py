@@ -4,6 +4,7 @@ import re
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
+from models.package_query import new_query_id, recover_query_response
 
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
@@ -113,7 +114,9 @@ async def manage_packages(
     ] = None,
     force: Annotated[Optional[bool], "Force removal even if other packages depend on it."] = None,
     query: Annotated[Optional[str], "Search query for search_packages."] = None,
-    job_id: Annotated[Optional[str], "Job ID for polling status."] = None,
+    job_id: Annotated[
+        Optional[str], "Job ID for status. List/search allocate an ID before dispatch."
+    ] = None,
     name: Annotated[Optional[str], "Registry name for add_registry/remove_registry."] = None,
     url: Annotated[Optional[str], "Registry URL for add_registry."] = None,
     scopes: Annotated[Optional[list[str]], "Registry scopes for add_registry."] = None,
@@ -154,5 +157,11 @@ async def manage_packages(
         if val is not None:
             params_dict[key] = val
 
+    is_query = action_lower in {"list_packages", "search_packages"}
+    if is_query:
+        # A fresh ID belongs to this invocation, including all of its transport attempts.
+        params_dict["query_id"] = new_query_id()
     response = await _send_packages_command(ctx, params_dict)
+    if is_query and response.get("success") is False:
+        return recover_query_response(response, params_dict["query_id"])
     return await complete_job(ctx, observation_target, "package", response, wait_timeout)

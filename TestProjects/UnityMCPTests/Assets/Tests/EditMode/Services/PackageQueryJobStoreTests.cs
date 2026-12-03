@@ -152,6 +152,34 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void RetryUsesOnlyItsMatchingReceiptAcrossReload()
+        {
+            const string first = "query-11111111111111111111111111111111";
+            const string second = "query-22222222222222222222222222222222";
+            Assert.AreEqual(first, PackageQueryJobStore.Begin("search_packages", first, "alpha"));
+            Assert.AreEqual(second, PackageQueryJobStore.Begin("search_packages", second, "beta"));
+            var completed = PackageQueryJobStore.Complete(second, "search_packages", new JObject { ["success"] = true });
+            Reload();
+            JObject Retry(string action, string id, string query) =>
+                JObject.FromObject(
+                    ManagePackages.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = action,
+                            ["query_id"] = id,
+                            ["query"] = query,
+                        }
+                    )
+                );
+            Assert.AreEqual("unknown", (string)Retry("search_packages", first, "alpha")["data"]["status"]);
+            Assert.IsTrue(JToken.DeepEquals(completed, Retry("search_packages", second, "beta")));
+            Assert.IsFalse((bool)Retry("search_packages", second, "alpha")["success"]);
+            Assert.IsFalse((bool)Retry("list_packages", second, "beta")["success"]);
+            Assert.IsFalse((bool)Retry("list_packages", "invalid", "beta")["success"]);
+            Assert.AreEqual(2, Receipts.Count);
+        }
+
+        [Test]
         public void BoundedHistoryRetainsPendingAndLostQueries()
         {
             string pending = PackageQueryJobStore.Begin("list_packages");

@@ -229,6 +229,13 @@ namespace MCPForUnity.Editor.Services.Transport
             if (!string.Equals(commandName, "manage_packages", StringComparison.Ordinal))
                 return false;
             string action = parameters?["action"]?.Type == JTokenType.String ? ((string)parameters["action"]).ToLowerInvariant() : "";
+            // A retained ID reaches either status or an argument conflict, never a Client call.
+            if (
+                action is "list_packages" or "search_packages"
+                && parameters?["query_id"] is JValue { Type: JTokenType.String } id
+                && PackageQueryJobStore.Has((string)id)
+            )
+                return false;
             return action == "add_package"
                 || action == "remove_package"
                 || action == "embed_package"
