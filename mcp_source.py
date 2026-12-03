@@ -200,14 +200,11 @@ def remote_declaration(repo: pathlib.Path, source: str, package_path: str, detac
     with tempfile.TemporaryDirectory(prefix="mcp-source-") as directory:
         scratch = pathlib.Path(directory)
         repo, env = inspection_environment(repo, scratch)
-        # Keep the transport address out of config files. The same transient
-        # remote must be available to Git when show lazily reads the package blob.
-        remote_name = scratch.name
-        transport = ("-c", f"remote.{remote_name}.url={remote}")
+        # A temporary remote.<name>.url could activate includeIf.hasconfig
+        # rewrites absent from ls-remote. Fetch with the original operand.
         try:
             run_git(
                 repo,
-                *transport,
                 "fetch",
                 "--quiet",
                 "--no-tags",
@@ -222,7 +219,7 @@ def remote_declaration(repo: pathlib.Path, source: str, package_path: str, detac
                 # A local detached SHA must actually be served by the remote.
                 *(["--refetch"] if detached else []),
                 "--",
-                remote_name,
+                remote,
                 ref,
                 env=env,
             )
@@ -234,7 +231,7 @@ def remote_declaration(repo: pathlib.Path, source: str, package_path: str, detac
                 raise ValueError(
                     "The selected remote revision changed during inspection. Retry the switch."
                 )
-            return run_git(repo, *transport, "show", f"{expected}:{package_path}", env=env)
+            return run_git(repo, "show", f"{expected}:{package_path}", env=env)
         except RuntimeError:
             # Remote helper diagnostics can contain rewritten transport URLs.
             raise ValueError("Git could not fetch or read the selected remote revision.") from None

@@ -374,6 +374,43 @@ def test_unrecognized_source_package_preserves_project_manifest(repo, manifest, 
     assert manifest.read_bytes() == original
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_cold_fetch_preserves_hasconfig_conditions(repo, manifest, valid):
+    # The Unity HTTPS address is not the configured origin. A synthetic remote
+    # would activate the longer rewrite only for the fetch or lazy blob read.
+    prefix = "https://github.com/conditional/"
+    url = prefix + "source.git"
+    git(repo, "remote", "add", "origin", "git@github.com:conditional/source.git")
+    published = repo.parent / "source.git"
+    git(repo, "clone", str(repo), str(published))
+    git(published, "config", "uploadpack.allowFilter", "true")
+    declare_package(published, mcp_source.UPSTREAM_PKG_NAME if valid else "com.example.invalid")
+    git(published, "commit", "-am", "cold published revision")
+    git(repo, "config", f"url.{repo.parent.as_uri()}/.insteadOf", prefix)
+    conditional = repo.parent / "conditional.config"
+    git(repo, "config", "--file", str(conditional), f"url.{repo.as_uri()}.insteadOf", url)
+    git(repo, "config", f"includeIf.hasconfig:remote.*.url:{url}.path", str(conditional))
+    assert git(repo, "ls-remote", "--get-url", url) == published.as_uri()
+    assert (
+        git(repo, "-c", f"remote.synthetic.url={url}", "ls-remote", "--get-url", url)
+        == repo.as_uri()
+    )
+    original_manifest = manifest.read_bytes()
+    original_refs = git(repo, "show-ref")
+    objects = repo / ".git/objects"
+    original_objects = sorted(objects.rglob("*"))
+    result = run_switch(repo, manifest, "3")
+    if valid:
+        assert result.returncode == 0, result.stderr
+        assert_source(manifest, f"{url}?path=/MCPForUnity#topic", mcp_source.UPSTREAM_PKG_NAME)
+    else:
+        assert result.returncode == 1
+        assert "does not declare a supported MCP package name" in result.stderr
+        assert manifest.read_bytes() == original_manifest
+    assert git(repo, "show-ref") == original_refs
+    assert sorted(objects.rglob("*")) == original_objects
+
+
 @pytest.mark.parametrize("linked", [False, True])
 def test_switch_reads_remote_tip_after_an_independent_package_rename(
     repo, manifest, linked, monkeypatch
