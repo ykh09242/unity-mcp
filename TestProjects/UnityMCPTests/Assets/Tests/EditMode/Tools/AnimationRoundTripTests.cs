@@ -871,6 +871,60 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        [Combinatorial]
+        public void ClipWriteSelector_ConflictingAliasesDoNotMutateEitherClip(
+            [Values("clip_add_event", "clip_set_curve")] string action,
+            [Values(false, true)] bool staleFirst,
+            [Values(false, true)] bool splitLayers
+        )
+        {
+            var second = new AnimationClip { name = "Second" };
+            AssetDatabase.AddObjectToAsset(second, clipPath);
+            AssetDatabase.SaveAssets();
+            string mainBefore = EditorJsonUtility.ToJson(clip);
+            string secondBefore = EditorJsonUtility.ToJson(second);
+            byte[] bytes = File.ReadAllBytes(clipPath);
+            var properties = new JObject
+            {
+                ["function_name"] = "Wrong",
+                ["property_path"] = x.propertyName,
+                ["keys"] = new JArray(new JArray(0, 99)),
+            };
+            string valid = Id(second);
+            const string stale = "9223372036854775807";
+            properties["clip_file_id"] = staleFirst ? stale : valid;
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["clip_path"] = clipPath,
+                ["properties"] = properties,
+            };
+            (splitLayers ? request : properties)["clipFileId"] = staleFirst ? valid : stale;
+            JObject result = JObject.FromObject(ManageAnimation.HandleCommand(request));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("Conflicting aliases for clip_file_id", result.Value<string>("error"));
+            Assert.AreEqual(mainBefore, EditorJsonUtility.ToJson(clip));
+            Assert.AreEqual(secondBefore, EditorJsonUtility.ToJson(second));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(clipPath));
+        }
+
+        [Test]
+        public void ClipWriteSelector_EqualAliasesRetainTopLevelPrecedence()
+        {
+            string id = Id(clip);
+            var request = new JObject
+            {
+                ["action"] = "clip_add_event",
+                ["clip_path"] = clipPath,
+                ["clipFileId"] = id,
+                ["functionName"] = "TopLevel",
+                ["properties"] = new JObject { ["clip_file_id"] = id, ["function_name"] = "Nested" },
+            };
+            Data(JObject.FromObject(ManageAnimation.HandleCommand(request)));
+            Assert.AreEqual("TopLevel", AnimationUtility.GetAnimationEvents(clip).Single().functionName);
+        }
+
+        [Test]
         public void ClipWriteSelector_RejectsReadOnlyNativeFile()
         {
             var file = new FileInfo(clipPath);

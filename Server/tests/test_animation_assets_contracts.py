@@ -50,6 +50,12 @@ def test_animation_assets_cli_values_merging_and_results(tmp_path):
                 print("FAIL", label)
         runner = CliRunner()
         path, controller = "Assets/Anim/Nested/Fixture.anim", "Assets/Fixture.controller"
+        for flat_key, nested_key in (("clipFileId","clip_file_id"),("clipFileId","clipFileId")):
+            for first,second in (("100","200"),("200","100")):
+                params = {flat_key:first,"properties":{nested_key:second,"functionName":"Wrong"}}
+                before = len(requests)
+                result = runner.invoke(cli,["animation","raw","clip_add_event","--clip-path",path,"--params",json.dumps(params)])
+                check(result.exit_code == 1 and "clip_file_id" in result.output and len(requests) == before,"conflicting clip IDs across CLI layers")
         cases = [
             (["clip","create",path], {"action":"clip_create","clipPath":path,"properties":{"length":1,"loop":False,"frameRate":60}}),
             (["clip","create",r"Assets\Anim\Fixture","--name","Fixture","--length","0","--frame-rate","0","--loop"], {"action":"clip_create","clipPath":r"Assets\Anim\Fixture","properties":{"name":"Fixture","length":0,"loop":True,"frameRate":0}}),
@@ -194,6 +200,14 @@ def test_animation_assets_registered_sdk_contracts(tmp_path):
                     tools = {tool.name:tool for tool in await client.list_tools()}
                     check("manage_animation" in tools,"registered discovery "+mode)
                     print("FULL_SCHEMA",mode,json.dumps(tools["manage_animation"].inputSchema,sort_keys=True))
+                    for action in ("clip_add_event","clip_set_curve"):
+                        for first,second in (("100","200"),("200","100"),("100","100")):
+                            props = {"clip_file_id":first,"clipFileId":second}
+                            before = len(requests)
+                            raw = {"success":True}
+                            result = await client.call_tool("manage_animation",{"action":action,"clip_path":path,"properties":props})
+                            check(result.structured_content["success"] == (first == second),"clip alias decision "+mode+action)
+                            check(len(requests) == before + (first == second),"clip alias dispatch "+mode+action)
                     for payload in cases:
                         wire = {"action":payload["action"].lower()}
                         for key,value in payload.items():

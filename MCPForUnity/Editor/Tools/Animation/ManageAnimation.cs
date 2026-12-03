@@ -47,12 +47,19 @@ namespace MCPForUnity.Editor.Tools.Animation
             }
 
             var normalized = new JObject();
+            void AddParameter(JProperty prop)
+            {
+                string key = NormalizeKey(prop.Name, true);
+                if (key == "clipFileId" && normalized.TryGetValue(key, out var previous) && previous.ToString() != prop.Value.ToString())
+                    throw new ArgumentException("Conflicting aliases for clip_file_id.");
+                normalized[key] = NormalizeToken(prop.Value);
+            }
             var properties = ExtractProperties(source);
             if (properties != null)
             {
                 foreach (var prop in properties.Properties())
                 {
-                    normalized[NormalizeKey(prop.Name, true)] = NormalizeToken(prop.Value);
+                    AddParameter(prop);
                 }
             }
 
@@ -62,7 +69,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 {
                     continue;
                 }
-                normalized[NormalizeKey(prop.Name, true)] = NormalizeToken(prop.Value);
+                AddParameter(prop);
             }
 
             return normalized;

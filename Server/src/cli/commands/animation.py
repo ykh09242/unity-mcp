@@ -10,6 +10,7 @@ from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit, parse_json_dict_or_exit, parse_value_safe
 from cli.utils.constants import SEARCH_METHOD_CHOICE_BASIC
+from services.animator_actions import conflicting_clip_file_ids
 
 
 _TOP_LEVEL_KEYS = {
@@ -43,6 +44,9 @@ def _normalize_params(params: dict[str, Any]) -> dict[str, Any]:
         )
         sys.exit(1)
 
+    if conflicting_clip_file_ids(properties, existing or {}):
+        print_error("Conflicting aliases for clip_file_id.")
+        sys.exit(1)
     if properties:
         if isinstance(existing, dict):
             params["properties"] = {**properties, **existing}

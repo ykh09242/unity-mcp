@@ -6,7 +6,7 @@ from pydantic import JsonValue
 from fastmcp import Context
 from mcp.types import ToolAnnotations
 
-from services.animator_actions import guarded_animator_parameters
+from services.animator_actions import conflicting_clip_file_ids, guarded_animator_parameters
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.utils import normalize_properties
@@ -220,6 +220,8 @@ async def manage_animation(
     properties, properties_error = normalize_properties(properties)
     if properties_error:
         return {"success": False, "message": properties_error}
+    if properties and conflicting_clip_file_ids(properties):
+        return {"success": False, "message": "Conflicting aliases for clip_file_id."}
 
     round_trip_error = _round_trip_error(action_normalized, properties)
     if round_trip_error:

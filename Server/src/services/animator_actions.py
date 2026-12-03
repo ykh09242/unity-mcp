@@ -12,6 +12,17 @@ RUNTIME_ANIMATOR_ACTIONS: Final = {
 }
 
 
+def conflicting_clip_file_ids(*sources: Mapping[str, JsonValue]) -> bool:
+    """Compare clip selectors before aliases or request layers are merged."""
+    ids = [
+        value
+        for source in sources
+        for key, value in source.items()
+        if key in {"clip_file_id", "clipFileId"}
+    ]
+    return len(ids) > 1 and any(str(value) != str(ids[0]) for value in ids[1:])
+
+
 def animator_runtime_opt_in(params: Mapping[str, JsonValue]) -> bool:
     """Read explicit client controls before the native handler flattens its properties."""
     if any(key != "action" and key.replace("_", "").upper() == "ACTION" for key in params):
