@@ -623,16 +623,18 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void SetupClips_IdenticalSpriteNamesUsePersistentFileIdOrder()
+        [SetCulture("ko-KR")]
+        public void GetInfoAndSetupClips_NativeAssetPreservesNameOrderAndBreaksTiesByFileId()
         {
             string path = $"{TempRoot}/tied_frames.asset";
-            var texture = new Texture2D(4, 2);
+            var texture = new Texture2D(8, 2);
             AssetDatabase.CreateAsset(texture, path);
+            string[] inputNames = { "Bat_1", "same_name", "ant_1", "same_name" };
             var fileIds = new List<long>();
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < inputNames.Length; i++)
             {
                 var sprite = Sprite.Create(texture, new Rect(2 * i, 0, 2, 2), Vector2.zero);
-                sprite.name = "same_name";
+                sprite.name = inputNames[i];
                 AssetDatabase.AddObjectToAsset(sprite, path);
                 Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out _, out long id));
                 fileIds.Add(id);
@@ -640,11 +642,44 @@ namespace MCPForUnityTests.Editor.Tools
             AssetDatabase.SaveAssetIfDirty(texture);
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
             CollectionAssert.AllItemsAreUnique(fileIds);
-            CollectionAssert.AreEqual(new[] { "same_name", "same_name" }, AssetDatabase.LoadAllAssetsAtPath(path).OfType<Sprite>().Select(s => s.name));
+            CollectionAssert.AreEquivalent(inputNames, AssetDatabase.LoadAllAssetsAtPath(path).OfType<Sprite>().Select(s => s.name));
 
-            var result = SetupClips(path, OneClip("tied", 0, 1));
+            string[] expectedNames = { "ant_1", "Bat_1", "same_name", "same_name" };
+            long[] expectedIds = new[] { fileIds[2], fileIds[0] }.Concat(new[] { fileIds[1], fileIds[3] }.OrderBy(id => id)).ToArray();
+            var firstPage = Run(
+                new JObject
+                {
+                    ["action"] = "get_info",
+                    ["path"] = path,
+                    ["page_size"] = 3,
+                }
+            );
+            Assert.IsTrue(firstPage.Value<bool>("success"), firstPage.ToString());
+            Assert.AreEqual(4, firstPage.Value<int>("slice_count"));
+            Assert.AreEqual(8, firstPage.Value<int>("width"));
+            Assert.AreEqual(2, firstPage.Value<int>("height"));
+            Assert.IsNull(firstPage.Value<string>("sprite_mode"));
+            Assert.AreEqual(3, firstPage.Value<int?>("next_cursor"));
+            var lastPage = Run(
+                new JObject
+                {
+                    ["action"] = "get_info",
+                    ["path"] = path,
+                    ["cursor"] = firstPage["next_cursor"],
+                }
+            );
+            Assert.IsTrue(lastPage.Value<bool>("success"), lastPage.ToString());
+            Assert.IsNull(lastPage.Value<int?>("next_cursor"));
+            var rows = ((JArray)firstPage["slices"]).Concat((JArray)lastPage["slices"]).ToArray();
+            CollectionAssert.AreEqual(new[] { 0, 1, 2, 3 }, rows.Select(row => row.Value<int>("frame_index")));
+            CollectionAssert.AreEqual(expectedNames, rows.Select(row => row.Value<string>("name")));
+            CollectionAssert.AreEqual(expectedIds.Select(id => id.ToString(CultureInfo.InvariantCulture)), rows.Select(row => row.Value<string>("file_id")));
+
+            var result = SetupClips(path, OneClip("tied", rows.First().Value<int>("frame_index"), rows.Last().Value<int>("frame_index")));
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(result["clips"][0].Value<string>("path"));
+            string clipPath = result["clips"][0].Value<string>("path");
+            AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
             var binding = AnimationUtility.GetObjectReferenceCurveBindings(clip).Single();
             var actualIds = AnimationUtility
                 .GetObjectReferenceCurve(clip, binding)
@@ -653,7 +688,7 @@ namespace MCPForUnityTests.Editor.Tools
                     Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(frame.value, out _, out long id));
                     return id;
                 });
-            CollectionAssert.AreEqual(fileIds.OrderBy(id => id), actualIds);
+            CollectionAssert.AreEqual(expectedIds, actualIds);
         }
 
         [Test]

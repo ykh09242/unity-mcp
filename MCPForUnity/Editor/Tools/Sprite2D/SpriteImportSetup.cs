@@ -21,14 +21,6 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             if (!SpriteParams.TryReadAssetPath(@params, "path", out string path, out string pathError))
                 return diagnostics.Fail("BAD_PARAM", pathError);
             var importer = AssetImporter.GetAtPath(path) as TextureImporter;
-            if (importer == null)
-                return diagnostics.Fail("NOT_FOUND", $"No TextureImporter found at '{path}'. Is it a texture/sprite?");
-
-            // Source pixels, not texture.width/height: slice_sheet cuts its grid in source
-            // pixels, and the inline image below is the source file. Max Size, or NPOT
-            // scaling on a Default-type import, makes the imported texture smaller than
-            // the file, so its size would not match either.
-            importer.GetSourceTextureWidthAndHeight(out int w, out int h);
 
             // Paged because this reads what is already on the asset: the 4096 ceiling
             // slice_sheet applies when WRITING never bounded a sheet sliced by hand.
@@ -46,31 +38,48 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 return diagnostics.Fail("BAD_PARAM", paramError);
             var frames = SpriteClipBuilder.LoadFrames(path);
             int totalSlices = frames.Length;
+            if (importer == null && totalSlices == 0)
+                return diagnostics.Fail("NOT_FOUND", $"No TextureImporter or Sprite assets found at '{path}'.");
             // Skip yields everything for a negative count rather than throwing, so a negative
             // cursor would return page one as a success. Landing exactly on totalSlices is
             // legal: it is the end, and cursor 0 on an unsliced sheet is that same case.
             if (cursor < 0 || cursor > totalSlices)
                 return diagnostics.Fail("BAD_PARAM", $"'cursor' must be between 0 and {totalSlices}; got {cursor}.");
 
-            var sourceRects = importer.spritesheet.ToLookup(slice => slice.name, slice => slice.rect, StringComparer.Ordinal);
-            var importedTexture = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
-            var sourceScale = importedTexture == null ? Vector2.one : new Vector2((float)w / importedTexture.width, (float)h / importedTexture.height);
+            var texture = AssetDatabase.LoadMainAssetAtPath(path) as Texture2D;
+            int? width = texture?.width;
+            int? height = texture?.height;
+            var sourceScale = Vector2.one;
+            if (importer != null)
+            {
+                // slice_sheet and the inline image use source pixels even when the import is resized.
+                importer.GetSourceTextureWidthAndHeight(out int sourceWidth, out int sourceHeight);
+                width = sourceWidth;
+                height = sourceHeight;
+                if (texture != null)
+                    sourceScale = new Vector2((float)sourceWidth / texture.width, (float)sourceHeight / texture.height);
+            }
+
+            var sourceRects = importer?.spritesheet.ToLookup(slice => slice.name, slice => slice.rect, StringComparer.Ordinal);
             var existingSlices = frames
                 .Skip(cursor)
                 .Take(pageSize)
                 .Select(
                     (frame, offset) =>
                     {
-                        Rect importedRect = frame.Sprite.rect;
-                        // Import resizing can scale Sprite.rect. Preserve the source-pixel bounds
-                        // from the importer, using the scaled rect to distinguish duplicate names.
-                        var estimatedRect = new Rect(Vector2.Scale(importedRect.position, sourceScale), Vector2.Scale(importedRect.size, sourceScale));
-                        Rect rect = sourceRects[frame.Sprite.name]
-                            .DefaultIfEmpty(estimatedRect)
-                            .OrderBy(candidate =>
-                                (candidate.position - estimatedRect.position).sqrMagnitude + (candidate.size - estimatedRect.size).sqrMagnitude
-                            )
-                            .First();
+                        Rect rect = frame.Sprite.rect;
+                        if (sourceRects != null)
+                        {
+                            // Import resizing can scale Sprite.rect. Preserve the source-pixel bounds
+                            // from the importer, using the scaled rect to distinguish duplicate names.
+                            var estimatedRect = new Rect(Vector2.Scale(rect.position, sourceScale), Vector2.Scale(rect.size, sourceScale));
+                            rect = sourceRects[frame.Sprite.name]
+                                .DefaultIfEmpty(estimatedRect)
+                                .OrderBy(candidate =>
+                                    (candidate.position - estimatedRect.position).sqrMagnitude + (candidate.size - estimatedRect.size).sqrMagnitude
+                                )
+                                .First();
+                        }
                         return new
                         {
                             name = frame.Sprite.name,
@@ -140,10 +149,10 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                         }
                         // Image inputs commonly refuse anything over 8000 px on a side, and the
                         // inline image is the source file, so this is checked on source pixels.
-                        else if (w > MaxInlineSide || h > MaxInlineSide)
+                        else if (width > MaxInlineSide || height > MaxInlineSide)
                         {
                             imageOmittedReason =
-                                $"The {w}x{h} source is over {MaxInlineSide} px on a side, which image "
+                                $"The {width}x{height} source is over {MaxInlineSide} px on a side, which image "
                                 + "inputs commonly refuse. Read the file directly if the image itself is needed.";
                         }
                         else
@@ -179,11 +188,11 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             {
                 success = true,
                 path,
-                width = w,
-                height = h,
-                sprite_mode = importer.spriteImportMode.ToString(),
-                pixels_per_unit = importer.spritePixelsPerUnit,
-                filter_mode = importer.filterMode.ToString(),
+                width,
+                height,
+                sprite_mode = importer?.spriteImportMode.ToString(),
+                pixels_per_unit = importer?.spritePixelsPerUnit,
+                filter_mode = importer?.filterMode.ToString(),
                 slice_count = totalSlices,
                 slices = existingSlices,
                 next_cursor = nextCursor,

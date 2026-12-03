@@ -153,14 +153,14 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             return created;
         }
 
-        // Inspection and clip creation must index the same imported subassets. Names with
-        // leading zeros can have the same natural key, and names need not be unique.
+        // Both actions use the legacy culture-sensitive natural order. Leading zeros can
+        // produce identical keys, and multiple subassets can share an exact name.
         internal static (Sprite Sprite, long? FileId)[] LoadFrames(string path) =>
             AssetDatabase
                 .LoadAllAssetsAtPath(path)
                 .OfType<Sprite>()
                 .Select(sprite => (Sprite: sprite, FileId: AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out _, out long id) ? (long?)id : null))
-                .OrderBy(frame => NaturalSortKey(frame.Sprite.name), StringComparer.Ordinal)
+                .OrderBy(frame => NaturalSortKey(frame.Sprite.name))
                 .ThenBy(frame => frame.Sprite.name, StringComparer.Ordinal)
                 .ThenBy(frame => frame.FileId)
                 .ToArray();
