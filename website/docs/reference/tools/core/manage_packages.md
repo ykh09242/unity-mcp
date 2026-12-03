@@ -47,7 +47,7 @@ UTILITY:
 | `package` | `str \| None` | — | Package identifier (name, name@version, git URL, or file: path). |
 | `force` | `bool \| None` | — | Force removal even if other packages depend on it. |
 | `query` | `str \| None` | — | Search query for search_packages. |
-| `job_id` | `str \| None` | — | Job ID for status. Package jobs allocate an ID before dispatch. |
+| `job_id` | `str \| None` | — | Job ID for status. Mutations retain identity for 24 hours in the accepting Editor session. After result eviction, status reports job_result_evicted. |
 | `name` | `str \| None` | — | Registry name for add_registry/remove_registry. |
 | `url` | `str \| None` | — | Registry URL for add_registry. |
 | `scopes` | `list[str] \| None` | — | Registry scopes for add_registry. |
