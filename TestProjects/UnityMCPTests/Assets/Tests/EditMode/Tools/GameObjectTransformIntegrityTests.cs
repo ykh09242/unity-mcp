@@ -809,6 +809,26 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void RepeatingWorldRotationUnderRotatedParentPreservesCleanScene()
+        {
+            reference.transform.rotation = Quaternion.Euler(-37f, 24f, 63f);
+            target.transform.SetParent(reference.transform, false);
+            var request = new JObject { ["space"] = "world", ["rotation"] = new JArray(13.1f, -51.7f, 32.3f) };
+            var first = Send("modify", request);
+            Assert.IsTrue(first.Value<bool>("success"), first.ToString());
+            Assert.IsTrue(EditorSceneManager.SaveScene(targetScene, assetRoot + "/ParentedWorldRotation.unity"));
+            Quaternion stored = target.transform.localRotation;
+            var repeated = Send("modify", request);
+            Assert.IsTrue(repeated.Value<bool>("success"), repeated.ToString());
+            StringAssert.Contains("No modifications applied", repeated.Value<string>("message"));
+            Assert.IsFalse(targetScene.isDirty);
+            CollectionAssert.AreEqual(
+                new[] { stored.x, stored.y, stored.z, stored.w },
+                new[] { target.transform.localRotation.x, target.transform.localRotation.y, target.transform.localRotation.z, target.transform.localRotation.w }
+            );
+        }
+
+        [Test]
         public void IdenticalTransformAndEquivalentQuaternionSignPreserveCleanScene()
         {
             target.transform.localRotation = new Quaternion(0, 0, 0, -1);

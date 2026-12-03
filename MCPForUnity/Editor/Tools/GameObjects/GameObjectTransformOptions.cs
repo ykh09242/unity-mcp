@@ -147,11 +147,13 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 Quaternion desired = Quaternion.Euler(rotation.Value);
                 if (!SameRotation(World ? transform.rotation : transform.localRotation, desired))
                 {
+                    // Read back the stored rotation: conversion through a rotated parent can round a world quaternion.
+                    Quaternion previousLocal = transform.localRotation;
                     if (World)
                         transform.rotation = desired;
                     else
                         transform.localRotation = desired;
-                    changed = true;
+                    changed |= !SameRotation(previousLocal, transform.localRotation);
                 }
             }
             if (scale.HasValue && !SameVector(transform.localScale, scale.Value))
