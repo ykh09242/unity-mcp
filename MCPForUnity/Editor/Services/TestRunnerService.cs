@@ -30,6 +30,14 @@ namespace MCPForUnity.Editor.Services
             : base("Test discovery changed or the snapshot expired. Restart at cursor 0 without a snapshot.") { }
     }
 
+    internal sealed class TestCaseSelectionException : Exception
+    {
+        internal string Code { get; }
+
+        internal TestCaseSelectionException(string code, string hint)
+            : base(hint) => Code = code;
+    }
+
     /// <summary>
     /// Concrete implementation of <see cref="ITestRunnerService"/>.
     /// Coordinates Unity Test Runner operations and produces structured results.
@@ -278,7 +286,7 @@ namespace MCPForUnity.Editor.Services
                 {
                     if (revision != _discoveryRevision)
                         throw new InvalidDiscoverySnapshotException();
-                    if (results.HasMore && candidate.Rows != null)
+                    if (results.TotalCount > 0 && candidate.Rows != null)
                     {
                         // Other readers may still be paging an earlier snapshot of the same filter.
                         if (_discoverySnapshots.Count >= 4)
@@ -399,6 +407,8 @@ namespace MCPForUnity.Editor.Services
                 }
                 if (freshnessDeadline != null)
                     await CheckSourceAsync();
+                if (filterOptions?.CaseId != null)
+                    filter.testNames = new[] { ResolveCase(mode, filterOptions) };
                 // A stale queued request cannot save user scenes. Save callbacks can themselves
                 // change source or admission, so recheck before native dispatch if a save occurred.
                 var scenePolicy = filterOptions?.SceneSavePolicy;
@@ -407,6 +417,8 @@ namespace MCPForUnity.Editor.Services
                     CheckAdmission();
                     if (freshnessDeadline != null)
                         await CheckSourceAsync();
+                    if (filterOptions?.CaseId != null)
+                        ResolveCase(mode, filterOptions);
                     if (scenePolicy == "save" && DirtyScenes().Any())
                         throw new InvalidOperationException("Open scenes became dirty during test preparation. Inspect pending edits before retrying.");
                 }
@@ -870,6 +882,8 @@ namespace MCPForUnity.Editor.Services
             private readonly TestMode? _mode;
             private readonly string _filter;
             private long _characters;
+            private Dictionary<(TestMode Mode, string Name), bool> _selectableNames = new();
+            private long _nameCharacters;
             internal readonly string Token = Guid.NewGuid().ToString("N");
             internal List<Dictionary<string, string>> Rows = new();
             internal double Expires;
@@ -892,6 +906,46 @@ namespace MCPForUnity.Editor.Services
                     Rows.Add(row);
             }
 
+            internal void NoteNativeName(TestMode mode, string name, bool selectable)
+            {
+                if (string.IsNullOrEmpty(name) || _selectableNames == null)
+                    return;
+                var key = (mode, name);
+                if (_selectableNames.ContainsKey(key))
+                    _selectableNames[key] = false;
+                else if (_selectableNames.Count >= 8192 || (_nameCharacters += name.Length) > 1024 * 1024)
+                    _selectableNames = null;
+                else
+                    _selectableNames.Add(key, selectable);
+            }
+
+            internal string Resolve(TestMode mode, string caseId)
+            {
+                var row = Rows.Find(item => item["case_id"] == caseId && item["mode"] == mode.ToString());
+                if (row == null)
+                    throw new TestCaseSelectionException(
+                        "test_case_not_found",
+                        "List tests again for the requested mode and use a case_id from that snapshot."
+                    );
+                var name = row["full_name"];
+                if (_selectableNames == null)
+                    throw new TestCaseSelectionException(
+                        "test_case_selection_unavailable",
+                        "Discovery exceeded the native name verification limit. Use an explicit name filter to run the matching set."
+                    );
+                if (
+                    !_selectableNames.TryGetValue((mode, name), out bool selectable)
+                    || !selectable
+                    || !caseId.StartsWith("id:", StringComparison.Ordinal)
+                    || name.StartsWith("!", StringComparison.Ordinal)
+                )
+                    throw new TestCaseSelectionException(
+                        "test_case_ambiguous",
+                        "Unity cannot target this case individually. Give it a unique full name or explicitly use test_names to run the matching set."
+                    );
+                return name;
+            }
+
             internal TestDiscoveryPage Page(PaginationRequest request)
             {
                 int start = Math.Min(Math.Max(request.Cursor, 0), Rows.Count);
@@ -908,6 +962,17 @@ namespace MCPForUnity.Editor.Services
                     page.Items.Add(new Dictionary<string, string>(Rows[i]));
                 return page;
             }
+        }
+
+        internal string ResolveCase(TestMode mode, TestFilterOptions options)
+        {
+            var snapshot = _discoverySnapshots.Find(item => item.Token == options.DiscoverySnapshot && EditorApplication.timeSinceStartup < item.Expires);
+            if (snapshot == null)
+                throw new TestCaseSelectionException(
+                    "test_discovery_snapshot_invalid",
+                    "Discovery changed or expired. List tests from cursor 0 and use the new snapshot and case_id."
+                );
+            return snapshot.Resolve(mode, options.CaseId);
         }
 
         private async Task<ITestAdaptor> RetrieveTestRootAsync(TestMode mode, CancellationToken cancellationToken, TimeSpan remaining)
@@ -995,6 +1060,13 @@ namespace MCPForUnity.Editor.Services
                     string name = current.Name;
                     if (current.IsSuite)
                     {
+                        // A name matching a suite may include all its descendants.
+                        if (candidate?.Rows != null)
+                        {
+                            candidate.NoteNativeName(mode, current.FullName, false);
+                            if (current.IsTestAssembly)
+                                candidate.NoteNativeName(mode, name, false);
+                        }
                         var children = current.HasChildren ? current.Children : null;
                         if (children != null)
                         {
@@ -1007,6 +1079,7 @@ namespace MCPForUnity.Editor.Services
                     }
 
                     string fullName = current.FullName;
+                    bool hasFullName = !string.IsNullOrEmpty(fullName);
                     if (string.IsNullOrEmpty(fullName))
                         fullName = name;
                     if (string.IsNullOrEmpty(fullName))
@@ -1019,6 +1092,17 @@ namespace MCPForUnity.Editor.Services
                         : "name:" + fullName;
                     if (!seen.Add(identity))
                         continue;
+                    if (candidate?.Rows != null)
+                    {
+                        // UTF decorates generated child display names but its runtime
+                        // FullNameFilter compares NUnit's underlying undecorated name.
+                        string suffix = " GeneratedTestCase" + current.ChildIndex;
+                        string prefix = fullName.EndsWith(")", StringComparison.Ordinal) ? fullName.Substring(0, fullName.Length - 1) : fullName;
+                        bool decorated = current.ChildIndex >= 0 && prefix.EndsWith(suffix, StringComparison.Ordinal);
+                        candidate.NoteNativeName(mode, fullName, hasFullName && !decorated);
+                        if (decorated)
+                            candidate.NoteNativeName(mode, prefix.Substring(0, prefix.Length - suffix.Length) + fullName.Substring(prefix.Length), false);
+                    }
                     if (
                         !string.IsNullOrEmpty(filter)
                         && (name ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0

@@ -37,6 +37,22 @@ def test_cli_test_job_explicit_scene_policy_requires_support(editor_module, monk
     assert send.call_args.args[1]["mode"] == {"name": "EditMode", "scene_save_policy": "preserve"}
 
 
+def test_cli_single_case_requires_snapshot_before_submission(editor_module, monkeypatch):
+    send = Mock(return_value={"success": True, "data": {"job_id": "job-1"}})
+    monkeypatch.setattr(editor_module, "run_command", send)
+    arguments = ["tests", "--case-id", "id:a"]
+    result = CliRunner().invoke(editor_module.editor, arguments)
+    assert result.exit_code != 0
+    send.assert_not_called()
+    result = CliRunner().invoke(editor_module.editor, arguments + ["--snapshot", "b" * 32])
+    assert result.exit_code == 0, result.output
+    assert send.call_args.args[1]["mode"] == {
+        "name": "EditMode",
+        "case_id": "id:a",
+        "snapshot": "b" * 32,
+    }
+
+
 @pytest.mark.parametrize("command", [["tests"], ["poll-test", "job-1"]])
 def test_cli_wait_polls_until_job_finishes(editor_module, monkeypatch, command):
     now = [0.0]

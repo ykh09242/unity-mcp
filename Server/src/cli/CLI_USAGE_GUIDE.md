@@ -1369,6 +1369,8 @@ On Windows, test-result storage applies a portable Unity/Mono compatibility budg
 
 ### Native test cancellation and execution deadlines
 
+To run a single discovered case, pass its mode, `--case-id` and `--snapshot` from the same discovery page to `editor tests`. Discovery snapshots are local to an Editor and expire after five minutes or when discovery changes. A case whose full name also selects other tests returns `test_case_ambiguous` before job creation. Use a unique NUnit test name to select that case or deliberately pass a name filter to run the matching set through `run_tests`.
+
 `editor tests --scene-save-policy preserve` starts a run only when all open scenes are clean. Use `--scene-save-policy save` to write named dirty scenes before execution. An untitled dirty scene blocks explicit saving before any write. With the option omitted, the existing policy saves named dirty scenes and skips untitled scenes. Poll the job's `scene_preparation.scenes` for paths, names, handles and individual save outcomes, including when test preparation later fails. A package that predates explicit policies rejects a policy-aware start.
 
 `unity-mcp editor cancel-test JOB_ID` explicitly requests cancellation of that Unity test job. A successful receipt can still report `status: running` and `native_control.termination: cleanup_pending`; it is not permission to start another run. Poll with `editor poll-test JOB_ID`. Unity must finish the observed framework scheduler/task cleanup before the next run is admitted. This does not guarantee execution of user iterator `finally`, NUnit `TearDown` or `UnityTearDown`, or release of arbitrary test-owned resources.

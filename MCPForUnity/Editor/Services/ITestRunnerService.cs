@@ -13,6 +13,12 @@ namespace MCPForUnity.Editor.Services
         [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public string SceneSavePolicy { get; set; }
 
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string CaseId { get; set; }
+
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string DiscoverySnapshot { get; set; }
+
         [Newtonsoft.Json.JsonProperty]
         internal string SourceToken { get; set; }
 

@@ -1561,6 +1561,44 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task UniqueCaseUsesOnlyItsDiscoveredNativeFullName()
+        {
+            SetDiscovery((_, done) => done(new DiscoveryNode()));
+            MCPServiceLocator.Register<ITestRunnerService>(_service);
+            var page = await _service.GetTestPageAsync(
+                TestMode.EditMode,
+                TimeSpan.FromSeconds(10),
+                new MCPForUnity.Editor.Helpers.PaginationRequest { PageSize = 50 },
+                null
+            );
+            var mode = new JObject
+            {
+                ["name"] = "EditMode",
+                ["case_id"] = page.Items.Single()["case_id"],
+                ["snapshot"] = page.Snapshot,
+            };
+            _service.SourceAdmissionForTests = (_, _) => Task.FromResult(true);
+            string[] scheduled = null;
+            SetSchedule(settings =>
+            {
+                scheduled = settings.filters.Single().testNames;
+                return "case-fixture";
+            });
+            try
+            {
+                var reply = JObject.FromObject(
+                    await MCPForUnity.Editor.Tools.RunTests.HandleCommand(new JObject { ["mode"] = mode, ["source_token"] = new string('a', 64) })
+                );
+                Assert.IsTrue((bool)reply["success"], reply.ToString());
+                CollectionAssert.AreEqual(new[] { "discovered-test" }, scheduled);
+            }
+            finally
+            {
+                _service.OnError("Fixture ended the simulated native execution.");
+            }
+        }
+
+        [Test]
         public async Task ActiveDiscovery_DisposeCancelsAndIgnoresLateCallbacks()
         {
             Action<ITestAdaptor> callback = null;

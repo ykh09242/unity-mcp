@@ -42,6 +42,8 @@ namespace MCPForUnity.Editor.Tools
                 // An older Editor rejects this structured mode before it can ignore
                 // a requested preservation policy and start a legacy run.
                 var options = @params?["mode"] as JObject;
+                if (@params?["scene_save_policy"] != null || @params?["case_id"] != null || @params?["snapshot"] != null)
+                    return StartError("Native test options must be fields of mode with its name, or use the run_tests tool.");
                 string modeStr = options == null ? @params?["mode"]?.ToString() : (string)options["name"];
                 if (options == null && string.IsNullOrWhiteSpace(modeStr))
                 {
@@ -73,10 +75,40 @@ namespace MCPForUnity.Editor.Tools
                 var filterOptions = GetFilterOptions(p);
                 if (options != null)
                 {
-                    var policy = (string)options["scene_save_policy"];
-                    if (options.Count != 2 || (policy != "save" && policy != "preserve"))
-                        return StartError("scene_save_policy must be save or preserve.");
-                    filterOptions.SceneSavePolicy = policy;
+                    int expectedFields = 1;
+                    if (options.ContainsKey("scene_save_policy"))
+                    {
+                        var policy = (string)options["scene_save_policy"];
+                        if (policy != "save" && policy != "preserve")
+                            return StartError("scene_save_policy must be save or preserve.");
+                        filterOptions.SceneSavePolicy = policy;
+                        expectedFields++;
+                    }
+                    if (options.ContainsKey("case_id") || options.ContainsKey("snapshot"))
+                    {
+                        if (
+                            options["case_id"]?.Type != JTokenType.String
+                            || string.IsNullOrWhiteSpace((string)options["case_id"])
+                            || options["snapshot"]?.Type != JTokenType.String
+                            || !Guid.TryParseExact((string)options["snapshot"], "N", out _)
+                        )
+                            return StartError("case_id requires a discovery snapshot from get_tests.");
+                        if (
+                            filterOptions.TestNames != null
+                            || filterOptions.GroupNames != null
+                            || filterOptions.CategoryNames != null
+                            || filterOptions.AssemblyNames != null
+                        )
+                            return StartError("case_id cannot be combined with other test selectors.");
+                        if (MCPServiceLocator.Tests is not TestRunnerService runner)
+                            return StartError("test_case_selection_unavailable");
+                        filterOptions.CaseId = (string)options["case_id"];
+                        filterOptions.DiscoverySnapshot = (string)options["snapshot"];
+                        runner.ResolveCase(parsedMode.Value, filterOptions);
+                        expectedFields += 2;
+                    }
+                    if (options.Count != expectedFields || expectedFields == 1)
+                        return StartError("Unsupported test admission options.");
                 }
                 // Upgraded native peers always guard newly started public runs. Internal
                 // runner callers retain their existing service contract.
@@ -110,6 +142,10 @@ namespace MCPForUnity.Editor.Tools
                         }
                     )
                 );
+            }
+            catch (TestCaseSelectionException ex)
+            {
+                return StartError(ex.Code, new JObject { ["hint"] = ex.Message });
             }
             catch (Exception ex)
             {

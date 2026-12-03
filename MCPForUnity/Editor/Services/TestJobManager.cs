@@ -1038,6 +1038,17 @@ namespace MCPForUnity.Editor.Services
             if (filters is not JObject options)
                 return false;
             int standardFields = options.Count;
+            if (options.ContainsKey("CaseId") || options.ContainsKey("DiscoverySnapshot"))
+            {
+                if (
+                    options["CaseId"]?.Type != JTokenType.String
+                    || string.IsNullOrWhiteSpace((string)options["CaseId"])
+                    || options["DiscoverySnapshot"]?.Type != JTokenType.String
+                    || !Guid.TryParseExact((string)options["DiscoverySnapshot"], "N", out _)
+                )
+                    return false;
+                standardFields -= 2;
+            }
             if (options["SceneSavePolicy"] is JToken scenePolicy)
             {
                 if (scenePolicy.Type != JTokenType.String || (string)scenePolicy != "save" && (string)scenePolicy != "preserve")
@@ -1071,6 +1082,8 @@ namespace MCPForUnity.Editor.Services
 
         private static void RequireSupportedPolicy(ITestRunnerService runner, TestFilterOptions options)
         {
+            if (options?.CaseId != null && runner is not TestRunnerService)
+                throw new InvalidOperationException("The installed test runner cannot resolve discovery case identities.");
             if (options?.SceneSavePolicy != null && runner is not ITestSceneSavePolicy)
                 throw new InvalidOperationException("The installed test runner does not support explicit scene save policies.");
         }

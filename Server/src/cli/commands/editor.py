@@ -12,12 +12,13 @@ from typing import Optional, Any, assert_never
 
 from pydantic import ValidationError
 from models.editor_readiness import PlayReadinessJob
-from services.test_selectors import test_run_mode
+from services.test_selectors import native_run_mode
 
 from cli.utils.followup import followup_command
 from cli.utils.config import CLIConfig, get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
 from cli.utils.connection import (
+    require_valid_test_selectors,
     run_command,
     run_list_custom_tools,
     handle_unity_errors,
@@ -551,6 +552,8 @@ def _run_test_job_command(
     type=click.Choice(["save", "preserve"]),
     help="Save named dirty scenes or refuse any pending scene edits.",
 )
+@click.option("--case-id", help="Select this single discovered case in the requested mode.")
+@click.option("--snapshot", help="Discovery snapshot returned with --case-id.")
 @click.option(
     "--clear-stuck",
     is_flag=True,
@@ -566,6 +569,8 @@ def run_tests(
     clear_stuck: bool,
     run_timeout_ms: int | None = None,
     scene_save_policy: str | None = None,
+    case_id: str | None = None,
+    snapshot: str | None = None,
 ):
     """Run Unity tests.
 
@@ -584,7 +589,12 @@ def run_tests(
         click.echo(format_output(result, config.format))
         return
 
-    params: dict[str, Any] = {"mode": test_run_mode(mode, scene_save_policy=scene_save_policy)}
+    params: dict[str, Any] = {
+        "mode": native_run_mode(
+            mode, scene_save_policy=scene_save_policy, case_id=case_id, snapshot=snapshot
+        )
+    }
+    require_valid_test_selectors(params)
     if run_timeout_ms is not None:
         params["runTimeoutMs"] = run_timeout_ms
     if details:

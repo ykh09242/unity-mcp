@@ -44,7 +44,7 @@ class PaginatedTestsData(BaseModel):
     snapshot: Snapshot | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description="Pass with nextCursor to reuse this discovery.",
+        description="Pass with nextCursor to reuse discovery, or with a row's case_id and mode to run one addressable case.",
     )
 
 

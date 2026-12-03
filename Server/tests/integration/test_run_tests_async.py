@@ -153,6 +153,42 @@ async def test_run_tests_policy_requires_an_option_aware_editor(monkeypatch, pol
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"case_id": "id:7"},
+        {"snapshot": "a" * 32},
+        {"case_id": "id:7", "snapshot": "expired"},
+        {"case_id": "id:7", "snapshot": "a" * 32, "test_names": "Fixture.Same"},
+    ],
+)
+async def test_incomplete_or_mixed_case_selector_is_refused_before_editor(monkeypatch, arguments):
+    import services.tools.run_tests as mod
+
+    gate = AsyncMock(side_effect=AssertionError("Invalid selection reached preflight."))
+    monkeypatch.setattr(mod, "preflight", gate)
+    result = await mod.run_tests(DummyContext(), **arguments)
+    assert not result.success and result.data["test_job_created"] is False
+    gate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_case_selector_uses_version_guarded_mode(monkeypatch):
+    import services.tools.run_tests as mod
+
+    sender = AsyncMock(return_value={"success": True, "data": {"job_id": "j", "status": "running"}})
+    monkeypatch.setattr(mod, "preflight", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", sender)
+    result = await mod.run_tests(DummyContext(), mode="PlayMode", case_id="id:4", snapshot="b" * 32)
+    assert result.success
+    assert sender.await_args.args[3]["mode"] == {
+        "name": "PlayMode",
+        "snapshot": "b" * 32,
+        "case_id": "id:4",
+    }
+
+
+@pytest.mark.asyncio
 async def test_run_tests_forwards_init_timeout(monkeypatch):
     from services.tools.run_tests import run_tests
 

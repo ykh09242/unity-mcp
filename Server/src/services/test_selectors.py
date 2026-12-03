@@ -15,12 +15,21 @@ _QUOTED_OR_COMMENT = re.compile(
 )
 
 
-def test_run_mode(mode: str, *, scene_save_policy: str | None) -> str | dict:
+def native_run_mode(
+    mode: str, *, scene_save_policy: str | None, case_id: str | None, snapshot: str | None
+) -> str | dict:
     # Old Editors reject a structured mode before starting work. Optional
     # top-level fields alone could be ignored and fall back to a legacy save.
-    if scene_save_policy is None:
-        return mode
-    return {"name": mode, "scene_save_policy": scene_save_policy}
+    options = {
+        key: value
+        for key, value in {
+            "scene_save_policy": scene_save_policy,
+            "case_id": case_id,
+            "snapshot": snapshot,
+        }.items()
+        if value is not None
+    }
+    return {"name": mode, **options} if options else mode
 
 
 def _classify_legacy_token(match: re.Match[str]) -> str:
@@ -83,6 +92,22 @@ def validate_test_selectors(params: dict) -> str | None:
     """Match ToolParams' camel-case precedence and one level of legacy array wrapping."""
     if is_test_cleanup(params):
         return None
+    if {"case_id", "snapshot", "scene_save_policy"} & params.keys():
+        return (
+            "Native test options must be fields of mode with its name, or use the run_tests tool."
+        )
+    options = params.get("mode")
+    if isinstance(options, dict) and ("case_id" in options or "snapshot" in options):
+        case_id, snapshot = options.get("case_id"), options.get("snapshot")
+        if (
+            not isinstance(case_id, str)
+            or not case_id.strip()
+            or not isinstance(snapshot, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", snapshot)
+        ):
+            return "Supply both case_id and the discovery snapshot from get_tests."
+        if any(params.get(key) is not None for keys in _SELECTOR_KEYS for key in keys):
+            return "case_id cannot be combined with other test selectors."
     for wire_key, public_key in _SELECTOR_KEYS:
         value = params.get(wire_key, params.get(public_key))
         if value is not None and not _has_names(value):

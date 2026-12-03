@@ -26,7 +26,7 @@ from services.tools.preflight import RefreshIfDirty, preflight
 from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import lost_test_job_read, unobserved_test_job, wait_for_test_job
-from services.test_selectors import test_run_mode, validate_test_selectors
+from services.test_selectors import native_run_mode, validate_test_selectors
 import transport.unity_transport as unity_transport
 from transport.legacy.unity_connection import (
     async_send_command_with_retry,
@@ -572,12 +572,21 @@ async def run_tests(
         Literal["save", "preserve"] | None,
         "preserve refuses dirty scenes; save writes named dirty scenes and refuses untitled edits. Omit for legacy named-scene saving. Poll scene_preparation for outcomes.",
     ] = None,
+    case_id: Annotated[
+        str | None,
+        "Select one case from get_tests with its mode and snapshot. Ambiguous cases are refused before execution.",
+    ] = None,
+    snapshot: Annotated[str | None, "Discovery snapshot returned with case_id."] = None,
 ) -> RunTestsStartResponse | MCPResponse:
     from services.job_completion import prepare_wait, complete_job
 
     if type(refresh_if_dirty) is not bool:
         return MCPResponse(success=False, message="refresh_if_dirty must be a boolean.")
-    params: dict[str, Any] = {"mode": test_run_mode(mode, scene_save_policy=scene_save_policy)}
+    params: dict[str, Any] = {
+        "mode": native_run_mode(
+            mode, scene_save_policy=scene_save_policy, case_id=case_id, snapshot=snapshot
+        )
+    }
     if not clear_stuck:
         for wire_name, supplied in (
             ("testNames", test_names),

@@ -177,6 +177,62 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(first.Items[0]["full_name"], second.Items[0]["full_name"]);
         }
 
+        [TestCase("duplicate", "test_case_ambiguous")]
+        [TestCase("filtered", "test_case_ambiguous")]
+        [TestCase("generated", "test_case_ambiguous")]
+        [TestCase("expired", "test_discovery_snapshot_invalid")]
+        public async Task SingleCaseRefusalsDoNotCreateOrDispatchJobs(string scenario, string expected)
+        {
+            var left = Leaf("Match", "Fixture.Same");
+            left.Id = "a";
+            var right = Leaf("Other", "Fixture.Same");
+            right.Id = "b";
+            if (scenario == "generated")
+                left.FullName = "Fixture.Same(value GeneratedTestCase0)";
+            using var service = new TestRunnerService((_, done) => done(Suite("Root", left, right)), TimeSpan.FromMinutes(1));
+            var first = await service.GetTestPageAsync(
+                TestMode.EditMode,
+                TimeSpan.FromMinutes(1),
+                new PaginationRequest { PageSize = 50 },
+                scenario == "filtered" ? "Match" : null
+            );
+            Assert.AreEqual(scenario == "filtered" ? 1 : 2, first.TotalCount);
+            Assert.IsNotNull(first.Snapshot);
+            if (scenario == "expired")
+            {
+                var snapshots = (System.Collections.IList)
+                    typeof(TestRunnerService).GetField("_discoverySnapshots", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(service);
+                snapshots[0].GetType().GetField("Expires", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(snapshots[0], -1d);
+            }
+            var field = typeof(MCPServiceLocator).GetField("_testRunnerService", BindingFlags.Static | BindingFlags.NonPublic);
+            var original = field.GetValue(null);
+            try
+            {
+                field.SetValue(null, service);
+                var response = JObject.FromObject(
+                    await MCPForUnity.Editor.Tools.RunTests.HandleCommand(
+                        new JObject
+                        {
+                            ["mode"] = new JObject
+                            {
+                                ["name"] = "EditMode",
+                                ["case_id"] = first.Items[0]["case_id"],
+                                ["snapshot"] = first.Snapshot,
+                            },
+                            ["source_token"] = new string('a', 64),
+                        }
+                    )
+                );
+                Assert.AreEqual(expected, (string)response["error"]);
+                Assert.AreEqual(false, (bool?)response["data"]["test_job_created"]);
+                Assert.IsNotEmpty((string)response["data"]["hint"]);
+            }
+            finally
+            {
+                field.SetValue(null, original);
+            }
+        }
+
         [Test]
         public async Task TwoReadersOfSameFilter_CanContinueAfterBothFirstPages()
         {
