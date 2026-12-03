@@ -46,6 +46,40 @@ def _resource_continuation(route: Mapping) -> list[str]:
     return lines
 
 
+def format_task_search_table(result: SearchResponse, config: CLIConfig) -> str:
+    """Render each route with identifiers that can be copied into the next call."""
+    groups = result["route_groups"]
+    if not groups:
+        return format_task_search(result, config)
+
+    headings = ("Group", "Kind", "Tool or URI", "Action", "Purpose")
+    rows = [
+        (
+            str(index),
+            route["kind"],
+            route.get("tool") or _route_target(route),
+            route.get("operation") or "",
+            _summary(route["purpose"], 80),
+        )
+        for index, group in enumerate(groups, 1)
+        for route in (group["representative"], *group["alternatives"])
+    ]
+    widths = [max(map(len, column)) for column in zip(headings, *rows, strict=True)]
+    lines = [
+        f"Route groups: {len(groups)} shown of {result['total_route_groups']} matches",
+        " | ".join(
+            cell.ljust(width) for cell, width in zip(headings, widths, strict=True)
+        ).rstrip(),
+        "-+-".join("-" * width for width in widths),
+    ]
+    lines.extend(
+        " | ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in rows
+    )
+    lines.extend(("", result["note"]))
+    return "\n".join(lines)
+
+
 def format_task_search(result: SearchResponse, config: CLIConfig) -> str:
     """Show useful suggestions without implying runtime availability or permission."""
     entries = result["results"]

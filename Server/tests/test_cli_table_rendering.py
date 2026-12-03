@@ -1,7 +1,11 @@
 """Table output preserves visible rows without formatting omitted values."""
 
+import json
+
+from click.testing import CliRunner
 import pytest
 
+from cli.main import cli
 from cli.utils.output import format_as_table
 
 
@@ -59,3 +63,38 @@ def test_small_tables_keep_all_rows_without_omission_notice(count):
     assert len(table.splitlines()) == count + 2
     assert table.splitlines()[0].strip().endswith("number")
     assert table.splitlines()[2].strip().endswith("0")
+
+
+@pytest.mark.parametrize(
+    ("surfaces", "query", "kind", "identifier"),
+    [
+        ("tools", "read_console", "tool", "read_console"),
+        (
+            "resources",
+            "shader graph",
+            "resource_template",
+            "mcpforunity://shader/graph/{encoded_path}{?page_size,page_number}",
+        ),
+    ],
+)
+def test_search_table_has_full_route_identifiers(surfaces, query, kind, identifier):
+    args = ["tool", "search", "--route-surfaces", surfaces, "--limit", "1", query]
+    runner = CliRunner()
+    table = runner.invoke(cli, ["--no-project-context", "--format", "table", *args])
+    machine = runner.invoke(cli, ["--no-project-context", "--format", "json", *args])
+    assert table.exit_code == machine.exit_code == 0, (table.output, machine.output)
+    (group,) = json.loads(machine.output)["route_groups"]
+    heading, _, representative = table.output.splitlines()[1:4]
+    assert [value.strip() for value in heading.split("|")] == [
+        "Group",
+        "Kind",
+        "Tool or URI",
+        "Action",
+        "Purpose",
+    ]
+    assert [value.strip() for value in representative.split("|", 4)][:4] == [
+        "1",
+        kind,
+        identifier,
+        group["representative"].get("operation", ""),
+    ]

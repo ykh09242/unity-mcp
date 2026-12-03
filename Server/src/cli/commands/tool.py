@@ -234,6 +234,10 @@ def search(
         from cli.utils.task_search_output import format_task_search
 
         click.echo(format_task_search(result, config))
+    elif config.format == "table":
+        from cli.utils.task_search_output import format_task_search_table
+
+        click.echo(format_task_search_table(result, config))
     else:
         click.echo(format_output(result, config.format))
 
