@@ -1068,7 +1068,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     EditorUtility.DisplayDialog("Invalid Path", "The selected directory does not exist.", "OK");
                     return;
                 }
-                EditorPrefs.SetString(EditorPrefKeys.ClientProjectDirOverride, picked);
+                EditorPrefs.SetString(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, picked);
                 UpdateClientProjectDirVisibility();
                 UpdateClientStatus();
                 McpLog.Info($"Client project directory override set to: {picked}");
@@ -1078,7 +1078,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         private void OnClearProjectDirClicked()
         {
             OnCancelConfigurationPreviewClicked();
-            EditorPrefs.DeleteKey(EditorPrefKeys.ClientProjectDirOverride);
+            EditorPrefs.DeleteKey(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey);
             UpdateClientProjectDirVisibility();
             UpdateClientStatus();
             McpLog.Info("Client project directory override cleared, using Unity project directory.");

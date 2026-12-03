@@ -40,7 +40,7 @@ namespace MCPForUnityTests.Editor.Clients
             registry = typeof(McpClientRegistry).GetField("cached", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
             claudeConfigDirectory = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
             Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", directory);
-            SetString(EditorPrefKeys.ClientProjectDirOverride, directory);
+            SetString(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, directory);
             SetString(EditorPrefKeys.LastStdIoUpgradeVersion, "");
             string executable = Path.Combine(directory, "uvx.exe");
             File.WriteAllText(executable, "synthetic executable; never executed");

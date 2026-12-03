@@ -56,7 +56,7 @@ namespace MCPForUnityTests.Editor.Helpers
             );
             string profileKey = StartupToolProfile.PreferenceKey(ProjectIdentityUtility.GetProjectHash());
             var stringPreferences = new Dictionary<string, (bool Exists, string Value)>();
-            foreach (string key in new[] { EditorPrefKeys.ClientProjectDirOverride, EditorPrefKeys.GitUrlOverride, profileKey })
+            foreach (string key in new[] { ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, EditorPrefKeys.GitUrlOverride, profileKey })
                 stringPreferences[key] = (EditorPrefs.HasKey(key), EditorPrefs.GetString(key, ""));
             var boolPreferences = new Dictionary<string, (bool Exists, bool Value)>();
             foreach (string key in new[] { EditorPrefKeys.UseHttpTransport, EditorPrefKeys.DevModeForceServerRefresh })
@@ -65,7 +65,7 @@ namespace MCPForUnityTests.Editor.Helpers
             try
             {
                 MCPServiceLocator.Register<IPathResolverService>(new SyntheticClientPaths { UvxPath = uvx, ClaudePath = executable });
-                EditorPrefs.SetString(EditorPrefKeys.ClientProjectDirOverride, project);
+                EditorPrefs.SetString(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, project);
                 EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, source);
                 EditorPrefs.SetString(profileKey, "core");
                 EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);

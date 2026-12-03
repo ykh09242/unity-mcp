@@ -99,25 +99,29 @@ namespace MCPForUnity.Editor.Clients
         /// (e.g., plugin developers running CC from the repo root while Unity is open with a test project).
         /// MUST be called from the main Unity thread (accesses Application.dataPath and EditorPrefs).
         /// </summary>
-        internal static string GetClientProjectDir()
+        internal static string GetClientProjectDir() => ResolveProjectDirectory(Path.GetDirectoryName(Application.dataPath));
+
+        internal static string ProjectDirectoryKey(string unityProject)
         {
-            string overrideDir = EditorPrefs.GetString(EditorPrefKeys.ClientProjectDirOverride, string.Empty);
-            if (!string.IsNullOrEmpty(overrideDir) && Directory.Exists(overrideDir))
-                return overrideDir;
-            return Path.GetDirectoryName(Application.dataPath);
+            string path = NormalizePath(Path.GetFullPath(unityProject));
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                path = path.ToUpperInvariant();
+            return EditorPrefKeys.ClientProjectDirOverride + "." + Hash128.Compute(path);
         }
 
-        /// <summary>
-        /// Returns true if a valid client project directory override is set.
-        /// </summary>
-        internal static bool HasClientProjectDirOverride
+        internal static string CurrentProjectDirectoryKey => ProjectDirectoryKey(Path.GetDirectoryName(Application.dataPath));
+
+        internal static string ResolveProjectDirectory(string unityProject)
         {
-            get
-            {
-                string overrideDir = EditorPrefs.GetString(EditorPrefKeys.ClientProjectDirOverride, string.Empty);
-                return !string.IsNullOrEmpty(overrideDir) && Directory.Exists(overrideDir);
-            }
+            string selected = EditorPrefs.GetString(ProjectDirectoryKey(unityProject), string.Empty);
+            return Directory.Exists(selected) ? selected : unityProject;
         }
+
+        internal static bool HasClientProjectDirOverride => Directory.Exists(EditorPrefs.GetString(CurrentProjectDirectoryKey, string.Empty));
+
+        // The legacy global preference has no owner. Each project must explicitly select an external directory.
+        internal static bool HasUnscopedDirectoryPreference =>
+            !EditorPrefs.HasKey(CurrentProjectDirectoryKey) && EditorPrefs.HasKey(EditorPrefKeys.ClientProjectDirOverride);
 
         /// Checks the Claude CLI registration status.
         /// MUST be called from the main Unity thread due to EditorPrefs and Application.dataPath access.

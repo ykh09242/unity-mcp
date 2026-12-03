@@ -335,11 +335,17 @@ namespace MCPForUnity.Editor.Windows
                 toggle.RegisterValueChangedCallback(evt => clientSelections[c.Id] = evt.newValue);
                 clientToggles.Add((c, toggle));
                 clientsList.Add(toggle);
-                if (c is Clients.Configurators.CodexConfigurator)
+                if (c is Clients.Configurators.CodexConfigurator || c is ClaudeCliMcpConfigurator)
                 {
-                    var destination = new Label("Configuration destination: " + c.GetConfigPath())
+                    bool claude = c is ClaudeCliMcpConfigurator;
+                    string description = claude
+                        ? "Local registration directory: " + ClaudeCliMcpConfigurator.GetClientProjectDir()
+                        : "Configuration destination: " + c.GetConfigPath();
+                    if (claude && ClaudeCliMcpConfigurator.HasUnscopedDirectoryPreference)
+                        description += "\nTo use a previous global directory, select it for this project in Client Configuration.";
+                    var destination = new Label(description)
                     {
-                        name = "codex-config-destination",
+                        name = claude ? "claude-registration-directory" : "codex-config-destination",
                         enableRichText = false,
                     };
                     destination.AddToClassList("help-text");

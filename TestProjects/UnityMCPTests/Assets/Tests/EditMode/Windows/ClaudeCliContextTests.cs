@@ -52,8 +52,8 @@ namespace MCPForUnityTests.Editor.Windows
             configPath = Path.Combine(root, ".claude.json");
             originalConfigDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
             Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", root);
-            hadProject = EditorPrefs.HasKey(EditorPrefKeys.ClientProjectDirOverride);
-            originalProject = EditorPrefs.GetString(EditorPrefKeys.ClientProjectDirOverride, "");
+            hadProject = EditorPrefs.HasKey(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey);
+            originalProject = EditorPrefs.GetString(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, "");
             SelectProject(projectA);
             hadRefresh = EditorPrefs.HasKey(EditorPrefKeys.DevModeForceServerRefresh);
             savedRefresh = EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false);
@@ -94,9 +94,9 @@ namespace MCPForUnityTests.Editor.Windows
                 CacheField(pair.Key).SetValue(EditorConfigurationCache.Instance, pair.Value);
             cacheValues.Clear();
             if (hadProject)
-                EditorPrefs.SetString(EditorPrefKeys.ClientProjectDirOverride, originalProject);
+                EditorPrefs.SetString(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, originalProject);
             else
-                EditorPrefs.DeleteKey(EditorPrefKeys.ClientProjectDirOverride);
+                EditorPrefs.DeleteKey(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey);
             if (hadRefresh)
                 EditorPrefs.SetBool(EditorPrefKeys.DevModeForceServerRefresh, savedRefresh);
             else
@@ -110,6 +110,30 @@ namespace MCPForUnityTests.Editor.Windows
             Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", originalConfigDir);
             if (Directory.Exists(root))
                 Directory.Delete(root, true);
+        }
+
+        [Test]
+        public void LocalRegistrationDirectoryIsIsolatedPerUnityProject()
+        {
+            string unityA = Path.Combine(root, "unityA");
+            string unityB = Path.Combine(root, "unityB");
+            string keyA = ClaudeCliMcpConfigurator.ProjectDirectoryKey(unityA);
+            string keyB = ClaudeCliMcpConfigurator.ProjectDirectoryKey(unityB);
+            try
+            {
+                EditorPrefs.SetString(keyA, projectA);
+                Assert.AreEqual(unityB, ClaudeCliMcpConfigurator.ResolveProjectDirectory(unityB));
+                EditorPrefs.SetString(keyB, projectB);
+                Assert.AreEqual(projectB, ClaudeCliMcpConfigurator.ResolveProjectDirectory(unityB));
+                Assert.AreEqual(projectA, ClaudeCliMcpConfigurator.ResolveProjectDirectory(unityA));
+                EditorPrefs.DeleteKey(keyB);
+                Assert.AreEqual(unityB, ClaudeCliMcpConfigurator.ResolveProjectDirectory(unityB));
+            }
+            finally
+            {
+                EditorPrefs.DeleteKey(keyA);
+                EditorPrefs.DeleteKey(keyB);
+            }
         }
 
         [UnityTest]
@@ -423,7 +447,7 @@ namespace MCPForUnityTests.Editor.Windows
 
         private static FieldInfo CacheField(string name) => typeof(EditorConfigurationCache).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance);
 
-        private static void SelectProject(string project) => EditorPrefs.SetString(EditorPrefKeys.ClientProjectDirOverride, project);
+        private static void SelectProject(string project) => EditorPrefs.SetString(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, project);
 
         private static string Label(McpClientConfigSection section) => section.Root.Q<Label>("client-status").text;
 
