@@ -149,6 +149,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
         private int characters;
         internal int ProfileTokenWork;
         internal JObject PreflightCoverage;
+        internal JObject KeyCoverage;
 
         internal static void Fail(string code, string message) => throw new AddressablesException(code, message);
 
@@ -519,12 +520,14 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["has_more"] = start + size < rows.Count,
                 ["content_build_started"] = false,
                 ["limitations"] = new JArray(
-                    "Explicit entries only; folder descendants are not expanded. Reference scanning is bounded to loaded main assets and prefab components.",
+                    "Inspection lists explicit entries. Preflight checks derived folder addresses and bounds reference scanning to explicit main assets and prefab components.",
                     "Profile tokens are inspected syntactically; arbitrary static properties and runtime placeholders are not evaluated. No content build or remote deployment is performed."
                 ),
             };
             if (PreflightCoverage != null)
                 data["reference_scan_coverage"] = PreflightCoverage.DeepClone();
+            if (KeyCoverage != null)
+                data["address_key_coverage"] = KeyCoverage.DeepClone();
             return Bounded(new SuccessResponse("Addressables inspection", data));
         }
 

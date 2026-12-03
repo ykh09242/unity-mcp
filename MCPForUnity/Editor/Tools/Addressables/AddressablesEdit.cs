@@ -58,8 +58,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     address = AddressablesState.Text(request["address"], "address");
                     if (address.Contains('[') && address.Contains(']'))
                         AddressablesState.Fail("invalid_addressables_request", "Addressables addresses cannot contain both '[' and ']'.");
-                    if (((JArray)intended["entries"]).Any(e => e.Value<string>("guid") != guid && e.Value<string>("address") == address))
-                        AddressablesState.Fail("duplicate_address", "The requested address is already assigned to another explicit entry.");
+                    AddressablesKeys.Read(before, guid, address).RequireAvailable(guid, address);
                     row["address"] = address;
                 }
                 else

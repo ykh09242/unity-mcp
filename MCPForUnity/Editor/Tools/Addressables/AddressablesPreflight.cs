@@ -223,16 +223,24 @@ namespace MCPForUnity.Editor.Tools.Addressables
             if (entries.Length > 256)
                 AddressablesState.Fail("addressables_budget_exceeded", "Preflight is limited to256 explicit entries.");
             var issues = new JArray();
+            AddressablesKeys keys = AddressablesKeys.Read(state);
+            state.KeyCoverage = keys.Coverage;
+            if (!state.KeyCoverage.Value<bool>("complete"))
+                Add(issues, "addressables_key_coverage_incomplete", (JObject)state.KeyCoverage.DeepClone());
             foreach (
-                var duplicate in entries
-                    .Where(e => !string.IsNullOrEmpty(e.Value<string>("address")))
-                    .GroupBy(e => e.Value<string>("address"), StringComparer.Ordinal)
+                var duplicate in keys
+                    .Keys.Where(e => !string.IsNullOrEmpty(e.address))
+                    .GroupBy(e => e.address, StringComparer.Ordinal)
                     .Where(g => g.Count() > 1)
             )
                 Add(
                     issues,
                     "duplicate_address",
-                    new JObject { ["address"] = duplicate.Key, ["entry_guids"] = new JArray(duplicate.Select(e => e.Value<string>("guid"))) }
+                    new JObject
+                    {
+                        ["address"] = duplicate.Key,
+                        ["entry_guids"] = new JArray(duplicate.Select(e => e.guid).OrderBy(g => g, StringComparer.Ordinal)),
+                    }
                 );
             int properties = 0,
                 objects = 0;
@@ -362,7 +370,13 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["skipped_array_diagnostic_code"] = "reference_scan_array_skipped",
             };
             state.Revision = AddressablesState.Hash(
-                state.Revision + "|" + sorted.ToString(Formatting.None) + "|" + state.PreflightCoverage.ToString(Formatting.None),
+                state.Revision
+                    + "|"
+                    + sorted.ToString(Formatting.None)
+                    + "|"
+                    + state.PreflightCoverage.ToString(Formatting.None)
+                    + "|"
+                    + state.KeyCoverage.ToString(Formatting.None),
                 "addr1:"
             );
             return sorted;

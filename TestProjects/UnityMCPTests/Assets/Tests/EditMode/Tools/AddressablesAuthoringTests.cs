@@ -1376,6 +1376,76 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void FolderKeysMatchNativeGatherAndRespectExplicitOverrides()
+        {
+            string folderGuid = AssetDatabase.CreateFolder(root, "Scenes");
+            string childPath = root + "/Scenes/Intro.asset";
+            AssetDatabase.CreateAsset(new Texture2D(1, 1), childPath);
+            string childGuid = AssetDatabase.AssetPathToGUID(childPath);
+            object folder = Invoke(settings, "CreateOrMoveEntry", folderGuid, first, false, false);
+            Invoke(folder, "SetAddress", "cinematic", false);
+            var nativeEntries = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(folder.GetType()));
+            if (folder.GetType().GetMethods().Any(m => m.Name == "GatherAllAssets" && m.GetParameters().Length == 5))
+                Invoke(folder, "GatherAllAssets", nativeEntries, false, true, false, null);
+            else
+                Invoke(folder, "GatherAllAssets", nativeEntries, false, true, null);
+            string key = (string)Get(nativeEntries.Cast<object>().Single(e => (string)Get(e, "guid") == childGuid), "address");
+            Assert.AreEqual("cinematic/Intro.asset", key);
+
+            JObject Rename(string guid, string address) =>
+                Call(
+                    "set_address",
+                    new JObject
+                    {
+                        ["entry_guid"] = guid,
+                        ["address"] = address,
+                        ["expected_revision"] = Read()["revision"],
+                    }
+                );
+
+            Assert.AreEqual("duplicate_address", Rename(assetGuid, key).Value<string>("code"));
+            Invoke(entry, "SetAddress", "new/Intro.asset", false);
+            Assert.AreEqual("duplicate_address", Rename(folderGuid, "new").Value<string>("code"));
+            Invoke(entry, "SetAddress", key, false);
+            var preflight = Call("preflight");
+            Assert.IsTrue((bool)preflight["data"]["address_key_coverage"]["complete"], preflight.ToString());
+            CollectionAssert.AreEquivalent(
+                new[] { assetGuid, childGuid },
+                preflight["data"]["items"].Single(i => (string)i["code"] == "duplicate_address")["entry_guids"].Values<string>()
+            );
+            object explicitChild = Invoke(settings, "CreateOrMoveEntry", childGuid, second, false, false);
+            Invoke(explicitChild, "SetAddress", "overridden", false);
+            Assert.IsTrue(Rename(assetGuid, key).Value<bool>("success"));
+            Assert.IsTrue(Rename(folderGuid, "new").Value<bool>("success"));
+            Assert.IsFalse(Call("preflight")["data"]["items"].Any(i => (string)i["code"] == "duplicate_address"));
+        }
+
+        [Test]
+        public void FolderBudgetReportsIncompletePreflightAndRefusesRename()
+        {
+            for (int i = 0; i <= 64; i++)
+            {
+                string guid = AssetDatabase.CreateFolder(root, "Folder" + i);
+                Invoke(settings, "CreateOrMoveEntry", guid, first, false, false);
+            }
+            var result = Call("preflight");
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.IsFalse((bool)result["data"]["address_key_coverage"]["complete"]);
+            Assert.IsTrue(result["data"]["items"].Any(i => (string)i["code"] == "addressables_key_coverage_incomplete"));
+            result = Call(
+                "set_address",
+                new JObject
+                {
+                    ["entry_guid"] = assetGuid,
+                    ["address"] = "unverified",
+                    ["expected_revision"] = Read()["revision"],
+                }
+            );
+            Assert.AreEqual("addressables_key_coverage_incomplete", result.Value<string>("code"));
+            Assert.AreEqual("owned/first", Get(entry, "address"));
+        }
+
+        [Test]
         public void GuardedAddressAndGroupMovePreserveGuidLabelsAssetsAndUndo()
         {
             var nativeSettings = (UnityEngine.Object)settings;
