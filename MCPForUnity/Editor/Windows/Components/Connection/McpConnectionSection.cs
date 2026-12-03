@@ -87,6 +87,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private double lastLocalServerRunningPollTime;
         private string localProbeUrl;
         private Task<LocalHttpServerState> localProbe;
+        private Task<OtherLocalLaunch> otherLaunchProbe;
+        private OtherLocalLaunch otherLaunch;
         private LocalHttpServerState lastLocalServerState;
         private PendingLaunchState pendingLaunch;
         private bool localProbeHasResult;
@@ -728,6 +730,23 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             else
                 ResetLocalProbe();
 
+            if (otherLaunch.Endpoint != null)
+            {
+                bool cancellable = otherLaunch.Pending is PendingLaunchState.Cancellable or PendingLaunchState.Cancelling;
+                startHttpServerButton.style.display = DisplayStyle.Flex;
+                startHttpServerButton.text =
+                    otherLaunch.Ready ? "Stop Server"
+                    : otherLaunch.Pending == PendingLaunchState.Cancelling ? "Retry Cancellation"
+                    : cancellable ? "Cancel Launch"
+                    : "Starting…";
+                startHttpServerButton.SetEnabled(!httpServerToggleInProgress && (otherLaunch.Ready || cancellable));
+                startHttpServerButton.EnableInClassList("server-running", otherLaunch.Ready);
+                startHttpServerButton.tooltip = otherLaunch.Endpoint;
+                if (localServerStatus != null)
+                    localServerStatus.text = "Managed launch: " + otherLaunch.Endpoint + ". Retire this launch before starting another.";
+                UpdateLaunchLogButton(GetCurrentLaunchLogPath(otherLaunch.Endpoint), false);
+                return;
+            }
             bool owned = lastLocalServerState == LocalHttpServerState.OwnedServer;
             bool free = lastLocalServerState == LocalHttpServerState.Unavailable;
             var failure = free && httpLocalSelected && localProbeHasResult ? GetLocalLaunchFailure(localUrl) : default;
@@ -760,7 +779,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 : httpServerToggleInProgress ? "Starting…"
                 : "Start Server";
             startHttpServerButton.EnableInClassList("server-running", owned);
-            startHttpServerButton.SetEnabled(!httpServerToggleInProgress && localProbeHasResult && (owned || (free && canStartLocalServer)));
+            startHttpServerButton.SetEnabled(
+                !httpServerToggleInProgress && localProbeHasResult && (owned || (free && canStartLocalServer && otherLaunchProbe == null))
+            );
             startHttpServerButton.tooltip = canStartLocalServer ? string.Empty : localUrlError;
             if (localServerStatus != null)
                 localServerStatus.text = lastLocalServerState switch
@@ -789,6 +810,13 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         {
             if (!IsHttpLocalSelected() || !EditorConfigurationCache.Instance.UseHttpTransport || HttpEndpointUtility.IsRemoteScope())
                 return;
+            if (otherLaunch.Endpoint != null)
+            {
+                string otherPath = GetCurrentLaunchLogPath(otherLaunch.Endpoint);
+                if (System.IO.File.Exists(otherPath))
+                    revealLaunchLog(otherPath);
+                return;
+            }
             string url = HttpEndpointUtility.GetLocalBaseUrl();
             if (
                 !localProbeHasResult
@@ -810,6 +838,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
         private void ResetLocalProbe()
         {
+            otherLaunchProbe = null;
+            otherLaunch = default;
             localProbeUrl = null;
             localProbe = null;
             lastLocalServerState = LocalHttpServerState.Unavailable;
@@ -833,6 +863,13 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             {
                 lastLocalServerRunningPollTime = now;
                 localProbe = MCPServiceLocator.Server.InspectLocalHttpServerAsync(url);
+                if (otherLaunchProbe == null && MCPServiceLocator.Server is IOtherLocalHttpLaunch tracked)
+                    otherLaunchProbe = tracked.InspectOtherLaunchAsync(url);
+            }
+            if (otherLaunchProbe?.IsCompleted == true)
+            {
+                otherLaunch = otherLaunchProbe.Status == TaskStatus.RanToCompletion ? otherLaunchProbe.Result : default;
+                otherLaunchProbe = null;
             }
             if (localProbe == null || !localProbe.IsCompleted)
                 return;
@@ -923,6 +960,16 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             try
             {
+                if (otherLaunch.Endpoint != null && server is IOtherLocalHttpLaunch tracked)
+                {
+                    if (!IsAutoStartContextCurrent(generation, url))
+                        return;
+                    if (!await tracked.RetireOtherLaunchAsync(otherLaunch))
+                        McpLog.Warn(
+                            (server as ServerManagementService)?.LastStopFailure ?? "Managed launch retirement was not confirmed. Refresh its status and retry."
+                        );
+                    return;
+                }
                 // Check if a local server is running.
                 if (!IsAutoStartContextCurrent(generation, url))
                     return;

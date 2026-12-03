@@ -1094,8 +1094,55 @@ namespace MCPForUnityTests.Editor.Windows
             }
         }
 
-        private sealed class FakeServer : IServerManagementService, ILocalHttpServerStatus, IPendingLocalHttpLaunch, ILocalHttpLaunchDiagnostics
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ChangingPortsRetainsOriginalLaunchControlsUntilRetired(bool ready)
         {
+            UseHttp("local");
+            var section = CreateSection();
+            var dropdown = Get<EnumField>(section, "transportDropdown");
+            dropdown.SetValueWithoutNotify((Enum)Enum.Parse(dropdown.value.GetType(), "HTTPLocal"));
+            var start = new Button();
+            var status = new Label();
+            Set(section, "startHttpServerButton", start);
+            Set(section, "localServerStatus", status);
+            string oldEndpoint = "http://127.0.0.1:19011";
+            server.Other = new OtherLocalLaunch(oldEndpoint, "owner", ready ? PendingLaunchState.Waiting : PendingLaunchState.Cancellable, ready);
+            string selected = "http://127.0.0.1:19012";
+            HttpEndpointUtility.SaveLocalBaseUrl(selected);
+            section.UpdateConnectionStatus();
+            Assert.That(status.text, Does.Contain(oldEndpoint));
+            Assert.AreEqual(ready ? "Stop Server" : "Cancel Launch", start.text);
+            Invoke(section, "OnHttpServerToggleClicked");
+            Assert.AreEqual(oldEndpoint, server.RetiredEndpoint);
+            Assert.AreEqual(selected, HttpEndpointUtility.GetLocalBaseUrl());
+            Assert.AreEqual(0, bridge.StopCalls);
+            Assert.AreEqual("Start Server", start.text);
+            Assert.IsTrue(start.enabledSelf);
+            Invoke(section, "OnHttpServerToggleClicked");
+            Assert.AreEqual(selected, server.StartedEndpoint);
+        }
+
+        private sealed class FakeServer
+            : IServerManagementService,
+                ILocalHttpServerStatus,
+                IPendingLocalHttpLaunch,
+                ILocalHttpLaunchDiagnostics,
+                IOtherLocalHttpLaunch
+        {
+            public OtherLocalLaunch Other;
+            public string RetiredEndpoint,
+                StartedEndpoint;
+
+            public Task<OtherLocalLaunch> InspectOtherLaunchAsync(string selectedUrl) => Task.FromResult(Other);
+
+            public Task<bool> RetireOtherLaunchAsync(OtherLocalLaunch launch)
+            {
+                RetiredEndpoint = launch.Endpoint;
+                Other = default;
+                return Task.FromResult(true);
+            }
+
             public bool Reachable;
             public bool Alive = true;
             public int StopCalls;
@@ -1126,7 +1173,11 @@ namespace MCPForUnityTests.Editor.Windows
 
             public bool ClearUvxCache() => false;
 
-            public bool StartLocalHttpServer(bool quiet = false) => false;
+            public bool StartLocalHttpServer(bool quiet = false)
+            {
+                StartedEndpoint = HttpEndpointUtility.GetLocalBaseUrl();
+                return false;
+            }
 
             public string GetLocalHttpServerLaunchLogPath() => LogPath ?? "fixture-launch.log";
 

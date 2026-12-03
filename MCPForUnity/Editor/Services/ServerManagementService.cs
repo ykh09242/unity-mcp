@@ -25,7 +25,8 @@ namespace MCPForUnity.Editor.Services
             IAsyncLocalHttpServerProbe,
             ILocalHttpServerStatus,
             IPendingLocalHttpLaunch,
-            ILocalHttpLaunchDiagnostics
+            ILocalHttpLaunchDiagnostics,
+            IOtherLocalHttpLaunch
     {
         private readonly IProcessDetector _processDetector;
         private readonly IPidFileManager _pidFileManager;
@@ -505,6 +506,46 @@ namespace MCPForUnity.Editor.Services
             {
                 return PendingLaunchState.Waiting;
             }
+        }
+
+        private (string Endpoint, string Identity) GetTrackedEndpoint()
+        {
+            if (!TryGetLocalHttpServerHandshake(out string pidFile, out string token) || !TryGetPortFromPidFilePath(pidFile, out int port))
+                return default;
+            string identity = _pidFileManager.ComputeShortHash(token);
+            string stored = SessionState.GetString(LaunchLogOwnerKey, "");
+            string prefix = identity + "|";
+            string endpoint =
+                token == _lastLaunchToken ? _lastLaunchEndpoint
+                : stored.StartsWith(prefix, StringComparison.Ordinal) ? stored.Substring(prefix.Length)
+                : null;
+            if (!IsLocalUrl(endpoint) || !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Port != port)
+                endpoint = "http://127.0.0.1:" + port;
+            return (endpoint, identity);
+        }
+
+        async Task<OtherLocalLaunch> IOtherLocalHttpLaunch.InspectOtherLaunchAsync(string selectedUrl)
+        {
+            var tracked = GetTrackedEndpoint();
+            if (tracked.Endpoint == null || tracked.Endpoint == selectedUrl)
+                return default;
+            var pending = GetPendingLaunchState(tracked.Endpoint);
+            if (pending == PendingLaunchState.None)
+                return default;
+            // Inspecting the previous launch must not cancel the selected endpoint's active probe.
+            bool ready =
+                pending == PendingLaunchState.Waiting
+                && await InspectAsync(new Uri(tracked.Endpoint), CancellationToken.None) == LocalHttpServerState.OwnedServer;
+            return tracked == GetTrackedEndpoint() ? new OtherLocalLaunch(tracked.Endpoint, tracked.Identity, pending, ready) : default;
+        }
+
+        Task<bool> IOtherLocalHttpLaunch.RetireOtherLaunchAsync(OtherLocalLaunch launch)
+        {
+            if (launch.Endpoint == null || GetTrackedEndpoint() != (launch.Endpoint, launch.Identity))
+                return Task.FromResult(false);
+            if (launch.Ready)
+                return Task.FromResult(StopLocalHttpServerInternal(quiet: true, endpointOverride: launch.Endpoint));
+            return CancelPendingLaunchAsync(launch.Endpoint);
         }
 
         private bool VerifyInitializingServer(PidFileManager pids, string gate, int port, int pid, string token, bool recheckToken = false)
@@ -1013,12 +1054,12 @@ namespace MCPForUnity.Editor.Services
             hosts.Add(candidate);
         }
 
-        private bool StopLocalHttpServerInternal(bool quiet, int? portOverride = null, bool allowNonLocalUrl = false)
+        private bool StopLocalHttpServerInternal(bool quiet, int? portOverride = null, bool allowNonLocalUrl = false, string endpointOverride = null)
         {
             LastStopFailure = null;
             try
             {
-                string httpUrl = HttpEndpointUtility.GetLocalBaseUrl();
+                string httpUrl = endpointOverride ?? HttpEndpointUtility.GetLocalBaseUrl();
                 if (!allowNonLocalUrl && !IsLocalUrl(httpUrl))
                     return RefuseStop("The configured HTTP URL is not local.", quiet);
                 if (!Uri.TryCreate(httpUrl, UriKind.Absolute, out var configuredUri))
@@ -1354,7 +1395,7 @@ namespace MCPForUnity.Editor.Services
         private string GetCurrentLaunchLogPath(string localUrl, out string launchToken)
         {
             launchToken = null;
-            if (!string.Equals(localUrl, HttpEndpointUtility.GetLocalBaseUrl(), StringComparison.Ordinal))
+            if (!Uri.TryCreate(localUrl, UriKind.Absolute, out var uri))
                 return null;
 
             if (_lastLaunchEndpoint != null)
@@ -1369,7 +1410,7 @@ namespace MCPForUnity.Editor.Services
             )
                 return null;
 
-            string path = GetLocalHttpServerLaunchLogPath();
+            string path = GetLocalHttpServerLaunchLogPath(uri.Port);
             return File.Exists(path) ? path : null;
         }
 

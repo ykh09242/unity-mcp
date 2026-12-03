@@ -30,6 +30,28 @@ namespace MCPForUnity.Editor.Services
         Task<bool> CancelPendingLaunchAsync(string localUrl);
     }
 
+    internal readonly struct OtherLocalLaunch
+    {
+        internal readonly string Endpoint,
+            Identity;
+        internal readonly PendingLaunchState Pending;
+        internal readonly bool Ready;
+
+        internal OtherLocalLaunch(string endpoint, string identity, PendingLaunchState pending, bool ready)
+        {
+            Endpoint = endpoint;
+            Identity = identity;
+            Pending = pending;
+            Ready = ready;
+        }
+    }
+
+    internal interface IOtherLocalHttpLaunch
+    {
+        Task<OtherLocalLaunch> InspectOtherLaunchAsync(string selectedUrl);
+        Task<bool> RetireOtherLaunchAsync(OtherLocalLaunch launch);
+    }
+
     internal interface ILocalHttpLaunchDiagnostics
     {
         (string Reason, string Log) GetLastLaunchFailure(string localUrl);

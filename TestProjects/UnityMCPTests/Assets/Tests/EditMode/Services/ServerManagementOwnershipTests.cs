@@ -662,7 +662,15 @@ namespace MCPForUnityTests.Editor.Services
                     EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.2:" + Port);
                     try
                     {
-                        Assert.IsNull(diagnostics.GetCurrentLaunchLogPath("http://127.0.0.2:" + Port));
+                        string next = "http://127.0.0.1:" + (Port + 1);
+                        EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, next);
+                        var tracked = (IOtherLocalHttpLaunch)recreated;
+                        var original = tracked.InspectOtherLaunchAsync(next).GetAwaiter().GetResult();
+                        Assert.AreEqual(url, original.Endpoint);
+                        Assert.AreEqual(PendingLaunchState.Cancellable, original.Pending);
+                        Assert.IsFalse(tracked.RetireOtherLaunchAsync(new OtherLocalLaunch(url, "stale", original.Pending, false)).Result);
+                        Assert.AreEqual(log, diagnostics.GetCurrentLaunchLogPath(url));
+                        Assert.IsNull(diagnostics.GetCurrentLaunchLogPath(next));
                     }
                     finally
                     {
