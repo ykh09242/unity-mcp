@@ -138,6 +138,8 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
             SetSourceSize(path, 3);
             Assert.AreEqual(Vector3.one * 2, collider.size);
+            collider.center = Vector3.up * 7;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
             JObject undone = Send(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
             Assert.IsTrue(undone.Value<bool>("success"), undone.ToString());
             Assert.AreEqual(Vector3.one * 3, collider.size);
@@ -145,6 +147,7 @@ namespace MCPForUnityTests.Editor.Tools
             collider = sceneFixture.ReopenSavedScene().GetRootGameObjects()[0].GetComponent<BoxCollider>();
             SetSourceSize(path, 4);
             Assert.AreEqual(new Vector3(localX ? 3 : 4, 4, 4), collider.size);
+            Assert.AreEqual(Vector3.up * 7, collider.center);
             using var serialized = new SerializedObject(collider);
             Assert.AreEqual(localX, serialized.FindProperty("m_Size.x").prefabOverride);
             Assert.IsFalse(serialized.FindProperty("m_Size.y").prefabOverride);

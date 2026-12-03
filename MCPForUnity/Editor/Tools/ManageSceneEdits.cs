@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -529,6 +530,10 @@ namespace MCPForUnity.Editor.Tools
 
         private static void RestorePrefabLeaves(Edit edit, SerializedObject serialized, SerializedProperty property)
         {
+            int local = edit.RestoreLeaves & edit.AfterOverrides;
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(edit.Component);
+            if (local != 0)
+                Undo.RegisterCompleteObjectUndo(PrefabUtility.GetPrefabInstanceHandle(root), "Undo MCP property edits");
             for (int i = 0; i < LeafCount(property); i++)
             {
                 int bit = 1 << i;
@@ -536,7 +541,6 @@ namespace MCPForUnity.Editor.Tools
                     continue;
                 using var leaf = Leaf(property, i);
                 SceneEditValues.Write(leaf, LeafValue(edit.After, i));
-                leaf.prefabOverride = true;
             }
             serialized.ApplyModifiedPropertiesWithoutUndo();
             for (int i = 0; i < LeafCount(property); i++)
@@ -547,6 +551,41 @@ namespace MCPForUnity.Editor.Tools
                 using var leaf = Leaf(property, i);
                 PrefabUtility.RevertPropertyOverride(leaf, InteractionMode.UserAction);
             }
+            if (local == 0)
+                return;
+            serialized.Update();
+            int missing = local & ~OverrideMask(property);
+            if (missing == 0)
+                return;
+
+            // Unity removes an override when the assigned value equals today's source.
+            // Reinsert just these authored leaves into the current instance modifications.
+            string path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root);
+            Component source = PrefabUtility.GetCorrespondingObjectFromSourceAtPath(edit.Component, path);
+            if (source == null)
+                throw new InvalidOperationException("The original prefab modification target is unavailable.");
+            var modifications = (PrefabUtility.GetPropertyModifications(root) ?? Array.Empty<PropertyModification>()).ToList();
+            for (int i = 0; i < LeafCount(property); i++)
+            {
+                if ((missing & (1 << i)) == 0)
+                    continue;
+                using var leaf = Leaf(property, i);
+                string propertyPath = leaf.propertyPath;
+                modifications.RemoveAll(mod => mod.target == source && mod.propertyPath == propertyPath);
+                JToken value = LeafValue(edit.After, i);
+                modifications.Add(
+                    new PropertyModification
+                    {
+                        target = source,
+                        propertyPath = propertyPath,
+                        value =
+                            value.Type == JTokenType.Boolean
+                                ? (value.Value<bool>() ? "1" : "0")
+                                : value.Value<float>().ToString("R", CultureInfo.InvariantCulture),
+                    }
+                );
+            }
+            PrefabUtility.SetPropertyModifications(root, modifications.ToArray());
         }
 
         private static JArray Describe(Plan plan) => new JArray(plan.Edits.Select(edit => edit.Describe()));
