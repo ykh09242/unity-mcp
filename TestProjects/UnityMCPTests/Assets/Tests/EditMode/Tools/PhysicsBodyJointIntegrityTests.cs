@@ -386,6 +386,70 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ThreeDimensionalRemovalPreservesJointIdentityAndRestoresConnectedBodiesOnUndo()
+        {
+            var go = Body();
+            var first = go.AddComponent<HingeJoint>();
+            var second = go.AddComponent<HingeJoint>();
+            var fixedJoint = go.AddComponent<FixedJoint>();
+            var firstBody = Body().GetComponent<Rigidbody>();
+            var secondBody = Body().GetComponent<Rigidbody>();
+            first.connectedBody = firstBody;
+            second.connectedBody = secondBody;
+            fixedJoint.connectedBody = firstBody;
+
+            Undo.IncrementCurrentGroup();
+            var defaultRemoval = Send(go, "remove_joint", new JObject { ["joint_type"] = "hinge" });
+            Assert.IsTrue(defaultRemoval.Value<bool>("success"), defaultRemoval.ToString());
+            Assert.AreEqual(1, defaultRemoval["data"].Value<int>("removedCount"));
+            Assert.IsTrue(first == null);
+            CollectionAssert.AreEqual(new[] { second }, go.GetComponents<HingeJoint>());
+            Assert.AreSame(secondBody, second.connectedBody);
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(new[] { firstBody, secondBody }, go.GetComponents<HingeJoint>().Select(joint => joint.connectedBody));
+
+            var retained = go.GetComponents<HingeJoint>()[0];
+            Undo.IncrementCurrentGroup();
+            var indexedRemoval = Send(go, "remove_joint", new JObject { ["joint_type"] = "hinge", ["component_index"] = 1 });
+            Assert.IsTrue(indexedRemoval.Value<bool>("success"), indexedRemoval.ToString());
+            Assert.AreEqual(1, indexedRemoval["data"].Value<int>("removedCount"));
+            CollectionAssert.AreEqual(new[] { retained }, go.GetComponents<HingeJoint>());
+            Assert.AreSame(firstBody, retained.connectedBody);
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(new[] { firstBody, secondBody }, go.GetComponents<HingeJoint>().Select(joint => joint.connectedBody));
+
+            Undo.IncrementCurrentGroup();
+            var bulkRemoval = Send(go, "remove_joint", new JObject());
+            Assert.IsTrue(bulkRemoval.Value<bool>("success"), bulkRemoval.ToString());
+            Assert.AreEqual(3, bulkRemoval["data"].Value<int>("removedCount"));
+            Assert.IsEmpty(go.GetComponents<Joint>());
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(new[] { firstBody, secondBody }, go.GetComponents<HingeJoint>().Select(joint => joint.connectedBody));
+            Assert.AreSame(firstBody, go.GetComponent<FixedJoint>().connectedBody);
+        }
+
+        [Test]
+        public void TwoDimensionalTypedRemovalDefaultsToFirstJoint()
+        {
+            var go = Body(twoD: true);
+            var first = go.AddComponent<HingeJoint2D>();
+            var second = go.AddComponent<HingeJoint2D>();
+            var firstBody = Body(twoD: true).GetComponent<Rigidbody2D>();
+            var secondBody = Body(twoD: true).GetComponent<Rigidbody2D>();
+            first.connectedBody = firstBody;
+            second.connectedBody = secondBody;
+            Undo.IncrementCurrentGroup();
+            var response = Send(go, "remove_joint", new JObject { ["joint_type"] = "hinge" });
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(1, response["data"].Value<int>("removedCount"));
+            Assert.IsTrue(first == null);
+            CollectionAssert.AreEqual(new[] { second }, go.GetComponents<HingeJoint2D>());
+            Assert.AreSame(secondBody, second.connectedBody);
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(new[] { firstBody, secondBody }, go.GetComponents<HingeJoint2D>().Select(joint => joint.connectedBody));
+        }
+
+        [Test]
         public void IndexedDeletion_RemovesOnlyRequestedOwnedJoint()
         {
             var go = Body();

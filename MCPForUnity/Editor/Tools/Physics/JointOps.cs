@@ -377,19 +377,14 @@ namespace MCPForUnity.Editor.Tools.Physics
                 }
 
                 var components = go.GetComponents(jointComponentType);
-
-                if (componentIndex.HasValue)
-                {
-                    if (componentIndex.Value < 0 || componentIndex.Value >= components.Length)
-                        return new ErrorResponse(
-                            $"component_index {componentIndex.Value} out of range. Found {components.Length} '{jointComponentType.Name}' joint(s) on '{go.name}'."
-                        );
-                    jointsToRemove.Add(components[componentIndex.Value]);
-                }
-                else
-                {
-                    jointsToRemove.AddRange(components);
-                }
+                if (components.Length == 0 && !componentIndex.HasValue)
+                    return new ErrorResponse($"No joints of type '{jointTypeStr}' found on '{go.name}'.");
+                int index = componentIndex ?? 0;
+                if (index < 0 || index >= components.Length)
+                    return new ErrorResponse(
+                        $"component_index {index} out of range. Found {components.Length} '{jointComponentType.Name}' joint(s) on '{go.name}'."
+                    );
+                jointsToRemove.Add(components[index]);
             }
             else
             {
@@ -401,10 +396,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             }
 
             if (jointsToRemove.Count == 0)
-            {
-                string typeInfo = string.IsNullOrEmpty(jointTypeStr) ? "" : $" of type '{jointTypeStr}'";
-                return new ErrorResponse($"No joints{typeInfo} found on '{go.name}'.");
-            }
+                return new ErrorResponse($"No joints found on '{go.name}'.");
 
             int removedCount = 0;
             var verification = new PostEditVerification.Batch();
