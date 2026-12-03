@@ -31,7 +31,9 @@ namespace MCPForUnity.Editor.Tools
 
         internal static object Handle(JObject parameters, bool edit)
         {
-            Resolve(parameters, out Material source, out Renderer renderer, out int slot);
+            var selectionError = Resolve(parameters, edit, out Material source, out Renderer renderer, out int slot);
+            if (selectionError != null)
+                return selectionError;
             if (source.shader == null)
                 throw new ArgumentException("Material has no shader.");
             if (!edit)
@@ -148,8 +150,9 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static void Resolve(JObject parameters, out Material material, out Renderer renderer, out int slot)
+        private static ErrorResponse Resolve(JObject parameters, bool edit, out Material material, out Renderer renderer, out int slot)
         {
+            material = null;
             renderer = null;
             slot = 0;
             bool hasPath = parameters["materialPath"] != null;
@@ -171,14 +174,18 @@ namespace MCPForUnity.Editor.Tools
             {
                 if (parameters["target"].Type != JTokenType.String || string.IsNullOrWhiteSpace(parameters["target"].Value<string>()))
                     throw new ArgumentException("target must be a nonempty GameObject identifier.");
-                var instruction = new JObject { ["find"] = parameters["target"] };
-                if (parameters["searchMethod"] != null)
+                var method = parameters["searchMethod"];
+                if (method != null && method.Type != JTokenType.String)
+                    throw new ArgumentException("searchMethod must be a string.");
+                GameObject gameObject;
+                if (edit)
                 {
-                    if (parameters["searchMethod"].Type != JTokenType.String)
-                        throw new ArgumentException("searchMethod must be a string.");
-                    instruction["method"] = parameters["searchMethod"];
+                    var error = ManageMaterial.ResolveRendererMutationTarget(parameters.Value<string>("target"), method?.Value<string>(), out gameObject);
+                    if (error != null)
+                        return error;
                 }
-                var gameObject = ObjectResolver.Resolve(instruction, typeof(GameObject)) as GameObject;
+                else
+                    gameObject = ObjectResolver.Resolve<GameObject>(new JObject { ["find"] = parameters["target"], ["method"] = method });
                 renderer = gameObject != null ? gameObject.GetComponent<Renderer>() : null;
                 if (renderer == null)
                     throw new ArgumentException("Target GameObject was not found or has no Renderer.");
@@ -192,6 +199,7 @@ namespace MCPForUnity.Editor.Tools
             }
             if (material == null)
                 throw new ArgumentException("Material was not found or selected slot is empty.");
+            return null;
         }
 
         private static List<Action<Material>> Prepare(Material source, JObject patch)

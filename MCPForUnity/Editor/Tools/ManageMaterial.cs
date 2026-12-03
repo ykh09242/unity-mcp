@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Tools.GameObjects;
 using MCPForUnity.Editor.Tools.Graphics;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
@@ -234,6 +235,19 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        internal static ErrorResponse ResolveRendererMutationTarget(string target, string searchMethod, out GameObject go)
+        {
+            // An explicit asset path addresses one prefab root, independently of scene search.
+            if (AssetPathUtility.NormalizeSeparators(target).StartsWith("Assets/", StringComparison.Ordinal))
+            {
+                go = ObjectResolver.Resolve<GameObject>(new JObject { ["find"] = target });
+                return go != null ? null : new ErrorResponse($"Could not find target GameObject: {target}");
+            }
+            if (string.Equals(searchMethod, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase))
+                searchMethod = null;
+            return ManageGameObjectCommon.ResolveMutationTarget(target, searchMethod?.ToLowerInvariant(), out go);
+        }
+
         private static object AssignMaterialToRenderer(JObject @params)
         {
             string target = @params["target"]?.ToString();
@@ -250,15 +264,9 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("target and materialPath are required");
             }
 
-            var goInstruction = new JObject { ["find"] = target };
-            if (!string.IsNullOrEmpty(searchMethod))
-                goInstruction["method"] = searchMethod;
-
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-            if (go == null)
-            {
-                return new ErrorResponse($"Could not find target GameObject: {target}");
-            }
+            var selectionError = ResolveRendererMutationTarget(target, searchMethod, out GameObject go);
+            if (selectionError != null)
+                return selectionError;
 
             if (!go.TryGetComponent(out Renderer renderer))
             {
@@ -341,15 +349,9 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Invalid color format: {e.Message}");
             }
 
-            var goInstruction = new JObject { ["find"] = target };
-            if (!string.IsNullOrEmpty(searchMethod))
-                goInstruction["method"] = searchMethod;
-
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
-            if (go == null)
-            {
-                return new ErrorResponse($"Could not find target GameObject: {target}");
-            }
+            var selectionError = ResolveRendererMutationTarget(target, searchMethod, out GameObject go);
+            if (selectionError != null)
+                return selectionError;
 
             if (!go.TryGetComponent(out Renderer renderer))
             {

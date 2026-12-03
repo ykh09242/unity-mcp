@@ -83,6 +83,71 @@ namespace MCPForUnityTests.Editor.Tools
             );
         }
 
+        [TestCase("set_renderer_color")]
+        [TestCase("assign_material_to_renderer")]
+        [TestCase("set_render_state")]
+        public void AmbiguousRendererEditPreservesBothMaterialsUntilSelectedById(string action)
+        {
+            var other = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            other.transform.SetParent(_go.transform);
+            other.name = _go.name;
+            var otherRenderer = other.GetComponent<Renderer>();
+            var otherMaterial = new Material(_material);
+            string otherPath = _root + "/Other.mat";
+            string firstPath = _root + "/Source.mat";
+            AssetDatabase.CreateAsset(otherMaterial, otherPath);
+            otherRenderer.sharedMaterial = otherMaterial;
+            byte[] firstBytes = File.ReadAllBytes(AbsolutePath(firstPath));
+            byte[] otherBytes = File.ReadAllBytes(AbsolutePath(otherPath));
+            string property = MaterialOps.GetMainColorPropertyName(_material);
+            Color firstColor = _material.GetColor(property);
+            Color otherColor = otherMaterial.GetColor(property);
+            int queue = otherMaterial.renderQueue + 1;
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["target"] = _go.name,
+                ["mode"] = "shared",
+            };
+            if (action == "set_renderer_color")
+                request["color"] = new JArray(1, 0, 0, 1);
+            else if (action == "assign_material_to_renderer")
+                request["materialPath"] = firstPath;
+            else
+                request["renderState"] = new JObject { ["render_queue"] = queue };
+
+            var refused = JObject.FromObject(ManageMaterial.HandleCommand(request));
+
+            Assert.AreEqual("ambiguous_target", refused.Value<string>("code"), refused.ToString());
+            CollectionAssert.AreEquivalent(
+                new[] { _go.GetInstanceIDCompat(), other.GetInstanceIDCompat() },
+                refused["data"]["candidates"].Select(candidate => candidate.Value<int>("instanceID"))
+            );
+            Assert.AreSame(_material, _go.GetComponent<Renderer>().sharedMaterial);
+            Assert.AreSame(otherMaterial, otherRenderer.sharedMaterial);
+            Assert.AreEqual(otherColor, otherMaterial.GetColor(property));
+            Assert.AreNotEqual(queue, otherMaterial.renderQueue);
+            CollectionAssert.AreEqual(otherBytes, File.ReadAllBytes(AbsolutePath(otherPath)));
+
+            request["target"] = other.GetInstanceIDCompat().ToString();
+            request["searchMethod"] = "by_id";
+            var applied = JObject.FromObject(ManageMaterial.HandleCommand(request));
+
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreSame(_material, _go.GetComponent<Renderer>().sharedMaterial);
+            Assert.AreEqual(firstColor, _material.GetColor(property));
+            CollectionAssert.AreEqual(firstBytes, File.ReadAllBytes(AbsolutePath(firstPath)));
+            if (action == "set_renderer_color")
+            {
+                Assert.AreEqual(Color.red, otherMaterial.GetColor(property));
+                CollectionAssert.AreNotEqual(otherBytes, File.ReadAllBytes(AbsolutePath(otherPath)));
+            }
+            else if (action == "assign_material_to_renderer")
+                Assert.AreSame(_material, otherRenderer.sharedMaterial);
+            else
+                Assert.AreEqual(queue, otherMaterial.renderQueue);
+        }
+
         [TestCase("instance", 2)]
         [TestCase("shared", -1)]
         [TestCase("create_unique", 2)]
