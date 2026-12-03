@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -36,27 +37,45 @@ namespace MCPForUnity.Editor.Services
         public JObject PackageObservation { get; set; }
     }
 
+    internal enum PackageIdentifierKind
+    {
+        Invalid,
+        Registry,
+        Git,
+        File,
+    }
+
     internal static class PackageRecoveryIdentity
     {
-        internal static bool IsSourceIdentifier(string identifier)
+        internal static (PackageIdentifierKind Kind, string Normalized, string Name, string Version) Parse(string identifier)
         {
-            return !string.IsNullOrEmpty(identifier)
-                && (
-                    identifier.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                    || identifier.StartsWith("git", StringComparison.OrdinalIgnoreCase)
-                    || identifier.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)
-                    || identifier.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
-                    || identifier.EndsWith(".git", StringComparison.OrdinalIgnoreCase)
-                );
+            if (string.IsNullOrWhiteSpace(identifier))
+                return default;
+            if (identifier.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                return (PackageIdentifierKind.File, identifier, identifier, null);
+            if (
+                Regex.IsMatch(identifier, @"\A(?:git\+)?(?:https?|git|ssh)://|\Agit\+file://", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                || Regex.IsMatch(identifier, @"\A[^\s:@/]+@[^\s:/]+:[^\s]+\z")
+            )
+                return (PackageIdentifierKind.Git, identifier, identifier, null);
+
+            int at = identifier.IndexOf('@');
+            string name = (at < 0 ? identifier : identifier.Substring(0, at)).ToLowerInvariant();
+            if (name.IndexOf('.') >= 1 && name.IndexOf('.') < name.Length - 1 && Regex.IsMatch(name, @"\A[a-z][a-z0-9._-]+\z"))
+                return (PackageIdentifierKind.Registry, name + (at < 0 ? "" : identifier.Substring(at)), name, at < 0 ? null : identifier.Substring(at + 1));
+            // Retain previously supported relative Git paths without mistaking registry names ending in .git for paths.
+            if (!identifier.Contains("://") && identifier.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+                return (PackageIdentifierKind.Git, identifier, identifier, null);
+            return default;
         }
+
+        internal static bool IsSourceIdentifier(string identifier) =>
+            !string.IsNullOrEmpty(identifier) && Parse(identifier).Kind != PackageIdentifierKind.Registry;
 
         internal static bool MatchesVersion(PackageInfo info, string identifier)
         {
-            if (IsSourceIdentifier(identifier))
-                return true;
-
-            int atIndex = identifier?.IndexOf('@') ?? -1;
-            return atIndex < 0 || atIndex == identifier.Length - 1 || string.Equals(info.version, identifier.Substring(atIndex + 1), StringComparison.Ordinal);
+            var parsed = Parse(identifier);
+            return parsed.Kind != PackageIdentifierKind.Invalid && (string.IsNullOrEmpty(parsed.Version) || info.version == parsed.Version);
         }
 
         internal static bool MatchesSource(PackageInfo info, string identifier, string packagesDirectory)
@@ -271,9 +290,8 @@ namespace MCPForUnity.Editor.Services
             }
             try
             {
-                string packageName = ExtractPackageName(job.Package);
                 var allPackages = recoveryPackages ??= RegisteredPackagesReader();
-                var info = FindPackageInfo(allPackages, packageName, job.Package);
+                var info = FindPackageInfo(allPackages, job.Package);
 
                 bool desiredState = job.Operation switch
                 {
@@ -310,10 +328,13 @@ namespace MCPForUnity.Editor.Services
         /// <summary>
         /// Find a PackageInfo by name, falling back to packageId or git/local source for non-standard identifiers.
         /// </summary>
-        private static PackageInfo FindPackageInfo(PackageInfo[] allPackages, string packageName, string originalIdentifier)
+        private static PackageInfo FindPackageInfo(PackageInfo[] allPackages, string originalIdentifier)
         {
-            if (!PackageRecoveryIdentity.IsSourceIdentifier(originalIdentifier))
-                return allPackages.FirstOrDefault(p => string.Equals(p.name, packageName, StringComparison.OrdinalIgnoreCase));
+            var parsed = PackageRecoveryIdentity.Parse(originalIdentifier);
+            if (parsed.Kind == PackageIdentifierKind.Invalid)
+                throw new ArgumentException("Unknown package identifier.");
+            if (parsed.Kind == PackageIdentifierKind.Registry)
+                return allPackages.FirstOrDefault(p => string.Equals(p.name, parsed.Name, StringComparison.OrdinalIgnoreCase));
 
             string packagesDirectory = originalIdentifier.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
                 ? Path.GetFullPath(Path.Combine(UnityEngine.Application.dataPath, "..", "Packages"))
@@ -321,22 +342,7 @@ namespace MCPForUnity.Editor.Services
             return allPackages.FirstOrDefault(p => PackageRecoveryIdentity.MatchesSource(p, originalIdentifier, packagesDirectory));
         }
 
-        internal static string ExtractPackageName(string packageIdentifier)
-        {
-            if (string.IsNullOrEmpty(packageIdentifier))
-                return packageIdentifier;
-
-            if (PackageRecoveryIdentity.IsSourceIdentifier(packageIdentifier))
-                return packageIdentifier;
-
-            // Strip version: "com.unity.foo@1.0.0" -> "com.unity.foo"
-            int atIndex = packageIdentifier.IndexOf('@');
-            if (atIndex > 0)
-                return packageIdentifier.Substring(0, atIndex);
-
-            // Git URLs and file: paths — can't reliably extract name, return as-is
-            return packageIdentifier;
-        }
+        internal static string ExtractPackageName(string packageIdentifier) => PackageRecoveryIdentity.Parse(packageIdentifier).Name ?? packageIdentifier;
 
         internal static void AppendActivity(List<OperationActivityRow> rows)
         {

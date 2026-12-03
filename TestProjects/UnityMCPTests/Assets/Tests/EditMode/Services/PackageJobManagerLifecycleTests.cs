@@ -297,7 +297,46 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("1.0.0", PackageJobManager.GetJob(id).ResultVersion);
         }
 
-        private static UnityEditor.PackageManager.PackageInfo PackageInfoFixture()
+        [TestCase("GITLAB.tool.runtime@1.0.0", "gitlab.tool.runtime", "1.0.0", UnityEditor.PackageManager.PackageSource.Registry)]
+        [TestCase("http.tools.git", "http.tools.git", "1.0.0", UnityEditor.PackageManager.PackageSource.Registry)]
+        [TestCase(
+            "git+https://fixture.test/repo.git#main",
+            "com.fixture.tool",
+            "https://fixture.test/repo.git#main",
+            UnityEditor.PackageManager.PackageSource.Git
+        )]
+        [TestCase("build@fixture.test:repo#main", "com.fixture.tool", "build@fixture.test:repo#main", UnityEditor.PackageManager.PackageSource.Git)]
+        public void AdmittedIdentifiersRecoverAddAndRemovalAgainstTheSameRegistration(
+            string request,
+            string name,
+            string installedId,
+            UnityEditor.PackageManager.PackageSource source
+        )
+        {
+            var admission = ManagePackages.ValidatePackageIdentifier(request);
+            Assert.IsTrue(admission.isValid, admission.warning);
+            var info = PackageInfoFixture(name, installedId, source);
+            foreach (var operation in new[] { "add", "remove" })
+            {
+                var job = new PackageJob
+                {
+                    Operation = operation,
+                    Package = admission.normalized,
+                    Status = PackageJobStatus.Running,
+                };
+                RecoverWithSnapshot(job, 123, new[] { info });
+                Assert.AreEqual(operation == "add", (bool)job.PackageObservation["desired_state_observed"]);
+                RecoverWithSnapshot(job, 456, System.Array.Empty<UnityEditor.PackageManager.PackageInfo>());
+                Assert.AreEqual(operation == "remove", (bool)job.PackageObservation["desired_state_observed"]);
+                Assert.AreEqual(PackageJobStatus.Unknown, job.Status);
+            }
+        }
+
+        private static UnityEditor.PackageManager.PackageInfo PackageInfoFixture(
+            string name = "com.fixture.tool",
+            string installedId = "1.0.0",
+            UnityEditor.PackageManager.PackageSource source = UnityEditor.PackageManager.PackageSource.Embedded
+        )
         {
             var type = typeof(UnityEditor.PackageManager.PackageInfo);
             var value = (UnityEditor.PackageManager.PackageInfo)
@@ -305,10 +344,10 @@ namespace MCPForUnityTests.Editor.Services
             foreach (
                 var pair in new Dictionary<string, object>
                 {
-                    ["m_Name"] = "com.fixture.tool",
+                    ["m_Name"] = name,
                     ["m_Version"] = "1.0.0",
-                    ["m_Source"] = UnityEditor.PackageManager.PackageSource.Embedded,
-                    ["m_PackageId"] = "com.fixture.tool@1.0.0",
+                    ["m_Source"] = source,
+                    ["m_PackageId"] = name + "@" + installedId,
                 }
             )
                 type.GetField(pair.Key, BindingFlags.Instance | BindingFlags.NonPublic).SetValue(value, pair.Value);

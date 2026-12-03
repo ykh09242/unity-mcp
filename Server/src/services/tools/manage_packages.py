@@ -52,7 +52,7 @@ def _has_source_credentials(value: str) -> bool:
     try:
         parsed = urlsplit(source)
         _ = parsed.port
-        if not parsed.scheme or not parsed.netloc:
+        if not parsed.scheme or not parsed.netloc and parsed.scheme != "file":
             return True
         if parsed.username is not None and (
             parsed.scheme != "ssh" or parsed.password is not None or ":" in unquote(parsed.username)

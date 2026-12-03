@@ -1161,44 +1161,25 @@ namespace MCPForUnity.Editor.Tools
             return description.Substring(0, maxLength) + "...";
         }
 
-        private static (bool isValid, string warning, string normalized) ValidatePackageIdentifier(string package)
+        internal static (bool isValid, string warning, string normalized) ValidatePackageIdentifier(string package)
         {
             if (string.IsNullOrWhiteSpace(package))
                 return (false, "Package identifier cannot be empty.", null);
             if (PackageSourceSecurity.HasCredentials(package))
                 return (false, "Package sources must not contain credentials or unsupported URL queries.", null);
 
-            // Git URLs — allow but warn
-            if (
-                package.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                || package.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                || package.StartsWith("git://", StringComparison.OrdinalIgnoreCase)
-                || package.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)
-                || package.EndsWith(".git", StringComparison.OrdinalIgnoreCase)
-                || Regex.IsMatch(package, @"^[^\s:@/]+@[^\s:/]+:[^\s]+$")
-            )
+            var parsed = PackageRecoveryIdentity.Parse(package);
+            return parsed.Kind switch
             {
-                return (true, $"Installing from git URL. Ensure this is a trusted source — git packages execute code on import.", package);
-            }
-
-            // File paths — allow but warn
-            if (package.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
-            {
-                return (true, $"Installing from local path. Ensure this path contains trusted package code.", package);
-            }
-
-            // Normal package ID: lowercase the name portion (Unity requires lowercase)
-            string normalized = package.Contains('@')
-                ? package.Substring(0, package.IndexOf('@')).ToLowerInvariant() + package.Substring(package.IndexOf('@'))
-                : package.ToLowerInvariant();
-
-            string name = normalized.Contains('@') ? normalized.Substring(0, normalized.IndexOf('@')) : normalized;
-            if (!Regex.IsMatch(name, @"^[a-z][a-z0-9._-]*(\.[a-z0-9._-]+)+$"))
-            {
-                return (false, $"'{package}' is not a valid package identifier. Expected format: com.company.package or com.company.package@version.", null);
-            }
-
-            return (true, null, normalized);
+                PackageIdentifierKind.Git => (
+                    true,
+                    "Installing from git URL. Ensure this is a trusted source — git packages execute code on import.",
+                    parsed.Normalized
+                ),
+                PackageIdentifierKind.File => (true, "Installing from local path. Ensure this path contains trusted package code.", parsed.Normalized),
+                PackageIdentifierKind.Registry => (true, null, parsed.Normalized),
+                _ => (false, $"'{package}' is not a valid package identifier. Expected format: com.company.package or com.company.package@version.", null),
+            };
         }
 
         private static string[] GetDependentPackages(string packageName)

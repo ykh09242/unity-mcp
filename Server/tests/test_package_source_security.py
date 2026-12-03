@@ -40,8 +40,11 @@ async def test_credential_source_is_rejected_before_dispatch(source):
         "git@host:repo.git#main",
         "ssh://git@host/repo.git",
         "https://host/repo.git?path=/Packages/tool#main",
+        "git+https://host/repo.git?path=/Packages/tool#main",
+        "git+file:///fixture/repo.git#main",
         "file:../Fixture",
         "com.fixture.tool@1.2.3",
+        "gitlab.tool.runtime@1.2.3",
     ],
 )
 async def test_credential_free_git_and_registry_sources_are_preserved(source):
