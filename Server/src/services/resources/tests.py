@@ -142,7 +142,7 @@ async def get_tests_for_mode(
     uri=_TEST_PAGE_URI,
     name="get_tests_page",
     description="Reads a page of Unity tests for All, EditMode, or PlayMode. "
-    "Follow next_uri to read another page using the same mode and returned nextCursor.",
+    "Follow the returned next_uri to preserve its mode, offset and optional discovery snapshot.",
 )
 async def get_tests_page(
     ctx: Context,
@@ -151,7 +151,7 @@ async def get_tests_page(
         str,
         Field(
             pattern=r"^[0-9]{1,10}(?:\.[0-9a-f]{32})?$",
-            description="The cursor segment from next_uri.",
+            description="Cursor segment from next_uri, either a decimal offset or offset.snapshot with a 32-character lowercase hexadecimal snapshot ID.",
         ),
     ],
 ) -> GetTestsResponse | MCPResponse:

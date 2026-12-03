@@ -56,6 +56,10 @@ For the next page, copy `data.nextCursor` and `data.snapshot` from the response.
 }
 ```
 
-If the response omits `snapshot`, pass just the returned `nextCursor` as `cursor` with the same filters. This requests a fresh discovery at that offset. If a pinned request returns `test_discovery_snapshot_invalid`, restart with the first-page arguments. Stop when `hasMore` is false.
+A snapshot preserves the first page's total and native discovery order across all pages. With both modes selected, Edit Mode tests come first, followed by Play Mode tests. The Editor can keep four snapshots at once and evicts the oldest when it needs another slot. Each snapshot expires five minutes after creation. Project changes, compilation, play-mode transitions and Editor reloads also invalidate snapshots.
+
+The Editor issues a snapshot for a first page with more matches when the full filtered listing fits within **8,192 rows** and **1,048,576 UTF-16 code units** summed across row values. Older Editors and larger listings can return `nextCursor` without a snapshot. In that case, send the integer cursor with the same filters. This discovers the current list again, so changes between calls can move a case across the page boundary.
+
+If a pinned request returns `test_discovery_snapshot_invalid`, restart at cursor zero to enumerate a new sequence. To inspect the current list from the previous offset, resend that integer cursor and omit `snapshot`. Stop when `hasMore` is false. Resource readers can follow each returned `next_uri` directly.
 <!-- examples:end -->
 
