@@ -115,12 +115,11 @@ namespace MCPForUnity.Editor.Tools.Vfx
 
             EnsureParticleRendererMaterial(ParticleCommon.FindParticleSystemRenderer(ps));
 
-            // Stop particle system if it's playing and duration needs to be changed
-            bool wasPlaying = ps.isPlaying;
-            bool needsStop = @params["duration"] != null && wasPlaying;
+            // Changing duration requires stopping the selected system while its children keep simulating.
+            bool needsStop = @params["duration"] != null && ps.isPlaying;
             if (needsStop)
             {
-                ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                ps.Stop(withChildren: false, ParticleSystemStopBehavior.StopEmittingAndClear);
             }
 
             Undo.RecordObject(ps, "Set ParticleSystem Main");
@@ -129,9 +128,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
             EditorUtility.SetDirty(ps);
 
             // Restart particle system if it was playing
-            if (needsStop && wasPlaying)
+            if (needsStop)
             {
-                ps.Play(true);
+                ps.Play(withChildren: false);
                 changes.Add("(restarted after duration change)");
             }
 

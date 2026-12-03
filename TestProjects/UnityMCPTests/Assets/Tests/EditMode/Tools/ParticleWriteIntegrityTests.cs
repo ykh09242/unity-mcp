@@ -466,21 +466,36 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(child.isPlaying);
         }
 
-        [Test]
-        public void ValidDurationChangeRestartsRootAndChild()
+        [TestCase("stopped")]
+        [TestCase("paused")]
+        [TestCase("playing")]
+        public void ValidDurationChangeRestartsOnlyRoot(string childState)
         {
             AssignUsableMaterial();
             particles.Play(true);
             particles.Emit(3);
-            child.Emit(2);
+            if (childState == "stopped")
+                child.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+            else
+                child.Emit(2);
+            if (childState == "paused")
+                child.Pause(false);
+            Assert.AreEqual(childState == "stopped", child.isStopped);
+            Assert.AreEqual(childState == "paused", child.isPaused);
+            Assert.AreEqual(childState == "playing", child.isPlaying);
+            int childParticleCount = childState == "stopped" ? 0 : 2;
+            Assert.AreEqual(childParticleCount, child.particleCount);
+
             JObject response = Call("particle_set_main", JObject.Parse("{duration:'3',looping:false,maxParticles:0}"));
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());
             Assert.AreEqual(3f, particles.main.duration);
             Assert.IsFalse(particles.main.loop);
             Assert.IsTrue(particles.isPlaying);
-            Assert.IsTrue(child.isPlaying);
+            Assert.AreEqual(childState == "stopped", child.isStopped);
+            Assert.AreEqual(childState == "paused", child.isPaused);
+            Assert.AreEqual(childState == "playing", child.isPlaying);
             Assert.AreEqual(0, particles.particleCount);
-            Assert.AreEqual(0, child.particleCount);
+            Assert.AreEqual(childParticleCount, child.particleCount);
             Assert.AreEqual("Updated: duration, looping, maxParticles, (restarted after duration change)", response.Value<string>("message"));
         }
 
