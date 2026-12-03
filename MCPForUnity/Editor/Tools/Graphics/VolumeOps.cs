@@ -681,6 +681,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             {
                 name = comp.gameObject.name,
                 instance_id = comp.gameObject.GetInstanceIDCompat(),
+                component_instance_id = comp.GetInstanceIDCompat(),
                 is_global = isGlobal,
                 weight,
                 priority,

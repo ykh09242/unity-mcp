@@ -238,32 +238,41 @@ namespace MCPForUnityTests.Editor.Tools
             // These are native ownership/path oracles, not a measured render or reload guarantee.
         }
 
-        [Test]
-        public void EffectRemovalRequiresAnUnambiguousVolume()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void EffectRemovalRequiresAnUnambiguousVolume(bool sameHost)
         {
             Type effect = RequireEffect();
             var profiles = new[] { NewProfile(assetRoot + "/First.asset"), NewProfile(assetRoot + "/Second.asset") };
-            var volumes = new[] { OwnedVolume(profiles[0]), OwnedVolume(profiles[1]) };
+            var first = OwnedVolume(profiles[0]);
+            var volumes = new[] { first, OwnedVolume(profiles[1], sameHost ? first.gameObject : null) };
             string name = UniqueName();
             for (int i = 0; i < profiles.Length; i++)
             {
                 AssetDatabase.AddObjectToAsset(AddNativeEffect(profiles[i], effect), profiles[i]);
                 volumes[i].gameObject.name = name;
             }
-            foreach (string selector in new[] { null, name })
+            var selectors = new List<string> { null, name };
+            if (sameHost)
+                selectors.Add(first.gameObject.GetInstanceIDCompat().ToString());
+            foreach (string selector in selectors)
             {
                 var request = new JObject { ["effect"] = effect.Name };
                 if (selector != null)
                     request["target"] = selector;
                 var ambiguous = Send("volume_remove_effect", request);
                 Assert.IsFalse(ambiguous.Value<bool>("success"), ambiguous.ToString());
-                var ids = ((JArray)ambiguous["data"]["candidates"]).Select(candidate => candidate.Value<int>("instanceID")).ToArray();
+                var candidates = (JArray)ambiguous["data"]["candidates"];
                 foreach (var volume in volumes)
-                    CollectionAssert.Contains(ids, volume.gameObject.GetInstanceIDCompat());
+                {
+                    var candidate = candidates.Single(row => row.Value<int>("instanceID") == volume.GetInstanceIDCompat());
+                    Assert.AreEqual(volume.gameObject.GetInstanceIDCompat(), candidate.Value<int>("gameObjectInstanceID"));
+                }
                 Assert.AreEqual(1, Components(profiles[0]).Count);
                 Assert.AreEqual(1, Components(profiles[1]).Count);
             }
-            var result = Send("volume_remove_effect", new JObject { ["effect"] = effect.Name, ["target"] = volumes[1].gameObject.GetInstanceIDCompat() });
+            int exact = sameHost ? volumes[1].GetInstanceIDCompat() : volumes[1].gameObject.GetInstanceIDCompat();
+            var result = Send("volume_remove_effect", new JObject { ["effect"] = effect.Name, ["target"] = exact });
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
             Assert.AreEqual(1, Components(profiles[0]).Count);
             Assert.IsEmpty(Components(profiles[1]));
@@ -541,10 +550,13 @@ namespace MCPForUnityTests.Editor.Tools
             return profile;
         }
 
-        private Component OwnedVolume(UnityEngine.Object profile)
+        private Component OwnedVolume(UnityEngine.Object profile, GameObject go = null)
         {
-            var go = new GameObject(UniqueName());
-            ownedObjects.Add(go);
+            if (go == null)
+            {
+                go = new GameObject(UniqueName());
+                ownedObjects.Add(go);
+            }
             Assert.AreEqual(ownedScene, go.scene);
             Component volume = go.AddComponent(GraphicsHelpers.VolumeType);
             var field = volume.GetType().GetField("sharedProfile");
