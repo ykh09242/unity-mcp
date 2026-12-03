@@ -15,6 +15,7 @@ import hashlib
 from functools import lru_cache
 import io
 import json
+from operator import eq
 import os
 from pathlib import Path
 import re
@@ -35,7 +36,7 @@ from services.reference_graph.ignore import GitIgnoreRules
 from services.reference_graph.collection_protocol import CollectionBudget, CollectionLimits
 
 # Version of persisted external evidence, independent of the C# analyzer.
-EXTERNAL_ANALYSIS_VERSION = 1
+EXTERNAL_ANALYSIS_VERSION = 2
 
 _CSV_LIMIT_LOCK = threading.Lock()
 # Match quoted spans without copying or unescaping them. Possessive runs also
@@ -789,7 +790,7 @@ def _values(
         raise ValueError("Only JSON and CSV sources are supported")
 
 
-def _field_matches(pattern: str, field_name: str) -> bool:
+def _json_pointer_matches(pattern: str, field_name: str) -> bool:
     expected, actual = pattern.split("/"), field_name.split("/")
     return len(expected) == len(actual) and all(
         left == "*" or left == right for left, right in zip(expected, actual)
@@ -807,6 +808,7 @@ def document_events(
 ) -> Iterator[Edge | dict]:
     """Charge catalog expansion before retaining targets, and stream per-occurrence evidence."""
     validate_mappings(mappings)
+    field_matches = eq if Path(relative).suffix.lower() == ".csv" else _json_pointer_matches
     seen = set()
 
     def visit_match():
@@ -828,7 +830,7 @@ def document_events(
                     )
         for i, mapping in enumerate(mappings):
             visit_match()
-            if not _field_matches(mapping["field"], field_name):
+            if not field_matches(mapping["field"], field_name):
                 continue
             seen.add(i)
             values = mapping.get("values")

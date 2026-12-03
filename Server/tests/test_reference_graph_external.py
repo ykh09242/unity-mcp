@@ -54,6 +54,24 @@ def test_json_pointer_mapping_and_csv_columns_keep_evidence():
     assert csv.edges[0].line == 2
 
 
+@pytest.mark.parametrize(
+    ("header", "other", "pointer"),
+    [
+        ("*", "Other", "/rows/0/*"),
+        ("ui/*/icon", "ui/main/icon", "/rows/0/ui~1*~1icon"),
+    ],
+)
+def test_csv_mappings_match_literal_headers(header, other, pointer):
+    result = analyze_document(
+        "settings.CSV",
+        f"{header},{other}\nGameData/icon,GameData/icon\n",
+        assets(),
+        [{"field": header, "scheme": "resources"}],
+    )
+    assert [edge.source_pointer for edge in result.edges] == [pointer]
+    assert not result.unresolved
+
+
 def test_default_exact_matches_are_candidates_not_proven_schema_contracts():
     result = analyze_document("data.json", '{"name":"GameData/icon","false":"icon"}', assets(), [])
     assert len(result.edges) == 1
