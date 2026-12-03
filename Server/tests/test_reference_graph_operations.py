@@ -923,18 +923,30 @@ async def test_hosted_reconnect_before_status_cannot_select_the_replacement(
         ("plugin_lease", "rule", 403),
         ("generation", "policy", 409),
         ("plugin_lease", "source", 403),
+        ("plugin_lease", "identical_source", 403),
     ],
 )
 async def test_hosted_import_rolls_back_when_plugin_changes_before_commit(
-    hosted_graph, monkeypatch, change, kind, expected_status, route
+    hosted_graph, monkeypatch, tmp_path, change, kind, expected_status, route
 ):
+    from contextlib import contextmanager
     from services.reference_graph.operations import export_config
 
     graph = hosted_graph
+    identical_source = kind == "identical_source"
+    if identical_source:
+        kind = "source"
+    source_root = tmp_path / "source"
+    source_config = {"root": str(source_root), "include": ["*.json"]}
+    if kind == "source":
+        source_root.mkdir()
+        monkeypatch.setenv(
+            "UNITY_MCP_REFERENCE_GRAPH_EXTERNAL_ROOTS", json.dumps({"alice": [str(source_root)]})
+        )
     settings = {
         "rule": {"id": "existing", "config": {"enabled": False}},
         "policy": {"config": {"exclude": ["old/**"]}},
-        "source": {"id": "existing", "config": {}, "enabled": False, "reauthorize": True},
+        "source": {"id": "existing", "config": source_config, "reauthorize": True},
     }[kind]
     options = {"kind": kind, **settings, "expected_version": 0}
     assert (await graph.post("import_config", options)).status_code == 200
@@ -943,16 +955,26 @@ async def test_hosted_import_rolls_back_when_plugin_changes_before_commit(
     original = export_config(workspace, kind=kind)
     if kind == "policy":
         options["config"] = {"exclude": ["new/**"]}
-    bump = store._bump
+    elif kind == "source" and not identical_source:
+        options["config"] = {**source_config, "include": ["public/*.json"]}
+    connect = store._connect
     entered, resume = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
 
-    def delayed_bump(db):
-        bump(db)
-        loop.call_soon_threadsafe(entered.set)
-        assert resume.wait(watchdog_timeout())
+    @contextmanager
+    def delayed_commit(**kwargs):
+        with connect(**kwargs) as db:
+            yield db
+            if kwargs.get("public_edit"):
+                if kind == "source":
+                    version = db.execute(
+                        "SELECT version FROM sources WHERE provider='external:existing'"
+                    ).fetchone()[0]
+                    assert version == (1 if identical_source else 2)
+                loop.call_soon_threadsafe(entered.set)
+                assert resume.wait(watchdog_timeout())
 
-    monkeypatch.setattr(store, "_bump", delayed_bump)
+    monkeypatch.setattr(store, "_connect", delayed_commit)
 
     async def update():
         arguments = {**options, "expected_version": 1}
