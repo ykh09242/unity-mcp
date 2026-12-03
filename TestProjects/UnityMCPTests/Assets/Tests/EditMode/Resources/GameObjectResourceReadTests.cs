@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Resources.Scene;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
@@ -293,6 +294,39 @@ namespace MCPForUnityTests.Editor.Resources
             var response = ReadChildrenPage(2, cursor);
             Assert.IsFalse(response.Value<bool>("success"), response.ToString());
             StringAssert.Contains("stale_cursor", response.ToString());
+        }
+
+        [Test]
+        public void ChildrenPaging_EvictsTheOldestCursorBeforeItsLifetimeEnds()
+        {
+            AddPagingChild("First");
+            var second = AddPagingChild("Second");
+            double now = EditorApplication.timeSinceStartup + HierarchyPaging.CursorLifetimeSeconds;
+            HierarchyPaging.ClockForTests = () => now;
+            try
+            {
+                string oldest = ReadChildrenPage(1)["data"].Value<string>("childrenNextCursor");
+                Assert.IsNotEmpty(oldest);
+                string newest = null;
+                for (int i = 0; i < 32; i++)
+                {
+                    now++;
+                    newest = ReadChildrenPage(1)["data"].Value<string>("childrenNextCursor");
+                    Assert.IsNotEmpty(newest);
+                }
+                var evicted = ReadChildrenPage(1, oldest);
+                Assert.IsFalse(evicted.Value<bool>("success"), evicted.ToString());
+                StringAssert.Contains("stale_cursor", evicted.ToString());
+                var resumed = ReadChildrenPage(1, newest);
+                Assert.IsTrue(resumed.Value<bool>("success"), resumed.ToString());
+                Assert.AreEqual(second.GetInstanceIDCompat(), resumed["data"]["children"][0].Value<int>());
+            }
+            finally
+            {
+                now += HierarchyPaging.CursorLifetimeSeconds;
+                HierarchyPaging.Resume(new HierarchyPaging.Options(), "", "");
+                HierarchyPaging.ClockForTests = null;
+            }
         }
 
         [Test]

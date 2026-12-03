@@ -90,7 +90,7 @@ async def get_gameobject_api_docs(_ctx: Context) -> MCPResponse:
                 "description": "Bounded direct child IDs in sibling order, plus object metadata. Default page size 50, maximum 500.",
                 "example": "mcpforunity://scene/gameobject/-81840/children?page_size=25",
                 "consistency": "Live indices: stable sources page exactly. Restart after any hierarchy edit; bounded observed-change checks cannot detect every same-frame mutation.",
-                "cursor": "Opaque editor-session cursor, expires after 30 seconds. Keep target/page_size unchanged; stale cursors require restart.",
+                "cursor": "Opaque editor-session cursor valid for up to 300 seconds, subject to observed hierarchy changes, reload or eviction. Keep target/page_size unchanged; stale cursors require restart.",
             },
             "mcpforunity://scene/gameobject/{instance_id}/components{?page_size,cursor,include_properties,evaluate_getters}": {
                 "description": "Get all components with full property serialization (paginated)",
@@ -190,7 +190,7 @@ async def get_gameobject(ctx: Context, instance_id: str) -> MCPResponse:
     uri="mcpforunity://scene/gameobject/{instance_id}/children{?page_size,cursor}",
     name="gameobject_children",
     catalog_observation=True,
-    description="Read bounded direct child IDs in sibling order plus object metadata. page_size defaults to 50 (1-500). Reuse childrenNextCursor with identical target/page_size within 30 seconds. Stable sources page exactly; live-index cursors perform bounded observed-change checks, so restart after any hierarchy edit. Cursors expire on reload or eviction.",
+    description="Read bounded direct child IDs in sibling order plus object metadata. page_size defaults to 50 (1-500). Reuse childrenNextCursor with identical target/page_size. Each cursor is valid for up to 300 seconds and can be invalidated earlier by reload, eviction or an observed hierarchy change. Stable sources page exactly. Live-index cursors perform bounded observed-change checks, so restart after any hierarchy edit.",
 )
 async def get_gameobject_children(
     ctx: Context,

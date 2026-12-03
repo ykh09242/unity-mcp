@@ -222,6 +222,44 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void PrefabHierarchyCursorExpiresAtTheAdvertisedBoundary()
+        {
+            CreateAmbiguousHierarchy();
+            var request = new JObject
+            {
+                ["action"] = "get_hierarchy",
+                ["prefabPath"] = path,
+                ["page_size"] = 1,
+            };
+            double now = EditorApplication.timeSinceStartup + HierarchyPaging.CursorLifetimeSeconds;
+            double started = now;
+            HierarchyPaging.ClockForTests = () => now;
+            try
+            {
+                var first = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+                Assert.IsTrue(first.Value<bool>("success"), first.ToString());
+                int lifetime = first["data"].Value<int>("cursor_ttl_seconds");
+                Assert.AreEqual(300, lifetime);
+                request["cursor"] = first["data"].Value<string>("next_cursor");
+                Assert.IsNotEmpty(request.Value<string>("cursor"));
+
+                now = started + lifetime - .25;
+                var justBefore = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+                Assert.IsTrue(justBefore.Value<bool>("success"), justBefore.ToString());
+                now = started + lifetime;
+                var expired = JObject.FromObject(ManagePrefabs.HandleCommand(request));
+                Assert.IsFalse(expired.Value<bool>("success"), expired.ToString());
+                StringAssert.Contains("stale_cursor", expired.ToString());
+            }
+            finally
+            {
+                now = started + 2 * HierarchyPaging.CursorLifetimeSeconds;
+                HierarchyPaging.Resume(new HierarchyPaging.Options(), "", "");
+                HierarchyPaging.ClockForTests = null;
+            }
+        }
+
+        [Test]
         public void SavedHierarchyKeyVerifiesOnlyTheSecondIdenticallyNamedSibling()
         {
             CreateAmbiguousHierarchy();

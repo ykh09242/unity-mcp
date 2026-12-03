@@ -23,10 +23,13 @@ namespace MCPForUnity.Editor.Helpers
         internal const int OutputLimit = 262144;
         internal const int ComponentLimit = 64;
         internal const int StringLimit = 512;
+        internal const int CursorLifetimeSeconds = 300;
         private const int StateLimit = 32;
-        private const double Lifetime = 300;
         private static readonly Dictionary<string, State> States = new Dictionary<string, State>();
         private static int _hierarchyEpoch;
+        internal static Func<double> ClockForTests = null;
+
+        private static double Now => ClockForTests?.Invoke() ?? EditorApplication.timeSinceStartup;
 
         static HierarchyPaging()
         {
@@ -121,7 +124,7 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static State Resume(Options options, string scope, string revision)
         {
-            Prune();
+            Prune(Now);
             if (options.Cursor == null)
                 return new State
                 {
@@ -155,18 +158,18 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static string Save(State state)
         {
-            Prune();
+            double now = Now;
+            Prune(now);
             if (States.Count >= StateLimit)
                 States.Remove(States.OrderBy(pair => pair.Value.Expires).First().Key);
             string key = Guid.NewGuid().ToString("N");
-            state.Expires = EditorApplication.timeSinceStartup + Lifetime;
+            state.Expires = now + CursorLifetimeSeconds;
             States.Add(key, state);
             return key;
         }
 
-        private static void Prune()
+        private static void Prune(double now)
         {
-            double now = EditorApplication.timeSinceStartup;
             foreach (string key in States.Where(pair => pair.Value.Expires <= now).Select(pair => pair.Key).ToArray())
                 States.Remove(key);
         }

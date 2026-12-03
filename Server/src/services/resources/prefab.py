@@ -74,7 +74,7 @@ async def get_prefab_api_docs(_ctx: Context) -> MCPResponse:
             "mcpforunity://prefab/{encoded_path}/hierarchy{?page_size,cursor,max_depth}": {
                 "description": "Get one bounded prefab hierarchy page with nested prefab information",
                 "example": "mcpforunity://prefab/Assets%2FPrefabs%2FPlayer.prefab/hierarchy",
-                "paging": "page_size defaults to 50 (1-500), max_depth to 64 (0-128). Follow next_cursor with identical path/page_size/max_depth within 30 seconds; restart after source changes, reload or cursor expiry. No automatic aggregation.",
+                "paging": "page_size defaults to 50 (1-500), max_depth to 64 (0-128). Follow next_cursor with identical path/page_size/max_depth. Each cursor is valid for up to 300 seconds, subject to source changes, reload or eviction. Restart if it becomes stale. No automatic aggregation.",
                 "returns": [
                     "prefabPath",
                     "total (null until known), total_known",
@@ -186,7 +186,7 @@ class PrefabHierarchyResponse(MCPResponse):
 @mcp_for_unity_resource(
     uri="mcpforunity://prefab/{encoded_path}/hierarchy{?page_size,cursor,max_depth}",
     name="prefab_hierarchy",
-    description="Get one bounded prefab hierarchy page with components and nesting information. page_size defaults to 50 (1-500); max_depth defaults to 64 (0-128), root=0. Follow next_cursor with identical path/page_size/max_depth within 30 seconds. total may be null; inspect truncated and depth_limited. Cursors expire on source changes, reload or eviction.\n\nURI: mcpforunity://prefab/{encoded_path}/hierarchy{?page_size,cursor,max_depth}",
+    description="Get one bounded prefab hierarchy page with components and nesting information. page_size defaults to 50 (1-500); max_depth defaults to 64 (0-128), root=0. Follow next_cursor with identical path/page_size/max_depth. Each cursor is valid for up to 300 seconds and can be invalidated earlier by source changes, reload or eviction. total may be null; inspect truncated and depth_limited.\n\nURI: mcpforunity://prefab/{encoded_path}/hierarchy{?page_size,cursor,max_depth}",
 )
 async def get_prefab_hierarchy(
     ctx: Context,

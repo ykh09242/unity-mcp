@@ -2091,7 +2091,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 ["component_type_limit"] = HierarchyPaging.ComponentLimit,
                 ["string_limit"] = HierarchyPaging.StringLimit,
                 ["hierarchy_key_limit"] = 1 + HierarchyPaging.MaxDepth * 11,
-                ["cursor_ttl_seconds"] = 30,
+                ["cursor_ttl_seconds"] = HierarchyPaging.CursorLifetimeSeconds,
                 ["ordering"] = "depth_first_preorder_sibling_index",
                 ["consistency"] = "prefab_revision_bound",
                 ["scope"] = "Root and descendants through max_depth, inclusive; deeper descendants are excluded.",
