@@ -11,6 +11,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace MCPForUnityTests.Editor.Tools
@@ -165,6 +166,67 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("property_undo_conflict", (string)undo["code"], undo.ToString());
             Assert.IsNotEmpty((string)undo["data"]["remaining_receipt_id"]);
             Assert.AreEqual(Vector3.one * 2, instance.GetComponent<BoxCollider>().size);
+        }
+
+        [Test]
+        public void DirectNoOpsPreserveCleanSceneUndoGroupAndEarlierReceipt()
+        {
+            var target = Create("no-op");
+            var applied = Apply(Token(Preview(Edit(target, "localScale", new JArray(2, 2, 2)))));
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            var edit = Edit(target, "localPosition", new JArray(0, 0, 0));
+            edit["expected_old"] = new JArray(0, 0, 0);
+            var request = new JObject { ["action"] = "apply", ["edits"] = new JArray(edit) };
+            sceneFixture.ClearDirtiness();
+            int group = Undo.GetCurrentGroup();
+            for (int i = 0; i < 32; i++)
+            {
+                var result = Send(request);
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.AreEqual(0, (int)result["data"]["changed_count"]);
+                Assert.AreEqual(1, (int)result["data"]["unchanged_count"]);
+                Assert.IsNull((string)result["data"]["receipt_id"]);
+                Assert.IsNull((int?)result["data"]["undo_group"]);
+            }
+            Assert.AreEqual(group, Undo.GetCurrentGroup());
+            Assert.IsFalse(target.scene.isDirty);
+            edit["expected_old"] = new JArray(1, 0, 0);
+            var stale = Send(request);
+            Assert.IsFalse(stale.Value<bool>("success"), stale.ToString());
+            Assert.IsFalse(target.scene.isDirty);
+            var undone = Send(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
+            Assert.IsTrue(undone.Value<bool>("success"), undone.ToString());
+            Assert.AreEqual(Vector3.one, target.transform.localScale);
+        }
+
+        [Test]
+        public void MixedPreviewDirtiesAndRetainsOnlyChangedFields()
+        {
+            var unchanged = Create("unchanged");
+            var otherScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            try
+            {
+                var changed = new GameObject("changed");
+                SceneManager.MoveGameObjectToScene(changed, otherScene);
+                sceneFixture.ClearDirtiness();
+                string token = Token(Preview(Edit(unchanged, "localPosition", new JArray(0, 0, 0)), Edit(changed, "localScale", new JArray(2, 2, 2))));
+                var applied = Apply(token);
+                Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+                Assert.IsFalse(unchanged.scene.isDirty);
+                Assert.IsTrue(otherScene.isDirty);
+                Assert.AreEqual(1, (int)applied["data"]["changed_count"]);
+                Assert.AreEqual(1, (int)applied["data"]["unchanged_count"]);
+                Assert.AreEqual(1, ((JArray)applied["data"]["edits"]).Count);
+                Object.DestroyImmediate(unchanged);
+                _objects.Remove(unchanged);
+                var undone = Send(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
+                Assert.IsTrue(undone.Value<bool>("success"), undone.ToString());
+                Assert.AreEqual(Vector3.one, changed.transform.localScale);
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(otherScene, true);
+            }
         }
 
         [Test]

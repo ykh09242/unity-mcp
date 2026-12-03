@@ -454,6 +454,21 @@ namespace MCPForUnity.Editor.Tools
 
         private static object Apply(Plan plan, string undoName, bool retainReceipt = true)
         {
+            // Authoring validates the entire request before reaching this point. Receipt
+            // restoration can change prefab inheritance even when the numeric values match.
+            int unchanged = retainReceipt ? plan.Edits.RemoveAll(edit => PropertyUndoReceipts.SameField(edit.Before, edit.After)) : 0;
+            if (plan.Edits.Count == 0)
+                return new SuccessResponse(
+                    "All requested scene fields already have the requested values.",
+                    new
+                    {
+                        changed_count = 0,
+                        unchanged_count = unchanged,
+                        undo_group = (int?)null,
+                        receipt_id = (string)null,
+                        edits = Describe(plan),
+                    }
+                );
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName(undoName);
@@ -488,6 +503,8 @@ namespace MCPForUnity.Editor.Tools
                     "Scene edits applied in one Undo group.",
                     new
                     {
+                        changed_count = plan.Edits.Count,
+                        unchanged_count = unchanged,
                         undo_name = undoName,
                         undo_group = group,
                         receipt_id = retainReceipt ? PropertyUndoReceipts.Retain((_, __) => Task.FromResult(Restore(plan))) : null,
