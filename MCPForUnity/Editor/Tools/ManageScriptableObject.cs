@@ -2527,7 +2527,7 @@ namespace MCPForUnity.Editor.Tools
         private static bool TryResolveTarget(
             JToken targetToken,
             bool writable,
-            out UnityEngine.Object target,
+            out ScriptableObject target,
             out string targetPath,
             out string targetGuid,
             out object error
@@ -2544,8 +2544,15 @@ namespace MCPForUnity.Editor.Tools
                 return false;
             }
 
-            string guid = targetObj["guid"]?.ToString();
-            string path = targetObj["path"]?.ToString();
+            static bool InvalidLocator(JToken token) =>
+                token != null && token.Type != JTokenType.Null && (token.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)token));
+            if (InvalidLocator(targetObj["guid"]) || InvalidLocator(targetObj["path"]))
+            {
+                error = new ErrorResponse(CodeInvalidParams, new { message = "Target identifiers must be nonempty strings." });
+                return false;
+            }
+            string guid = (string)targetObj["guid"];
+            string path = (string)targetObj["path"];
 
             if (string.IsNullOrWhiteSpace(guid) && string.IsNullOrWhiteSpace(path))
             {
@@ -2554,13 +2561,11 @@ namespace MCPForUnity.Editor.Tools
             }
 
             string resolvedPath;
+            string suppliedPath;
             try
             {
-                resolvedPath = !string.IsNullOrWhiteSpace(guid)
-                    ? AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: !writable)
-                    : AssetPathUtility.GetAssetReferencePath(path, allowPackages: !writable);
-                if (writable && !string.IsNullOrWhiteSpace(resolvedPath))
-                    resolvedPath = AssetPathUtility.GetContainedAssetPath(resolvedPath);
+                suppliedPath = path == null ? null : AssetPathUtility.GetAssetReferencePath(path, allowPackages: !writable);
+                resolvedPath = guid == null ? suppliedPath : AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: !writable);
             }
             catch (Exception ex)
             {
@@ -2590,7 +2595,25 @@ namespace MCPForUnity.Editor.Tools
                 return false;
             }
 
-            var obj = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(resolvedPath);
+            if (guid != null && suppliedPath != null)
+            {
+                string pathGuid = AssetDatabase.AssetPathToGUID(suppliedPath, AssetPathToGUIDOptions.OnlyExistingAssets);
+                if (!string.Equals(pathGuid, guid.Replace("-", ""), StringComparison.OrdinalIgnoreCase))
+                {
+                    error = new ErrorResponse(
+                        CodeInvalidParams,
+                        new
+                        {
+                            message = "Target GUID and path must identify the same asset.",
+                            guid,
+                            path,
+                        }
+                    );
+                    return false;
+                }
+            }
+
+            var obj = AssetDatabase.LoadMainAssetAtPath(resolvedPath);
             if (obj == null)
             {
                 error = new ErrorResponse(
@@ -2605,7 +2628,21 @@ namespace MCPForUnity.Editor.Tools
                 return false;
             }
 
-            target = obj;
+            if (obj is not ScriptableObject scriptableObject)
+            {
+                error = new ErrorResponse(
+                    CodeInvalidParams,
+                    new
+                    {
+                        message = "Target must be a ScriptableObject.",
+                        targetPath = resolvedPath,
+                        targetType = obj.GetType().FullName,
+                    }
+                );
+                return false;
+            }
+
+            target = scriptableObject;
             targetPath = resolvedPath;
             targetGuid = string.IsNullOrWhiteSpace(guid) ? AssetDatabase.AssetPathToGUID(resolvedPath) : guid;
             return true;

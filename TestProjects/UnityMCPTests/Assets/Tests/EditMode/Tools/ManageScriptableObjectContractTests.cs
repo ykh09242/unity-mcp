@@ -48,18 +48,73 @@ namespace MCPForUnityTests.Editor.Tools
                     AssetDatabase.DeleteAsset("Assets/" + Path.GetFileName(directory));
         }
 
-        private JObject Modify(JObject patch, bool dryRun = false) =>
+        private JObject Modify(JObject patch, bool dryRun = false, JObject target = null) =>
             JObject.FromObject(
                 ManageScriptableObject.HandleCommand(
                     new JObject
                     {
                         ["action"] = "modify",
-                        ["target"] = new JObject { ["path"] = _path },
+                        ["target"] = target ?? new JObject { ["path"] = _path },
                         ["patches"] = new JArray(patch),
                         ["dryRun"] = dryRun,
                     }
                 )
             );
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Modify_RejectsConflictingTargetsBeforePatching(bool dryRun)
+        {
+            string otherPath = _root + "/Other.asset";
+            var other = ScriptableObject.CreateInstance<ScriptableObjectContractDefinition>();
+            other.intValue = 22;
+            AssetDatabase.CreateAsset(other, otherPath);
+            AssetDatabase.SaveAssetIfDirty(other);
+            string guid = AssetDatabase.AssetPathToGUID(_path);
+            byte[] first = File.ReadAllBytes(_path);
+            byte[] second = File.ReadAllBytes(otherPath);
+            var patch = new JObject { ["path"] = "intValue", ["value"] = 77 };
+            var response = Modify(patch, dryRun, new JObject { ["guid"] = guid, ["path"] = otherPath });
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual("invalid_params", response.Value<string>("error"));
+            Assert.AreEqual(99, _asset.intValue);
+            Assert.AreEqual(22, other.intValue);
+            CollectionAssert.AreEqual(first, File.ReadAllBytes(_path));
+            CollectionAssert.AreEqual(second, File.ReadAllBytes(otherPath));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Modify_RejectsMaterialBeforePatching(bool dryRun)
+        {
+            string path = _root + "/Material.mat";
+            var material = new Material(Shader.Find("Hidden/InternalErrorShader")) { renderQueue = 2000 };
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.SaveAssetIfDirty(material);
+            byte[] before = File.ReadAllBytes(path);
+            var patch = new JObject { ["path"] = "m_CustomRenderQueue", ["value"] = 2537 };
+            var response = Modify(patch, dryRun, new JObject { ["path"] = path });
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual("invalid_params", response.Value<string>("error"));
+            Assert.AreEqual(2000, material.renderQueue);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+        }
+
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void Modify_PersistsOnIdentifiedScriptableObject(bool useGuid, bool usePath)
+        {
+            var target = new JObject();
+            if (useGuid)
+                target["guid"] = Guid.Parse(AssetDatabase.AssetPathToGUID(_path)).ToString("D").ToUpperInvariant();
+            if (usePath)
+                target["path"] = _path;
+            var response = Modify(new JObject { ["path"] = "intValue", ["value"] = 77 }, target: target);
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            AssetDatabase.ImportAsset(_path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            Assert.AreEqual(77, AssetDatabase.LoadAssetAtPath<ScriptableObjectContractDefinition>(_path).intValue);
+        }
 
         private JObject Create(JToken patches) =>
             JObject.FromObject(

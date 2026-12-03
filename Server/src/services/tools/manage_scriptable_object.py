@@ -87,7 +87,8 @@ async def manage_scriptable_object(
     ] = None,
     # --- modify params ---
     target: Annotated[
-        dict[str, Any] | str | None, "Target asset reference {guid|path} (for modify)."
+        dict[str, Any] | str | None,
+        "ScriptableObject main asset to modify by guid, path, or both. Both must identify the same asset.",
     ] = None,
     # --- shared ---
     patches: Annotated[
