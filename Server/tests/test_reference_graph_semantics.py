@@ -541,6 +541,34 @@ void Run() { Load("one"); }
     assert not any(issue["reason"] == "ambiguous_call" for issue in result.unresolved)
 
 
+def test_method_type_arguments_select_wrapper_arity_and_preserve_uncertain_overloads():
+    api = facts(
+        "api",
+        """class Api {
+        public static void Call(string key) {}
+        public static void Call<T>(string key) { UnityEngine.Resources.Load(key); }
+        public static void Call<T,U>(string key) {}
+        public static void Pick<T>(T value, int n, string key) { UnityEngine.Resources.Load(key); }
+        public static void Pick<T>(int n, T value, string key) {}
+        }""",
+    )
+    caller = facts(
+        "caller",
+        """class Caller { void Run() {
+        Api.Call("two");
+        Api.Call<System.Collections.Generic.Dictionary<int, int>>("one");
+        Api.Call<int,string>("three");
+        Api.Pick(1, 1, "three");
+        } }""",
+    )
+    api, caller = [Facts.from_dict(asdict(item)) for item in (api, caller)]
+    result = AnalysisIndex([api, caller], catalog()).analyze("caller")
+    assert [edge.key for edge in result.edges] == ["one"]
+    assert [(issue["line"], issue["reason"]) for issue in result.unresolved] == [
+        (5, "ambiguous_call")
+    ]
+
+
 @pytest.mark.parametrize(
     "literal",
     ["2147483648", "4_294_967_295", "0x80000000", "4294967296L", "18446744073709551615UL"],

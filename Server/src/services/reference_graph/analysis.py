@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 31
+ANALYSIS_VERSION = 32
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -398,6 +398,7 @@ class Call:
     receiver_fields: tuple[str, ...] = ()
     local_function: str = ""
     receiver_types: tuple[tuple[str, str], ...] = ()
+    type_arguments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,6 +409,7 @@ class Method:
     calls: tuple[int, ...]
     parameter_types: tuple[str, ...] = ()
     defaults: tuple[Expr | None, ...] = ()
+    type_parameters: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,6 +465,7 @@ class Facts:
                         None if expr is None else tuple(tuple(atom) for atom in expr)
                         for expr in item.get("defaults", ())
                     ),
+                    tuple(item.get("type_parameters", ())),
                 )
                 for item in data["methods"]
             ),
@@ -481,6 +484,7 @@ class Facts:
                     tuple(item.get("receiver_fields", ())),
                     item.get("local_function", ""),
                     tuple(tuple(scope) for scope in item.get("receiver_types", ())),
+                    tuple(item.get("type_arguments", ())),
                 )
                 for item in data["calls"]
             ),
@@ -966,6 +970,7 @@ def parse_csharp(
                 stop,
                 tuple(parameter_types),
                 tuple(defaults),
+                _method_type_arguments(tokens, i, type_arguments, check),
             )
         else:
             candidates.append((i, name, start, end, block))
@@ -1219,6 +1224,7 @@ def parse_csharp(
                 check()
                 block = block_parents[block]
             local_function = visible.get(block, "")
+        method_types = _method_type_arguments(tokens, i, type_arguments, check)
         call = Call(
             name,
             tuple(
@@ -1247,19 +1253,18 @@ def parse_csharp(
             import_scopes[i],
             tuple(argument_names),
             tuple(_argument_type(part, parameter_types) for part in argument_parts),
-            _generic_type(tokens[type_arguments[i - 1] + 1 : i - 1], check)
-            if i - 1 in type_arguments
-            else "",
+            method_types[0] if len(method_types) == 1 else "",
             tuple(type_id + "." + receiver for type_id in scope.partial_types)
             if scope.partial_types and "." in name and "::" not in receiver
             else (),
             local_function,
             scope.inherited_types if name.rpartition(".")[2] in _LOADER_METHODS else (),
+            method_types,
         )
         method_calls[identity].append(len(calls))
         calls.append(call)
     methods = tuple(
-        Method(m[0], m[1], m[2], tuple(method_calls[m[0]]), m[5], m[6]) for m in method_ranges
+        Method(m[0], m[1], m[2], tuple(method_calls[m[0]]), m[5], m[6], m[7]) for m in method_ranges
     )
     check()
     return Facts(
@@ -1363,8 +1368,11 @@ def _type_argument_openings(
     return matches
 
 
-def _generic_type(parts: list[Token], check: Callable[[], None]) -> str:
-    return "".join(token.text for token in parts) if len(_split(parts, ",", check)) == 1 else ""
+def _method_type_arguments(tokens, opening, type_arguments, check) -> tuple[str, ...]:
+    if opening - 1 not in type_arguments:
+        return ()
+    parts = tokens[type_arguments[opening - 1] + 1 : opening - 1]
+    return tuple("".join(token.text for token in part) for part in _split(parts, ",", check))
 
 
 def _parameter_names(header: list[Token], check: Callable[[], None]) -> list[str]:
@@ -2347,6 +2355,10 @@ class AnalysisIndex:
     def _bind(self, item: Facts, call: Call, owner: str, method: Method) -> tuple[Expr, ...] | None:
         if len(call.arguments) > len(method.parameters):
             return None
+        if call.type_arguments and len(call.type_arguments) != len(method.type_parameters):
+            return None
+        type_bindings = dict(zip(method.type_parameters, call.type_arguments))
+        infer = set(method.type_parameters) - type_bindings.keys()
         supplied = {}
         for index, expression in enumerate(call.arguments):
             name = call.argument_names[index] if call.argument_names else ""
@@ -2362,6 +2374,9 @@ class AnalysisIndex:
             if not argument_type and self._bound(item, expression, {}) != UNKNOWN:
                 argument_type = "string"
             parameter_type = method.parameter_types[target] if method.parameter_types else ""
+            if parameter_type in infer and argument_type:
+                type_bindings.setdefault(parameter_type, argument_type)
+            parameter_type = type_bindings.get(parameter_type, parameter_type)
             canonical = {
                 "System.String": "string",
                 "System.Int32": "int",
@@ -2376,6 +2391,9 @@ class AnalysisIndex:
             if argument_type and parameter_type and argument_type != parameter_type:
                 return None
             supplied[target] = expression
+        if infer - type_bindings.keys():
+            # No argument supplied a type for each method type parameter.
+            return None
         bound = []
         for index in range(len(method.parameters)):
             if index in supplied:
