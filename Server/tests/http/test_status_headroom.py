@@ -17,6 +17,7 @@ from tests.http.test_project_capabilities import (
     capability_server,
     native_observations,
     read_capabilities,
+    sample_editor_state,
 )
 from core.config import config
 from services.operation_policy import OperationMode, resolve_operation_policy
@@ -399,7 +400,7 @@ async def test_repeated_reads_ignore_ready_cache_and_preserve_admitted_send_orde
     monkeypatch.setattr(PluginHub, "MAX_PENDING_PER_SESSION", 2)
     command_hub.websocket.state.plugin_features |= {"editor_state_v1"}
     assert PluginHub._editor_states.register_session("session", None)
-    state = native_observations()["get_editor_state"]
+    state = sample_editor_state(native_observations()["get_editor_state"])
     state["compilation"]["is_domain_reload_pending"] = False
     state["advice"] = {"ready_for_tools": True}
     assert PluginHub._editor_states.accept(

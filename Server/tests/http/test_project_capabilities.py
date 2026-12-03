@@ -31,7 +31,6 @@ def native_observations():
     return {
         "get_editor_state": {
             "schema_version": "unity-mcp/editor_state@2",
-            "observed_at_unix_ms": int(time.time() * 1000),
             "sequence": 1,
             "unity": {
                 "instance_id": "Fixture@hash",
@@ -60,16 +59,25 @@ def native_observations():
     }
 
 
+def sample_editor_state(state):
+    """Date a live reply when sampled, preserving any explicit observation timestamp."""
+    return {"observed_at_unix_ms": int(time.time() * 1000), **state}
+
+
 async def install_native_replies(hub, observations):
     async def reply(message):
         hub.sent.append(message)
         if message["type"] == "execute":
+            name = message["name"]
+            data = observations.get(name)
+            if name == "get_editor_state" and isinstance(data, dict):
+                data = sample_editor_state(data)
             await hub.endpoint._handle_command_result(
                 hub.websocket,
                 CommandResultMessage(
                     id=message["id"],
-                    result={"success": True, "data": observations[message["name"]]}
-                    if message["name"] in observations
+                    result={"success": True, "data": data}
+                    if name in observations
                     else {"success": False, "error": "Unknown command"},
                 ),
             )
@@ -102,9 +110,15 @@ def observe_capability_scopes(capabilities, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
-async def test_sdk_capabilities_separates_backend_support_from_scene_readiness(command_hub, mode):
-    # Given: live native backend and package evidence for one selected project.
-    await install_native_replies(command_hub, native_observations())
+async def test_sdk_capabilities_separates_backend_support_from_scene_readiness(
+    command_hub, mode, monkeypatch
+):
+    # The fixture may be prepared long before the SDK requests a live native sample.
+    setup_time = time.time() - 10
+    with monkeypatch.context() as setup_clock:
+        setup_clock.setattr(time, "time", lambda: setup_time)
+        observations = native_observations()
+    await install_native_replies(command_hub, observations)
     async with Client(capability_server(), mode=mode) as client:
         await client.call_tool("select_fixture")
 
@@ -116,7 +130,7 @@ async def test_sdk_capabilities_separates_backend_support_from_scene_readiness(c
         assert data["target"]["execution_environment"] == "editor"
         assert data["connection"]["status"] == "connected"
         assert data["connection"]["generation"]
-        assert data["readiness"]["status"] == "ready"
+        assert data["readiness"]["status"] == "ready", data["readiness"]
         assert data["features"]["input"]["supported"] is True
         assert data["features"]["input"]["ready"] is True
         assert data["features"]["ui_click"]["supported"] is True
@@ -129,6 +143,17 @@ async def test_sdk_capabilities_separates_backend_support_from_scene_readiness(c
         )
         assert data["cache_ttl_seconds"] == 0
         assert len([message for message in command_hub.sent if message["type"] == "execute"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_capabilities_reject_explicitly_stale_editor_sample(command_hub):
+    observations = native_observations()
+    observations["get_editor_state"]["observed_at_unix_ms"] = int(time.time() * 1000) - 10_000
+    await install_native_replies(command_hub, observations)
+    async with Client(capability_server()) as client:
+        data = await read_capabilities(client)
+    assert data["readiness"]["status"] == "blocked"
+    assert "stale_status" in data["readiness"]["blocking_reasons"]
 
 
 @pytest.mark.asyncio
