@@ -552,7 +552,7 @@ def _run_test_job_command(
     type=click.Choice(["save", "preserve"]),
     help="Save named dirty scenes or refuse any pending scene edits.",
 )
-@click.option("--case-id", help="Select this single discovered case in the requested mode.")
+@click.option("--case-id", help="Select one case from mcpforunity://tests in the requested mode.")
 @click.option("--snapshot", help="Discovery snapshot returned with --case-id.")
 @click.option(
     "--clear-stuck",

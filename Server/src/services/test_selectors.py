@@ -105,7 +105,7 @@ def validate_test_selectors(params: dict) -> str | None:
             or not isinstance(snapshot, str)
             or not re.fullmatch(r"[a-f0-9]{32}", snapshot)
         ):
-            return "Supply both case_id and the discovery snapshot from get_tests."
+            return "Supply both case_id and the discovery snapshot from mcpforunity://tests."
         if any(params.get(key) is not None for keys in _SELECTOR_KEYS for key in keys):
             return "case_id cannot be combined with other test selectors."
     for wire_key, public_key in _SELECTOR_KEYS:

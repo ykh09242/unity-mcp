@@ -98,7 +98,7 @@ namespace MCPForUnity.Editor.Tools
                             || options["snapshot"]?.Type != JTokenType.String
                             || !Guid.TryParseExact((string)options["snapshot"], "N", out _)
                         )
-                            return StartError("case_id requires a discovery snapshot from get_tests.");
+                            return StartError("Supply case_id and its discovery snapshot from mcpforunity://tests.");
                         if (
                             filterOptions.TestNames != null
                             || filterOptions.GroupNames != null

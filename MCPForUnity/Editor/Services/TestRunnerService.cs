@@ -925,7 +925,7 @@ namespace MCPForUnity.Editor.Services
                 if (row == null)
                     throw new TestCaseSelectionException(
                         "test_case_not_found",
-                        "List tests again for the requested mode and use a case_id from that snapshot."
+                        "Read mcpforunity://tests again and use a case_id from the requested mode and its snapshot."
                     );
                 var name = row["full_name"];
                 if (_selectableNames == null)
@@ -970,7 +970,7 @@ namespace MCPForUnity.Editor.Services
             if (snapshot == null)
                 throw new TestCaseSelectionException(
                     "test_discovery_snapshot_invalid",
-                    "Discovery changed or expired. List tests from cursor 0 and use the new snapshot and case_id."
+                    "Discovery changed or expired. Read mcpforunity://tests from the first page and use the new snapshot and case_id."
                 );
             return snapshot.Resolve(mode, options.CaseId);
         }

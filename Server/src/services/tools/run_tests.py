@@ -574,7 +574,7 @@ async def run_tests(
     ] = None,
     case_id: Annotated[
         str | None,
-        "Select one case from get_tests with its mode and snapshot. Ambiguous cases are refused before execution.",
+        "Select one case from mcpforunity://tests using its mode and snapshot. Ambiguous cases are refused before execution.",
     ] = None,
     snapshot: Annotated[str | None, "Discovery snapshot returned with case_id."] = None,
 ) -> RunTestsStartResponse | MCPResponse:
