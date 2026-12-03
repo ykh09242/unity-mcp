@@ -214,6 +214,9 @@ class Use {
         'void F(System.Action<string> Load) => Load("one");',
         '{ System.Action<string>? Load = _ => {}; Load("one"); }',
         'void F() { System.Action<string>? Load = _ => {}; Load("one"); }',
+        '{ System.Action<string> other = _ => {}, Load = _ => {}; Load("one"); }',
+        'for (System.Action<string> Load = null; Load != null;) { Load("one"); }',
+        'for (System.Action<string> other = null, Load = other; Load != null;) Load("one");',
     ],
 )
 def test_nested_delegate_bindings_end_before_the_outer_static_import_call(inner):

@@ -463,13 +463,12 @@ def _type_identity(parent, name, tokens, declaration, end, pairs, owner, check):
     return identity
 
 
-def _string_declarators(tokens, start, pairs, check):
-    """Yield each constant's name and exclusive initializer end in declaration order."""
-    name = start + 2
-    if name + 1 >= len(tokens) or tokens[start + 1].text != "string":
-        return
-    while name + 1 < len(tokens) and tokens[name].kind == "id" and tokens[name + 1].text == "=":
-        end = name + 2
+def _variable_declarators(tokens, name, pairs, generic_ends, check):
+    """Yield names and initializer ends, skipping commas inside nested expressions."""
+    while name + 1 < len(tokens) and tokens[name].kind == "id":
+        end = name + 1
+        if tokens[end].text not in ("=", ",", ";"):
+            return
         while end < len(tokens):
             check()
             text = tokens[end].text
@@ -482,11 +481,11 @@ def _string_declarators(tokens, start, pairs, check):
                 text == ","
                 and end + 2 < len(tokens)
                 and tokens[end + 1].kind == "id"
-                and tokens[end + 2].text == "="
+                and tokens[end + 2].text in ("=", ",", ";")
             ):
                 yield name, end
                 break
-            end = max(end, pairs.get(end, end)) + 1
+            end = max(end, pairs.get(end, end), generic_ends.get(end, end)) + 1
         name = end + 1
 
 
@@ -500,19 +499,12 @@ def _body_end(tokens, start, pairs, check):
     return end
 
 
-def _foreach_variable(tokens, start, pairs, check):
-    """Identify a single iteration variable and its block or simple embedded statement."""
+def _loop_variables(tokens, start, pairs, generic_ends, check):
+    """Identify loop declarations scoped to a block or a simple embedded statement."""
     opening = start + 1
     closing = pairs.get(opening)
     if closing is None or tokens[opening].text != "(" or closing + 1 >= len(tokens):
-        return None
-    position = opening + 1
-    while position < closing and tokens[position].text != "in":
-        check()
-        position = max(position, pairs.get(position, position)) + 1
-    variable = position - 1
-    if position == closing or variable <= opening + 1 or tokens[variable].kind != "id":
-        return None
+        return
     body = closing + 1
     if tokens[body].text == "{":
         end = pairs.get(body)
@@ -523,12 +515,37 @@ def _foreach_variable(tokens, start, pairs, check):
         and tokens[body + 1].text == ":"
     ):
         # Compound statements can continue after their first semicolon.
-        return None
+        return
     else:
         end = _body_end(tokens, closing, pairs, check)
-    if end is not None and end < len(tokens):
-        return variable, body, end
-    return None
+    if end is None or end >= len(tokens):
+        return
+    position = opening + 1
+    if tokens[start].text == "foreach":
+        while position < closing and tokens[position].text != "in":
+            check()
+            position = max(position, pairs.get(position, position)) + 1
+        variable = position - 1
+        if position < closing and variable > opening + 1 and tokens[variable].kind == "id":
+            yield variable, body, end
+    else:
+        while position < closing and tokens[position].text not in ("=", ";"):
+            check()
+            if (
+                position > opening + 1
+                and tokens[position].kind == "id"
+                and (
+                    tokens[position - 1].kind == "id"
+                    or tokens[position - 1].text in (">", "?", "]", "*")
+                )
+                and tokens[position + 1].text in ("=", ",", ";")
+            ):
+                for variable, _ in _variable_declarators(
+                    tokens, position, pairs, generic_ends, check
+                ):
+                    yield variable, opening + 1, end
+                return
+            position = max(position, pairs.get(position, position)) + 1
 
 
 def parse_csharp(
@@ -660,12 +677,13 @@ def parse_csharp(
     constant_ends = {}
     member_constants = set()
     bindings = defaultdict(dict)
-    foreach_ranges = defaultdict(list)
-    foreach_declarations = set()
+    loop_ranges = defaultdict(list)
+    scoped_declarations = set()
     indexer_parameters, accessor_bodies = {}, []
     parameter_positions = set()
     local_functions = defaultdict(dict)
     type_arguments = _type_argument_openings(tokens, pairs, check) if "<" in source else {}
+    generic_ends = {opening: closing for closing, opening in type_arguments.items()}
     for closing, opening in type_arguments.items():
         check()
         for position in (opening, closing):
@@ -681,13 +699,13 @@ def parse_csharp(
         elif token.text == "}" and block != -1:
             block = block_parents[block]
         blocks.append(block)
-        if token.text == "foreach" and (iteration := _foreach_variable(tokens, i, pairs, check)):
-            variable, first, last = iteration
-            foreach_declarations.add(variable)
-            ranges = foreach_ranges[tokens[variable].text]
-            # A nested interval with the same spelling is covered by its outer interval.
-            if not ranges or first > ranges[-1][1]:
-                ranges.append((first, last))
+        if token.text in ("for", "foreach"):
+            for variable, first, last in _loop_variables(tokens, i, pairs, generic_ends, check):
+                scoped_declarations.add(variable)
+                ranges = loop_ranges[tokens[variable].text]
+                # A nested interval with the same spelling is covered by its outer interval.
+                if not ranges or first > ranges[-1][1]:
+                    ranges.append((first, last))
         if (
             token.text == "this"
             and i + 1 in pairs
@@ -721,9 +739,9 @@ def parse_csharp(
             accessor_bodies.append(
                 (i + 1, _body_end(tokens, i + 1, pairs, check), parameters, None)
             )
-        if token.text == "const":
+        if token.text == "const" and i + 1 < len(tokens) and tokens[i + 1].text == "string":
             member = scopes[i].kind != "namespace" and pairs.get(block) == scopes[i].stop
-            for position, end in _string_declarators(tokens, i, pairs, check):
+            for position, end in _variable_declarators(tokens, i + 2, pairs, generic_ends, check):
                 constant_ends[position] = end
                 if member:
                     member_constants.add(position)
@@ -830,7 +848,7 @@ def parse_csharp(
             if (
                 i in constant_ends
                 or i in parameter_positions
-                or i in foreach_declarations
+                or i in scoped_declarations
                 or i in bare_arguments
                 or i in lambda_headers
                 or tokens[i].lambda_parameter
@@ -871,10 +889,13 @@ def parse_csharp(
                         and tokens[type_end - 1].text in ("{", ";", "}", ".", "::")
                         or tokens[type_end].text == ">"
                     )
-                    and tokens[i + 1].text in ("=", ";")
+                    and tokens[i + 1].text in ("=", ",", ";")
                 ):
                     # A plain variable masks a field or constant only in its block.
                     bindings[tokens[i].text][blocks[i]] = -1
+                    for variable, _ in _variable_declarators(tokens, i, pairs, generic_ends, check):
+                        scoped_declarations.add(variable)
+                        bindings[tokens[variable].text][blocks[i]] = -1
                 else:
                     names.add(tokens[i].text)
             if tokens[i].text == "var" and i + 1 in pairs and tokens[i + 1].text == "(":
@@ -926,7 +947,7 @@ def parse_csharp(
         if (
             not inside_body[i]
             and i not in bare_arguments
-            and i not in foreach_declarations
+            and i not in scoped_declarations
             and i not in parameter_positions
             and i not in lambda_headers
             and not tokens[i].lambda_parameter
@@ -954,7 +975,7 @@ def parse_csharp(
                 partial_fields.add(partial_bodies[body] + "." + tokens[i].text)
 
     def lexical_binding(position, name):
-        if ranges := foreach_ranges.get(name):
+        if ranges := loop_ranges.get(name):
             index = bisect_left(ranges, (position + 1,)) - 1
             if index >= 0 and position <= ranges[index][1]:
                 return UNKNOWN
