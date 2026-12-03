@@ -160,6 +160,8 @@ namespace MCPForUnityTests.EditMode.Tools
             FieldInfo owner = typeof(ReferenceGraphCollector).GetField("ignoreRules", flags);
             FieldInfo candidateField = typeof(ReferenceGraphCollector).GetField("ignoreCandidates", flags);
             FieldInfo candidateEpoch = typeof(ReferenceGraphCollector).GetField("ignoreCandidateEpoch", flags);
+            var pendingPaths = (System.Collections.Generic.HashSet<string>)typeof(ReferenceGraphCollector).GetField("pendingIgnorePaths", flags).GetValue(null);
+            string[] previousPending = pendingPaths.ToArray();
             object previousOwner = owner.GetValue(null);
             object previousCandidates = candidateField.GetValue(null);
             object previousEpoch = candidateEpoch.GetValue(null);
@@ -196,8 +198,13 @@ namespace MCPForUnityTests.EditMode.Tools
             Task<object> operation = null;
             try
             {
+                // Pending imports belong to the real candidate set. Applying them to the
+                // temporary fixture would invalidate its prepared digest before hashing starts.
+                pendingPaths.Clear();
                 MethodInfo handler = CommandRegistry.GetCommandMethod(typeof(ManageReferenceGraph));
                 operation = (Task<object>)handler.Invoke(null, new object[] { request, cancellation.Token });
+                if (operation.IsCompleted && !entered.IsSet)
+                    Assert.Fail("Guard completed before reaching the hash worker: " + JObject.FromObject(await operation));
                 await WaitForHashRead(entered);
                 Assert.AreNotEqual(editorThread, workerThread, "Registered asset guards must use the owned background hash worker.");
                 Assert.IsFalse(operation.IsCompleted);
@@ -251,6 +258,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 owner.SetValue(null, previousOwner);
                 candidateField.SetValue(null, previousCandidates);
                 candidateEpoch.SetValue(null, previousEpoch);
+                pendingPaths.UnionWith(previousPending);
             }
             Assert.IsTrue(operation.IsCanceled, "Registered source/dependency guard cancellation must propagate before payload publication.");
         }
