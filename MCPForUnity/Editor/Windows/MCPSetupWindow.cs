@@ -359,7 +359,7 @@ namespace MCPForUnity.Editor.Windows
                     : "Manual setup required.\n" + string.Join("\n", c.GetInstallationSteps() ?? Array.Empty<string>());
                 if (needsStdioSwitch)
                     instructions += " Switch to stdio and connect using connection controls when ready.";
-                var result = new Label(instructions) { enableRichText = false };
+                var result = new Label(instructions) { name = "client-configuration-result", enableRichText = false };
                 result.AddToClassList("help-text");
                 clientsList.Add(result);
                 clientResultLabels[c.Id] = result;
@@ -429,7 +429,15 @@ namespace MCPForUnity.Editor.Windows
             if (!configuredClients.TryGetValue(client.Id, out var completed))
                 return false;
             if (ConfigurationContextMatches(client, completed))
-                return true;
+            {
+                // Row refresh runs on focus, submission and completion, never on repaint. Static
+                // headers need a passive disk readback because authentication can rotate at the same URL.
+                bool usesStaticHeaders =
+                    completed.transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote
+                    && client is JsonFileMcpConfigurator or Clients.Configurators.OpenCodeConfigurator or Clients.Configurators.OpenClawConfigurator;
+                if (!usesStaticHeaders || ClientConfigurationService.IsConfigurationComplete(client.CheckStatus(attemptAutoRewrite: false)))
+                    return true;
+            }
 
             configuredClients.Remove(client.Id);
             clientSelections[client.Id] = true;

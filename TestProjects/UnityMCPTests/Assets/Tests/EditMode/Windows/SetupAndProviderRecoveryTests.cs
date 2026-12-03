@@ -415,6 +415,25 @@ namespace MCPForUnityTests.EditMode.Windows
                         Assert.AreEqual(1, completed);
                         Assert.IsTrue(window.rootVisualElement.Q("open-connection-controls-button").ClassListContains("hidden"));
                         Assert.That(window.rootVisualElement.Q("clients-list").Query<Label>().ToList().All(label => !label.text.Contains("synthetic-private")));
+                        if (changed == "unchanged")
+                        {
+                            System.IO.File.WriteAllText(tokenFile, "synthetic-private-rotated-token");
+                            Invoke(window, "OnFocus");
+                            var rows = window.rootVisualElement.Q("clients-list").Query<Toggle>().ToList();
+                            Assert.IsFalse(rows[0].enabledSelf, "The Codex token-file registration remains valid.");
+                            Assert.IsTrue(rows[1].enabledSelf && rows[1].value, "The static header needs renewal.");
+                            Invoke(window, "OnConfigureSelectedClicked");
+                            Assert.AreEqual(1, calls[codex.Id]);
+                            Assert.AreEqual(3, calls[http.Id]);
+                            var refreshed = JObject.Parse(System.IO.File.ReadAllText(configFile));
+                            Assert.AreEqual(
+                                "synthetic-private-rotated-token",
+                                (string)refreshed["mcpServers"]["unityMCP"]["headers"][AuthConstants.LocalTokenHeader]
+                            );
+                            Assert.That(
+                                window.rootVisualElement.Q("clients-list").Query<Label>().ToList().All(label => !label.text.Contains("synthetic-private"))
+                            );
+                        }
                     }
                 );
             }
@@ -733,7 +752,7 @@ namespace MCPForUnityTests.EditMode.Windows
                     if (outcome != "retryable")
                     {
                         Assert.IsFalse(root.Q<Button>("configure-selected-button").enabledSelf);
-                        Assert.That(root.Q("clients-list").Q<Label>(className: "help-text").text, Does.Contain("inspect"));
+                        Assert.That(root.Q("clients-list").Q<Label>("client-configuration-result").text, Does.Contain("inspect"));
                     }
                 }
             );
@@ -796,7 +815,7 @@ namespace MCPForUnityTests.EditMode.Windows
                         if (snapshot != "matches")
                         {
                             StringAssert.Contains("0 configured, 1 failed", window.rootVisualElement.Q<Label>("clients-result").text);
-                            Assert.That(window.rootVisualElement.Q("clients-list").Q<Label>(className: "help-text").text, Does.Contain("inspect"));
+                            Assert.That(window.rootVisualElement.Q("clients-list").Q<Label>("client-configuration-result").text, Does.Contain("inspect"));
                         }
                         Assert.AreEqual(written, System.IO.File.ReadAllText(configuration), "Final verification preserves a concurrent registration.");
                         Assert.AreEqual(snapshot == "matches", GeneratedClientConfigOwnership.Receipt("Claude", identity) != null);
