@@ -3043,6 +3043,7 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         (17, 18, False),
         (18, 19, False),
         (19, 20, True),
+        (7, 22, False),
     ],
 )
 async def test_analysis_version_upgrade_scopes_only_known_migration(
@@ -3072,6 +3073,37 @@ async def test_analysis_version_upgrade_scopes_only_known_migration(
     manifest = workspace.document_manifest()
     assert manifest[script]["state"] == "pending"
     assert (manifest[serialized]["state"] == "pending") is dirty_yaml
+    workspace.release("migration-test")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previous,version", [(20, 21), (20, 22), (21, 22)])
+async def test_comparison_parser_and_yaml_identity_migrations_compose(setup, previous, version):
+    store, workspace, editor, engine = setup
+    script = editor.add(1, "Assets/Owner.cs", "class Owner {}")
+    body = "%YAML 1.1\n---\nAsset:\n  ref: {fileID: 42, guid: " + script[6:] + ", type: 3}\n"
+    yaml = editor.add(2, "Assets/Ref.asset", body)
+    empty = editor.add(3, "Assets/Empty.asset", "%YAML 1.1\n---\nAsset: {}\n")
+    for owner in (yaml, empty):
+        editor.assets[owner[6:]]["source_format"] = "unity_yaml"
+
+    async def collector(action, **params):
+        page = await editor(action, **params)
+        if action == "source" and params["guid"] in (yaml[6:], empty[6:]):
+            page["source_format"] = "unity_yaml"
+        return page
+
+    engine._collector = collector
+    assert await engine.reconcile()
+    assert workspace.acquire("migration-test")
+    with store._connect(write=True) as connection:
+        workspace._set(connection, "analysis_version", previous)
+    workspace.ensure_analysis_version("migration-test", version)
+    expected = ({script} if version == 22 else set()) | ({yaml} if previous < 21 else set())
+    assert {"asset:" + row["guid"] for row in workspace.dirty_assets()} == expected
+    manifest = workspace.document_manifest()
+    for owner in (script, yaml, empty):
+        assert (manifest[owner]["state"] == "pending") is (owner in expected)
     workspace.release("migration-test")
 
 

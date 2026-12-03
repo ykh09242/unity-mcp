@@ -262,16 +262,19 @@ class GraphWorkspace:
             previous = self._state(connection, "analysis_version")
             if previous == version:
                 return
-            if previous in range(7, 21) and version == 21:
+            if previous in range(7, 22) and previous < version and version in (21, 22):
                 # An empty, successfully scanned compact document has no field
                 # identities to enrich. Other YAML must be read from source.
-                affected = (
-                    "(json_extract(graph_assets.payload,'$.source_format')='unity_yaml' "
-                    "AND NOT EXISTS (SELECT 1 FROM graph_documents d "
-                    "WHERE d.owner='asset:'||graph_assets.guid AND d.format='serialized_v1' AND length(d.payload)=0))"
-                )
-                if previous < 20:
-                    affected += " OR json_extract(graph_assets.payload,'$.source_format')='csharp'"
+                criteria = []
+                if previous < 21:
+                    criteria.append(
+                        "(json_extract(graph_assets.payload,'$.source_format')='unity_yaml' "
+                        "AND NOT EXISTS (SELECT 1 FROM graph_documents d "
+                        "WHERE d.owner='asset:'||graph_assets.guid AND d.format='serialized_v1' AND length(d.payload)=0))"
+                    )
+                if previous < 20 or version == 22:
+                    criteria.append("json_extract(graph_assets.payload,'$.source_format')='csharp'")
+                affected = " OR ".join(criteria)
                 connection.execute("UPDATE graph_assets SET dirty=1 WHERE " + affected)
                 owner_query = "SELECT 'asset:' || guid FROM graph_assets WHERE " + affected
             elif previous in range(7, 19) and previous < version <= 19:

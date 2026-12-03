@@ -40,7 +40,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 21
+ANALYSIS_VERSION = 22
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1158,6 +1158,7 @@ def _type_argument_openings(
 ) -> dict[int, int]:
     """Match type argument lists once; a comparison before '(' has no list to consume."""
     openings, matches = [], {}
+    closing_run = []
     for i, token in enumerate(tokens):
         check()
         if token.text == "<":
@@ -1167,17 +1168,24 @@ def _type_argument_openings(
         elif token.text == ">":
             start = openings.pop()
             following = tokens[i + 1].text if i + 1 < len(tokens) else ""
-            if following in _TYPE_ARGUMENT_SUFFIXES and (following != ">" or openings):
-                matches[i] = start
-            elif i + 1 < len(tokens) and tokens[i + 1].kind == "id":
+            if following == ">" and openings:
+                # Consecutive closers may be a shift between separate comparison
+                # arguments. Commit the inner pairs only if the outer list closes.
+                closing_run.append((i, start))
+                continue
+            accepted = following != ">" and following in _TYPE_ARGUMENT_SUFFIXES
+            if i + 1 < len(tokens) and tokens[i + 1].kind == "id":
                 # A generic type pattern may precede a designation. Otherwise
                 # 'a < b, c > d' has a real expression boundary at the comma.
                 head = start - 1
                 while head >= 2 and tokens[head - 1].text in (".", "::"):
                     check()
                     head -= 2
-                if head > 0 and tokens[head - 1].text in _TYPE_PATTERN_PREFIXES:
-                    matches[i] = start
+                accepted = head > 0 and tokens[head - 1].text in _TYPE_PATTERN_PREFIXES
+            if accepted:
+                matches.update(closing_run)
+                matches[i] = start
+            closing_run.clear()
             if following == "(":
                 openings.clear()  # An invocation cannot occur inside a type argument.
         elif token.text in (")", "]"):
