@@ -691,8 +691,8 @@ namespace MCPForUnity.Editor.Tools
         {
             CheckRegistryStringToken(p, "name");
             CheckRegistryStringToken(p, "url");
-            string name = p.Get("name");
-            string url = p.Get("url");
+            string name = p.GetRaw("name")?.Type == JTokenType.Null ? null : p.Get("name");
+            string url = p.GetRaw("url")?.Type == JTokenType.Null ? null : p.Get("url");
 
             if (string.IsNullOrEmpty(name) && string.IsNullOrEmpty(url))
                 return new ErrorResponse("Either 'name' or 'url' parameter is required for remove_registry.");
