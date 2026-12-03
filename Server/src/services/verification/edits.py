@@ -3,13 +3,14 @@
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import wraps
+from functools import partial
 
-from services.registry.operation_context import active_operation
+from services.registry.operation_context import active_operation, after_operation as after_admission
 from services.verification.service import BoundContext, VerificationService, VerificationTarget
 
 _deferred_edit = ContextVar("deferred_script_verification", default=None)
 _edit_target = ContextVar("script_verification_target", default=None)
+after_operation = partial(after_admission, deferrals=_deferred_edit)
 
 
 @contextmanager
@@ -21,31 +22,6 @@ def bind_edit_target(target):
         yield
     finally:
         _edit_target.reset(token)
-
-
-def after_operation(invoke):
-    """Observe after the public mutation releases its native admission lease."""
-
-    @wraps(invoke)
-    async def completed(*args, **kwargs):
-        pending = []
-        token = _deferred_edit.set(pending)
-        try:
-            response = await invoke(*args, **kwargs)
-        finally:
-            _deferred_edit.reset(token)
-        if len(pending) == 1:
-            original, ctx, instance, paths, options = pending[0]
-            # A later outer refusal must retain its uncertain outcome.
-            if (
-                isinstance(response, dict)
-                and response.get("success") == original.get("success")
-                and response.get("data") is original.get("data")
-            ):
-                return await complete_edit(ctx, instance, response, paths, **options)
-        return response
-
-    return completed
 
 
 def verification_summary(response):
@@ -181,15 +157,16 @@ async def complete_edit(
             pending.append(
                 (
                     response,
-                    ctx,
-                    instance,
-                    paths,
-                    {
-                        "mode": mode,
-                        "deleted": deleted,
-                        "expected_sources": expected_sources,
-                        "original_target": original_target,
-                    },
+                    partial(
+                        complete_edit,
+                        ctx,
+                        instance,
+                        paths=paths,
+                        mode=mode,
+                        deleted=deleted,
+                        expected_sources=expected_sources,
+                        original_target=original_target,
+                    ),
                 )
             )
             return response

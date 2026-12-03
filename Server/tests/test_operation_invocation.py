@@ -91,6 +91,70 @@ async def test_exclusive_invocation_fences_next_tools_preflight(boundary):
 
 
 @pytest.mark.asyncio
+async def test_recording_stop_can_settle_start_before_its_wait_expires(boundary, monkeypatch):
+    from services import job_completion
+    from services.registry.operation_context import active_operation
+    from services.tools import manage_recording as recording
+    from services.tools import wait_for_operation as waiting
+
+    ctx = Context()
+    job_id = "a" * 32
+    target = waiting.ObservationTarget("Owned@deadbeef", None, "g1", None)
+    start_entered, acknowledge = asyncio.Event(), asyncio.Event()
+    polling, stopped = asyncio.Event(), asyncio.Event()
+    actions = []
+
+    async def send(_, instance, command, params):
+        assert active_operation().request.mode == "exclusive"
+        assert instance == target.instance and command == "manage_recording"
+        assert params["job_id"] == job_id
+        actions.append(params["action"])
+        if params["action"] == "start":
+            start_entered.set()
+            await acknowledge.wait()
+        else:
+            stopped.set()
+        return {"success": True, "data": {"job_id": job_id}}
+
+    async def status(selected, kind, identity):
+        assert active_operation() is None
+        assert (selected, kind, identity) == (target, "recording", job_id)
+        polling.set()
+        await stopped.wait()
+        return {"success": True, "data": {"job_id": job_id, "status": "completed"}}
+
+    async def unrelated(ctx):
+        actions.append("edit")
+
+    async def capture(ctx):
+        return target
+
+    monkeypatch.setattr(recording, "send_with_unity_instance", send)
+    monkeypatch.setattr(job_completion, "capture_target", capture)
+    monkeypatch.setattr(waiting, "capture_target", capture)
+    monkeypatch.setattr(waiting, "fetch_status", status)
+    record = mod.wrap_tool(recording.manage_recording, "manage_recording", "manage_recording")
+    start = asyncio.create_task(record(ctx, "start", job_id=job_id, wait_timeout=5))
+    await await_signal(start_entered, "recording start")
+    edit = asyncio.create_task(mod.wrap_tool(unrelated, "create_script", "manage_script")(ctx))
+    try:
+        async with asyncio.timeout(2):
+            while not scheduler().snapshot()["waiting"]:
+                await asyncio.sleep(0)
+        assert actions == ["start"]
+        acknowledge.set()
+        await await_signal(polling, "initial recording status")
+        await record(ctx, "stop", job_id=job_id)
+        result = await start
+        assert result["data"]["completion"]["complete"] is True
+        assert actions == ["start", "edit", "stop"]
+    finally:
+        acknowledge.set()
+        stopped.set()
+        await asyncio.gather(start, edit)
+
+
+@pytest.mark.asyncio
 async def test_completed_result_wrappers_bypass_held_writer_while_console_waits(boundary):
     entered, release = asyncio.Event(), asyncio.Event()
     effects = []

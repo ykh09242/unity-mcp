@@ -3,6 +3,7 @@
 import asyncio  # noqa: ANYIO_OK -- existing transport task ownership.
 from collections.abc import Coroutine
 from contextvars import Context, ContextVar, copy_context
+from functools import wraps
 from typing import TypeVar
 from weakref import WeakKeyDictionary
 
@@ -17,6 +18,31 @@ T = TypeVar("T")
 current_operation: ContextVar[OperationLease | None] = ContextVar("unity_operation", default=None)
 _delegated: ContextVar[_WorkerPin | None] = ContextVar("unity_operation_worker", default=None)
 _schedulers: WeakKeyDictionary[asyncio.AbstractEventLoop, OperationScheduler] = WeakKeyDictionary()
+
+
+def after_operation(invoke, deferrals):
+    """Run the receipt's observation after its mutation releases public admission."""
+
+    @wraps(invoke)
+    async def completed(*args, **kwargs):
+        pending = []
+        token = deferrals.set(pending)
+        try:
+            response = await invoke(*args, **kwargs)
+        finally:
+            deferrals.reset(token)
+        if len(pending) == 1:
+            original, observe = pending[0]
+            # An outer refusal cannot confirm the original mutation.
+            if (
+                isinstance(response, dict)
+                and response.get("success") == original.get("success")
+                and response.get("data") is original.get("data")
+            ):
+                return await observe(response=response)
+        return response
+
+    return completed
 
 
 def scheduler() -> OperationScheduler:

@@ -2,6 +2,7 @@
 
 import math
 import re
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal, assert_never
 from uuid import uuid4
@@ -68,7 +69,7 @@ async def manage_recording(
     ] = 0,
 ) -> dict[str, Any]:
     """Validate recording bounds and route one operation to the selected Unity instance."""
-    from services.job_completion import prepare_wait, complete_job
+    from services.job_completion import prepare_wait, complete_job, recording_observations
 
     observation_target = await prepare_wait(ctx, wait_timeout)
     params: dict[str, Any] = {"action": action}
@@ -137,16 +138,25 @@ async def manage_recording(
         detail = response.get("data")
         if isinstance(detail, dict) and (
             detail.get("reason") == "outcome_unknown"
-            or detail.get("dispatch") == "dispatched" and detail.get("phase") == "result_delivery"
+            or detail.get("dispatch") == "dispatched"
+            and detail.get("phase") == "result_delivery"
         ):
             return {
                 **response,
-                "message": response.get("message") or (
+                "message": response.get("message")
+                or (
                     "Check recording status with this job_id on the same Editor. Older Editor packages "
                     "assign their own ID and may not recognize the submitted ID after a lost reply."
                 ),
                 "data": {**detail, "job_id": params["job_id"]},
             }
         # A rejected start can carry the already-active recording's snapshot.
+        return response
+    pending = recording_observations.get()
+    if wait_timeout and pending is not None and isinstance(response, dict):
+        observe = partial(
+            complete_job, ctx, observation_target, "recording", wait_timeout=wait_timeout
+        )
+        pending.append((response, observe))
         return response
     return await complete_job(ctx, observation_target, "recording", response, wait_timeout)

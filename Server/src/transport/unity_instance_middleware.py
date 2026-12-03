@@ -55,7 +55,7 @@ from services.resource_inventory import connection_inventory_call, editor_observ
 from services.registry.capability_catalog import RESOURCE_INVENTORIES
 from services.registry.tool_registry import FIXED_OBSERVATION_ACTIONS
 from services.registry.operation_invocation import trusted_tool, wrap_tool
-from services.verification.edits import after_operation
+from services.registry.operation_context import after_operation
 from services.test_results_app import TEST_RESULTS_URI, project_test_results_tools
 from services.operation_permissions import (
     OperationPermissionError,

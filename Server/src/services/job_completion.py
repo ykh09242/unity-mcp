@@ -1,6 +1,7 @@
 """Optional first observation of an already-started native job."""
 
 import asyncio
+from contextvars import ContextVar
 
 from models.models import MCPResponse
 from models.response_lifetime import ResponsePollLifetime
@@ -12,6 +13,8 @@ from services.tools.wait_for_operation import (
     operation_wait_target,
     wait_for_operation,
 )
+
+recording_observations = ContextVar("recording_observations", default=None)
 
 
 async def prepare_wait(ctx, wait_timeout):

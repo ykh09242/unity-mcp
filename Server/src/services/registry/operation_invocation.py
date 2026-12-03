@@ -686,4 +686,9 @@ def wrap_tool(
 
     if edit_composition:
         return after_operation(invoke)
+    if trusted and name == "manage_recording":
+        from services.job_completion import recording_observations
+        from services.registry.operation_context import after_operation as after_admission
+
+        return after_admission(invoke, recording_observations)
     return invoke
