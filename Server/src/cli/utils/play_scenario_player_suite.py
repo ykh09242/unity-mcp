@@ -10,7 +10,15 @@ import time
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 from models.play_scenarios import (
     JobId,
     PlayScenario,
@@ -19,10 +27,11 @@ from models.play_scenarios import (
     normalize_native_definition,
 )
 from cli.utils.play_scenario_player import (
+    AdmittedSuiteChild,
     PlayerBundle,
     PlayerLaunchError,
     PlayerRunOptions,
-    _read_json,
+    _read_bytes,
     run_player,
 )
 from cli.utils.play_scenario_player_payload import (
@@ -70,6 +79,8 @@ class PlayerSuiteBundle(PlayerPayload):
     unity_version: Annotated[str, Field(strict=True, min_length=1, max_length=128)]
     package_version: Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 
+    _admitted: dict[str, PlayerBundle] = PrivateAttr(default_factory=dict)
+
     @model_validator(mode="after")
     def frozen_identity(self) -> "PlayerSuiteBundle":
         """Admit only unchanged, distinct concrete children and their exact sorted scene union."""
@@ -79,8 +90,14 @@ class PlayerSuiteBundle(PlayerPayload):
         if len(set(names)) != len(names) or self.executable != EXECUTABLES[self.build_target]:
             raise PlayerLaunchError("Player suite child names or executable are invalid")
         scenes: set[str] = set()
+        payload = {field: getattr(self, field) for field in PlayerPayload.model_fields}
         for child in self.children:
-            parsed = PlayerBundle.model_validate(self.child_manifest(child.scenario_name))
+            # The parent has already validated the shared payload. Validate each unique
+            # definition once, then attach that same verified v2 identity to every child.
+            parsed = PlayerBundle.model_validate(self._definition_manifest(child))
+            self._admitted[child.scenario_name] = parsed.model_copy(
+                update={**payload, "schema_version": 2}
+            )
             scenes.update(parsed.scene_paths)
             if any(
                 key in child.definition for key in ("parameters", "parameter_bindings", "datasets")
@@ -105,21 +122,12 @@ class PlayerSuiteBundle(PlayerPayload):
             identity.extend(str(len(encoded)).encode("ascii") + b":" + encoded)
         return sha256(identity).hexdigest()
 
-    def child_manifest(self, name: str) -> dict[str, JsonValue]:
-        """Project a selected frozen child onto the existing version-two process contract."""
-        child = next((item for item in self.children if item.scenario_name == name), None)
-        if child is None:
-            raise PlayerLaunchError("Player suite child is not frozen in this build")
+    def _definition_manifest(self, child: FrozenChild) -> dict[str, JsonValue]:
         definition = PlayScenario.model_validate(normalize_native_definition(child.definition))
         steps = definition.setup_steps + definition.steps + definition.cleanup_steps
         common = self.model_dump(
             mode="json",
             include={
-                "build_id",
-                "build_source_revision",
-                "payload_inventory",
-                "payload_inventory_json",
-                "payload_hash",
                 "executable",
                 "unity_version",
                 "package_version",
@@ -131,28 +139,21 @@ class PlayerSuiteBundle(PlayerPayload):
         return {
             **common,
             **child.model_dump(mode="json"),
-            "schema_version": 2,
+            "schema_version": 1,
             "scene_paths": sorted({step.scene for step in steps if step.scene is not None}),
         }
 
-
-def select_child(
-    raw: dict[str, JsonValue], name: str, manifest_hash: str | None
-) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    """Refuse manifest drift before handing one selected child to ordinary process admission."""
-    if manifest_hash is None or sha256(canonical(raw).encode("utf-8")).hexdigest() != manifest_hash:
-        raise PlayerLaunchError("Player suite manifest changed after suite admission")
-    bundle = PlayerSuiteBundle.model_validate(raw)
-    selected = bundle.child_manifest(name)
-    index = next(
-        index for index, child in enumerate(bundle.children) if child.scenario_name == name
-    )
-    return selected, {
-        "name": bundle.suite_name,
-        "suite_hash": bundle.suite_hash,
-        "child_index": index,
-        "isolation": "fresh-process",
-    }
+    def select_child(self, index: int, manifest_hash: str) -> AdmittedSuiteChild:
+        return AdmittedSuiteChild(
+            manifest_hash,
+            self._admitted[self.children[index].scenario_name],
+            {
+                "name": self.suite_name,
+                "suite_hash": self.suite_hash,
+                "child_index": index,
+                "isolation": self.isolation,
+            },
+        )
 
 
 class PlayerSuiteOptions(BaseModel):
@@ -209,9 +210,13 @@ class PlayerSuiteOutcome:
 
 def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
     """Launch each frozen child once, wait for ownership cleanup and export child plus suite JUnit."""
+    deadline = time.monotonic() + options.max_runtime_seconds
+    started_unix_ms = int(time.time() * 1000)
     root = options.build_directory.resolve(strict=True)
-    raw = _read_json(root / "scenario-bundle.json", PAYLOAD_MANIFEST_LIMIT)
-    bundle = PlayerSuiteBundle.model_validate(raw)
+    raw = _read_bytes(root / "scenario-bundle.json", PAYLOAD_MANIFEST_LIMIT)
+    manifest_hash = sha256(raw).hexdigest()
+    bundle = PlayerSuiteBundle.model_validate(json.loads(raw))
+    del raw
     if options.expected_build_id is not None and options.expected_build_id != bundle.build_id:
         raise PlayerLaunchError("Player suite build ID does not match the expected ID")
     if (
@@ -221,14 +226,12 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
         raise PlayerLaunchError("Player suite build revision does not match the expected label")
     if options.output_directory.resolve().is_relative_to(root):
         raise PlayerLaunchError("Player suite output must be outside the immutable build root")
-    deadline = time.monotonic() + options.max_runtime_seconds
     deadline_reason = "Player suite whole-run deadline expired"
     timed_out = False
     try:
         verify_player_payload(root, bundle, deadline)
     except PlayerAdmissionTimeout:
         timed_out = True
-    manifest_hash = sha256(canonical(raw).encode("utf-8")).hexdigest()
     suite_id = uuid4().hex
     directory = options.output_directory.resolve() / suite_id
     directory.mkdir(parents=True, exist_ok=False)
@@ -240,7 +243,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
         "suite_id": suite_id,
         "suite": {"name": bundle.suite_name},
         "status": "running",
-        "started_unix_ms": int(time.time() * 1000),
+        "started_unix_ms": started_unix_ms,
         "scenarios": entries,
         "source_revision": options.source_revision,
         "repeat_count": 1,
@@ -257,7 +260,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
     cancelled = False
     interrupted = False
     policy = options.failure_policy or bundle.failure_policy
-    for entry in entries:
+    for index, entry in enumerate(entries):
         if stop_reason is None and time.monotonic() >= deadline:
             stop_reason = deadline_reason
             timed_out = True
@@ -279,8 +282,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                     graphical=options.graphical,
                     deadline_monotonic=deadline,
                     player_job_id=entry["job_id"],
-                    suite_child_name=entry["name"],
-                    suite_manifest_hash=manifest_hash,
+                    suite_child=bundle.select_child(index, manifest_hash),
                 )
             )
             entry.update(

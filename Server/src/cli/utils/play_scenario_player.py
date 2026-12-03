@@ -288,6 +288,15 @@ class PlayerDispatch:
 
 
 @dataclass(frozen=True, slots=True)
+class AdmittedSuiteChild:
+    """A validated child bound to the exact suite manifest bytes admitted by the caller."""
+
+    manifest_hash: str
+    bundle: PlayerBundle
+    identity: dict[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
 class PlayerRunOptions:
     """Caller-selected launch and bounded cancellation policy."""
 
@@ -305,8 +314,7 @@ class PlayerRunOptions:
     player_job_id: str | None = None
     soak: SoakRequest | None = None
     graphical: bool = False
-    suite_child_name: str | None = None
-    suite_manifest_hash: str | None = None
+    suite_child: AdmittedSuiteChild | None = None
     expected_payload_hash: str | None = None
     expected_scenario: str | None = None
     cancel_requested: Callable[[], bool] | None = None
@@ -359,7 +367,7 @@ class PlayerOutcome:
     soak_journal: SoakJournal | None = None
 
 
-def _read_json(path: Path, limit: int) -> dict[str, JsonValue]:
+def _read_bytes(path: Path, limit: int) -> bytes:
     """Read a regular bounded UTF-8 JSON document without following file links."""
     if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
         raise PlayerLaunchError("Player artifact is missing, linked or exceeds its byte bound")
@@ -371,7 +379,11 @@ def _read_json(path: Path, limit: int) -> dict[str, JsonValue]:
         payload = stream.read(size + 1)
     if len(payload) != size:
         raise PlayerLaunchError("Player artifact changed while being read")
-    value = json.loads(payload)
+    return payload
+
+
+def _read_json(path: Path, limit: int) -> dict[str, JsonValue]:
+    value = json.loads(_read_bytes(path, limit))
     if not isinstance(value, dict):
         raise PlayerLaunchError("Player artifact must be a JSON object")
     return value
@@ -462,23 +474,22 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
     manifest = root / "scenario-bundle.json"
     if manifest.resolve(strict=True).parent != root:
         raise PlayerLaunchError("Player manifest leaves the selected build directory")
-    manifest_value = _read_json(manifest, MANIFEST_LIMIT)
+    manifest_bytes = _read_bytes(manifest, MANIFEST_LIMIT)
     suite_identity = None
-    if manifest_value.get("schema_version") == 3:
-        if options.suite_child_name is None or options.soak is not None:
+    if options.suite_child is not None:
+        selected = options.suite_child
+        if options.soak is not None or sha256(manifest_bytes).hexdigest() != selected.manifest_hash:
+            raise PlayerLaunchError("Player suite manifest changed after suite admission")
+        bundle, suite_identity = selected.bundle, selected.identity
+    else:
+        manifest_value = json.loads(manifest_bytes)
+        if isinstance(manifest_value, dict) and manifest_value.get("schema_version") == 3:
             raise PlayerLaunchError(
                 "Frozen suite builds require player-suite-run with fresh-process children"
             )
-        from cli.utils.play_scenario_player_suite import select_child
-
-        manifest_value, suite_identity = select_child(
-            manifest_value, options.suite_child_name, options.suite_manifest_hash
-        )
-    elif options.suite_child_name is not None:
-        raise PlayerLaunchError(
-            "A suite child selector requires a frozen version-three suite build"
-        )
-    bundle = PlayerBundle.model_validate(manifest_value)
+        bundle = PlayerBundle.model_validate(manifest_value)
+    del manifest_bytes
+    check_deadline(options.deadline_monotonic)
     if options.expected_scenario is not None and bundle.scenario_name != options.expected_scenario:
         raise PlayerLaunchError("Player scenario does not match the selected candidate")
     payload = bundle.payload

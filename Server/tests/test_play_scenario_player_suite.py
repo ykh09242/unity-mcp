@@ -647,7 +647,7 @@ def test_suite_identity_uses_exact_frozen_exponent_json_without_numeric_reencodi
     manifest["suite_hash"] = framed_suite_hash(manifest)
     parsed = api().PlayerSuiteBundle.model_validate(manifest)
     assert exponent in parsed.children[0].definition_json
-    assert parsed.child_manifest("first")["definition_json"] == child["definition_json"]
+    assert parsed.select_child(0, "unused").bundle.definition_json == child["definition_json"]
 
 
 def test_native_exported_exponent_suite_manifest_admits_in_python():
@@ -659,3 +659,30 @@ def test_native_exported_exponent_suite_manifest_admits_in_python():
     parsed = api().PlayerSuiteBundle.model_validate_json(raw)
     assert "1E-06" in parsed.children[0].definition_json
     assert parsed.children[0].definition["steps"][-1]["state_equals"] == 1e-6
+
+
+def test_manifest_validation_consumes_suite_deadline(suite_bundle, monkeypatch):
+    build, output, _ = suite_bundle
+    module = api()
+    clock = [0.0]
+    validate = module.PlayerSuiteBundle.model_validate
+
+    def slow_validation(value):
+        bundle = validate(value)
+        clock[0] += 1.5
+        return bundle
+
+    monkeypatch.setattr(module.PlayerSuiteBundle, "model_validate", slow_validation)
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        module, "run_player", lambda _: pytest.fail("started after admission deadline")
+    )
+    result = module.run_player_suite(
+        module.PlayerSuiteOptions(
+            build_directory=build, output_directory=output, max_runtime_seconds=1
+        )
+    )
+    assert result.report["status"] == "timed_out"
+    assert all(
+        row["status"] == "skipped" and "job_id" not in row for row in result.report["scenarios"]
+    )
