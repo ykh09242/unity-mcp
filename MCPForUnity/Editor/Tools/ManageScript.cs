@@ -2435,11 +2435,8 @@ namespace MCPForUnity.Editor.Tools
 
                             if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var spanStart, out var spanLength, out var why))
                                 return new ErrorResponse($"replace_class failed: {why}");
-                            if (ClassHeaderCrossesDirective(working, ActiveBuffer(), spanStart, spanLength))
-                                return new ErrorResponse(
-                                    "conditional_declaration",
-                                    "The class header and its metadata cross a directive. Use explicit text ranges."
-                                );
+                            if (DeclarationCrossesDirective(working, ActiveBuffer(), spanStart, spanLength))
+                                return DirectiveBoundaryError();
 
                             replacement = FormatClassReplacement(working, ref spanStart, ref spanLength, replacement);
 
@@ -2463,11 +2460,8 @@ namespace MCPForUnity.Editor.Tools
 
                             if (!TryComputeClassSpan(ActiveBuffer(), className, ns, out var s, out var l, out var why))
                                 return new ErrorResponse($"delete_class failed: {why}");
-                            if (ClassHeaderCrossesDirective(working, ActiveBuffer(), s, l))
-                                return new ErrorResponse(
-                                    "conditional_declaration",
-                                    "The class header and its metadata cross a directive. Use explicit text ranges."
-                                );
+                            if (DeclarationCrossesDirective(working, ActiveBuffer(), s, l))
+                                return DirectiveBoundaryError();
 
                             int docs = BeforeClassDocumentation(working, s);
                             l += s - docs;
@@ -2531,6 +2525,8 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse($"replace_method failed: {whyMethod}.{hint}");
                             }
 
+                            if (DeclarationCrossesDirective(working, ActiveBuffer(), mStart, mLen))
+                                return DirectiveBoundaryError();
                             replacement = FormatStructuralReplacement(working, mStart, mLen, replacement, clsStart, clsLen);
                             if (applySequentially)
                             {
@@ -2588,6 +2584,8 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse($"delete_method failed: {whyMethod}.{hint}");
                             }
 
+                            if (DeclarationCrossesDirective(working, ActiveBuffer(), mStart, mLen))
+                                return DirectiveBoundaryError();
                             if (applySequentially)
                             {
                                 working = working.Remove(mStart, mLen);
@@ -3610,16 +3608,56 @@ namespace MCPForUnity.Editor.Tools
             return declarationStart;
         }
 
-        private static bool ClassHeaderCrossesDirective(string source, string active, int start, int length)
+        private static ErrorResponse DirectiveBoundaryError() =>
+            new ErrorResponse("conditional_declaration", "The selected declaration crosses a directive boundary. Use explicit text ranges.");
+
+        private static readonly Regex ConditionalDirective = new Regex(
+            @"(?<![^\r\n])[ \t]*(?<marker>#)[ \t]*(?<kind>if|elif|else|endif|region|endregion)\b",
+            RegexOptions.CultureInvariant,
+            TimeSpan.FromSeconds(2)
+        );
+
+        private static bool DeclarationCrossesDirective(string source, string active, int start, int length)
         {
             if (ReferenceEquals(source, active))
                 return false;
-            // An inactive attribute is absent from the syntax tree but still owns this class in another configuration.
-            // Check through it in the original buffer so deleting the class cannot attach it to the next declaration.
+            // An inactive attribute is absent from the syntax tree but still owns this declaration in another configuration.
             int first = BeforeClassAttributes(StructuralCode(source), start);
             int open = HeaderEnd(StructuralCode(active.Substring(start, length)), 0);
             string header = source.Substring(first, start + open - first);
-            return header.IndexOf('#') >= 0 && header != ValidationDirectiveText(header);
+            if (header.IndexOf('#') >= 0 && header != ValidationDirectiveText(header))
+                return true;
+            // Alternative declaration headers can share a body after #endif. A contiguous edit would consume its sibling.
+            int conditionals = 0,
+                regions = 0;
+            for (Match match = ConditionalDirective.Match(source, start, length); match.Success; match = match.NextMatch())
+            {
+                if (active[match.Groups["marker"].Index] == '#')
+                    continue;
+                switch (match.Groups["kind"].Value)
+                {
+                    case "if":
+                        conditionals++;
+                        break;
+                    case "endif":
+                        if (--conditionals < 0)
+                            return true;
+                        break;
+                    case "else":
+                    case "elif":
+                        if (conditionals == 0)
+                            return true;
+                        break;
+                    case "region":
+                        regions++;
+                        break;
+                    case "endregion":
+                        if (--regions < 0)
+                            return true;
+                        break;
+                }
+            }
+            return conditionals != 0 || regions != 0;
         }
 
         private static int SkipWhitespace(string code, int i)

@@ -214,12 +214,30 @@ namespace MCPForUnityTests.Editor.Tools
             string source =
                 (enabled ? "#define FEATURE\n" : "#undef FEATURE\n")
                 + "#if FEATURE\n[System.Obsolete]\n#endif\npublic class FormattingProbe {}\npublic class Next {}\n";
+            AssertBoundaryRefusal(source, mode);
+        }
+
+        [TestCase("replace_class")]
+        [TestCase("delete_class")]
+        [TestCase("replace_method")]
+        [TestCase("delete_method")]
+        public void StructuralEdits_RefuseHeadersThatShareABodyAcrossBranches(string mode)
+        {
+            string source = mode.EndsWith("_class")
+                ? "#if true\npublic class FormattingProbe {\n#else\npublic class Other {\n#endif\n}\nclass Next {}\n"
+                : "public class FormattingProbe {\n#if true\nvoid Anchor() {\n#else\nvoid Other() {\n#endif\n}\n}\n";
+            AssertBoundaryRefusal(source, mode);
+        }
+
+        private void AssertBoundaryRefusal(string source, string mode)
+        {
             Write(source);
             var edit = new JObject
             {
                 ["mode"] = mode,
                 ["className"] = "FormattingProbe",
-                ["replacement"] = "public class FormattingProbe { int changed; }",
+                ["methodName"] = "Anchor",
+                ["replacement"] = mode.EndsWith("_class") ? "public class FormattingProbe { int changed; }" : "void Anchor() {}",
             };
             var response = JObject.FromObject(
                 ManageScript.HandleCommand(
