@@ -56,6 +56,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 name = stateName,
                 blendType = BlendTreeType.Simple1D,
                 blendParameter = blendParameter,
+                useAutomaticThresholds = false,
                 hideFlags = HideFlags.HideInHierarchy,
             };
 
@@ -235,25 +236,42 @@ namespace MCPForUnity.Editor.Tools.Animation
                     return new { success = false, message = "'threshold' is required for 1D blend trees" };
                 if (!TryGetFiniteFloat(thresholdToken, out float threshold))
                     return new { success = false, message = "'threshold' must be a finite number for 1D blend trees" };
+                if (blendTree.useAutomaticThresholds)
+                    return new { success = false, message = "Disable automatic thresholds on this tree before adding a child at an explicit threshold." };
 
                 AssetPathUtility.GetFullAssetPath(ownerPath);
+                var previous = blendTree.children;
                 Undo.RecordObject(blendTree, "Add Blend Tree Child");
                 blendTree.AddChild(clip, threshold);
 
                 EditorUtility.SetDirty(blendTree);
                 AssetDatabase.SaveAssetIfDirty(blendTree);
 
+                var children = blendTree.children;
+                if (children.Length != previous.Length + 1)
+                    return new
+                    {
+                        success = false,
+                        message = "Saved BlendTree does not contain the expected additional child. Inspect the tree before retrying.",
+                    };
+                // Unity can insert the child in threshold order rather than appending it.
+                int index = 0;
+                while (index < previous.Length && previous[index].motion == children[index].motion && previous[index].threshold == children[index].threshold)
+                    index++;
+                if (children[index].motion != clip)
+                    return new { success = false, message = "Could not identify the added motion in the saved BlendTree. Inspect the tree before retrying." };
+                float retainedThreshold = children[index].threshold;
                 return new
                 {
                     success = true,
-                    message = $"Added clip '{clip.name}' to blend tree '{stateName}' at threshold {threshold}",
+                    message = $"Added clip '{clip.name}' to blend tree '{stateName}' at threshold {retainedThreshold}",
                     data = new
                     {
                         controllerPath,
                         stateName,
                         clipPath,
-                        threshold,
-                        childCount = blendTree.children.Length,
+                        threshold = retainedThreshold,
+                        childCount = children.Length,
                         verification = AnimationObservation.Object(blendTree, ownerPath, "m_Childs"),
                     },
                 };

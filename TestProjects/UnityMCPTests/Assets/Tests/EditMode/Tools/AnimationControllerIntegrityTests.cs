@@ -520,6 +520,39 @@ namespace MCPForUnityTests.EditMode.Tools
             RejectWithoutMutation("remove_layer", new JObject { ["layer_index"] = 0 });
         }
 
+        [Test]
+        public void Public1DTreePersistsExplicitThresholdsAndProtectsExistingAutomaticTrees()
+        {
+            var properties = new JObject { ["state_name"] = "Move", ["blend_parameter"] = "Speed" };
+            var created = Send("create_blend_tree_1d", properties);
+            Assert.IsTrue(created.Value<bool>("success"), created.ToString());
+            string clipPath = _root + "/Motion.anim";
+            AssetDatabase.CreateAsset(new AnimationClip(), clipPath);
+            properties["clip_path"] = clipPath;
+            // Include an out-of-order insertion with the same motion.
+            foreach (float threshold in new[] { 1f, 2f, -1f })
+            {
+                properties["threshold"] = threshold;
+                JObject added = Send("add_blend_tree_child", properties);
+                Assert.IsTrue(added.Value<bool>("success"), added.ToString());
+                Assert.AreEqual(threshold, added["data"].Value<float>("threshold"));
+            }
+            AssetDatabase.ImportAsset(_path, ImportAssetOptions.ForceUpdate);
+            _controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(_path);
+            var tree = (BlendTree)_controller.layers[0].stateMachine.states.Single(s => s.state.name == "Move").state.motion;
+            Assert.IsFalse(tree.useAutomaticThresholds);
+            CollectionAssert.AreEquivalent(new[] { 1f, 2f, -1f }, tree.children.Select(child => child.threshold).ToArray());
+
+            tree.useAutomaticThresholds = true;
+            EditorUtility.SetDirty(tree);
+            AssetDatabase.SaveAssetIfDirty(tree);
+            string before = Snapshot();
+            var rejected = Send("add_blend_tree_child", properties);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains("automatic thresholds", rejected.Value<string>("message"));
+            Assert.AreEqual(before, Snapshot());
+        }
+
         [TestCase(false, BlendTreeType.Simple1D)]
         [TestCase(false, BlendTreeType.FreeformCartesian2D)]
         [TestCase(true, BlendTreeType.Simple1D)]
