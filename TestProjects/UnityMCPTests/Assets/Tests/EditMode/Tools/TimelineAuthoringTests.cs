@@ -611,8 +611,11 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual("Unsaved", nativeTrack.name);
             }
 
-            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
-            JObject reopened = Read();
+            // Reimporting the same path can reuse the dirty native object. Load the actual file bytes under a fresh identity.
+            string reopenedPath = folder + "/Reopened.playable";
+            File.Copy(Full(path), Full(reopenedPath));
+            AssetDatabase.ImportAsset(reopenedPath, ImportAssetOptions.ForceSynchronousImport);
+            JObject reopened = Data(Send("read", new JObject { ["path"] = reopenedPath }));
             Assert.IsTrue(reopened["tracks"].Any(row => (string)row["name"] == (saveAll ? "Unsaved" : "Original")));
             Assert.AreEqual(saveAll && action == "add_track" ? 2 : 1, reopened.Value<int>("track_count"));
             Assert.AreEqual(saveAll && action == "add_clip" ? 1 : 0, reopened.Value<int>("clip_count"));
