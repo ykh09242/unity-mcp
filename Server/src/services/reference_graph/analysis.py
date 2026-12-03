@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 28
+ANALYSIS_VERSION = 29
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -95,17 +95,23 @@ LOADERS = {
     "UnityEngine.AddressableAssets.Addressables.LoadSceneAsync": ("addressables", "single"),
 }
 _LOADER_METHODS = frozenset(name.rpartition(".")[2] for name in LOADERS)
-_BASES_WITHOUT_LOADER_MEMBERS = frozenset(
-    {
-        "object",
-        "System.Object",
-        "UnityEngine.Object",
-        "UnityEngine.Component",
-        "UnityEngine.Behaviour",
-        "UnityEngine.MonoBehaviour",
-        "UnityEngine.ScriptableObject",
-    }
+# Data members on the common Unity base classes can mask a project type or using alias.
+_OBJECT_RECEIVERS = frozenset({"name", "hideFlags"})
+_COMPONENT_RECEIVERS = _OBJECT_RECEIVERS | frozenset(
+    "transform gameObject tag rigidbody rigidbody2D camera light animation constantForce renderer "
+    "audio networkView collider collider2D hingeJoint particleSystem".split()
 )
+_BEHAVIOUR_RECEIVERS = _COMPONENT_RECEIVERS | {"enabled", "isActiveAndEnabled"}
+_BUILTIN_BASE_RECEIVERS = {
+    "object": frozenset(),
+    "System.Object": frozenset(),
+    "UnityEngine.Object": _OBJECT_RECEIVERS,
+    "UnityEngine.ScriptableObject": _OBJECT_RECEIVERS,
+    "UnityEngine.Component": _COMPONENT_RECEIVERS,
+    "UnityEngine.Behaviour": _BEHAVIOUR_RECEIVERS,
+    "UnityEngine.MonoBehaviour": _BEHAVIOUR_RECEIVERS
+    | {"destroyCancellationToken", "useGUILayout", "didStart", "didAwake", "runInEditMode"},
+}
 _LOADER_SYMBOLS = frozenset(
     ".".join(parts[:length])
     for name in LOADERS
@@ -366,7 +372,7 @@ class Call:
     target_type: str = ""
     receiver_fields: tuple[str, ...] = ()
     local_function: str = ""
-    receiver_type: str = ""
+    receiver_types: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,7 +460,7 @@ class Facts:
                     item.get("target_type", ""),
                     tuple(item.get("receiver_fields", ())),
                     item.get("local_function", ""),
-                    item.get("receiver_type", ""),
+                    tuple(tuple(scope) for scope in item.get("receiver_types", ())),
                 )
                 for item in data["calls"]
             ),
@@ -475,6 +481,7 @@ class _Scope:
     kind: str
     type_id: str
     partial_types: tuple[str, ...]
+    inherited_types: tuple[tuple[str, str], ...] = ()
 
 
 def _type_identity(parent, name, tokens, declaration, end, pairs, owner, check):
@@ -702,7 +709,6 @@ def parse_csharp(
     partial_bodies = {}
     class_bodies = {}
     classes = []
-    inherited_types = set()
     for i, token in enumerate(tokens):
         check()
         if token.kind == "unscanned_interpolation":
@@ -751,7 +757,7 @@ def parse_csharp(
                     partial_types = (type_id, *partial_types)
                     if tokens[end].text == "{":
                         partial_bodies[end] = type_id
-                active.append(_Scope(stop, full, token.text, type_id, partial_types))
+                inherited_types = parent.inherited_types
                 if token.text != "namespace":
                     types.append(full)
                     base, arity = _base_class(tokens, header, end, pairs, check)
@@ -760,7 +766,7 @@ def parse_csharp(
                     if tokens[end].text == "{":
                         class_bodies[end] = part
                     if base or type_id in partial_types:
-                        inherited_types.add(type_id)
+                        inherited_types = ((full, type_id), *inherited_types)
                 else:
                     identity = str(i)
                     imports[identity] = {
@@ -771,6 +777,9 @@ def parse_csharp(
                         "parent": import_scope,
                     }
                     active_imports.append((stop, identity))
+                active.append(
+                    _Scope(stop, full, token.text, type_id, partial_types, inherited_types)
+                )
         elif token.text == "using" and parent.kind == "namespace":
             end = i + 1
             while end < len(tokens) and tokens[end].text not in (";", "(", "{"):
@@ -1222,7 +1231,7 @@ def parse_csharp(
             if scope.partial_types and "." in name and "::" not in receiver
             else (),
             local_function,
-            scope.type_id if scope.type_id in inherited_types else "",
+            scope.inherited_types if name.rpartition(".")[2] in _LOADER_METHODS else (),
         )
         method_calls[identity].append(len(calls))
         calls.append(call)
@@ -2346,15 +2355,15 @@ class AnalysisIndex:
                 bound.append(self._expand(self.facts[owner], default, {}))
         return tuple(bound)
 
-    def _inherited_receiver(self, item: Facts, call: Call, receiver: str) -> bool:
+    def _inherited_receiver(self, item: Facts, scope: str, type_id: str, receiver: str) -> bool:
         """Only accept a short loader qualifier after accounting for its class hierarchy."""
         assembly = item.build.get("assembly", "")
-        self._lookup_names(item.owner, [item.field_symbol(call.receiver_type + ":base")])
+        self._lookup_names(item.owner, [item.field_symbol(type_id + ":base")])
         pending = [
             (owner, part)
-            for owner, part in self.class_parts.get(call.scope, ())
+            for owner, part in self.class_parts.get(scope, ())
             if part.base
-            and part.identity == call.receiver_type
+            and part.identity == type_id
             and self.facts[owner].build.get("assembly", "") == assembly
         ]
         seen = set()
@@ -2380,11 +2389,16 @@ class AnalysisIndex:
                     ):
                         parents.append((base_owner, base))
             if not parents:
-                # These built-in classes have no Resources or Addressables member.
-                if receiver in (
-                    "Resources",
-                    "Addressables",
-                ) and not _BASES_WITHOUT_LOADER_MEMBERS.isdisjoint(names):
+                known = [
+                    _BUILTIN_BASE_RECEIVERS[name]
+                    for name in names
+                    if name in _BUILTIN_BASE_RECEIVERS
+                ]
+                if (
+                    not part.base_arity
+                    and known
+                    and all(receiver not in members for members in known)
+                ):
                     continue
                 return True
             # Distinct visible types of the same arity cannot establish a base binding.
@@ -2411,12 +2425,28 @@ class AnalysisIndex:
         if call.shadowed_receiver:
             return [], None, "unresolved_receiver", ()
         qualifier, _, method = call.name.rpartition(".")
-        if call.receiver_type and method in _LOADER_METHODS and qualifier.isidentifier():
-            key = (call.receiver_type, qualifier)
-            if key not in inherited:
-                inherited[key] = self._inherited_receiver(item, call, qualifier)
-            if inherited[key]:
-                return [], None, "unresolved_receiver", ()
+        receiver = qualifier.partition(".")[0]
+        if call.receiver_types and receiver.isidentifier():
+            scope = call.scope
+            for enclosing, type_id in call.receiver_types:
+                # Members declared by a nearer type precede an enclosing type's base members.
+                while scope and scope != enclosing:
+                    member = scope + "." + receiver
+                    self._lookup_names(item.owner, [member])
+                    if self._declared(item, member):
+                        break
+                    scope = scope.rpartition(".")[0]
+                if scope != enclosing:
+                    break
+                member = enclosing + "." + receiver
+                self._lookup_names(item.owner, [member])
+                if self._declared(item, member):
+                    break
+                key = (type_id, receiver)
+                if key not in inherited:
+                    inherited[key] = self._inherited_receiver(item, enclosing, type_id, receiver)
+                if inherited[key]:
+                    return [], None, "unresolved_receiver", ()
         for field in call.receiver_fields:
             symbol = item.field_symbol(field)
             self._lookup_names(item.owner, [symbol])

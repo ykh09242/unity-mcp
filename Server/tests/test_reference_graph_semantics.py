@@ -680,6 +680,86 @@ def test_inherited_receiver_uses_partial_base_assembly_and_generic_arity():
     assert keys(index) == {"one", "two"}
 
 
+def test_unity_base_allows_alias_and_project_wrapper_but_keeps_data_member_shadowing():
+    caller = facts(
+        "caller",
+        """using UnityEngine;
+        using R = UnityEngine.Resources;
+        using gameObject = UnityEngine.Resources;
+        class Use : MonoBehaviour {
+            void Go() { R.Load("one"); Assets.Load("two"); gameObject.Load("three"); }
+        }
+        static class Extensions { public static void Load(this GameObject value, string key) {} }
+    """,
+    )
+    wrapper = facts(
+        "wrapper",
+        """class Assets {
+        public static void Load(string key) { UnityEngine.Resources.Load(key); }
+    }""",
+    )
+    index = AnalysisIndex([caller, wrapper], catalog())
+    assert keys(index) == {"one", "two"}
+    assert [(issue["call"], issue["reason"]) for issue in index.analyze("caller").unresolved] == [
+        ("gameObject.Load", "unresolved_receiver")
+    ]
+
+
+def test_nested_class_rebinds_when_an_enclosing_inherited_static_receiver_changes():
+    caller = Facts.from_dict(
+        asdict(
+            facts(
+                "caller",
+                """using UnityEngine;
+        class Outer : Base {
+            class Inner { void Go() { Resources.Load("one"); UnityEngine.Resources.Load("two"); } }
+            class Own {
+                class Resources { public static void Load(string k) { UnityEngine.Resources.Load("three"); } }
+                void Go() { Resources.Load("one"); }
+            }
+        }""",
+            )
+        )
+    )
+    clean = facts("base", "class Base {}")
+    hidden = facts(
+        "base",
+        """class Base { protected static Provider Resources; }
+        class Provider { public void Load(string key) {} }""",
+    )
+    index = AnalysisIndex([caller, hidden], catalog())
+
+    def calls():
+        return {(edge.line, edge.key) for edge in index.analyze("caller").edges}
+
+    baseline = calls()
+    assert (3, "one") not in baseline and (3, "two") in baseline and (6, "three") in baseline
+    assert "caller" in index.update([clean])
+    assert calls() == baseline | {(3, "one")}
+    assert "caller" in index.update([hidden])
+    assert calls() == baseline
+
+
+def test_inherited_first_identifier_masks_a_qualified_loader_but_global_bypasses_it():
+    caller = facts(
+        "caller",
+        """class Use : Base {
+        void Go() { UnityEngine.Resources.Load("one"); global::UnityEngine.Resources.Load("two"); }
+    }""",
+    )
+    clean = facts("base", "class Base {}")
+    shadow = facts(
+        "base",
+        """class Base { protected P UnityEngine; }
+        class P { public Provider Resources; }
+        class Provider { public void Load(string key) {} }""",
+    )
+    index = AnalysisIndex([caller, shadow], catalog())
+    assert keys(index) == {"two"}
+    assert "caller" in index.update([clean]) and keys(index) == {"one", "two"}
+    assert "caller" in index.update([shadow]) and keys(index) == {"two"}
+
+
 @pytest.mark.parametrize(
     ("base", "members", "expected"),
     [
@@ -698,7 +778,7 @@ def test_inherited_short_loader_preserves_known_bases_and_explicit_controls(
     caller = facts(
         "caller",
         f"""using UnityEngine;
-        class Use : {base} {{ void Run() {{ Resources.Load("one"); UnityEngine.Resources.Load("two"); }} }}
+        class Use : {base} {{ void Run() {{ Resources.Load("one"); global::UnityEngine.Resources.Load("two"); }} }}
         {members}""",
     )
     assert keys(AnalysisIndex([caller], catalog())) == expected
