@@ -736,15 +736,16 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             }
             if (report["steps"] is JArray steps)
             {
-                if (steps.Count > 2048 || steps.Any(item => !(item is JObject)))
+                if (steps.Count > PlayScenarioDefinition.MaximumStepResults || steps.Any(item => !(item is JObject)))
                     throw new InvalidDataException("Saved report steps exceed their bound or contain invalid rows.");
                 foreach (JObject step in steps)
                 {
                     Integer(step, "iteration", 1, PlayScenarioDefinition.MaximumRepeats);
-                    Integer(step, "step_index", 0, 63);
                     string stage = Text(step, "stage", 32, true);
                     if (stage != null && !new[] { "setup", "main", "cleanup" }.Contains(stage))
                         throw new InvalidDataException("Saved report contains an invalid stage.");
+                    int maximum = stage == "setup" || stage == "cleanup" ? PlayScenarioDefinition.MaximumAuxiliarySteps : PlayScenarioDefinition.MaximumSteps;
+                    Integer(step, "step_index", 0, maximum - 1);
                     Text(step, "status", 32);
                     Text(step, "name", 128, true);
                     Text(step, "detail", 8192, true);
@@ -752,6 +753,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             }
             else if (report["steps"] != null && report["steps"].Type != JTokenType.Null)
                 throw new InvalidDataException("Saved report steps must be an array.");
+            PlayScenarioStore.ValidateOmittedPassedStepDetails(report);
             if (report["logs"] is JArray logs && (logs.Count > 4096 || logs.Any(item => !(item is JObject))))
                 throw new InvalidDataException("Saved report logs exceed their bound or contain invalid rows.");
         }

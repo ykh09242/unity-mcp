@@ -397,6 +397,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             ValidateRunStatus((string)value["status"]);
             State((string)value["phase"], "starting", "executing", "settling", "cleaning", "finished");
             ValidateIterationResults(value, repeats);
+            ValidateOmittedPassedStepDetails(value);
             if (value["pending_status"].Type != JTokenType.Null)
                 State((string)value["pending_status"], "failed", "timed_out", "cancelled");
             Bound(value, "error", 4096);
@@ -586,6 +587,18 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
             else if (definition.Screenshot != null && status == "passed")
                 throw new ArgumentException("A passed screenshot checkpoint requires captured evidence.");
+        }
+
+        internal static void ValidateOmittedPassedStepDetails(JObject value)
+        {
+            const string field = "omitted_passed_step_details";
+            if (value.Property(field) == null)
+                return;
+            int eligible = (value["steps"] as JArray)
+                ?.OfType<JObject>()
+                .Count(row => (string)row["status"] == "passed" && row["detail"]?.Type == JTokenType.Null)
+                ?? 0;
+            PlayScenarioDefinition.Integer(value, field, 0, eligible, 0);
         }
 
         internal static void ValidateIterationResults(JObject value, int repeats)
@@ -929,7 +942,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 JToken token = value[pair.Key];
                 if (token == null)
                 {
-                    if (type == typeof(PlayScenarioRun) && (pair.Key == "requested_name" || pair.Key == "requested_dataset"))
+                    if (
+                        type == typeof(PlayScenarioRun)
+                        && (pair.Key == "requested_name" || pair.Key == "requested_dataset" || pair.Key == "omitted_passed_step_details")
+                    )
                         continue;
                     // Newly optional observation evidence stays absent on legacy reports; required fields remain strict.
                     if (

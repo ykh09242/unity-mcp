@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Editor.Windows.PlayScenarios;
 using MCPForUnity.Runtime.PlayScenarios;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -207,6 +208,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 PlayScenarioDefinition.MaximumReportBytes
             );
             JObject report = JObject.Parse(PlayScenarioPlayerFiles.Read(path, PlayScenarioDefinition.MaximumReportBytes));
+            PlayScenarioPlayerSessionEditor.ValidateReport(report);
             var rows = (JArray)report["steps"];
             Assert.That(rows.Count, Is.EqualTo((stepCount + 1) * repeats));
             Assert.That(rows.Where(row => (string)row["stage"] == "setup").Select(row => (int)row["iteration"]), Is.EqualTo(Enumerable.Range(1, repeats)));
@@ -236,6 +238,32 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 Assert.That((string)report["failure"]["code"], Is.EqualTo("state_provider_error"));
                 StringAssert.Contains("provider read failed", (string)report["failure"]["message"]);
                 StringAssert.Contains("provider read failed", (string)ledger.Last()["detail"]);
+            }
+        }
+
+        [Test]
+        public void SavedReportAcceptsLegacyAndExplicitZeroOmissionsAndRejectsInvalidCounts()
+        {
+            var engine = Engine(new Host());
+            engine.Cancel(1000);
+            string root = Path.Combine(Path.GetTempPath(), "mcp-legacy-player-counter-" + Guid.NewGuid().ToString("N"));
+            _directories.Add(root);
+            var store = new PlayScenarioStore(root);
+            string path = Path.Combine(root, store.SaveReport(engine.State));
+            JObject report = JObject.Parse(File.ReadAllText(path));
+            const string field = "omitted_passed_step_details";
+            Assert.That(report.Property(field), Is.Null);
+            Assert.That(store.GetReport(engine.State.JobId).OmittedPassedStepDetails, Is.Zero);
+            PlayScenarioPlayerSessionEditor.ValidateReport(report);
+            report[field] = 0;
+            File.WriteAllText(path, report.ToString());
+            Assert.That(store.GetReport(engine.State.JobId).OmittedPassedStepDetails, Is.Zero);
+            PlayScenarioPlayerSessionEditor.ValidateReport(report);
+            foreach (JToken invalid in new JToken[] { "0", false, -1, 1, JValue.CreateNull() })
+            {
+                report[field] = invalid;
+                Assert.Throws<ArgumentException>(() => PlayScenarioStore.ValidateReport(report));
+                Assert.Throws<ArgumentException>(() => PlayScenarioPlayerSessionEditor.ValidateReport(report));
             }
         }
 
