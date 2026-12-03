@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 29
+ANALYSIS_VERSION = 30
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1773,7 +1773,9 @@ class Catalog:
                     yield None, "provider_unavailable"
                     return
             yield None, "key_not_found"
-        elif mode == "single" and next(matches, None) is not None:
+        elif mode == "single" and (
+            any(candidate in self.blocked for candidate in keys) or next(matches, None) is not None
+        ):
             yield None, "ambiguous_key"
         else:
             yield first, None

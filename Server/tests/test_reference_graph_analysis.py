@@ -845,6 +845,46 @@ def test_resources_unicode_case_does_not_expand_distinct_key_spelling():
     assert assets.resolve("resources", "strasse")[0] == {"asset:" + f"{3:032x}"}
 
 
+@pytest.mark.parametrize(
+    ("scheme", "other_scheme", "call"),
+    [
+        ("resources", "resources", "Resources.Load"),
+        ("addressables", "addressables_label", "Addressables.LoadAssetAsync<object>"),
+    ],
+)
+def test_policy_exclusion_preserves_single_key_ambiguity(scheme, other_scheme, call):
+    from services.reference_graph.external import analyze_document
+
+    def asset(guid, key_scheme, excluded=False):
+        return {
+            "guid": guid * 32,
+            "path": f"Assets/{guid}/Item.prefab",
+            "keys": [{"scheme": key_scheme, "value": "UI/Menu"}],
+            "_excluded": excluded,
+        }
+
+    visible, hidden = asset("a", scheme), asset("b", other_scheme, True)
+    assets = Catalog([visible, hidden])
+    use = parse_csharp(
+        "use",
+        "Assets/Use.cs",
+        f'using UnityEngine; using UnityEngine.AddressableAssets; class Use {{ void Go() {{ {call}("UI/Menu"); }} }}',
+    )
+    script = AnalysisIndex([use], assets).analyze("use")
+    document = analyze_document(
+        "ui.json", '{"icon":"UI/Menu"}', assets, [{"field": "/icon", "scheme": scheme}]
+    )
+    for result in (script, document):
+        assert not result.edges
+        assert [issue["reason"] for issue in result.unresolved] == ["ambiguous_key"]
+        assert hidden["guid"] not in repr(result.unresolved)
+        assert hidden["path"] not in repr(result.unresolved)
+    if scheme == "resources":
+        assert assets.resolve("resources", "UI", "all") == ({"asset:" + visible["guid"]}, None)
+    assets.update([], removed=[hidden["guid"]])
+    assert assets.resolve(scheme, "UI/Menu") == ({"asset:" + visible["guid"]}, None)
+
+
 def test_instantiation_scene_loaders_and_wrappers_produce_evidence_or_diagnostics():
     result = analyze("""using UnityEngine.AddressableAssets;
 class Loader { public static object Spawn(string key) => Addressables.InstantiateAsync(key); }
