@@ -343,6 +343,45 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void IntegerHeightEndpointsLeaveCleanUndoAndNeighboringChangePersists()
+        {
+            data.SetHeights(
+                2,
+                2,
+                new float[,]
+                {
+                    { 0f, 1f },
+                }
+            );
+            EditorUtility.SetDirty(data);
+            AssetDatabase.SaveAssetIfDirty(data);
+            Assert.IsFalse(EditorUtility.IsDirty(data));
+
+            var patch = Guard("get_region", Region("heights", width: 2, height: 1));
+            patch["values"] = new JArray { new JArray(0, 1) };
+            int originalUndoGroup = Undo.GetCurrentGroup();
+            int originalDirtyCount = EditorUtility.GetDirtyCount(data);
+            JObject unchanged = Call("set_region", patch);
+            Assert.IsTrue(unchanged.Value<bool>("success"), unchanged.ToString());
+            Assert.AreEqual("Terrain unchanged", unchanged.Value<string>("message"));
+            Assert.IsFalse(unchanged["data"].Value<bool>("undo_registered"));
+            Assert.AreEqual(originalUndoGroup, Undo.GetCurrentGroup());
+            Assert.AreEqual(originalDirtyCount, EditorUtility.GetDirtyCount(data));
+            Assert.IsFalse(EditorUtility.IsDirty(data));
+
+            patch["values"][0][1] = 0.75;
+            JObject changed = Call("set_region", patch);
+            Assert.IsTrue(changed.Value<bool>("success"), changed.ToString());
+            Assert.IsTrue(changed["data"].Value<bool>("undo_registered"));
+            string path = AssetDatabase.GetAssetPath(data);
+            AssetDatabase.SaveAssetIfDirty(data);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            float[,] retained = AssetDatabase.LoadAssetAtPath<TerrainData>(path).GetHeights(2, 2, 2, 1);
+            Assert.AreEqual(0f, retained[0, 0]);
+            Assert.AreEqual(.75f, retained[0, 1], .00002f);
+        }
+
+        [Test]
         public void HeightPatchPreservesOutsideNeighborsLayersGuidAndNativeUndo()
         {
             float[,] before = data.GetHeights(0, 0, 33, 33);
@@ -561,6 +600,53 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreSame(replacement, data.terrainLayers[1]);
             CollectionAssert.AreEqual(weights, data.GetAlphamaps(0, 0, 16, 16), "Layer replacement must preserve all splat weights.");
             Assert.AreEqual(dataGuid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(data)));
+        }
+
+        [Test]
+        public void LayerSubassetRoundTripsAndCancellationRestoresTheObservedLocalFileId()
+        {
+            string path = root + "/SharedLayers.asset";
+            var mainLayer = new TerrainLayer { name = "MainLayer" };
+            var subLayer = new TerrainLayer { name = "SubLayer" };
+            AssetDatabase.CreateAsset(mainLayer, path);
+            AssetDatabase.AddObjectToAsset(subLayer, path);
+            AssetDatabase.SaveAssetIfDirty(mainLayer);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            var layers = AssetDatabase.LoadAllAssetsAtPath(path).OfType<TerrainLayer>().ToArray();
+            Assert.AreEqual(2, layers.Length);
+            subLayer = layers.Single(layer => layer.name == "SubLayer");
+
+            var slot = new JObject { ["index"] = 1 };
+            data.terrainLayers = new[] { first, subLayer };
+            var observed = (JObject)Read("get_layer", slot)["values"];
+            data.terrainLayers = new[] { first, second };
+            var replace = Guard("get_layer", slot);
+            replace["layer_path"] = observed["path"];
+            replace["layer_guid"] = observed["guid"];
+            int originalUndoGroup = Undo.GetCurrentGroup();
+            JObject ambiguous = Call("set_layer", replace);
+            Assert.AreEqual("terrain_layer_identity_ambiguous", ambiguous.Value<string>("code"), ambiguous.ToString());
+            Assert.AreEqual(originalUndoGroup, Undo.GetCurrentGroup());
+            AssertSameNativeAsset(second, data.terrainLayers[1], "Ambiguous reference preserves the original layer");
+
+            replace["layer_local_id"] = observed["local_id"];
+            JObject updated = Read("set_layer", replace);
+            Assert.AreEqual(observed.Value<string>("local_id"), updated["values"].Value<string>("local_id"));
+            AssertSameNativeAsset(subLayer, data.terrainLayers[1], "Explicit local ID selects the subasset");
+
+            float[,,] weights = data.GetAlphamaps(0, 0, 16, 16);
+            var cancelEdit = Guard("get_layer", slot);
+            string replacementPath = AssetDatabase.GetAssetPath(replacement);
+            cancelEdit["layer_path"] = replacementPath;
+            cancelEdit["layer_guid"] = AssetDatabase.AssetPathToGUID(replacementPath);
+            using var cancelled = new CancellationTokenSource();
+            Stage(_ => cancelled.Cancel());
+            JObject failure = Call("set_layer", cancelEdit, cancelled.Token);
+            Assert.AreEqual("terrain_cancelled", failure.Value<string>("code"), failure.ToString());
+            Assert.AreEqual("restored_verified_values", failure["data"]["recovery"].Value<string>("state"), failure.ToString());
+            Assert.AreEqual(1, failure["data"]["recovery"].Value<int>("restored_cells"));
+            AssertSameNativeAsset(subLayer, data.terrainLayers[1], "Cancellation restores the original subasset");
+            CollectionAssert.AreEqual(weights, data.GetAlphamaps(0, 0, 16, 16));
         }
 
         [Test]

@@ -155,7 +155,7 @@ namespace MCPForUnity.Editor.Tools.Terrain
                 if (action == "set_layer")
                 {
                     allowed.Remove("values");
-                    allowed.AddRange(new[] { "layer_path", "layer_guid" });
+                    allowed.AddRange(new[] { "layer_path", "layer_guid", "layer_local_id" });
                 }
             }
             Keys(request, allowed.ToArray());

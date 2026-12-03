@@ -42,6 +42,7 @@ TerrainRegion = Annotated[
 ]
 _REVISION = re.compile(r"terrain1:[0-9a-f]{64}\Z")
 _GUID = re.compile(r"[0-9a-f]{32}\Z")
+_LOCAL_FILE_ID = re.compile(r"0|-?[1-9][0-9]{0,18}")
 
 
 def _number(value: Any, low: float, high: float) -> bool:
@@ -179,6 +180,7 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
             return "index must be from 0 through 15."
         if write:
             path, guid = args["layer_path"], args["layer_guid"]
+            allowed.add("layer_local_id")
             if (
                 not isinstance(path, str)
                 or len(path) > 512
@@ -189,6 +191,14 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
                 return "layer_path must be a contained Unity asset path."
             if not isinstance(guid, str) or not _GUID.fullmatch(guid):
                 return "layer_guid must identify the persistent TerrainLayer."
+            if "layer_local_id" in args:
+                local_id = args["layer_local_id"]
+                if (
+                    not isinstance(local_id, str)
+                    or not _LOCAL_FILE_ID.fullmatch(local_id)
+                    or not -(1 << 63) <= int(local_id) < (1 << 63)
+                ):
+                    return "layer_local_id must be a signed 64-bit decimal string."
     if set(args) - allowed:
         return "A supplied field does not apply to this Terrain action."
     return None
@@ -276,6 +286,12 @@ async def manage_terrain(
     ] = None,
     allow_shared_data: StrictBool = False,
     allow_boundary: StrictBool = False,
+    layer_local_id: Annotated[
+        str | None,
+        Field(
+            description="Copy the replacement TerrainLayer's data.values.local_id from get_layer as a decimal string. Required when layer_path and layer_guid match multiple TerrainLayers."
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     args = {
         key: value
@@ -291,6 +307,7 @@ async def manage_terrain(
             "index": index,
             "layer_path": layer_path,
             "layer_guid": layer_guid,
+            "layer_local_id": layer_local_id,
             "expected_data_guid": expected_data_guid,
             "expected_revision": expected_revision,
             "allow_shared_data": allow_shared_data,

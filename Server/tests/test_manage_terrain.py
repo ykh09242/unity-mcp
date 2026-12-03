@@ -127,6 +127,41 @@ def test_tree_and_layer_guards_forwarded(wire):
     )["success"]
 
 
+@pytest.mark.parametrize("local_id", ["9223372036854775807", "-9223372036854775808"])
+def test_layer_local_file_id_preserved_on_wire(wire, local_id):
+    assert invoke(
+        wire,
+        action="set_layer",
+        index=1,
+        layer_path="Assets/Owned.asset",
+        layer_guid=GUID,
+        layer_local_id=local_id,
+        expected_revision=REVISION,
+        expected_data_guid=GUID,
+    )["success"]
+    assert wire[1].await_args.args[3]["layer_local_id"] == local_id
+
+
+@pytest.mark.parametrize(
+    "local_id", [12, "0012", "+12", "-0", "9223372036854775808", "-9223372036854775809"]
+)
+def test_invalid_layer_local_file_id_refused_before_transport(wire, local_id):
+    assert (
+        invoke(
+            wire,
+            action="set_layer",
+            index=1,
+            layer_path="Assets/Owned.asset",
+            layer_guid=GUID,
+            layer_local_id=local_id,
+            expected_revision=REVISION,
+            expected_data_guid=GUID,
+        )["success"]
+        is False
+    )
+    wire[1].assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -159,6 +194,7 @@ def test_tree_and_layer_guards_forwarded(wire):
         },
         {"action": "get_info", "allow_shared_data": "true"},
         {"action": "get_layer", "index": True},
+        {"action": "get_layer", "index": 0, "layer_local_id": "123"},
         {
             "action": "get_region",
             "channel": "heights",
@@ -206,6 +242,7 @@ def test_registered_terrain_sdk_strict_schema_and_wire():
                     assert rect["properties"]["width"]["maximum"] == 32
                     assert "true" in props["values"]["description"] and "surface" in props["values"]["description"]
                     assert "data.revision" in props["expected_revision"]["description"]
+                    assert "data.values.local_id" in props["layer_local_id"]["description"]
                     args = {"action": "set_region", "target": "123", "search_method": "by_id",
                             "channel": "heights", "region": {"x": 1, "y": 2, "width": 1, "height": 1},
                             "values": [[0.4]], "expected_data_guid": "b" * 32,

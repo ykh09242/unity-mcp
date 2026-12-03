@@ -47,7 +47,8 @@ namespace MCPForUnity.Editor.Tools.Terrain
             JToken intended = Prepare(before, request, out TerrainLayer layer);
             // Serialize the complete bounded receipt before Undo or native writes.
             Bounded(new SuccessResponse("Terrain observation", before.Observation()));
-            if (JToken.DeepEquals(before.Values, intended))
+            bool unchanged = before.Kind == "region" ? Equivalent(before.Values, intended, 0) : JToken.DeepEquals(before.Values, intended);
+            if (unchanged)
                 return Bounded(new SuccessResponse("Terrain unchanged", before.Observation()));
             token.ThrowIfCancellationRequested();
             TerrainState fresh = TerrainState.Capture(request);
@@ -191,9 +192,10 @@ namespace MCPForUnity.Editor.Tools.Terrain
                     || !GuidPattern.IsMatch(guid)
                 )
                     TerrainState.Refuse("invalid_terrain_request", "Layer path/GUID must identify a contained persistent asset.");
-                layer = AssetDatabase.LoadAssetAtPath<TerrainLayer>(path);
-                if (layer == null || AssetDatabase.AssetPathToGUID(path) != guid)
-                    TerrainState.Refuse("terrain_layer_identity_mismatch", "Exact TerrainLayer path/GUID is missing or stale.");
+                long? localId = request["layer_local_id"] == null ? (long?)null : ParseLayerLocalId(request["layer_local_id"]);
+                layer = ResolveLayer(path, guid, localId);
+                if (layer == null)
+                    TerrainState.Refuse("terrain_layer_identity_mismatch", "Exact TerrainLayer path, GUID and optional local file ID are missing or stale.");
                 return TerrainState.Identity(layer);
             }
             if (!(request["values"] is JArray values))
@@ -227,12 +229,14 @@ namespace MCPForUnity.Editor.Tools.Terrain
             }
             if (values.Count != state.Height)
                 TerrainState.Refuse("invalid_terrain_request", "values must exactly match region height.");
+            var nativeValues = (JArray)values.DeepClone();
             for (int y = 0; y < state.Height; y++)
             {
-                if (!(values[y] is JArray row) || row.Count != state.Width)
+                if (!(nativeValues[y] is JArray row) || row.Count != state.Width)
                     throw new TerrainRequestException("invalid_terrain_request", "values must exactly match region width.");
-                foreach (JToken cell in row)
+                for (int x = 0; x < state.Width; x++)
                 {
+                    JToken cell = row[x];
                     if (state.Channel == "holes")
                     {
                         if (cell.Type != JTokenType.Boolean)
@@ -241,20 +245,54 @@ namespace MCPForUnity.Editor.Tools.Terrain
                     else if (state.Channel == "details")
                         TerrainState.Integer(cell, 0, 16, "detail density");
                     else if (state.Channel == "heights")
-                        TerrainState.Number(cell, 0, 1, "height");
+                        row[x] = TerrainState.Number(cell, 0, 1, "height");
                     else
                     {
                         if (!(cell is JArray weights) || weights.Count != state.Data.alphamapLayers)
                             throw new TerrainRequestException("invalid_terrain_request", "Every splat cell requires all existing layer weights.");
                         double sum = 0;
-                        foreach (var weight in weights)
-                            sum += TerrainState.Number(weight, 0, 1, "weight");
+                        for (int i = 0; i < weights.Count; i++)
+                        {
+                            float weight = TerrainState.Number(weights[i], 0, 1, "weight");
+                            weights[i] = weight;
+                            sum += weight;
+                        }
                         if (Math.Abs(sum - 1) > .00001)
                             TerrainState.Refuse("invalid_terrain_request", "Each splat cell must sum to one.");
                     }
                 }
             }
-            return values.DeepClone();
+            return nativeValues;
+        }
+
+        private static long ParseLayerLocalId(JToken token)
+        {
+            string text = TerrainState.Text(token, "layer_local_id", 20);
+            if (
+                !long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long localId)
+                || text != localId.ToString(CultureInfo.InvariantCulture)
+            )
+                TerrainState.Refuse("invalid_terrain_request", "layer_local_id must be a signed 64-bit decimal string.");
+            return localId;
+        }
+
+        private static TerrainLayer ResolveLayer(string path, string guid, long? localId)
+        {
+            if (string.IsNullOrEmpty(path) || AssetDatabase.AssetPathToGUID(path) != guid)
+                return null;
+            var matches = AssetDatabase
+                .LoadAllAssetsAtPath(path)
+                .OfType<TerrainLayer>()
+                .Where(layer =>
+                    AssetDatabase.TryGetGUIDAndLocalFileIdentifier(layer, out string layerGuid, out long layerId)
+                    && layerGuid == guid
+                    && (!localId.HasValue || layerId == localId.Value)
+                )
+                .Take(2)
+                .ToArray();
+            if (matches.Length > 1)
+                TerrainState.Refuse("terrain_layer_identity_ambiguous", "Multiple TerrainLayers share this path and GUID; supply the observed layer_local_id.");
+            return matches.FirstOrDefault();
         }
 
         private static void ValidateVector(JToken token, int count, bool bytes)
@@ -451,7 +489,9 @@ namespace MCPForUnity.Editor.Tools.Terrain
                     {
                         TerrainLayer[] layers = before.Data.terrainLayers;
                         string path = before.Values.Value<string>("path");
-                        TerrainLayer prior = AssetDatabase.LoadAssetAtPath<TerrainLayer>(path);
+                        TerrainLayer prior = string.IsNullOrEmpty(path)
+                            ? null
+                            : ResolveLayer(path, before.Values.Value<string>("guid"), ParseLayerLocalId(before.Values["local_id"]));
                         if (!JToken.DeepEquals(TerrainState.Identity(prior), before.Values))
                             throw new InvalidOperationException("Prior layer identity changed.");
                         layers[before.LayerIndex] = prior;
