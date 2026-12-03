@@ -243,9 +243,18 @@ def wheel_payload(data, expected, project):
         "Wheel identity differs from pinned project",
     )
     from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
 
+    groups = project.get("optional-dependencies", {})
+    expected_extras = {canonicalize_name(group) for group in groups}
+    provided_extras = [canonicalize_name(group) for group in manifest.get_all("Provides-Extra", [])]
+    require(
+        len(expected_extras) == len(groups) == len(provided_extras)
+        and expected_extras == set(provided_extras),
+        "Wheel Provides-Extra declarations differ from Git",
+    )
     requirements = {Requirement(item) for item in project["dependencies"]}
-    for group, declarations in project.get("optional-dependencies", {}).items():
+    for group, declarations in groups.items():
         requirements.update(Requirement(f'{item}; extra == "{group}"') for item in declarations)
     require(
         manifest.get_all("Requires-Python") == [project["requires-python"]]

@@ -95,7 +95,7 @@ def test_wheel_extra_installable_files_are_rejected():
         wheel_payload(stream.getvalue(), {}, {"version": "1.0.0"})
 
 
-def staged_fixture(tmp_path, *, wheel_version=b"Wheel-Version: 1.0\n"):
+def staged_fixture(tmp_path, *, wheel_version=b"Wheel-Version: 1.0\n", extra_headers=b""):
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -128,7 +128,8 @@ probe = "main:run"
     payload = {
         "main.py": b"# fixture",
         prefix
-        + "METADATA": b"Metadata-Version: 2.4\nName: ykh09242-unity-mcp-server\nVersion: 2.0.0\nRequires-Python: >=3.11\n",
+        + "METADATA": b"Metadata-Version: 2.4\nName: ykh09242-unity-mcp-server\nVersion: 2.0.0\nRequires-Python: >=3.11\n"
+        + extra_headers,
         prefix + "WHEEL": wheel_version + b"Tag: py3-none-any\nRoot-Is-Purelib: true\n",
         prefix + "entry_points.txt": b"[console_scripts]\nprobe = main:run\n",
         prefix + "top_level.txt": b"main\n",
@@ -174,6 +175,36 @@ def test_wheel_preflight_rejects_an_unusable_format_version(tmp_path, version):
     expected = {"main.py": git_blob(b"# fixture")}
     with pytest.raises(EvidenceError, match="Wheel-Version"):
         wheel_payload(next(stage.glob("*.whl")).read_bytes(), expected, project)
+
+
+@pytest.mark.parametrize(
+    "headers,valid",
+    [
+        (["dev-tools", "empty"], True),
+        ([], False),
+        (["dev-tools"], False),
+        (["dev-tools", "DEV_tools"], False),
+        (["dev-tools", "empty", "extra"], False),
+    ],
+)
+def test_wheel_requires_each_declared_extra_once(tmp_path, headers, valid):
+    extra_metadata = "".join(f"Provides-Extra: {name}\n" for name in headers)
+    extra_metadata += 'Requires-Dist: pytest; extra == "dev-tools"\n'
+    stage, _, _, _ = staged_fixture(tmp_path, extra_headers=extra_metadata.encode())
+    project = {
+        "version": "2.0.0",
+        "requires-python": ">=3.11",
+        "dependencies": [],
+        "optional-dependencies": {"Dev_Tools": ["pytest"], "empty": []},
+        "scripts": {"probe": "main:run"},
+    }
+    data = next(stage.glob("*.whl")).read_bytes()
+    expected = {"main.py": git_blob(b"# fixture")}
+    if valid:
+        wheel_payload(data, expected, project)
+    else:
+        with pytest.raises(EvidenceError, match="Provides-Extra"):
+            wheel_payload(data, expected, project)
 
 
 def test_staged_and_published_assets_bind_the_same_sources_and_bytes(tmp_path, monkeypatch):
