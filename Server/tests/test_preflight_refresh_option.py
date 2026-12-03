@@ -52,6 +52,8 @@ async def test_public_dirty_preflight_across_families(monkeypatch, mode):
     pool = unity_connection.UnityConnectionPool()
     monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: pool)
     monkeypatch.setattr(pool, "discover_all_instances", lambda **_: [editor])
+    exact = AsyncMock(side_effect=lambda identifier: [editor] if identifier == editor.id else [])
+    monkeypatch.setattr(pool, "discover_exact_instance", exact)
     monkeypatch.setattr(operation_invocation, "capture_target", AsyncMock(return_value=None))
     monkeypatch.setattr(preflight, "_in_pytest", lambda: False)
     allowed = AsyncMock(return_value=True)
@@ -98,6 +100,8 @@ async def test_public_dirty_preflight_across_families(monkeypatch, mode):
         prepared = await client.call_tool(
             "manage_tools", {"action": "prepare", "tool": "scene_inspect", "arguments": draft}
         )
+        exact.assert_awaited_with(target)
+        assert prepared.structured_content["ready"], prepared.structured_content
         assert prepared.structured_content["prepared_call"]["arguments"] == draft
         state.assert_not_awaited()
         dispatch.assert_not_awaited()
