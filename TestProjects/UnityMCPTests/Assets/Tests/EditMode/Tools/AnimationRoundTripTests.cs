@@ -75,6 +75,36 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ReplacementPreservesPendingSiblingEditsAndResumesAfterSave()
+        {
+            var sibling = new AnimationClip { name = "Sibling" };
+            AssetDatabase.AddObjectToAsset(sibling, clipPath);
+            AssetDatabase.SaveAssets();
+            string siblingId = Id(sibling);
+            string selectedId = Id(clip);
+            string binding = Binding(x.propertyName).Value<string>("binding_id");
+            string revision = Curves().Value<string>("revision");
+            var bytes = File.ReadAllBytes(clipPath);
+            sibling.frameRate = 27;
+            EditorUtility.SetDirty(sibling);
+            var keys = new JArray(new JObject { ["time"] = 0, ["value"] = 7 });
+            var rejected = Replace(binding, revision, keys);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains("unsaved edits", rejected.ToString());
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(clipPath));
+            Assert.AreEqual(27, sibling.frameRate);
+            Assert.IsTrue(EditorUtility.IsDirty(sibling));
+            Assert.AreEqual(1, AnimationUtility.GetEditorCurve(clip, x)[0].value);
+
+            AssetDatabase.SaveAssetIfDirty(sibling);
+            Data(Replace(binding, Curves().Value<string>("revision"), keys));
+            AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceUpdate);
+            var clips = AssetDatabase.LoadAllAssetsAtPath(clipPath).OfType<AnimationClip>().ToArray();
+            Assert.AreEqual(27, clips.Single(item => Id(item) == siblingId).frameRate);
+            Assert.AreEqual(7, AnimationUtility.GetEditorCurve(clips.Single(item => Id(item) == selectedId), x)[0].value);
+        }
+
+        [Test]
         public void ReplaceCurve_ReportsExactBindingAndRetainedRevision()
         {
             JObject selected = Binding("m_LocalPosition.x");

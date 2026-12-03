@@ -606,7 +606,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             if (so.hasModifiedProperties)
             {
-                AnimationAssetAccess.RequireWritableClip(path);
+                AnimationAssetAccess.RequireWritableClip(path, clip);
                 so.ApplyModifiedProperties();
                 AssetDatabase.SaveAssetIfDirty(clip);
             }

@@ -47,11 +47,11 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (matches.Length == 0)
                 return null;
             if (forWrite)
-                RequireWritableClip(path);
+                RequireWritableClip(path, matches[0]);
             return matches[0];
         }
 
-        internal static void RequireWritableClip(string path)
+        internal static void RequireWritableClip(string path, AnimationClip selected)
         {
             if (
                 AssetImporter.GetAtPath(path) is ModelImporter
@@ -60,6 +60,10 @@ namespace MCPForUnity.Editor.Tools.Animation
                 throw new ArgumentException("Imported/read-only clips cannot be edited; use a native .anim/.asset clip.");
             if (new FileInfo(AssetPathUtility.GetFullAssetPath(path)).IsReadOnly || !AssetDatabase.IsOpenForEdit(path))
                 throw new ArgumentException("The selected clip asset is read-only.");
+            // Unity saves every subasset sharing this file, including pending Inspector edits.
+            foreach (Object asset in AssetDatabase.LoadAllAssetsAtPath(path))
+                if (asset != null && asset != selected && EditorUtility.IsDirty(asset))
+                    throw new ArgumentException($"'{asset.name}' has unsaved edits in '{path}'. Resolve them before editing the selected clip.");
         }
 
         internal static string Id(Object asset)
