@@ -1,21 +1,13 @@
 using System;
+using System.Linq;
 using System.Reflection;
-using MCPForUnity.Editor.Clients;
-using MCPForUnity.Editor.Constants;
-using MCPForUnity.Editor.Helpers;
-using MCPForUnity.Editor.Models;
+using MCPForUnity.Editor.Migrations;
 using UnityEditor;
+using UnityEditor.PackageManager;
 
 namespace MCPForUnity.Editor.Services
 {
-    /// <summary>
-    /// Once per Editor session, checks registered configurators with automatic registration enabled.
-    /// JSON configurators only rewrite entries fingerprinted by an explicit Configure;
-    /// legacy and manually edited entries are preserved until explicitly configured again.
-    /// for any installed client that already has a config on disk. Catches the case where the user updated the
-    /// MCP for Unity package while the Editor was closed — without this sweep, stale package versions in client
-    /// configs would persist until the user opens the MCP window.
-    /// </summary>
+    /// <summary>Refreshes owned stdio configurations after domain load and package registration.</summary>
     [InitializeOnLoad]
     public static class StartupConfigRewrite
     {
@@ -30,42 +22,28 @@ namespace MCPForUnity.Editor.Services
             // issue #1134 in CommandRegistry).
             if (IsRunningInAssetImportWorker())
                 return;
-            if (SessionState.GetBool(SESSION_GUARD_KEY, false))
-                return;
+            Events.registeredPackages += OnPackagesRegistered;
+            ScheduleRefresh();
+        }
+
+        private static void OnPackagesRegistered(PackageRegistrationEventArgs packages)
+        {
+            if (packages.added.Concat(packages.changedTo).Any(package => package.name == "com.ykh09242.unity-mcp"))
+                ScheduleRefresh();
+        }
+
+        private static void ScheduleRefresh()
+        {
+            EditorApplication.delayCall -= RunOnce;
             EditorApplication.delayCall += RunOnce;
         }
 
         private static void RunOnce()
         {
-            if (SessionState.GetBool(SESSION_GUARD_KEY, false))
-                return;
+            // Preserve the public session indicator. Per-entry completion stamps decide eligibility
+            // even when a package changes after this Editor session has already started.
             SessionState.SetBool(SESSION_GUARD_KEY, true);
-
-            if (!EditorPrefs.GetBool(EditorPrefKeys.AutoRegisterEnabled, true))
-                return;
-
-            int rewrote = 0;
-            foreach (var c in McpClientRegistry.All)
-            {
-                try
-                {
-                    if (!c.IsInstalled)
-                        continue;
-                    // Always let CheckStatus read the current state from disk before deciding —
-                    // the in-memory Status can be NotConfigured on a fresh editor load even
-                    // though the file already has a valid config.
-                    var before = c.Status;
-                    var after = c.CheckStatus(attemptAutoRewrite: true);
-                    if (before != after && after == McpStatus.Configured)
-                        rewrote++;
-                }
-                catch (System.Exception ex)
-                {
-                    McpLog.Warn($"[StartupConfigRewrite] {c.DisplayName} failed: {ex.Message}");
-                }
-            }
-            if (rewrote > 0)
-                McpLog.Info($"[StartupConfigRewrite] refreshed {rewrote} client config(s).");
+            StdIoVersionMigration.RunMigrationIfNeeded();
         }
 
         private static bool? _cachedIsAssetImportWorker;

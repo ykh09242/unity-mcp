@@ -41,7 +41,7 @@ namespace MCPForUnityTests.Editor.Clients
             claudeConfigDirectory = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
             Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", directory);
             SetString(ClaudeCliMcpConfigurator.CurrentProjectDirectoryKey, directory);
-            SetString(EditorPrefKeys.LastStdIoUpgradeVersion, "");
+            SetString(EditorPrefKeys.LastStdIoUpgradeVersion, StdIoVersionMigration.GetUpgradeIdentity(AssetPathUtility.GetPackageVersion(), NextSource));
             string executable = Path.Combine(directory, "uvx.exe");
             File.WriteAllText(executable, "synthetic executable; never executed");
             SetString(EditorPrefKeys.UvxPathOverride, executable);
@@ -76,6 +76,7 @@ namespace MCPForUnityTests.Editor.Clients
             {
                 string path = Path.Combine(directory, kind == "Codex" ? "client.toml" : "client.json");
                 EditorPrefs.DeleteKey(GeneratedClientConfigOwnership.Key(kind, path));
+                EditorPrefs.DeleteKey(GeneratedClientConfigOwnership.Key(kind, path) + ".StdioUpgrade");
             }
             string resolved = Path.GetFullPath(directory);
             Assert.IsTrue(resolved.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase));
@@ -481,7 +482,6 @@ namespace MCPForUnityTests.Editor.Clients
         [TestCase("legacy")]
         [TestCase("edited")]
         [TestCase("disabled")]
-        [TestCase("http-selected")]
         public void MigrationPreservesEntriesWithoutAutomaticSourceRefreshPermission(string fixture)
         {
             var client = Create("json");
@@ -495,11 +495,6 @@ namespace MCPForUnityTests.Editor.Clients
                 document = document.Replace(FirstSource, "mcpforunity==0.1.0");
             else if (fixture == "disabled")
                 EditorPrefs.SetBool(EditorPrefKeys.AutoRegisterEnabled, false);
-            else
-            {
-                EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
-                EditorConfigurationCache.Instance.Refresh();
-            }
             File.WriteAllText(client.GetConfigPath(), document);
             EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
             RunMigration(client);
@@ -514,15 +509,68 @@ namespace MCPForUnityTests.Editor.Clients
             EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
             EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, true);
             RunMigration(client);
-            Assert.AreEqual("", EditorPrefs.GetString(EditorPrefKeys.LastStdIoUpgradeVersion));
+            Assert.IsFalse(EditorPrefs.HasKey(((McpClientConfiguratorBase)client).StdioMigrationReceiptKey + ".StdioUpgrade"));
             StringAssert.Contains(FirstSource, File.ReadAllText(client.GetConfigPath()));
             EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
             RunMigration(client);
             StringAssert.Contains(NextSource, File.ReadAllText(client.GetConfigPath()));
             Assert.AreEqual(
-                StdIoVersionMigration.GetUpgradeIdentity(AssetPathUtility.GetPackageVersion(), NextSource),
-                EditorPrefs.GetString(EditorPrefKeys.LastStdIoUpgradeVersion)
+                StdIoVersionMigration.CompletionStamp(
+                    StdIoVersionMigration.GetUpgradeIdentity(AssetPathUtility.GetPackageVersion(), NextSource),
+                    EditorPrefs.GetString(((McpClientConfiguratorBase)client).StdioMigrationReceiptKey)
+                ),
+                EditorPrefs.GetString(((McpClientConfiguratorBase)client).StdioMigrationReceiptKey + ".StdioUpgrade")
             );
+        }
+
+        [TestCase("json", false)]
+        [TestCase("desktop", true)]
+        [TestCase("desktop", false)]
+        [TestCase("codex", true)]
+        [TestCase("opencode", false)]
+        public void PackageRefreshDuringSessionPreservesStdioAndOnlyMarksTheOwningProject(string kind, bool ownerFirst)
+        {
+            var owned = (McpClientConfiguratorBase)Create(kind);
+            var manual = Create(kind == "codex" ? "json" : "codex");
+            string manualDocument = UnownedDocument(kind == "codex" ? "json" : "codex", "manual");
+            File.WriteAllText(manual.GetConfigPath(), manualDocument);
+            var project = typeof(ProjectIdentityUtility).GetField("_consentProjectRoot", BindingFlags.NonPublic | BindingFlags.Static);
+            object initialProject = project.GetValue(null);
+            bool previousSession = SessionState.GetBool(StartupConfigRewrite.SESSION_GUARD_KEY, false);
+            try
+            {
+                project.SetValue(null, Path.Combine(directory, "owner"));
+                owned.Configure();
+                string key = owned.StdioMigrationReceiptKey + ".StdioUpgrade";
+                SelectLocalHttp();
+                var registryField = typeof(McpClientRegistry).GetField("cached", BindingFlags.Static | BindingFlags.NonPublic);
+                registryField.SetValue(null, new List<IMcpClientConfigurator> { owned, manual });
+                var wake = typeof(StartupConfigRewrite).GetMethod("RunOnce", BindingFlags.Static | BindingFlags.NonPublic);
+                wake.Invoke(null, null);
+                string previous = EditorPrefs.GetString(key);
+                Assert.IsNotEmpty(previous);
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
+                foreach (bool owner in new[] { ownerFirst, !ownerFirst })
+                {
+                    project.SetValue(null, Path.Combine(directory, owner ? "owner" : "other"));
+                    wake.Invoke(null, null);
+                    if (!ownerFirst && !owner)
+                    {
+                        Assert.AreEqual(previous, EditorPrefs.GetString(key));
+                        StringAssert.Contains(FirstSource, File.ReadAllText(owned.GetConfigPath()));
+                    }
+                }
+                StringAssert.Contains(NextSource, File.ReadAllText(owned.GetConfigPath()));
+                Assert.AreNotEqual(previous, EditorPrefs.GetString(key));
+                Assert.AreEqual(ConfiguredTransport.Stdio, owned.ConfiguredTransport);
+                Assert.AreEqual(manualDocument, File.ReadAllText(manual.GetConfigPath()));
+                Assert.IsFalse(EditorPrefs.HasKey(((McpClientConfiguratorBase)manual).StdioMigrationReceiptKey + ".StdioUpgrade"));
+            }
+            finally
+            {
+                project.SetValue(null, initialProject);
+                SessionState.SetBool(StartupConfigRewrite.SESSION_GUARD_KEY, previousSession);
+            }
         }
 
         private static void RunMigration(IMcpClientConfigurator client)
@@ -833,7 +881,7 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
             Assert.AreEqual("newer-receipt", GeneratedClientConfigOwnership.Receipt(format, path));
             if (migration)
-                Assert.AreEqual("", EditorPrefs.GetString(EditorPrefKeys.LastStdIoUpgradeVersion));
+                Assert.IsFalse(EditorPrefs.HasKey(((McpClientConfiguratorBase)client).StdioMigrationReceiptKey + ".StdioUpgrade"));
         }
 
         [TestCase("entry")]
@@ -1171,6 +1219,7 @@ namespace MCPForUnityTests.Editor.Clients
             var descriptor = new McpClient
             {
                 name = "Synthetic",
+                SupportsHttpTransport = kind != "desktop",
                 windowsConfigPath = path,
                 macConfigPath = path,
                 linuxConfigPath = path,

@@ -25,6 +25,8 @@ namespace MCPForUnity.Editor.Clients
 
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true) => CheckStatus(attemptAutoRewrite, false).Value;
 
+        internal override string StdioMigrationReceiptKey => GeneratedClientConfigOwnership.Key("Codex", GetConfigPath());
+
         internal override McpStatus? RefreshForStdioMigration() => CheckStatus(true, true);
 
         private McpStatus? CheckStatus(bool attemptAutoRewrite, bool migrationOnly)
@@ -45,8 +47,9 @@ namespace MCPForUnity.Editor.Clients
                 var automatic = attemptAutoRewrite
                     ? GeneratedClientConfigOwnership.AutomaticRefresh.Capture("Codex", path, GeneratedStdioEntry(toml), migrationOnly)
                     : null;
-                if (migrationOnly && automatic == null)
+                if (migrationOnly && attemptAutoRewrite && automatic == null)
                     return null;
+                var expectedTransport = migrationOnly ? ConfiguredTransport.Stdio : HttpEndpointUtility.GetCurrentServerTransport();
                 if (CodexConfigHelper.TryParseCodexServer(toml, out var command, out var args, out var url))
                 {
                     // Determine and set the configured transport type
@@ -84,7 +87,7 @@ namespace MCPForUnity.Editor.Clients
 
                     if (
                         client.configuredTransport == Models.ConfiguredTransport.Stdio
-                        && !EditorConfigurationCache.Instance.UseHttpTransport
+                        && expectedTransport == ConfiguredTransport.Stdio
                         && GeneratedStdioEntry(toml) != null
                         && JsonFileMcpConfigurator.GeneratedExecutableIssue(command) is string executableIssue
                     )
@@ -93,7 +96,7 @@ namespace MCPForUnity.Editor.Clients
                         return client.status;
                     }
 
-                    if (client.configuredTransport != HttpEndpointUtility.GetCurrentServerTransport())
+                    if (client.configuredTransport != expectedTransport)
                     {
                         if (automatic == null)
                         {
@@ -180,7 +183,7 @@ namespace MCPForUnity.Editor.Clients
             string result = McpConfigurationHelper.ConfigureCodexClient(path, client, null, automatic, recordOwnership: true);
             if (result == "Configured successfully")
             {
-                CheckStatus(attemptAutoRewrite: false);
+                CheckStatus(false, automatic?.MigrationOnly == true);
             }
             else
             {

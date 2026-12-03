@@ -631,6 +631,8 @@ namespace MCPForUnity.Editor.Services
         private ClientConfigurationInputs CaptureInputs(ClientConfigurationFileTarget target) =>
             capture(target.Format == "json" && target.Descriptor?.SupportsHttpTransport == false ? "stdio" : target.Format);
 
+        internal static ClientConfigurationInputs CaptureStdioInputs() => Capture("stdio");
+
         private static ClientConfigurationInputs Capture(string format)
         {
             bool http = format != "stdio" && EditorConfigurationCache.Instance.UseHttpTransport;

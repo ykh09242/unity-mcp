@@ -25,14 +25,23 @@ namespace MCPForUnity.Editor.Clients
                 entry;
             private readonly bool followsTransportSelection;
             internal ConfiguredTransport Transport { get; }
+            internal bool MigrationOnly { get; }
 
-            private AutomaticRefresh(string format, string path, string entry, ConfiguredTransport transport, bool followsTransportSelection)
+            private AutomaticRefresh(
+                string format,
+                string path,
+                string entry,
+                ConfiguredTransport transport,
+                bool followsTransportSelection,
+                bool migrationOnly
+            )
             {
                 this.format = format;
                 this.path = path;
                 this.entry = entry;
                 this.followsTransportSelection = followsTransportSelection;
                 Transport = transport;
+                MigrationOnly = migrationOnly;
             }
 
             internal static AutomaticRefresh Capture(
@@ -47,11 +56,15 @@ namespace MCPForUnity.Editor.Clients
                 if (!CanAutomaticallyRefresh(format, path, entry))
                     return null;
                 var selected = selectedTransport ?? HttpEndpointUtility.GetCurrentServerTransport();
-                if (stdioOnly && selected != ConfiguredTransport.Stdio)
-                    return null;
-                // A stdio-only client can refresh normally regardless of the HTTP
-                // preference. A version migration still requires global stdio selection.
-                return new AutomaticRefresh(format, path, entry, supportsHttp ? selected : ConfiguredTransport.Stdio, stdioOnly || supportsHttp);
+                // Migration is admitted only for an owned, generated stdio entry. Its stored transport wins.
+                return new AutomaticRefresh(
+                    format,
+                    path,
+                    entry,
+                    stdioOnly || !supportsHttp ? ConfiguredTransport.Stdio : selected,
+                    !stdioOnly && supportsHttp,
+                    stdioOnly
+                );
             }
 
             internal void ValidateEntry(string identity, string current)
@@ -109,6 +122,11 @@ namespace MCPForUnity.Editor.Clients
         // replaces that owner even when both projects generate the same entry.
         internal static string EntryReceipt(string entry) =>
             entry != null && ProjectIdentityUtility.TryGetConsentProjectRoot(out string root) ? "v2:" + Fingerprint(root) + ":" + Fingerprint(entry) : null;
+
+        internal static bool IsCurrentProjectReceipt(string receipt) =>
+            !string.IsNullOrEmpty(receipt)
+            && ProjectIdentityUtility.TryGetConsentProjectRoot(out string root)
+            && receipt.StartsWith("v2:" + Fingerprint(root) + ":", StringComparison.Ordinal);
 
         private static string Fingerprint(string value)
         {

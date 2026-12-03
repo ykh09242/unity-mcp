@@ -80,6 +80,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true) => CheckStatus(attemptAutoRewrite, false).Value;
 
+        internal override string StdioMigrationReceiptKey => GeneratedClientConfigOwnership.Key("OpenCode", GetConfigPath());
+
         internal override McpStatus? RefreshForStdioMigration() => CheckStatus(true, true);
 
         private McpStatus? CheckStatus(bool attemptAutoRewrite, bool migrationOnly)
@@ -108,8 +110,14 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
+                var expected = migrationOnly ? ConfiguredTransport.Stdio : HttpEndpointUtility.GetCurrentServerTransport();
+                var automatic = attemptAutoRewrite
+                    ? GeneratedClientConfigOwnership.AutomaticRefresh.Capture("OpenCode", path, GeneratedStdioEntry(unityMcp), migrationOnly)
+                    : null;
+                if (migrationOnly && attemptAutoRewrite && automatic == null)
+                    return null;
                 if (
-                    HttpEndpointUtility.GetCurrentServerTransport() == ConfiguredTransport.Stdio
+                    expected == ConfiguredTransport.Stdio
                     && GeneratedStdioEntry(unityMcp) != null
                     && JsonFileMcpConfigurator.GeneratedExecutableIssue((string)unityMcp["command"][0]) is string executableIssue
                 )
@@ -118,12 +126,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     return client.status;
                 }
 
-                var automatic = attemptAutoRewrite
-                    ? GeneratedClientConfigOwnership.AutomaticRefresh.Capture("OpenCode", path, GeneratedStdioEntry(unityMcp), migrationOnly)
-                    : null;
-                if (migrationOnly && automatic == null)
-                    return null;
-                if (HttpEndpointUtility.GetCurrentServerTransport() == ConfiguredTransport.Stdio && GeneratedStdioEntry(unityMcp) == null)
+                if (expected == ConfiguredTransport.Stdio && GeneratedStdioEntry(unityMcp) == null)
                 {
                     var status = ValidateManualStdio(unityMcp, GetExpectedPackageSourceForValidation(), out string detail);
                     client.SetStatus(status, detail);
@@ -131,10 +134,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
                         client.configuredTransport = ConfiguredTransport.Stdio;
                     return client.status;
                 }
-                if (EntryMatchesCurrentTransport(unityMcp))
+                if (EntryMatchesTransport(unityMcp, expected))
                 {
                     client.SetStatus(McpStatus.Configured);
-                    client.configuredTransport = HttpEndpointUtility.GetCurrentServerTransport();
+                    client.configuredTransport = expected;
                 }
                 else if (automatic != null)
                 {
@@ -199,7 +202,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
                             );
                         }
                         automatic?.ValidateEntry(path, GeneratedStdioEntry(source.Root["mcp"]?[ServerName] as JObject));
-                        string updated = source.Edit(config => ApplyConfiguration(config, null, document == null));
+                        var inputs = automatic?.MigrationOnly == true ? ClientConfigurationChangeService.CaptureStdioInputs() : null;
+                        string updated = source.Edit(config => ApplyConfiguration(config, inputs, document == null));
                         writtenEntry = (JObject)new JsonConfigSource(updated).Root["mcp"][ServerName];
                         return updated;
                     },
@@ -207,7 +211,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     beforeCommit: automatic == null ? null : () => automatic.ValidateProposal((string)writtenEntry["url"])
                 );
                 GeneratedClientConfigOwnership.Record("OpenCode", path, GeneratedStdioEntry(writtenEntry));
-                CheckStatus(attemptAutoRewrite: false);
+                CheckStatus(false, automatic?.MigrationOnly == true);
             }
             catch (Exception ex)
             {
@@ -339,14 +343,13 @@ namespace MCPForUnity.Editor.Clients.Configurators
             };
         }
 
-        private bool EntryMatchesCurrentTransport(JObject entry)
+        private bool EntryMatchesTransport(JObject entry, ConfiguredTransport expected)
         {
             if (entry["enabled"]?.Value<bool>() == false)
             {
                 return false;
             }
             string entryType = entry["type"]?.ToString();
-            ConfiguredTransport expected = HttpEndpointUtility.GetCurrentServerTransport();
 
             if (expected == ConfiguredTransport.Stdio)
             {

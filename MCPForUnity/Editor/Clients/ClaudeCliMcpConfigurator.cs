@@ -128,6 +128,8 @@ namespace MCPForUnity.Editor.Clients
         /// </summary>
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true) => CheckCurrentStatus(attemptAutoRewrite, null);
 
+        internal override string StdioMigrationReceiptKey => GeneratedClientConfigOwnership.Key("Claude", OwnershipPath(GetClientProjectDir()));
+
         internal override McpStatus? RefreshForStdioMigration()
         {
             bool admitted = false;
@@ -139,7 +141,7 @@ namespace MCPForUnity.Editor.Clients
         {
             // Capture main-thread-only values before delegating to thread-safe method
             string projectDir = GetClientProjectDir();
-            bool useHttpTransport = EditorConfigurationCache.Instance.UseHttpTransport;
+            bool useHttpTransport = admitMigration == null && EditorConfigurationCache.Instance.UseHttpTransport;
             // Resolve claudePath on the main thread (EditorPrefs access)
             string claudePath = MCPServiceLocator.Paths.GetClaudeCliPath();
             RuntimePlatform platform = Application.platform;

@@ -59,6 +59,8 @@ namespace MCPForUnity.Editor.Clients
         public virtual bool SupportsAutoConfigure => true;
 
         // Automatic lifecycle work must never infer ownership from a command's shape alone.
+        internal virtual string StdioMigrationReceiptKey => null;
+
         internal virtual McpStatus? RefreshForStdioMigration() => null;
 
         // Default to a filesystem check on the configured path. Concrete configurators

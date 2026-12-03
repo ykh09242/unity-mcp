@@ -36,6 +36,8 @@ namespace MCPForUnity.Editor.Clients
 
         public override McpStatus CheckStatus(bool attemptAutoRewrite = true) => CheckStatus(attemptAutoRewrite, false).Value;
 
+        internal override string StdioMigrationReceiptKey => GeneratedClientConfigOwnership.Key("Json", GetConfigPath());
+
         internal override McpStatus? RefreshForStdioMigration() => CheckStatus(true, true);
 
         private McpStatus? CheckStatus(bool attemptAutoRewrite, bool migrationOnly)
@@ -116,7 +118,7 @@ namespace MCPForUnity.Editor.Clients
                             client.SupportsHttpTransport
                         )
                         : null;
-                if (migrationOnly && automatic == null)
+                if (migrationOnly && attemptAutoRewrite && automatic == null)
                     return null;
                 if (hasCommand || (args != null && args.Length > 0))
                 {
@@ -143,7 +145,7 @@ namespace MCPForUnity.Editor.Clients
                 bool matches = false;
                 bool hasVersionMismatch = false;
                 string mismatchReason = null;
-                bool expectsHttp = client.SupportsHttpTransport && EditorConfigurationCache.Instance.UseHttpTransport;
+                bool expectsHttp = !migrationOnly && client.SupportsHttpTransport && EditorConfigurationCache.Instance.UseHttpTransport;
 
                 if (generatedStdio && !expectsHttp && GeneratedExecutableIssue((string)serverConfig["command"]) is string executableIssue)
                 {
@@ -231,7 +233,7 @@ namespace MCPForUnity.Editor.Clients
                         var result = WriteGeneratedConfiguration(path, automatic);
                         if (result == "Configured successfully")
                         {
-                            return CheckStatus(attemptAutoRewrite: false);
+                            return CheckStatus(false, migrationOnly) ?? McpStatus.NotConfigured;
                         }
                         else
                         {
@@ -248,7 +250,7 @@ namespace MCPForUnity.Editor.Clients
                     var result = WriteGeneratedConfiguration(path, automatic);
                     if (result == "Configured successfully")
                     {
-                        return CheckStatus(attemptAutoRewrite: false);
+                        return CheckStatus(false, migrationOnly) ?? McpStatus.NotConfigured;
                     }
                     else
                     {

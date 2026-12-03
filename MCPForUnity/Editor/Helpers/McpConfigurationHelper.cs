@@ -79,12 +79,15 @@ namespace MCPForUnity.Editor.Helpers
             {
                 automatic.ValidateEntry(configPath, ConfigJsonBuilder.ExistingUnityNode(document.Root, mcpClient)?.ToString(Formatting.None));
             }
-            bool useHttp = EditorConfigurationCache.Instance.UseHttpTransport && mcpClient?.SupportsHttpTransport != false;
+            bool useHttp = automatic?.MigrationOnly != true && EditorConfigurationCache.Instance.UseHttpTransport && mcpClient?.SupportsHttpTransport != false;
             string uvxPath = useHttp ? null : MCPServiceLocator.Paths.GetUvxPath();
             if (!useHttp && string.IsNullOrEmpty(uvxPath))
                 return "uv package manager not found. Please install uv first.";
 
-            var inputs = useHttp ? CaptureStaticHttpInputs() : null;
+            var inputs =
+                useHttp ? CaptureStaticHttpInputs()
+                : automatic?.MigrationOnly == true ? ClientConfigurationChangeService.CaptureStdioInputs()
+                : null;
             string mergedJson = document.Edit(root => ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, uvxPath, mcpClient, inputs, addSchema: true));
             // Ownership fingerprints include property order. Use the entry actually emitted.
             var written = automatic != null || recordOwnership ? ConfigJsonBuilder.ExistingUnityNode(new JsonConfigSource(mergedJson).Root, mcpClient) : null;
@@ -172,14 +175,15 @@ namespace MCPForUnity.Editor.Helpers
             {
                 automatic.ValidateEntry(configPath, CodexMcpConfigurator.GeneratedStdioEntry(existingToml));
             }
-            bool useHttp = EditorConfigurationCache.Instance.UseHttpTransport;
+            bool useHttp = automatic?.MigrationOnly != true && EditorConfigurationCache.Instance.UseHttpTransport;
             string uvxPath = useHttp ? null : MCPServiceLocator.Paths.GetUvxPath();
             if (!useHttp && string.IsNullOrEmpty(uvxPath))
             {
                 return "uv package manager not found. Please install uv first.";
             }
 
-            string updatedToml = CodexConfigHelper.UpsertCodexServerBlock(existingToml, uvxPath);
+            var inputs = automatic?.MigrationOnly == true ? ClientConfigurationChangeService.CaptureStdioInputs() : null;
+            string updatedToml = CodexConfigHelper.UpsertCodexServerBlock(existingToml, uvxPath, inputs);
             if (automatic != null)
             {
                 if (!CodexConfigHelper.TryParseCodexServer(updatedToml, out _, out _, out string endpoint))
