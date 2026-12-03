@@ -239,7 +239,7 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 for (int i = 0; i < scenes.Length; i++)
                 {
-                    scenes[i] = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                    scenes[i] = i == 0 ? ownedScene : EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
                     var go = new GameObject("Room");
                     SceneManager.MoveGameObjectToScene(go, scenes[i]);
                     probes[i] = go.AddComponent<ReflectionProbe>();
