@@ -628,13 +628,27 @@ class GraphQueries:
             )
         return result
 
-    def diff(self, before: str, after: str, *, limit: int = 100, cursor: str | None = None) -> dict:
+    def diff(
+        self,
+        before: str,
+        after: str,
+        *,
+        limit: int = 100,
+        cursor: str | None = None,
+        comparison: str = "evidence",
+    ) -> dict:
         self._page_size(limit)
+        if comparison not in ("evidence", "logical"):
+            raise InvalidGraphRequest("Use evidence or logical for comparison")
         last = ""
         position = None
         if cursor is not None:
             position = self._decode(cursor)
-            if position.get("before") != before or position.get("after") != after:
+            if (
+                position.get("before") != before
+                or position.get("after") != after
+                or position.get("comparison", "evidence") != comparison
+            ):
                 raise InvalidGraphRequest("Cursor belongs to another comparison")
             if "last_row" in position:
                 if (
@@ -659,6 +673,16 @@ class GraphQueries:
                 "sources": {**old["sources"], **new["sources"]},
                 "historical": True,
             }
+            if comparison == "logical":
+                for snapshot in {before, after}:
+                    if not connection.execute(
+                        "SELECT 1 FROM graph_snapshot_refs WHERE snapshot=? AND version LIKE 'v2:%'",
+                        (snapshot,),
+                    ).fetchone():
+                        raise InvalidGraphRequest(
+                            "This snapshot lacks a logical comparison index; use evidence comparison or capture a new snapshot"
+                        )
+                history["comparison"] = comparison
             if (
                 position is None
                 and old_backing == new_backing
@@ -741,6 +765,32 @@ class GraphQueries:
                     )
                     if path
                 )
+                if comparison == "logical":
+                    keyed = False
+                    for edge, own, other, change in (
+                        (previous, old_backing, new_backing, "removed"),
+                        (current, new_backing, old_backing, "added"),
+                    ):
+                        key = snapshot_storage.logical_identity(edge)
+                        if key is None:
+                            continue
+                        keyed = True
+                        count = snapshot_storage.logical_difference(
+                            connection, own, other, key, edge["id"]
+                        )
+                        if count:
+                            changes.append(
+                                {
+                                    "id": edge["id"],
+                                    "change": change,
+                                    "comparison": "logical",
+                                    "count": count,
+                                    "before": edge if change == "removed" else None,
+                                    "after": edge if change == "added" else None,
+                                }
+                            )
+                    if keyed:
+                        continue
                 if row["previous"] != row["current"]:
                     changes.append(
                         {
@@ -752,6 +802,7 @@ class GraphQueries:
                             else "modified",
                             "before": previous,
                             "after": current,
+                            **({"comparison": "evidence"} if comparison == "logical" else {}),
                         }
                     )
             rows.close()
@@ -765,6 +816,7 @@ class GraphQueries:
                     {
                         "before": before,
                         "after": after,
+                        **({"comparison": comparison} if comparison == "logical" else {}),
                         # Immutable snapshot rows recover the ordered ID without
                         # copying an unbounded declaration identity into a token.
                         "last_row": anchor["old_row"] or anchor["new_row"],

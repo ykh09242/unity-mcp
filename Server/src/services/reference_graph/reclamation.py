@@ -7,6 +7,7 @@ QUERY_TABLES = (
 )
 SNAPSHOT_TABLES = (
     ("graph_snapshot_edges", "snapshot"),
+    ("graph_snapshot_logical", "snapshot"),
     ("graph_snapshot_versions", "backing"),
     ("graph_snapshot_contents", "backing"),
 )

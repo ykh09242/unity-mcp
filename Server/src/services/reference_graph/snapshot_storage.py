@@ -11,7 +11,7 @@ from services.reference_graph import reclamation
 from services.reference_graph.response_budget import MAX_REPLAY_BYTES, PageBudget, bounded_rows
 
 
-EVIDENCE_FORMAT: Final = 1
+EVIDENCE_FORMAT: Final = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +22,7 @@ class SnapshotVersion:
 
     @property
     def key(self) -> str:
-        return _hash((EVIDENCE_FORMAT, asdict(self)))
+        return "v2:" + _hash((EVIDENCE_FORMAT, asdict(self)))
 
     @property
     def seed(self) -> str:
@@ -38,10 +38,46 @@ def initialize(connection: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS graph_snapshot_contents(digest TEXT PRIMARY KEY,backing TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS graph_snapshot_versions(version TEXT PRIMARY KEY,backing TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS graph_snapshot_local_backings(backing TEXT PRIMARY KEY,checked INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS graph_snapshot_logical(snapshot TEXT NOT NULL,identity TEXT NOT NULL,representative TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(snapshot,identity))",
         "CREATE INDEX IF NOT EXISTS graph_snapshot_contents_backing ON graph_snapshot_contents(backing)",
         "CREATE INDEX IF NOT EXISTS graph_snapshot_versions_backing ON graph_snapshot_versions(backing)",
     ):
         connection.execute(statement)
+
+
+def logical_identity(edge: dict | None) -> str | None:
+    if (
+        not edge
+        or edge["provider"] != "code"
+        or edge["kind"] not in ("serialized_object_reference", "serialized_guid_field")
+        or not edge.get("source_file_id")
+        or not edge.get("source_field_path")
+    ):
+        return None
+    return _hash(
+        (
+            edge["owner"],
+            edge["source_file_id"],
+            edge["source_field_path"],
+            edge["kind"],
+            edge["target"],
+            edge.get("target_file_id"),
+            edge.get("subobject"),
+            edge.get("subobject_guid"),
+        )
+    )
+
+
+def logical_difference(connection, own, other, identity, edge_id) -> int:
+    # Only the representative emits a count. Every lookup seeks the primary key,
+    # including for a field with many duplicate occurrences spread across pages.
+    row = connection.execute(
+        "SELECT a.count-coalesce(b.count,0) FROM graph_snapshot_logical a "
+        "LEFT JOIN graph_snapshot_logical b ON b.snapshot=? AND b.identity=a.identity "
+        "WHERE a.snapshot=? AND a.identity=? AND a.representative=?",
+        (other, own, identity, edge_id),
+    ).fetchone()
+    return max(0, row[0]) if row else 0
 
 
 def initialize_history(connection: sqlite3.Connection) -> None:
@@ -130,6 +166,12 @@ def append(connection: sqlite3.Connection, identity: str, edges: list[dict]) -> 
         connection.execute(
             "INSERT INTO graph_snapshot_edges VALUES (?,?,?)", (identity, edge["id"], payload)
         )
+        if key := logical_identity(edge):
+            connection.execute(
+                "INSERT INTO graph_snapshot_logical VALUES (?,?,?,1) "
+                "ON CONFLICT(snapshot,identity) DO UPDATE SET count=count+1",
+                (identity, key, edge["id"]),
+            )
         if digest:
             digest = hashlib.sha256(bytes.fromhex(digest) + payload.encode("utf-8")).hexdigest()
     if row is not None:

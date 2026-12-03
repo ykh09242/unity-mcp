@@ -80,7 +80,7 @@ GRAPH_ACTION_OPTIONS: Final = {
     "path": GraphOptions(("node", "target"), ("direction", "limit", "cursor", "consistency")),
     "snapshots": GraphOptions(optional=("after", "limit")),
     "snapshot": GraphOptions(optional=("name", "limit", "cursor", "consistency")),
-    "diff": GraphOptions(("before", "after"), ("limit", "cursor")),
+    "diff": GraphOptions(("before", "after"), ("limit", "cursor", "comparison")),
     "release_query": GraphOptions(("id",)),
     "delete_snapshot": GraphOptions(("id",)),
     "begin_mutation": GraphOptions(exactly_one=("paths", "guids")),

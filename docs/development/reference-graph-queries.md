@@ -11,7 +11,7 @@ and snapshots in that same private graph database. No additional package is need
 | `path` | `node`, `target`, `direction?`, `limit?`, `cursor?`, `consistency?` | A shortest path in edge count using breadth-first search. `path_found` is null while searching, true when found, or false when exhausted. |
 | `snapshot` | `name?`, `limit?`, `cursor?`, `consistency?` | Copy one graph revision into a named snapshot. Continue until `snapshot.state` is `ready`; use its `id` for comparison. |
 | `snapshots` | `after?`, `limit?` | List saved user snapshots by ID, including name, revision and creation time. Pass `next_after` as `after` until null. Duplicate names have distinct IDs. Reconnect to the same scope to recover an ID for diff or deletion. |
-| `diff` | `before`, `after`, `limit?`, `cursor?` | Added, removed and modified evidence between two ready snapshot IDs, including old and new provenance. |
+| `diff` | `before`, `after`, `limit?`, `cursor?`, `comparison?` | Added, removed and modified evidence between two ready snapshot IDs, including old and new provenance. |
 | `release_query` | `id` | Invalidate a `query_id` and its cursors immediately and queue its scratch rows for cleanup. Discard an incomplete snapshot. Ready snapshots are preserved. |
 | `delete_snapshot` | `id` | Delete that scope's captured snapshot and associated query data. Authored declarations and automatic graph inputs are preserved. |
 
@@ -129,6 +129,18 @@ the tool does not attach today's build context to an older edge. Published sourc
 paths remain attached to their evidence generation. For stale legacy evidence
 without a captured path, `source_path` is empty and `source_path_origin` reports
 `unavailable`; `current_source_path` separately reports the owner's current location.
+
+For a scene or prefab reserialization, pass `comparison: "logical"` on each
+diff page. For anchored Unity YAML the comparison uses the source asset and
+object local file ID, the field's JSON Pointer (including sequence indices),
+the target GUID/fileID and any Addressable subobject identity. Moving a field
+to another line preserves the logical reference. Changing its target produces
+a removal and an addition. Each logical change includes its occurrence count
+and a representative original evidence row. Other providers and YAML references
+without a known source object or field path use evidence comparison and are
+marked `comparison: "evidence"`. Old snapshots remain available with the
+default evidence comparison. Logical comparison requires two full snapshots
+captured with logical indexing support.
 
 ## Reproducible scale check
 

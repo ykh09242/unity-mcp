@@ -1290,7 +1290,7 @@ class Reconciler:
         return (
             serialized_documents.FORMAT,
             iter_serialized_references(text, check=check),
-            fingerprint,
+            _hash(("serialized_field_paths_v1", fingerprint)),
         )
 
     async def _analysis(self) -> None:

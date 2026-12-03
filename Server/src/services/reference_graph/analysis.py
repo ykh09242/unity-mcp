@@ -22,17 +22,13 @@ from itertools import chain
 from typing import NamedTuple
 
 import yaml
-from yaml.tokens import (
-    BlockMappingStartToken,
-    BlockSequenceStartToken,
-    BlockEndToken,
-    FlowMappingStartToken,
-    FlowMappingEndToken,
-    FlowSequenceStartToken,
-    FlowSequenceEndToken,
-    KeyToken,
-    ScalarToken,
-    ValueToken,
+from yaml.events import (
+    AliasEvent,
+    MappingEndEvent,
+    MappingStartEvent,
+    ScalarEvent,
+    SequenceEndEvent,
+    SequenceStartEvent,
 )
 
 from services.reference_graph.compilation import (
@@ -44,7 +40,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 20
+ANALYSIS_VERSION = 21
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -2453,6 +2449,13 @@ class SerializedScanError(ValueError):
 
 
 SERIALIZED_COVERAGE = "lexical_serialized_guid_fields_untyped"
+_SERIALIZED_FIELDS = {"guid", "fileID", "m_AssetGUID", "m_SubObjectName", "m_SubObjectGUID"}
+
+
+@dataclass(frozen=True, slots=True)
+class SerializedEdge(Edge):
+    source_file_id: str = ""
+    source_field_path: str = ""
 
 
 class SerializedReference(NamedTuple):
@@ -2461,11 +2464,18 @@ class SerializedReference(NamedTuple):
     file_id: str | None
     subobject: str = ""
     subobject_guid: str = ""
+    source_file_id: str = ""
+    source_field_path: str = ""
 
     def edge(self) -> Edge:
         object_reference = self.file_id is not None
         field = "guid" if object_reference else "m_AssetGUID"
-        return Edge(
+        identity = (
+            {"source_file_id": self.source_file_id, "source_field_path": self.source_field_path}
+            if self.source_file_id and self.source_field_path
+            else {}
+        )
+        return (SerializedEdge if identity else Edge)(
             "asset:" + self.guid,
             "serialized_object_reference" if object_reference else "serialized_guid_field",
             self.guid,
@@ -2476,15 +2486,41 @@ class SerializedReference(NamedTuple):
             target_file_id=self.file_id or "",
             subobject=self.subobject,
             subobject_guid=self.subobject_guid,
+            **identity,
         )
+
+
+@dataclass(slots=True)
+class _YamlContainer:
+    segment: str | None
+    fields: dict | None
+    index: int = 0
+    expecting_key: bool = True
+    key: str | None = None
+    key_line: int = 0
+
+    def child(self, event) -> str | None:
+        if self.fields is None:
+            self.index += 1
+            return str(self.index - 1)
+        if self.expecting_key:
+            self.expecting_key = False
+            self.key = event.value if isinstance(event, ScalarEvent) else None
+            self.key_line = event.start_mark.line + 1
+            return None
+        self.expecting_key = True
+        if self.key in _SERIALIZED_FIELDS and isinstance(event, ScalarEvent):
+            if self.key in self.fields:
+                raise SerializedScanError("Duplicate serialized identity field")
+            self.fields[self.key] = (event.value, self.key_line)
+        return self.key
 
 
 def iter_serialized_references(
     source: str, *, check: Callable[[], None] = lambda: None
 ) -> Iterator[SerializedReference]:
-    window = deque(maxlen=4)
-    mappings = []
-    selected = {"guid", "fileID", "m_AssetGUID", "m_SubObjectName", "m_SubObjectGUID"}
+    stack = []
+    source_file_id = ""
 
     def finish(fields):
         if not fields:
@@ -2498,6 +2534,10 @@ def iter_serialized_references(
                 continue
             guid = value[0].lower()
             sub_guid = fields.get("m_SubObjectGUID", ("", 0))[0]
+            path = ""
+            if source_file_id and all(frame.segment is not None for frame in stack):
+                parts = [frame.segment for frame in stack[1:]] + [field_name]
+                path = "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in parts)
             yield SerializedReference(
                 guid,
                 value[1],
@@ -2506,45 +2546,38 @@ def iter_serialized_references(
                 sub_guid.lower()
                 if field_name == "m_AssetGUID" and _GUID.fullmatch(sub_guid)
                 else "",
+                source_file_id if path else "",
+                path,
             )
 
-    # Unity adds an unquoted marker to stripped object document headers.
-    # Replace only that marker, retaining all line and column positions.
+    # Unity reuses the first document's !u! directive across document boundaries
+    # and may append a stripped marker. Expand only genuine object headers.
     source = re.sub(
-        r"(?m)^(---[ \t]+!u!\d+[ \t]+&-?\d+[ \t]+)(stripped)(?=[ \t]*(?:\r?$|#))",
-        lambda match: match[1] + " " * len(match[2]),
+        r"(?m)^---[ \t]+!u!(\d+)[ \t]+(&-?\d+)(?:[ \t]+stripped)?(?=[ \t]*(?:\r?$|#))",
+        r"--- !<tag:unity3d.com,2011:\1> \2",
         source,
     )
-    # Scan tokens only: never construct tagged objects or expand YAML aliases.
-    # Scalar contents, comments and quoted text cannot masquerade as mapping keys.
+    # Parser events preserve flow/block structure and sequence indices without
+    # constructing tagged objects, following aliases, or retaining the YAML tree.
     try:
-        for token in yaml.scan(source, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+        for event in yaml.parse(source, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
             check()
-            if isinstance(token, (BlockMappingStartToken, FlowMappingStartToken)):
-                mappings.append({})
-            elif isinstance(token, (BlockSequenceStartToken, FlowSequenceStartToken)):
-                mappings.append(None)
-            elif isinstance(token, (BlockEndToken, FlowMappingEndToken, FlowSequenceEndToken)):
-                if mappings:
-                    yield from finish(mappings.pop())
-            window.append(token)
-            if len(window) != 4:
-                continue
-            key, field_name, separator, value = window
-            if not (
-                isinstance(key, KeyToken)
-                and isinstance(field_name, ScalarToken)
-                and field_name.value in selected
-                and isinstance(separator, ValueToken)
-                and isinstance(value, ScalarToken)
-                and mappings
-                and mappings[-1] is not None
-            ):
-                continue
-            fields = mappings[-1]
-            if field_name.value in fields:
-                raise SerializedScanError("Duplicate serialized identity field")
-            fields[field_name.value] = (value.value, field_name.start_mark.line + 1)
+            if isinstance(event, (MappingStartEvent, SequenceStartEvent)):
+                if not stack:
+                    source_file_id = event.anchor or ""
+                    if not (event.tag or "").startswith(
+                        "tag:unity3d.com,2011:"
+                    ) or not re.fullmatch(r"-?\d+", source_file_id):
+                        source_file_id = ""
+                segment = stack[-1].child(event) if stack else ""
+                stack.append(
+                    _YamlContainer(segment, {} if isinstance(event, MappingStartEvent) else None)
+                )
+            elif isinstance(event, (ScalarEvent, AliasEvent)) and stack:
+                stack[-1].child(event)
+            elif isinstance(event, (MappingEndEvent, SequenceEndEvent)):
+                yield from finish(stack[-1].fields)
+                stack.pop()
     except yaml.YAMLError as error:
         raise SerializedScanError("Serialized YAML could not be scanned") from error
 
