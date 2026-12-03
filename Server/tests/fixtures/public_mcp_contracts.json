@@ -6411,6 +6411,109 @@
                             ],
                             "default": null
                           },
+                          "recovery": {
+                            "anyOf": [
+                              {
+                                "properties": {
+                                  "generation": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 128,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9_.:-]+$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null
+                                  },
+                                  "job_id": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 128,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9_.:-]+$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null
+                                  },
+                                  "message": {
+                                    "maxLength": 512,
+                                    "minLength": 1,
+                                    "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "enum": [
+                                      "recoverable",
+                                      "restart_required",
+                                      "unknown"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "phase": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Za-z0-9_.:-]+$",
+                                    "type": "string"
+                                  },
+                                  "reason": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Za-z0-9_.:-]+$",
+                                    "type": "string"
+                                  },
+                                  "source": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Za-z0-9_.:-]+$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "source",
+                                  "phase",
+                                  "reason",
+                                  "mode",
+                                  "message"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "recovery_action": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "inspect_native_work",
+                                  "inspect_native_work_then_restart_editor",
+                                  "wait_for_native_work",
+                                  "wait_for_test_cleanup",
+                                  "wait_for_scene_operation",
+                                  "wait_for_source_preparation",
+                                  "wait_for_compilation_start",
+                                  "wait_for_pipeline_finish",
+                                  "wait_for_editor_quiescence",
+                                  "wait_for_compile_completion"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "result": {
                             "anyOf": [
                               {
@@ -6428,6 +6531,17 @@
                                             },
                                             "fullName": {
                                               "type": "string"
+                                            },
+                                            "identityGeneration": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
                                             },
                                             "message": {
                                               "anyOf": [
@@ -6468,6 +6582,17 @@
                                               ],
                                               "default": null
                                             },
+                                            "reloadIdentity": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
+                                            },
                                             "stackTrace": {
                                               "anyOf": [
                                                 {
@@ -6481,6 +6606,17 @@
                                             },
                                             "state": {
                                               "type": "string"
+                                            },
+                                            "testId": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
                                             },
                                             "truncated_fields": {
                                               "anyOf": [
@@ -18413,6 +18549,24 @@
                 ],
                 "default": null
               },
+              "expected_fingerprints": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "apply_overrides",
+                  "revert_overrides"
+                ]
+              },
               "layer": {
                 "anyOf": [
                   {
@@ -27547,6 +27701,24 @@
                   "apply_overrides"
                 ],
                 "type": "string"
+              },
+              "expected_fingerprints": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "apply_overrides",
+                  "revert_overrides"
+                ]
               },
               "object_id": {
                 "anyOf": [
@@ -38746,6 +38918,109 @@
                             ],
                             "default": null
                           },
+                          "recovery": {
+                            "anyOf": [
+                              {
+                                "properties": {
+                                  "generation": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 128,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9_.:-]+$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null
+                                  },
+                                  "job_id": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 128,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9_.:-]+$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null
+                                  },
+                                  "message": {
+                                    "maxLength": 512,
+                                    "minLength": 1,
+                                    "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "enum": [
+                                      "recoverable",
+                                      "restart_required",
+                                      "unknown"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "phase": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Za-z0-9_.:-]+$",
+                                    "type": "string"
+                                  },
+                                  "reason": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Za-z0-9_.:-]+$",
+                                    "type": "string"
+                                  },
+                                  "source": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Za-z0-9_.:-]+$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "source",
+                                  "phase",
+                                  "reason",
+                                  "mode",
+                                  "message"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "recovery_action": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "inspect_native_work",
+                                  "inspect_native_work_then_restart_editor",
+                                  "wait_for_native_work",
+                                  "wait_for_test_cleanup",
+                                  "wait_for_scene_operation",
+                                  "wait_for_source_preparation",
+                                  "wait_for_compilation_start",
+                                  "wait_for_pipeline_finish",
+                                  "wait_for_editor_quiescence",
+                                  "wait_for_compile_completion"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "result": {
                             "anyOf": [
                               {
@@ -38763,6 +39038,17 @@
                                             },
                                             "fullName": {
                                               "type": "string"
+                                            },
+                                            "identityGeneration": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
                                             },
                                             "message": {
                                               "anyOf": [
@@ -38803,6 +39089,17 @@
                                               ],
                                               "default": null
                                             },
+                                            "reloadIdentity": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
+                                            },
                                             "stackTrace": {
                                               "anyOf": [
                                                 {
@@ -38816,6 +39113,17 @@
                                             },
                                             "state": {
                                               "type": "string"
+                                            },
+                                            "testId": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null
                                             },
                                             "truncated_fields": {
                                               "anyOf": [
@@ -50748,6 +51056,24 @@
                 ],
                 "default": null
               },
+              "expected_fingerprints": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "apply_overrides",
+                  "revert_overrides"
+                ]
+              },
               "layer": {
                 "anyOf": [
                   {
@@ -59882,6 +60208,24 @@
                   "apply_overrides"
                 ],
                 "type": "string"
+              },
+              "expected_fingerprints": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "apply_overrides",
+                  "revert_overrides"
+                ]
               },
               "object_id": {
                 "anyOf": [

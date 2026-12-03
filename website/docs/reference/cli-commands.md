@@ -144,6 +144,7 @@ Add a keyframe curve to an AnimationClip. Examples: unity-mcp animation clip add
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | clip_path | text | required | nargs=1 | — | — |  |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --property / -p | text | required | nargs=1 | — | — | Property path (e.g. 'localPosition.x'). |
 | --type / -t | text | optional | nargs=1 | "Transform" | — | Component type name. |
 | --keys / -k | text | required | nargs=1 | — | — | Keyframes as JSON: [[0,0],[0.5,1],[1,0]] or [&#123;"time":0,"value":0&#125;,...] Accepts @file or -/@- stdin. |
@@ -156,6 +157,7 @@ Add an animation event to a clip. Examples: unity-mcp animation clip add-event "
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | clip_path | text | required | nargs=1 | — | — |  |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --function | text | required | nargs=1 | — | — | Function name to call. |
 | --time | float | required | nargs=1 | — | — | Time in seconds. |
 | --string-param | text | optional | nargs=1 | "" | — | String parameter to pass. |
@@ -171,6 +173,7 @@ Assign an AnimationClip to a GameObject. Adds an Animation component if the Game
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
 | clip_path | text | required | nargs=1 | — | — |  |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -207,6 +210,7 @@ Get AnimationClip info (curves, length, events). Examples: unity-mcp animation c
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | clip_path | text | required | nargs=1 | — | — |  |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation clip remove-event`
@@ -216,6 +220,7 @@ Remove animation event(s) from a clip. Examples: unity-mcp animation clip remove
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | clip_path | text | required | nargs=1 | — | — |  |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --event-index | integer | optional | nargs=1 | — | — | Index of event to remove. |
 | --function | text | optional | nargs=1 | — | — | Remove events by function name. |
 | --time | float | optional | nargs=1 | — | — | Filter by time when removing by function name. |
@@ -228,6 +233,7 @@ Replace all keyframes on a curve in an AnimationClip. Examples: unity-mcp animat
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | clip_path | text | required | nargs=1 | — | — |  |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --property / -p | text | required | nargs=1 | — | — | Property path (e.g. 'localPosition.x'). |
 | --type / -t | text | optional | nargs=1 | "Transform" | — | Component type name. |
 | --keys / -k | text | required | nargs=1 | — | — | Keyframes as JSON: [[0,0],[0.5,1],[1,0]] Accepts @file or -/@- stdin. |
@@ -240,6 +246,7 @@ Set 3 curves (x/y/z) from Vector3 keyframes in one call. Examples: unity-mcp ani
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | clip_path | text | required | nargs=1 | — | — |  |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --property / -p | text | required | nargs=1 | — | — | Property group (e.g. 'localPosition', 'localEulerAngles', 'localScale'). |
 | --type / -t | text | optional | nargs=1 | "Transform" | — | Component type name. |
 | --keys / -k | text | required | nargs=1 | — | — | Vector3 keyframes as JSON: [&#123;"time":0,"value":[0,1,0]&#125;,...] Accepts @file or -/@- stdin. |
@@ -262,6 +269,7 @@ Add a child motion to a blend tree. Examples: unity-mcp animation controller add
 | controller_path | text | required | nargs=1 | — | — |  |
 | state_name | text | required | nargs=1 | — | — |  |
 | --clip-path | text | required | nargs=1 | — | — | AnimationClip path. |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --threshold | float | optional | nargs=1 | — | — | Threshold for 1D blend tree. |
 | --position | tuple: float, float | optional | nargs=2 | — | — | Position (x, y) for 2D blend tree. |
 | --layer-index | integer | optional | nargs=1 | 0 | — | Layer index. |
@@ -300,6 +308,7 @@ Add a state to an AnimatorController. Examples: unity-mcp animation controller a
 | controller_path | text | required | nargs=1 | — | — |  |
 | state_name | text | required | nargs=1 | — | — |  |
 | --clip-path | text | optional | nargs=1 | — | — | AnimationClip to assign as motion. |
+| --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
 | --speed | float | optional | nargs=1 | 1.0 | — | State playback speed. |
 | --is-default / --no-default | boolean | optional | nargs=1, flag | false | — | Set as default state. |
 | --layer-index | integer | optional | nargs=1 | 0 | — | Layer index. |
@@ -2889,8 +2898,8 @@ Compare one named native capture offline: exit 0 within, 1 exceeded, 2 invalid. 
 | --policy | text | required | nargs=1 | — | — |  |
 | --checkpoint | text | required | nargs=1 | — | — |  |
 | --stage | choice: setup, main, cleanup | required | nargs=1 | — | — |  |
-| --step-index | integer range: [0..63] | required | nargs=1 | — | — |  |
-| --iteration | integer range: [1..10] | required | nargs=1 | — | — |  |
+| --step-index | integer range: [0..127] | required | nargs=1 | — | — |  |
+| --iteration | integer range: [1..100] | required | nargs=1 | — | — |  |
 | --output-dir | text | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -3226,6 +3235,7 @@ Apply selected scene instance overrides to its nearest prefab asset.
 | target | text | required | nargs=1 | — | — |  |
 | --prefab-path | text | required | nargs=1 | — | — | Destination prefabPath returned by prefab overrides |
 | --override-id | text | required | nargs=1, repeatable | — | — | Exact overrideId; repeat to select properties |
+| --expected-fingerprint | tuple: text, text | optional | nargs=2, repeatable | — | — | Guard every selected property with its listed reviewFingerprint; repeat per ID |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp prefab close`
@@ -3329,6 +3339,7 @@ Revert explicitly selected scene prefab instance overrides with Undo.
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
 | --override-id | text | required | nargs=1, repeatable | — | — | Exact overrideId from prefab overrides; repeat to select properties |
+| --expected-fingerprint | tuple: text, text | optional | nargs=2, repeatable | — | — | Guard every selected property with its listed reviewFingerprint; repeat per ID |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp prefab save`

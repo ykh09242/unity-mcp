@@ -21,7 +21,7 @@ Start, poll or stop a bounded silent MP4 recording of Unity Game View or Scene V
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['capabilities', 'start', 'status', 'stop']` | yes | Recording operation. |
-| `job_id` | `str \| None` | — | Required for status/stop; returned by start. |
+| `job_id` | `str \| None` | — | Optional 32 lowercase hexadecimal characters for an idempotent start in this Editor session. Generated if omitted. Use the returned ID for status/stop. |
 | `capture_source` | `Literal['game_view', 'scene_view']` | — | View to capture. |
 | `duration_seconds` | `float` | — | Maximum wall-clock recording duration. |
 | `fps` | `int` | — | Maximum sampling rate; missing frames are not synthesized. |
