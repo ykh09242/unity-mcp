@@ -42,7 +42,7 @@ For another project:
 python mcp_source.py --manifest /path/to/UnityProject/Packages/manifest.json --repo .
 ```
 
-Options 1/2 intentionally select upstream main/beta; option 3 uses the current remote branch; option 4 uses local workspace source. Inspect `Packages/packages-lock.json` to confirm resolved Git identity. Do not patch `Library/PackageCache` as a development workflow.
+Options 1 and 2 select upstream main and beta. Option 3 selects the current remote branch or detached commit and uses upstream main when the origin is a local path. These options require access to the selected remote to verify its published package name before writing the manifest. Option 4 reads the local workspace package and works offline. Inspect `Packages/packages-lock.json` to confirm the resolved Git identity.
 
 ## Point the Editor at your server
 

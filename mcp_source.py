@@ -20,6 +20,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 
 PKG_NAME = "com.ykh09242.unity-mcp"
 UPSTREAM_PKG_NAME = "com.coplaydev.unity-mcp"
@@ -56,16 +57,18 @@ def detect_repo_root(explicit: str | None) -> pathlib.Path:
         return here
 
 
-def detect_branch(repo: pathlib.Path) -> str:
+def detect_revision(repo: pathlib.Path) -> tuple[str, bool]:
     branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     # Detached HEAD must pin the checkout, not the remote's default HEAD.
     if branch == "HEAD":
-        return run_git(repo, "rev-parse", "--verify", "HEAD")
-    return branch
+        return run_git(repo, "rev-parse", "--verify", "HEAD"), True
+    return branch, False
 
 
 def detect_origin(repo: pathlib.Path) -> str:
-    url = run_git(repo, "remote", "get-url", "origin")
+    # Keep the configured origin in the Unity manifest. Git applies any local
+    # transport rewrites itself while resolving the published revision.
+    url = run_git(repo, "config", "--get", "remote.origin.url")
     return normalize_origin_to_https(url)
 
 
@@ -131,26 +134,51 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def selected_package_name(
-    repo: pathlib.Path, choice: str, branch: str | None, origin: str | None
-) -> str:
-    if choice in {"1", "2"} or (choice == "3" and origin and is_local_origin(origin)):
-        return UPSTREAM_PKG_NAME
+def remote_declaration(repo: pathlib.Path, source: str, package_path: str, detached: bool) -> str:
+    remote, revision = source.rsplit(f"?path=/{BRIDGE_SUBPATH}#", 1)
+    ref = revision if detached else f"refs/heads/{revision}"
+    expected = revision
+    if not detached:
+        advertised = run_git(repo, "ls-remote", "--exit-code", "--refs", "--", remote, ref)
+        expected, _, advertised_ref = advertised.partition("\t")
+        if advertised_ref != ref:
+            raise ValueError(f"The remote did not advertise the selected branch {revision}.")
+        try:
+            return run_git(repo, "show", f"{expected}:{package_path}")
+        except RuntimeError:
+            pass  # An untracked remote tip may be absent from the local object store.
 
+    # Confirm a detached commit is fetchable and inspect cold branch tips without
+    # modifying the contributor's refs, working files or Git object database.
+    with tempfile.TemporaryDirectory(prefix="mcp-source-") as directory:
+        scratch = pathlib.Path(directory)
+        run_git(scratch, "init", "--bare", "--quiet")
+        run_git(scratch, "remote", "add", "source", remote)
+        run_git(
+            scratch,
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--depth=1",
+            "--filter=blob:none",
+            "source",
+            ref,
+        )
+        resolved = run_git(scratch, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+        if resolved != expected:
+            raise ValueError(
+                "The selected remote revision changed during inspection. Retry the switch."
+            )
+        return run_git(scratch, "show", f"{resolved}:{package_path}")
+
+
+def selected_package_name(repo: pathlib.Path, source: str, detached: bool) -> str:
     package_path = f"{BRIDGE_SUBPATH}/package.json"
-    if choice == "4":
+    if source.startswith("file:"):
         declaration = (repo / package_path).read_text(encoding="utf-8-sig")
     else:
-        # Prefer the known remote branch tip. A new origin may have no tracking
-        # ref yet, in which case the selected branch's commit is the local witness.
-        try:
-            revision = run_git(
-                repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"
-            )
-        except RuntimeError:
-            revision = "HEAD"
-        declaration = run_git(repo, "show", f"{revision}:{package_path}").removeprefix("\ufeff")
-    metadata = json.loads(declaration)
+        declaration = remote_declaration(repo, source, package_path, detached)
+    metadata = json.loads(declaration.removeprefix("\ufeff"))
     name = metadata.get("name") if isinstance(metadata, dict) else None
     if name not in (PKG_NAME, UPSTREAM_PKG_NAME):
         raise ValueError(f"{package_path} does not declare a supported MCP package name.")
@@ -167,9 +195,9 @@ def main() -> None:
 
     # Only the current remote choice requires Git metadata.
     try:
-        branch = detect_branch(repo_root)
+        branch, detached = detect_revision(repo_root)
     except (RuntimeError, OSError):
-        branch = None
+        branch, detached = None, False
     try:
         origin = detect_origin(repo_root)
     except (RuntimeError, OSError):
@@ -212,7 +240,10 @@ def main() -> None:
         sys.exit(1)
 
     try:
-        selected_name = selected_package_name(repo_root, choice, branch, origin)
+        remote_detached = (
+            choice == "3" and detached and origin is not None and not is_local_origin(origin)
+        )
+        selected_name = selected_package_name(repo_root, chosen, remote_detached)
     except (OSError, RuntimeError, ValueError) as error:
         print(f"Error: cannot determine the selected package identity: {error}", file=sys.stderr)
         sys.exit(1)

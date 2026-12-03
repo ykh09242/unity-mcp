@@ -14,11 +14,21 @@ import mcp_source  # noqa: E402
 
 
 @pytest.fixture
-def git_env(monkeypatch):
+def git_env(tmp_path, monkeypatch):
     # Test repositories must not inherit user remotes, hooks or signing settings.
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
     monkeypatch.setenv("PYTHONUTF8", "1")
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    git(upstream, "init", "--initial-branch=main")
+    declare_package(upstream, mcp_source.UPSTREAM_PKG_NAME)
+    git(upstream, "add", "MCPForUnity/package.json")
+    git(upstream, "commit", "-m", "published upstream package")
+    git(upstream, "branch", "beta")
+    git(upstream, "branch", "topic")
+    map_remote(upstream, "https://github.com/CoplayDev/unity-mcp.git")
     return dict(os.environ)
 
 
@@ -52,6 +62,11 @@ def declare_package(repo, name):
     package.write_text(json.dumps({"name": name}), encoding="utf-8")
 
 
+def map_remote(path, *urls):
+    for url in urls:
+        git(path, "config", "--global", "--add", f"url.{path.as_uri()}.insteadOf", url)
+
+
 @pytest.fixture
 def repo(tmp_path, git_env):
     path = tmp_path / "checkout"
@@ -60,6 +75,14 @@ def repo(tmp_path, git_env):
     declare_package(path, mcp_source.PKG_NAME)
     git(path, "add", "MCPForUnity/package.json")
     git(path, "commit", "-m", "first")
+    map_remote(
+        path,
+        "https://example.invalid/repo.git",
+        "https://github.com/example/repo.git",
+        "https://github.com/ykh09242/unity-mcp.git",
+        "git@mirror.example:team/repo.git",
+        "ssh://git@mirror.example/team/repo.git",
+    )
     return path
 
 
@@ -311,6 +334,9 @@ def test_contributor_source_uses_the_selected_package_declaration(repo, manifest
     git(repo, "remote", "add", "origin", "https://example.invalid/contributor.git")
     declare_package(repo, mcp_source.UPSTREAM_PKG_NAME)
     git(repo, "commit", "-am", "contributor upstream identity")
+    published = repo.parent / "contributor.git"
+    git(repo, "clone", "--bare", str(repo), str(published))
+    map_remote(published, "https://example.invalid/contributor.git")
     git(repo, "update-ref", "refs/remotes/origin/topic", "HEAD")
     if choice == "3":
         # Local work can be ahead of the branch Unity will resolve.
@@ -339,9 +365,46 @@ def test_contributor_source_uses_the_selected_package_declaration(repo, manifest
 @pytest.mark.parametrize("choice", ["3", "4"])
 def test_unrecognized_source_package_preserves_project_manifest(repo, manifest, choice):
     git(repo, "remote", "add", "origin", "https://example.invalid/contributor.git")
+    map_remote(repo, "https://example.invalid/contributor.git")
     declare_package(repo, "com.example.unrelated")
     git(repo, "commit", "-am", "different package")
     original = manifest.read_bytes()
     result = run_switch(repo, manifest, choice)
     assert result.returncode == 1
+    assert manifest.read_bytes() == original
+
+
+def test_switch_reads_remote_tip_after_an_independent_package_rename(repo, manifest):
+    url = "https://example.invalid/published.git"
+    published = repo.parent / "published"
+    git(repo, "clone", str(repo), str(published))
+    git(repo, "remote", "add", "origin", url)
+    map_remote(published, url)
+    git(repo, "update-ref", "refs/remotes/origin/topic", "HEAD")
+    declare_package(published, mcp_source.UPSTREAM_PKG_NAME)
+    git(published, "commit", "-am", "rename the published package")
+    original_refs = git(repo, "show-ref")
+    result = run_switch(repo, manifest, "3")
+    assert result.returncode == 0, result.stderr
+    assert_source(manifest, f"{url}?path=/MCPForUnity#topic", mcp_source.UPSTREAM_PKG_NAME)
+    assert git(repo, "show-ref") == original_refs
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_unpublished_local_revision_preserves_manifest(repo, manifest, detached):
+    url = "https://example.invalid/published.git"
+    published = repo.parent / "published.git"
+    git(repo, "clone", "--bare", str(repo), str(published))
+    map_remote(published, url)
+    git(repo, "remote", "add", "origin", url)
+    git(repo, "switch", "-c", "unpublished")
+    git(repo, "commit", "--allow-empty", "-m", "local only")
+    if detached:
+        git(repo, "checkout", "--detach", "HEAD")
+    else:
+        git(repo, "update-ref", "refs/remotes/origin/unpublished", "HEAD")
+    original = manifest.read_bytes()
+    result = run_switch(repo, manifest, "3")
+    assert result.returncode == 1
+    assert "cannot determine the selected package identity" in result.stderr
     assert manifest.read_bytes() == original
