@@ -34,13 +34,20 @@ def _script_selector(params, index):
 
 
 def require_script_verification_capacity(commands):
-    if len(commands) <= MAX_SELECTED_SCRIPTS:
-        return
     selectors = {
         _script_selector(command["params"], index)
         for index, command in enumerate(commands)
         if _write_action(command)
     }
+    folded = {
+        (key[0].casefold(), key[1].casefold()) if isinstance(key, tuple) else key
+        for key in selectors
+    }
+    if len(folded) != len(selectors):
+        raise ValueError(
+            "Script targets for one verification cannot differ only in case. "
+            "Use the exact asset spelling or verify these targets in separate batches."
+        )
     if len(selectors) > MAX_SELECTED_SCRIPTS:
         raise ValueError(
             f"verification='scripts' supports at most {MAX_SELECTED_SCRIPTS} distinct script "

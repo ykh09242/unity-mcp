@@ -70,6 +70,27 @@ async def test_script_verification_capacity_precedes_writes(
         assert sends == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (("Runner", "Scripts"), ("Runner", "Assets/scripts")),
+        (("Runner", "Scripts"), ("runner", "Scripts")),
+    ],
+)
+async def test_case_ambiguous_script_verification_precedes_writes(
+    batch_module, monkeypatch, first, second
+):
+    sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 1000})
+    commands = [
+        {"tool": "manage_script", "params": {"action": "update", "name": name, "path": path}}
+        for name, path in (first, second)
+    ]
+    with pytest.raises(ValueError, match="differ only in case"):
+        await batch_module.batch_execute(Context("A@hash-a"), commands, verification="scripts")
+    assert sends == []
+
+
 class Context:
     def __init__(self, instance, user="user-a"):
         self.instance = instance
