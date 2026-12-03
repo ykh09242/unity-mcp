@@ -9,6 +9,7 @@ using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -18,6 +19,7 @@ namespace MCPForUnityTests.Editor.Tools
     {
         private readonly List<GameObject> _objects = new List<GameObject>();
         private readonly PrefabTestSceneFixture sceneFixture = new PrefabTestSceneFixture();
+        private string prefabFolder;
 
         [OneTimeSetUp]
         public void Bootstrap() => sceneFixture.PrepareRunnerBootstrap();
@@ -42,6 +44,11 @@ namespace MCPForUnityTests.Editor.Tools
                 Object.DestroyImmediate(go);
             _objects.Clear();
             sceneFixture.Close();
+            if (prefabFolder != null)
+            {
+                AssetDatabase.DeleteAsset(prefabFolder);
+                prefabFolder = null;
+            }
         }
 
         private GameObject Create(string name)
@@ -82,6 +89,80 @@ namespace MCPForUnityTests.Editor.Tools
                     ["undo_name"] = "Scene edit test",
                 }
             );
+
+        private GameObject CreateColliderInstance(out string path)
+        {
+            string name = "McpReceipt_" + Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets", name);
+            prefabFolder = "Assets/" + name;
+            path = prefabFolder + "/Collider.prefab";
+            var author = new GameObject("Collider", typeof(BoxCollider));
+            try
+            {
+                var asset = PrefabUtility.SaveAsPrefabAsset(author, path);
+                return (GameObject)PrefabUtility.InstantiatePrefab(asset);
+            }
+            finally
+            {
+                Object.DestroyImmediate(author);
+            }
+        }
+
+        private static void SetSourceSize(string path, float size)
+        {
+            var contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                contents.GetComponent<BoxCollider>().size = Vector3.one * size;
+                PrefabUtility.SaveAsPrefabAsset(contents, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReceiptRestoresPrefabInheritanceAndPriorAxisOverrideAfterReopen(bool localX)
+        {
+            var instance = CreateColliderInstance(out string path);
+            var collider = instance.GetComponent<BoxCollider>();
+            if (localX)
+            {
+                // The next source revision will equal this pre-existing override.
+                collider.size = new Vector3(3, 1, 1);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
+            }
+            JObject applied = Apply(Token(Preview(Edit(instance, "m_Size", new JArray(2, 2, 2), "BoxCollider"))));
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            SetSourceSize(path, 3);
+            Assert.AreEqual(Vector3.one * 2, collider.size);
+            JObject undone = Send(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
+            Assert.IsTrue(undone.Value<bool>("success"), undone.ToString());
+            Assert.AreEqual(Vector3.one * 3, collider.size);
+            Assert.IsTrue(EditorSceneManager.SaveScene(instance.scene, prefabFolder + "/" + instance.scene.name + ".unity"));
+            collider = sceneFixture.ReopenSavedScene().GetRootGameObjects()[0].GetComponent<BoxCollider>();
+            SetSourceSize(path, 4);
+            Assert.AreEqual(new Vector3(localX ? 3 : 4, 4, 4), collider.size);
+            using var serialized = new SerializedObject(collider);
+            Assert.AreEqual(localX, serialized.FindProperty("m_Size.x").prefabOverride);
+            Assert.IsFalse(serialized.FindProperty("m_Size.y").prefabOverride);
+            Assert.IsFalse(serialized.FindProperty("m_Size.z").prefabOverride);
+        }
+
+        [Test]
+        public void ReceiptRejectsSourceOwnershipChangeEvenWhenAppliedValueStillMatches()
+        {
+            var instance = CreateColliderInstance(out _);
+            JObject applied = Apply(Token(Preview(Edit(instance, "m_Size", new JArray(2, 2, 2), "BoxCollider"))));
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            JObject undo = Send(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
+            Assert.AreEqual("property_undo_conflict", (string)undo["code"], undo.ToString());
+            Assert.IsNotEmpty((string)undo["data"]["remaining_receipt_id"]);
+            Assert.AreEqual(Vector3.one * 2, instance.GetComponent<BoxCollider>().size);
+        }
 
         [Test]
         public void ReceiptRestoresOneFieldWithoutRewindingLaterUserChanges()

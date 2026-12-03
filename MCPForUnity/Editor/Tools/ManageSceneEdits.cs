@@ -42,6 +42,10 @@ namespace MCPForUnity.Editor.Tools
             internal string RequestedProperty;
             internal JToken Before;
             internal JToken After;
+            internal string PrefabSourceId;
+            internal int BeforeOverrides;
+            internal int AfterOverrides;
+            internal int RestoreLeaves;
 
             internal Edit Reverse()
             {
@@ -214,6 +218,7 @@ namespace MCPForUnity.Editor.Tools
                         && !PropertyUndoReceipts.SameField(before, SceneEditValues.Normalize(property, request["expected_old"]))
                     )
                         throw new ArgumentException($"expected_old drift for '{path}' on '{target.name}'.");
+                    string sourceId = SourceId(component);
                     prepared.Add(
                         new Edit
                         {
@@ -231,6 +236,8 @@ namespace MCPForUnity.Editor.Tools
                             RequestedProperty = requested,
                             Before = before,
                             After = after,
+                            PrefabSourceId = sourceId,
+                            BeforeOverrides = sourceId == null ? 0 : OverrideMask(property),
                         }
                     );
                 }
@@ -299,10 +306,83 @@ namespace MCPForUnity.Editor.Tools
                 Component[] components = edit.Target.GetComponents(edit.Component.GetType());
                 if (edit.ComponentIndex < 0 || edit.ComponentIndex >= components.Length || components[edit.ComponentIndex] != edit.Component)
                     throw new InvalidOperationException("Preview component selection drifted. Preview again.");
-                using (var serialized = new SerializedObject(edit.Component))
-                    if (!PropertyUndoReceipts.SameField(SceneEditValues.Read(serialized.FindProperty(edit.Property)), applied ? edit.After : edit.Before))
-                        throw new InvalidOperationException($"Serialized value drift for '{edit.Property}' on '{edit.TargetPath}'.");
+                using var serialized = new SerializedObject(edit.Component);
+                using var property = serialized.FindProperty(edit.Property);
+                if (
+                    SourceId(edit.Component) != edit.PrefabSourceId
+                    || (edit.PrefabSourceId != null && OverrideMask(property) != (applied ? edit.AfterOverrides : edit.BeforeOverrides))
+                )
+                    throw new InvalidOperationException($"Prefab ownership drift for '{edit.Property}' on '{edit.TargetPath}'.");
+                if (!PropertyUndoReceipts.SameField(SceneEditValues.Read(property), applied ? edit.After : edit.Before))
+                    throw new InvalidOperationException($"Serialized value drift for '{edit.Property}' on '{edit.TargetPath}'.");
             }
+        }
+
+        private static string SourceId(Component component)
+        {
+            var source = PrefabUtility.GetCorrespondingObjectFromSource(component);
+            return source == null ? null : GlobalObjectId.GetGlobalObjectIdSlow(source).ToString();
+        }
+
+        // Unity stores individual vector/quaternion axes as prefab modifications.
+        private static int LeafCount(SerializedProperty property) =>
+            property.propertyType == SerializedPropertyType.Vector3 ? 3
+            : property.propertyType == SerializedPropertyType.Quaternion ? 4
+            : 1;
+
+        private static SerializedProperty Leaf(SerializedProperty property, int index) =>
+            LeafCount(property) == 1 ? property.Copy() : property.FindPropertyRelative("xyzw"[index].ToString());
+
+        private static int OverrideMask(SerializedProperty property)
+        {
+            int mask = 0;
+            for (int i = 0; i < LeafCount(property); i++)
+            {
+                using var leaf = Leaf(property, i);
+                if (leaf.prefabOverride || leaf.isDefaultOverride)
+                    mask |= 1 << i;
+            }
+            return mask;
+        }
+
+        private static JToken LeafValue(JToken value, int index) => value is JArray ? value[index] : value;
+
+        private static Edit PreparePrefabUndo(Edit edit, SerializedProperty property, JToken current)
+        {
+            // An inherited leaf follows its source at any value. A local leaf is still
+            // ours only while its authored value and override state both match.
+            using var source = new SerializedObject(PrefabUtility.GetCorrespondingObjectFromSource(edit.Component));
+            using var sourceProperty = source.FindProperty(edit.Property);
+            JToken sourceValue = SceneEditValues.Read(sourceProperty);
+            var inverse = edit.Reverse();
+            inverse.Before = current;
+            inverse.After = current.DeepClone();
+            inverse.BeforeOverrides = OverrideMask(property);
+            inverse.AfterOverrides = inverse.BeforeOverrides;
+            for (int i = 0; i < LeafCount(property); i++)
+            {
+                int bit = 1 << i;
+                bool beforeLocal = (edit.BeforeOverrides & bit) != 0;
+                bool afterLocal = (edit.AfterOverrides & bit) != 0;
+                bool currentLocal = (inverse.BeforeOverrides & bit) != 0;
+                JToken before = LeafValue(edit.Before, i);
+                JToken after = LeafValue(edit.After, i);
+                JToken now = LeafValue(current, i);
+                if (beforeLocal == afterLocal && (!beforeLocal || PropertyUndoReceipts.SameField(before, after)))
+                    continue;
+                if (currentLocal == beforeLocal && (!beforeLocal || PropertyUndoReceipts.SameField(now, before)))
+                    continue;
+                if (currentLocal != afterLocal || (currentLocal && !PropertyUndoReceipts.SameField(now, after)))
+                    throw new InvalidOperationException("The prefab override state or its local value changed after the edit.");
+                inverse.RestoreLeaves |= bit;
+                inverse.AfterOverrides = beforeLocal ? inverse.AfterOverrides | bit : inverse.AfterOverrides & ~bit;
+                JToken desired = beforeLocal ? before : LeafValue(sourceValue, i);
+                if (inverse.After is JArray array)
+                    array[i] = desired.DeepClone();
+                else
+                    inverse.After = desired;
+            }
+            return inverse.RestoreLeaves == 0 ? null : inverse;
         }
 
         private static object Restore(Plan original)
@@ -326,11 +406,23 @@ namespace MCPForUnity.Editor.Tools
                     EnsureSceneTarget(edit.Target);
                     if (edit.Component == null || edit.Component.gameObject != edit.Target || edit.Target.scene != edit.Scene)
                         throw new InvalidOperationException("The original scene component is no longer loaded.");
+                    if (SourceId(edit.Component) != edit.PrefabSourceId)
+                        throw new InvalidOperationException("The prefab source component changed after the edit.");
                     using var serialized = new SerializedObject(edit.Component);
                     var property = serialized.FindProperty(edit.Property);
                     if (property == null || !property.editable)
                         throw new InvalidOperationException("The original property is unavailable or read-only.");
                     var current = SceneEditValues.Read(property);
+                    if (edit.PrefabSourceId != null)
+                    {
+                        Edit prefabUndo = PreparePrefabUndo(edit, property, current);
+                        if (prefabUndo != null)
+                        {
+                            inverse.Edits.Add(prefabUndo);
+                            restored.Add(identity);
+                        }
+                        continue;
+                    }
                     switch (PropertyUndoReceipts.Compare(edit.Before, edit.After, current, identity, conflicts))
                     {
                         case PropertyUndoReceipts.Decision.Restore:
@@ -370,13 +462,22 @@ namespace MCPForUnity.Editor.Tools
                 Undo.RegisterCompleteObjectUndo(objects, undoName);
                 foreach (Edit edit in plan.Edits)
                 {
-                    using (var serialized = new SerializedObject(edit.Component))
+                    using var serialized = new SerializedObject(edit.Component);
+                    using var property = serialized.FindProperty(edit.Property);
+                    if (edit.RestoreLeaves != 0)
+                        RestorePrefabLeaves(edit, serialized, property);
+                    else
                     {
-                        SceneEditValues.Write(serialized.FindProperty(edit.Property), edit.After);
+                        SceneEditValues.Write(property, edit.After);
                         serialized.ApplyModifiedPropertiesWithoutUndo();
+                        if (PrefabUtility.IsPartOfPrefabInstance(edit.Component))
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(edit.Component);
+                        if (edit.PrefabSourceId != null)
+                        {
+                            serialized.Update();
+                            edit.AfterOverrides = OverrideMask(property);
+                        }
                     }
-                    if (PrefabUtility.IsPartOfPrefabInstance(edit.Component))
-                        PrefabUtility.RecordPrefabInstancePropertyModifications(edit.Component);
                 }
                 Verify(plan, true);
                 foreach (var scene in plan.Edits.Select(edit => edit.Target.scene).Distinct())
@@ -423,6 +524,28 @@ namespace MCPForUnity.Editor.Tools
             finally
             {
                 Undo.IncrementCurrentGroup();
+            }
+        }
+
+        private static void RestorePrefabLeaves(Edit edit, SerializedObject serialized, SerializedProperty property)
+        {
+            for (int i = 0; i < LeafCount(property); i++)
+            {
+                int bit = 1 << i;
+                if ((edit.RestoreLeaves & edit.AfterOverrides & bit) == 0)
+                    continue;
+                using var leaf = Leaf(property, i);
+                SceneEditValues.Write(leaf, LeafValue(edit.After, i));
+                leaf.prefabOverride = true;
+            }
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            for (int i = 0; i < LeafCount(property); i++)
+            {
+                if ((edit.RestoreLeaves & ~edit.AfterOverrides & (1 << i)) == 0)
+                    continue;
+                serialized.Update();
+                using var leaf = Leaf(property, i);
+                PrefabUtility.RevertPropertyOverride(leaf, InteractionMode.UserAction);
             }
         }
 
