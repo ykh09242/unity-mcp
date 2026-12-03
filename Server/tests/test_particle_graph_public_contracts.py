@@ -204,8 +204,16 @@ def test_particle_graph_registered_sdk_payloads_and_diagnostics(tmp_path):
                         wire = requests[-1][2]
                         check(("properties" not in wire) if properties is None else wire["properties"] == ({} if properties == {} else json.loads(properties)),"properties representation " + mode)
                     for selector in ("by_id","by_name","by_path","by_tag","by_layer"):
-                        await client.call_tool("manage_vfx",{"action":"vfx_get_info","target":"Root/Effects","search_method":selector,"component_index":-1})
-                        check(requests[-1][2] == {"action":"vfx_get_info","target":"Root/Effects","searchMethod":selector,"componentIndex":-1},"selector/index preservation " + mode + selector)
+                        target = {"target":"Root/Effects","search_method":selector}
+                        wire = {"target":"Root/Effects","searchMethod":selector}
+                        await client.call_tool("manage_vfx",{"action":"vfx_get_info",**target,"component_index":0})
+                        check(requests[-1][2] == {"action":"vfx_get_info",**wire,"componentIndex":0},"VisualEffect selector/index preservation " + mode + selector)
+                        before = len(requests)
+                        result = await client.call_tool("manage_vfx",{"action":"vfx_get_info",**target,"component_index":-1})
+                        rejected = result.structured_content
+                        check(rejected["success"] is False and "component_index 0 only" in rejected["message"] and len(requests) == before,"unsupported VisualEffect index rejected locally " + mode + selector)
+                        await client.call_tool("manage_vfx",{"action":"particle_get_info",**target,"component_index":-1})
+                        check(requests[-1][2] == {"action":"particle_get_info",**wire,"componentIndex":-1},"ParticleSystem selector/index preservation " + mode + selector)
                     for action, properties in (("vfx_set_vector2",{"parameter":"Direction","value":[2,3]}),("vfx_set_vector3",{"parameter":"Direction","value":[2,3,4]}),("vfx_set_vector2",{"parameter":"Direction","value":[2,3,4,5]}),("vfx_set_vector3",{"parameter":"Direction","value":[2,3,4,5,6]}),("vfx_set_vector2",{"parameter":"Direction"}),("vfx_set_vector3",{"parameter":"Direction","value":None})):
                         await client.call_tool("manage_vfx",{"action":action,"properties":properties})
                         check(requests[-1][2] == {"action":action,"properties":properties},"vector dimension/omission/null wire " + action + mode)
