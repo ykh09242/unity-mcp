@@ -2327,11 +2327,18 @@ class AnalysisIndex:
                 )
             )
 
+    def _track_script_membership(self, owner: str, lookups: CatalogLookups) -> None:
+        # Until a new source is collected, its declarations are unknown. Fence
+        # only publications that actually used names to resolve calls. The
+        # binding index still tracks symbols supplied by call-free documents.
+        if self.facts[owner].calls and self.lookups.get(owner):
+            lookups.add(lookups.CSHARP_MEMBERSHIP)
+
     def events(self, owner: str, lookups: CatalogLookups | None = None) -> Iterator[Edge | dict]:
         """Stream concrete evidence without retaining a wrapper's entire fanout."""
         self.check()
         if lookups is not None:
-            lookups.add(lookups.CSHARP_MEMBERSHIP)
+            self._track_script_membership(owner, lookups)
         yield from self.facts[owner].diagnostics
         for call_index in range(len(self.facts[owner].calls)):
             yield from self._call_events(owner, call_index, lookups)
@@ -2395,7 +2402,9 @@ class AnalysisIndex:
     def analyze(self, owner: str) -> Analysis:
         # Convenience API for bounded component callers. The reconciler consumes
         # events into a disk-backed staging sink for potentially large owners.
-        result = Analysis(catalog_lookups=CatalogLookups({CatalogLookups.CSHARP_MEMBERSHIP}))
+        lookups = CatalogLookups()
+        self._track_script_membership(owner, lookups)
+        result = Analysis(catalog_lookups=lookups)
         result.unresolved.extend(self.facts[owner].diagnostics)
         for call_index in range(len(self.facts[owner].calls)):
             edges, issues = set(), set()

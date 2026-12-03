@@ -1392,6 +1392,55 @@ UnityEngine.Resources.Load("Two");
 
 
 @pytest.mark.asyncio
+async def test_script_membership_preserves_call_free_generations_and_rebinds_competing_type(setup):
+    store, _, editor, engine = setup
+    empty = [editor.add(i, f"Assets/T{i}.cs", f"class T{i} {{}}") for i in range(1, 17)]
+
+    def generations():
+        with store._connect() as db:
+            return dict(
+                db.execute("SELECT owner,generation FROM observations WHERE provider='code'")
+            )
+
+    assert await engine.reconcile()
+    original = generations()
+    assert set(original) == set(empty)
+    editor.calls.clear()
+    extra = editor.add(17, "Assets/Extra.cs", "class Extra {}")
+    assert await engine.reconcile()
+    after_add = generations()
+    assert {owner: after_add[owner] for owner in empty} == original
+    assert {params["guid"] for action, params in editor.calls if action == "source"} == {extra[6:]}
+
+    target = editor.add(18, "Assets/One.prefab", keys=[{"scheme": "resources", "value": "One"}])
+    caller = editor.add(
+        19,
+        "Assets/Use.cs",
+        'using UnityEngine; class Use { void Run() { Resources.Load("One"); } }',
+    )
+    qualified = editor.add(
+        21,
+        "Assets/Qualified.cs",
+        'class Qualified { void Run() { global::UnityEngine.Resources.Load("One"); } }',
+    )
+    assert await engine.reconcile()
+    assert [edge["target"] for edge in store.query(caller)["edges"]] == [target]
+    before_shadow = generations()
+    shadow = editor.add(20, "Assets/Shadow.cs", "class Resources {}")
+    assert await engine.reconcile()
+    assert not store.query(caller)["edges"]
+    assert generations()[caller] > before_shadow[caller]
+    assert [edge["target"] for edge in store.query(qualified)["edges"]] == [target]
+    del editor.assets[shadow[6:]]
+    editor.event("Assets/Shadow.cs", deleted=True)
+    assert await engine.reconcile()
+    assert [edge["target"] for edge in store.query(caller)["edges"]] == [target]
+    assert [edge["target"] for edge in store.query(qualified)["edges"]] == [target]
+    final = generations()
+    assert {owner: final[owner] for owner in after_add} == after_add
+
+
+@pytest.mark.asyncio
 async def test_new_script_membership_only_rechecks_metadata_of_unchanged_compiler_inputs(setup):
     _, workspace, editor, _ = setup
     editor.add(1, "Assets/Existing.cs", "class Existing { }")
