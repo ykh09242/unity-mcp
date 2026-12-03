@@ -1140,10 +1140,27 @@ class GraphStore:
         return rows, None
 
     def put_rule(self, identity: str, payload: dict, *, expected_version: int) -> int:
+        return self._put_rule(identity, payload, expected_version=expected_version)[0]
+
+    def _put_rule(self, identity: str, payload: dict, *, expected_version: int) -> tuple[int, bool]:
+        if type(payload.get("enabled", True)) is not bool:
+            raise InvalidGraphRequest("Wrapper rule enabled must be a boolean")
+        defaults = {"enabled": True, "argument": 0, "mode": "single", "prefix": "", "suffix": ""}
+        effective = _json({**defaults, **payload})
         with self._connect(write=True, public_edit=True) as connection:
-            old = connection.execute("SELECT version FROM rules WHERE id=?", (identity,)).fetchone()
+            old = connection.execute(
+                "SELECT version,CASE WHEN length(payload)<=? THEN payload END,"
+                "COALESCE(json_extract(payload,'$.enabled'),1) FROM rules WHERE id=?",
+                (len(effective), identity),
+            ).fetchone()
             if (old[0] if old else 0) != expected_version:
                 raise RevisionConflict("Analysis rule changed")
+            if (
+                old
+                and old[1] is not None
+                and _json({**defaults, **json.loads(old[1])}) == effective
+            ):
+                return expected_version, False
             call = payload.get("call")
             if call is not None and payload.get("enabled", True):
                 for row in connection.execute("SELECT payload FROM rules WHERE id<>?", (identity,)):
@@ -1155,12 +1172,26 @@ class GraphStore:
                 "INSERT INTO rules VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload",
                 (identity, version, _json(payload)),
             )
+            if not payload.get("enabled", True) and not (old and old[2]):
+                return version, False
+            # A bare store predates workspace document metadata. Conservatively
+            # invalidate unclassified code observations but spare known YAML.
+            known_documents = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_documents'"
+            ).fetchone()
+            applicable = (
+                " AND NOT EXISTS (SELECT 1 FROM graph_documents d "
+                "WHERE d.owner=observations.owner AND d.format<>'csharp')"
+                if known_documents
+                else ""
+            )
             connection.execute(
                 "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE provider='code' AND state<>'deleted'"
+                + applicable
             )
             connection.execute("UPDATE graph_meta SET rules_revision=rules_revision+1")
             self._bump(connection)
-            return version
+            return version, True
 
     def rules(self) -> list[dict]:
         return self.rules_state()["rules"]

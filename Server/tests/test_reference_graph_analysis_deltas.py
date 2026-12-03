@@ -10,7 +10,7 @@ import weakref
 
 import pytest
 
-from services.reference_graph import analysis_cache, document_delta
+from services.reference_graph import analysis_cache, document_delta, serialized_documents
 from services.reference_graph.analysis import AnalysisIndex, Catalog, parse_csharp
 from services.reference_graph.reconcile import Reconciler
 from services.reference_graph.store import GraphScope, GraphStore, Observation, RevisionConflict
@@ -348,6 +348,58 @@ async def test_rebinding_after_same_identity_document_edits_and_removal(
     assert targets() == ["asset:" + target["guid"]]
 
 
+@pytest.mark.asyncio
+async def test_wrapper_edits_preserve_yaml_and_only_requeue_csharp(workspace):
+    engine = Reconciler(workspace, Editor(), allowed)
+    worker, store = engine.worker, workspace.store
+    assert workspace.acquire(worker)
+    guid = "a" * 32
+    source = (
+        f"--- !u!1 &1\nGameObject:\n  ref: {{fileID: 2, guid: {guid}}}\n"
+        f"  other: {{fileID: 3, guid: {guid}}}\n"
+    ).encode()
+    _, references, fingerprint = engine._parse({"source_format": "yaml", "guid": guid}, source)
+    serialized_documents.save(
+        workspace, worker, "asset:" + guid, fingerprint, references, lambda: None
+    )
+    save_csharp(workspace, worker, "caller", "class Caller {}")
+    await engine._analysis()
+    queries = workspace.queries()
+    cursor = queries.snapshot(limit=1)["next_cursor"]
+    assert cursor
+    yaml = store.query("asset:" + guid)
+    assert len(yaml["edges"]) == 2
+    assert not any(edge["stale"] for edge in yaml["edges"])
+
+    rule = {"call": "Loader.Load", "scheme": "path"}
+    disabled = {**rule, "enabled": False}
+    assert store.put_rule("wrapper", disabled, expected_version=0) == 1
+    assert store.put_rule("wrapper", disabled, expected_version=1) == 1
+    assert store.put_rule("wrapper", {**disabled, "prefix": "UI/"}, expected_version=1) == 2
+    assert workspace.pending_analysis("") == []
+    await engine._analysis()
+    assert yaml == store.query("asset:" + guid)
+    assert queries.snapshot(limit=1, cursor=cursor)["edges"]
+
+    assert store.put_rule("wrapper", rule, expected_version=2) == 3
+    assert workspace.pending_analysis("") == ["caller"]
+    assert store.query("asset:" + guid)["edges"] == yaml["edges"]
+    await engine._analysis()
+    with store._connect() as db:
+        assert (
+            db.execute(
+                "SELECT generation FROM observations WHERE owner=?", ("asset:" + guid,)
+            ).fetchone()[0]
+            == 1
+        )
+    rev = store.revision()
+    assert (
+        store.put_rule("wrapper", {**rule, "argument": 0, "enabled": True}, expected_version=3) == 3
+    )
+    assert store.revision() == rev
+    assert workspace.pending_analysis("") == []
+
+
 def test_upgrade_seeds_only_unfinished_documents_and_tracks_rules_and_streaming(workspace):
     with workspace.store._connect(write=True) as db:
         for action in ("INSERT", "UPDATE", "DELETE"):
@@ -373,7 +425,7 @@ def test_upgrade_seeds_only_unfinished_documents_and_tracks_rules_and_streaming(
         assert document_delta.generation(db) == 0
     workspace.store.put_rule("disabled", {"enabled": False}, expected_version=0)
     generation = workspace.observe_many(
-        "worker", [Observation("ready", "code", "x", force=True, rules_revision=1)]
+        "worker", [Observation("ready", "code", "x", force=True, rules_revision=0)]
     )[0]
     with workspace.store._connect() as db:
         assert document_delta.pending(db, "", 100) == ["missing", "pending", "ready"]

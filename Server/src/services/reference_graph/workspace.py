@@ -1781,14 +1781,14 @@ class GraphWorkspace:
         catalog_revision,
         document_generation,
         *,
-        all_documents,
+        rules_changed,
     ):
         with self._write(worker) as connection:
             self._require_analysis_inputs(
                 connection, rules_revision, catalog_revision, document_generation
             )
-            if all_documents:
-                document_delta.queue_all(connection)
+            if rules_changed:
+                document_delta.queue_csharp(connection)
             else:
                 document_delta.queue(connection, owners)
 

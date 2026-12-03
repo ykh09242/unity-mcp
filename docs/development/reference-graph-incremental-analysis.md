@@ -15,8 +15,11 @@ its symbols and affected callers. A newly added symbol can therefore invalidate
 a formerly unresolved caller. Unchanged immutable facts remain in the scoped
 index. Reconciliation reads a compact document manifest, then hydrates changed
 facts and selected publications in pages; it does not JSON-decode every document
-after a one-file edit. Rule changes rebuild the index, and catalog changes replace
-catalog data at its revision boundary.
+after a one-file edit. Changing an enabled wrapper rebuilds the C# index and
+requeues C# documents. Serialized documents retain their published generations.
+Saving a disabled rule or an equivalent enabled configuration preserves the graph
+revision and active snapshot cursors. Catalog changes replace catalog data at its
+revision boundary.
 
 Small analyses keep the existing grouped publication path. Large owners stream
 events into private SQLite staging in 256-row batches. Generation and worker

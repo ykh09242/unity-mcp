@@ -1669,14 +1669,11 @@ class ReferenceGraphService:
                     validate_rule(rule)
                 except ValueError as error:
                     raise InvalidGraphRequest(str(error)) from error
-            data = {
-                "version": await drained_thread(
-                    store.put_rule,
-                    options["id"],
-                    rule,
-                    expected_version=options["expected_version"],
-                )
-            }
+            version, analysis_changed = await drained_thread(
+                store._put_rule, options["id"], rule, expected_version=options["expected_version"]
+            )
+            data = {"version": version}
+            configuration_unchanged = not analysis_changed
         elif action == "policy":
             data = await drained_thread(workspace.policy, bounded=True)
         elif action == "set_policy":

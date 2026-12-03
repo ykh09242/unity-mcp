@@ -1332,7 +1332,7 @@ class Reconciler:
                 candidate.rules_revision,
                 candidate.catalog_revision,
                 candidate.document_generation,
-                all_documents=rules_changed,
+                rules_changed=rules_changed,
                 _cancel_event=self.stopped,
             )
         except BaseException:

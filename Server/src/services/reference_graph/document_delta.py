@@ -140,9 +140,9 @@ def queue(connection, owners: Iterable[str]):
     )
 
 
-def queue_all(connection):
+def queue_csharp(connection):
     connection.execute(
-        "INSERT OR IGNORE INTO graph_pending_analysis SELECT owner FROM graph_documents"
+        "INSERT OR IGNORE INTO graph_pending_analysis SELECT owner FROM graph_documents WHERE format='csharp'"
     )
 
 
