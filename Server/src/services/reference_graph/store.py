@@ -167,7 +167,7 @@ def _effective_source_config(config: dict) -> str:
     }
     if isinstance(effective["mappings"], list):
         effective["mappings"] = [
-            {"mode": "single", "prefix": "", "suffix": "", "values": {}, **mapping}
+            {"mode": "single", "prefix": "", "suffix": "", **mapping}
             if isinstance(mapping, dict)
             else mapping
             for mapping in effective["mappings"]
