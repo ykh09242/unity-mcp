@@ -60,6 +60,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         [JsonProperty("steps")]
         public List<PlayScenarioStepResult> Steps = new List<PlayScenarioStepResult>();
 
+        internal int? RemainingDetailBytes;
+
+        [JsonProperty("omitted_passed_step_details", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int OmittedPassedStepDetails;
+
         [JsonProperty("logs")]
         public List<PlayScenarioLog> Logs = new List<PlayScenarioLog>();
 

@@ -174,6 +174,13 @@ owned directory with `request.json`, launches one child process, waits at paced 
 its actual `run.json` plus `junit.xml`. Repetitions run in the same Player process with the scenario's
 setup/reset/cleanup contract. A new invocation launches a new process.
 
+The Player reserves space in the 16 MiB final report for every requested iteration and step,
+including identities, outcomes, counters, failures and configured measurements. If the required
+ledger exceeds the limit, startup fails before the first evaluation. For admitted runs, a passed
+step can have a null `detail` once the remaining observation-text budget is insufficient.
+`omitted_passed_step_details` counts those omissions when nonzero. Failed steps keep their
+bounded observation and the report retains the structured failure.
+
 With `--format json`, `data` contains the accepted native report. The enclosing
 response gives the command's `launcher_exit_code`, its `client_error` (or `null`),
 and the per-run `output_directory`. For example, a missing heartbeat can produce

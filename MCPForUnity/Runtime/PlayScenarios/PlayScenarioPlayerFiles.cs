@@ -1,10 +1,77 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using Newtonsoft.Json;
 
 namespace MCPForUnity.Runtime.PlayScenarios
 {
+    internal static class PlayScenarioPlayerReportBudget
+    {
+        internal static PlayScenarioRun CreateRun(PlayScenarioDefinition definition, string jobId, int repeats, int timeoutSeconds, long now)
+        {
+            // Independent of repetitions: log tail (50), timeline (128), structured failures
+            // (primary + 16 cleanup), failure text on up to 33 steps, soak/loader envelopes.
+            const int fixedReserve = 5 * 1024 * 1024;
+            long reserved =
+                fixedReserve
+                + Encoding.UTF8.GetByteCount(Newtonsoft.Json.Linq.JObject.FromObject(definition, JsonSerializer.Create()).ToString(Formatting.None));
+            int iterationBytes = 256; // Complete timestamps, index and outcome.
+            if (definition.Metrics.Enabled)
+                iterationBytes += 14 * 1024; // Includes a 2048-character JSON-escaped error.
+            if (definition.Resources?.Enabled == true)
+            {
+                // Up to 32 descriptions survive a check. A failure stops further iterations.
+                int allowed = Math.Min(32, definition.Resources.MaxHandles + definition.Resources.MaxSubscriptions + definition.Resources.MaxScriptableObjects);
+                const int resourceBytes = 5 * 1024; // Bounded strings (768 UTF-16 units), scalar fields and keys.
+                iterationBytes += 512 + allowed * resourceBytes;
+                reserved += 32 * resourceBytes + 14 * 1024;
+            }
+            foreach (var step in definition.SetupSteps.Concat(definition.Steps).Concat(definition.CleanupSteps))
+            {
+                // Includes all keys, numeric counters/timestamps and the longest status. Size
+                // the authored identity with the same UTF-8 JSON escaping as final publication.
+                iterationBytes += 384 + JsonBytes(step.Name) + JsonBytes(step.Action);
+                if (step.Performance != null)
+                    iterationBytes += 512;
+                if (step.Screenshot != null)
+                    iterationBytes += 640;
+                if (step.Action == "wait_events" || step.Action == "mark_events")
+                    iterationBytes += 1056; // CheckSize bounds the serialized proof itself to 1024.
+            }
+            reserved += (long)iterationBytes * repeats;
+            if (reserved > PlayScenarioDefinition.MaximumReportBytes)
+                throw new ArgumentException(
+                    "The requested repetitions cannot reserve a complete Player report within 16 MiB. Reduce repeat_count or split the scenario."
+                );
+            var run = PlayScenarioEngine.Create(definition, jobId, repeats, timeoutSeconds, now);
+            run.ExecutionEnvironment = "player";
+            run.RemainingDetailBytes = (int)(PlayScenarioDefinition.MaximumReportBytes - reserved);
+            return run;
+        }
+
+        internal static void RetainPassedDetail(PlayScenarioRun run, PlayScenarioStepResult result)
+        {
+            if (!run.RemainingDetailBytes.HasValue || result.Detail == null)
+                return;
+            int remaining = run.RemainingDetailBytes.Value;
+            if (result.Detail.Length <= remaining)
+            {
+                int bytes = JsonBytes(result.Detail);
+                if (bytes <= remaining)
+                {
+                    run.RemainingDetailBytes = remaining - bytes;
+                    return;
+                }
+            }
+            result.Detail = null;
+            run.OmittedPassedStepDetails++;
+        }
+
+        private static int JsonBytes(string value) => Encoding.UTF8.GetByteCount(JsonConvert.ToString(value));
+    }
+
     /// <summary>Explicit regular files only. Final output never replaces existing evidence.</summary>
     public static class PlayScenarioPlayerFiles
     {

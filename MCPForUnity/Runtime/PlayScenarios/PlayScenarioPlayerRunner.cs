@@ -102,8 +102,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 }
                 bundle.SelectChild(request.ScenarioName, request.DefinitionHash);
                 BeginLogCapture();
-                run = PlayScenarioEngine.Create(bundle.Definition, request.JobId, request.RepeatCount, request.TimeoutSeconds, Now);
-                run.ExecutionEnvironment = "player";
+                run = PlayScenarioPlayerReportBudget.CreateRun(bundle.Definition, request.JobId, request.RepeatCount, request.TimeoutSeconds, Now);
                 run.Reproduction.UnityVersion = Application.unityVersion;
                 run.Reproduction.PackageVersion = bundle.PackageVersion;
                 run.Reproduction.SourceRevision = request.SourceRevision;
@@ -282,6 +281,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 run = new PlayScenarioRun
                 {
                     JobId = request.JobId,
+                    Scenario = bundle?.Definition,
                     RepeatCount = request.RepeatCount,
                     StartedUnixMs = Now,
                     DeadlineUnixMs = Now + request.TimeoutSeconds * 1000L,
@@ -291,6 +291,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                         DefinitionHash = request.DefinitionHash,
                         SourceRevision = request.SourceRevision,
                         UnityVersion = Application.unityVersion,
+                        PackageVersion = bundle?.PackageVersion,
                         Environment = environment,
                     },
                 };
@@ -360,8 +361,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             engine = null;
             run = null;
             BeginLogCapture();
-            run = PlayScenarioEngine.Create(bundle.Definition, request.JobId, 1, request.TimeoutSeconds, Now);
-            run.ExecutionEnvironment = "player";
+            run = PlayScenarioPlayerReportBudget.CreateRun(bundle.Definition, request.JobId, 1, request.TimeoutSeconds, Now);
             run.Reproduction.UnityVersion = Application.unityVersion;
             run.Reproduction.PackageVersion = bundle.PackageVersion;
             run.Reproduction.SourceRevision = request.SourceRevision;

@@ -144,6 +144,98 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         }
 
         [Test]
+        public void PlayerRejectsAnOversizedRequiredLedgerBeforeReadingAProvider()
+        {
+            var provider = new Provider();
+            Register("state.ready", provider);
+            var json = Json();
+            var authored = (JObject)json["steps"][0];
+            authored["name"] = "x" + new string('\u2028', 127);
+            json["steps"] = new JArray(Enumerable.Range(0, 128).Select(_ => authored.DeepClone()));
+            var definition = PlayScenarioDefinition.Parse(json);
+            var error = Assert.Throws<ArgumentException>(() => PlayScenarioPlayerReportBudget.CreateRun(definition, "job", 100, 60, 1000));
+            StringAssert.Contains("complete Player report", error.Message);
+            Assert.That(provider.Reads, Is.Zero);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RepeatedPlayerStateChecksPublishACompleteBoundedLedger(bool failLastStep)
+        {
+            const int stepCount = 128;
+            const int repeats = 100;
+            string expected = new string('x', 1024);
+            var provider = new Provider { Value = PlayScenarioStateValue.FromString(expected) };
+            provider.DuringRead = () => provider.Throw = failLastStep && provider.Reads == stepCount * repeats;
+            Register("state.ready", provider);
+            var steps = new JArray();
+            for (int index = 0; index < stepCount; index++)
+                steps.Add(
+                    new JObject
+                    {
+                        ["name"] = "state-" + index,
+                        ["action"] = "wait_state",
+                        ["state_id"] = "state.ready",
+                        ["state_equals"] = expected,
+                    }
+                );
+            var definition = PlayScenarioDefinition.Parse(
+                new JObject
+                {
+                    ["name"] = "large-player",
+                    ["completion_stable_ms"] = 0,
+                    ["steps"] = steps,
+                }
+            );
+            var run = PlayScenarioPlayerReportBudget.CreateRun(definition, new string('a', 32), repeats, 60, 1000);
+            var engine = new PlayScenarioEngine(run, new Host());
+            engine.EnteredPlayMode();
+            for (long now = 1000; engine.Running && now < 61000; now++)
+                engine.Tick(now, true);
+
+            Assert.That(provider.Reads, Is.EqualTo(stepCount * repeats));
+            Assert.That(run.Status, Is.EqualTo(failLastStep ? "failed" : "succeeded"));
+            Assert.That(run.OmittedPassedStepDetails, Is.GreaterThan(0));
+            string directory = Path.Combine(Path.GetTempPath(), "mcp-player-report-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            _directories.Add(directory);
+            string path = Path.Combine(directory, "run.json");
+            PlayScenarioPlayerFiles.WriteNew(
+                path,
+                JObject.FromObject(run).ToString(Newtonsoft.Json.Formatting.None),
+                PlayScenarioDefinition.MaximumReportBytes
+            );
+            JObject report = JObject.Parse(PlayScenarioPlayerFiles.Read(path, PlayScenarioDefinition.MaximumReportBytes));
+            var ledger = (JArray)report["steps"];
+            Assert.That(ledger.Count, Is.EqualTo(stepCount * repeats));
+            Assert.That(
+                ledger
+                    .Select(
+                        (s, i) =>
+                            (int)s["iteration"] == i / stepCount + 1
+                            && (int)s["step_index"] == i % stepCount
+                            && (string)s["stage"] == "main"
+                            && (string)s["action"] == "wait_state"
+                            && (string)s["name"] == "state-" + i % stepCount
+                            && (string)s["status"] == (failLastStep && i == ledger.Count - 1 ? "failed" : "passed")
+                            && (int)s["poll_count"] == 1
+                    )
+                    .All(valid => valid),
+                Is.True
+            );
+            Assert.That(ledger.Count(row => row["detail"].Type == JTokenType.Null), Is.EqualTo((int)report["omitted_passed_step_details"]));
+            var iterations = (JArray)report["iteration_results"];
+            Assert.That(iterations.Count, Is.EqualTo(repeats));
+            Assert.That(iterations.Count(row => (string)row["status"] == "passed"), Is.EqualTo(failLastStep ? repeats - 1 : repeats));
+            if (failLastStep)
+            {
+                Assert.That((string)report["failure"]["code"], Is.EqualTo("state_provider_error"));
+                StringAssert.Contains("provider read failed", (string)report["failure"]["message"]);
+                StringAssert.Contains("provider read failed", (string)ledger.Last["detail"]);
+            }
+        }
+
+        [Test]
         public void MissingProviderCanRegisterLaterAndIsReadOnlyOncePerScheduledEvaluation()
         {
             var host = new Host();
