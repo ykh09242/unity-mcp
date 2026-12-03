@@ -48,7 +48,9 @@ namespace MCPForUnity.Editor.Tools.Animation
                 .ToArray();
             if (bindings.Length > 2048)
                 throw new ArgumentException("Clip exceeds 2048 curve bindings.");
-            string revision = AnimationAssetAccess.Revision(path, new UnityEngine.Object[] { clip });
+            var assets = new UnityEngine.Object[] { clip };
+            byte[] source = AnimationAssetAccess.ReadRevisionSource(path);
+            string revision = AnimationAssetAccess.Revision(path, assets, source);
             if (action == "get_curves")
             {
                 GameObject root = null;
@@ -104,6 +106,10 @@ namespace MCPForUnity.Editor.Tools.Animation
                 else
                     curve = FloatKeys(keys, AnimationUtility.GetEditorCurve(clip, selected.Value));
             }
+            string fullPath = AssetPathUtility.GetFullAssetPath(path);
+            string originalDigest = AtomicAssetFile.Digest(source);
+            bool wasDirty = EditorUtility.IsDirty(clip);
+            string savedDigest = null;
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             string name = action == "delete_curve" ? "Delete Animation Curve" : "Replace Animation Curve";
@@ -116,11 +122,25 @@ namespace MCPForUnity.Editor.Tools.Animation
                 else
                     AnimationUtility.SetEditorCurve(clip, selected.Value, curve);
                 EditorUtility.SetDirty(clip);
-                AssetDatabase.SaveAssetIfDirty(clip);
-                Undo.CollapseUndoOperations(group);
-                string finalRevision = AnimationAssetAccess.Revision(path, new UnityEngine.Object[] { clip });
+                // Unity's serialized object limit is knowable before persistence. Its on-disk
+                // size also depends on sibling subassets and the project's serialization mode.
+                AnimationAssetAccess.Revision(path, assets, source);
+                if (AtomicAssetFile.DigestFile(fullPath) != originalDigest)
+                    throw new ArgumentException("The clip file changed while preparing the edit. Read it again.");
+                try
+                {
+                    AssetDatabase.SaveAssetIfDirty(clip);
+                }
+                finally
+                {
+                    savedDigest = AtomicAssetFile.DigestFile(fullPath);
+                }
+                if (EditorUtility.IsDirty(clip))
+                    throw new ArgumentException("The selected clip remained dirty after saving.");
+                string finalRevision = AnimationAssetAccess.Revision(path, assets);
                 JObject verification = AnimationObservation.Curve(clip, selected.Value, selected.Objects, path, finalRevision);
                 verification["binding_id"] = id;
+                Undo.CollapseUndoOperations(group);
                 return new SuccessResponse(
                     "Selected curve edited; unrelated curves and asset identity retained.",
                     new
@@ -133,9 +153,26 @@ namespace MCPForUnity.Editor.Tools.Animation
                     }
                 );
             }
-            catch
+            catch (Exception failure)
             {
-                Undo.RevertAllDownToGroup(group);
+                try
+                {
+                    Undo.RevertAllDownToGroup(group);
+                    if (wasDirty)
+                        EditorUtility.SetDirty(clip);
+                    else
+                        EditorUtility.ClearDirty(clip);
+                    if (savedDigest != null && savedDigest != originalDigest)
+                        AtomicAssetFile.Replace(fullPath, source, savedDigest);
+                    if (AnimationAssetAccess.Revision(path, assets) != revision || EditorUtility.IsDirty(clip) != wasDirty)
+                        throw new InvalidOperationException("The file or live clip differs from its pre-edit revision.");
+                }
+                catch (Exception recovery)
+                {
+                    throw new ArgumentException(
+                        $"Curve edit failed ({failure.Message}). Recovery was incomplete: {recovery.Message} Inspect '{path}' before retrying."
+                    );
+                }
                 throw;
             }
             finally

@@ -112,14 +112,22 @@ namespace MCPForUnity.Editor.Tools.Animation
             return result;
         }
 
-        internal static string Revision(string path, Object[] assets)
+        internal static byte[] ReadRevisionSource(string path)
         {
-            string full = AssetPathUtility.GetFullAssetPath(path);
-            if (new FileInfo(full).Length > 16777216)
+            using var file = File.OpenRead(AssetPathUtility.GetFullAssetPath(path));
+            if (file.Length > 16777216)
                 throw new ArgumentException("Round-trip source exceeds 16 MiB.");
+            using var reader = new BinaryReader(file);
+            return reader.ReadBytes((int)file.Length);
+        }
+
+        internal static string Revision(string path, Object[] assets, byte[] source = null)
+        {
             using (var sha = SHA256.Create())
             {
-                var state = new StringBuilder(AssetDatabase.AssetPathToGUID(path) + ":" + Convert.ToBase64String(sha.ComputeHash(File.ReadAllBytes(full))));
+                var state = new StringBuilder(
+                    AssetDatabase.AssetPathToGUID(path) + ":" + Convert.ToBase64String(sha.ComputeHash(source ?? ReadRevisionSource(path)))
+                );
                 foreach (Object asset in assets.OrderBy(Id, StringComparer.Ordinal))
                 {
                     state.Append('\n').Append(Id(asset)).Append(':').Append(EditorJsonUtility.ToJson(asset));

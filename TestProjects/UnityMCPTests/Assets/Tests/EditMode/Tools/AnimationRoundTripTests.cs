@@ -273,6 +273,62 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ReplacingCurveAcrossSerializedRevisionLimitRestoresItsOriginalState()
+        {
+            const int limit = 2097152;
+            var evt = new AnimationEvent { functionName = "Padding", stringParameter = "a" };
+            AnimationUtility.SetAnimationEvents(clip, new[] { evt });
+            AssetDatabase.SaveAssetIfDirty(clip);
+            int header = AssetDatabase.AssetPathToGUID(clipPath).Length + 1 + 44 + 1 + Id(clip).Length + 1;
+            int baseLength = header + EditorJsonUtility.ToJson(clip).Length;
+            evt.stringParameter = new string('a', 1 + limit - 512 - baseLength);
+            AnimationUtility.SetAnimationEvents(clip, new[] { evt });
+            AssetDatabase.SaveAssetIfDirty(clip);
+            Assert.That(header + EditorJsonUtility.ToJson(clip).Length, Is.InRange(limit - 1024, limit));
+            AssertLimitFailurePreservesCurve("serialized state exceeds 2 MiB");
+        }
+
+        [Test]
+        public void ReplacingCurveAcrossSavedFileLimitRestoresItsOriginalBytes()
+        {
+            const int limit = 16777216;
+            var padding = ScriptableObject.CreateInstance<VerificationAsset>();
+            padding.text = "a";
+            AssetDatabase.AddObjectToAsset(padding, clipPath);
+            EditorUtility.SetDirty(padding);
+            AssetDatabase.SaveAssetIfDirty(padding);
+            int baseLength = (int)new FileInfo(clipPath).Length;
+            padding.text = new string('a', 1 + limit - 512 - baseLength);
+            EditorUtility.SetDirty(padding);
+            AssetDatabase.SaveAssetIfDirty(padding);
+            Assert.That(new FileInfo(clipPath).Length, Is.InRange((long)limit - 1024, (long)limit));
+            AssertLimitFailurePreservesCurve("source exceeds 16 MiB");
+        }
+
+        private void AssertLimitFailurePreservesCurve(string expectedError)
+        {
+            var before = Curves();
+            string id = before["curves"].Single(row => row.Value<string>("property") == x.propertyName).Value<string>("binding_id");
+            string digest;
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+            using (var input = File.OpenRead(clipPath))
+                digest = Convert.ToBase64String(hash.ComputeHash(input));
+            var keys = new JArray(Enumerable.Range(0, 256).Select(i => new JObject { ["time"] = i, ["value"] = i + 17 }));
+            var rejected = Replace(id, before.Value<string>("revision"), keys);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains(expectedError, rejected.ToString());
+            StringAssert.DoesNotContain("Recovery was incomplete", rejected.ToString());
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+            using (var input = File.OpenRead(clipPath))
+                Assert.AreEqual(digest, Convert.ToBase64String(hash.ComputeHash(input)));
+            Assert.IsFalse(EditorUtility.IsDirty(clip));
+            AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceUpdate);
+            clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            CollectionAssert.AreEqual(new[] { 1f, 2f }, AnimationUtility.GetEditorCurve(clip, x).keys.Select(k => k.value).ToArray());
+            Assert.AreEqual(before.Value<string>("revision"), Curves().Value<string>("revision"));
+        }
+
+        [Test]
         public void LargeCurveOneKeyPageRetainsFullRevisionAndNativeTangents()
         {
             int count = 4096;
