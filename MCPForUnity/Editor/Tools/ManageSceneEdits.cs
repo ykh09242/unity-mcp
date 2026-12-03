@@ -551,15 +551,8 @@ namespace MCPForUnity.Editor.Tools
             var root = PrefabUtility.GetOutermostPrefabInstanceRoot(edit.Component);
             if (local != 0)
                 Undo.RegisterCompleteObjectUndo(PrefabUtility.GetPrefabInstanceHandle(root), "Undo MCP property edits");
-            for (int i = 0; i < LeafCount(property); i++)
-            {
-                int bit = 1 << i;
-                if ((edit.RestoreLeaves & edit.AfterOverrides & bit) == 0)
-                    continue;
-                using var leaf = Leaf(property, i);
-                SceneEditValues.Write(leaf, LeafValue(edit.After, i));
-            }
-            serialized.ApplyModifiedPropertiesWithoutUndo();
+            // Reverting an axis reloads its siblings from the prefab modifications.
+            // Finish those reverts before writing any local axes of the same field.
             for (int i = 0; i < LeafCount(property); i++)
             {
                 if ((edit.RestoreLeaves & ~edit.AfterOverrides & (1 << i)) == 0)
@@ -570,6 +563,15 @@ namespace MCPForUnity.Editor.Tools
             }
             if (local == 0)
                 return;
+            serialized.Update();
+            for (int i = 0; i < LeafCount(property); i++)
+            {
+                if ((local & (1 << i)) == 0)
+                    continue;
+                using var leaf = Leaf(property, i);
+                SceneEditValues.Write(leaf, LeafValue(edit.After, i));
+            }
+            serialized.ApplyModifiedPropertiesWithoutUndo();
             serialized.Update();
             int missing = local & ~OverrideMask(property);
             if (missing == 0)
