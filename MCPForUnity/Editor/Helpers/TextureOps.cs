@@ -2,12 +2,20 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json.Linq;
+using UnityEditor;
 using UnityEngine;
 
 namespace MCPForUnity.Editor.Helpers
 {
     public static class TextureOps
     {
+        internal static string PendingImporterEdits(AssetImporter importer)
+        {
+            return importer != null && EditorUtility.IsDirty(importer)
+                ? $"Texture importer has pending unsaved edits. Save or discard them before reimporting '{importer.assetPath}'."
+                : null;
+        }
+
         internal static string OutputExtension(string assetPath)
         {
             string extension = Path.GetExtension(assetPath)?.ToLowerInvariant();

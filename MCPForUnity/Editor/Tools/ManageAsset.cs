@@ -603,8 +603,16 @@ namespace MCPForUnity.Editor.Tools
                     AssetImporter importer = AssetImporter.GetAtPath(fullPath);
                     if (importer is TextureImporter textureImporter)
                     {
-                        bool importerModified = ApplyObjectPropertiesAtomically(textureImporter, properties);
-                        if (importerModified)
+                        var assignments = new List<(string name, Func<object> get, Action<object> set, object previous, object next)>();
+                        PrepareObjectProperties(textureImporter, properties, assignments);
+                        if (assignments.All(assignment => object.Equals(assignment.previous, assignment.next)))
+                            return new SuccessResponse(
+                                $"Texture importer '{fullPath}' already has the requested values; no changes were made.",
+                                GetAssetData(fullPath)
+                            );
+                        if (TextureOps.PendingImporterEdits(textureImporter) is string pending)
+                            return new ErrorResponse(pending);
+                        if (ApplyPreparedAssignments(assignments))
                         {
                             // Importer settings need saving and reimporting
                             AssetPathUtility.GetFullAssetPath(fullPath);

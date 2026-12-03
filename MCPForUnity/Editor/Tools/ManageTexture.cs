@@ -336,7 +336,11 @@ namespace MCPForUnity.Editor.Tools
             if (expectedDigest == null)
                 AtomicAssetFile.Create(absolute, data);
             else
+            {
+                if (TextureOps.PendingImporterEdits(AssetImporter.GetAtPath(path)) is string pending)
+                    throw new InvalidOperationException(pending);
                 AtomicAssetFile.Replace(absolute, data, expectedDigest);
+            }
         }
 
         // The continuation may fail after the atomic source write has already completed.
@@ -636,7 +640,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         return new ErrorResponse($"Failed to encode texture for '{fullPath}'");
                     }
-                    AtomicAssetFile.Replace(absolutePath, imageData, AtomicAssetFile.Digest(fileData));
+                    PublishImage(fullPath, imageData, AtomicAssetFile.Digest(fileData));
                     sourceSaved = true;
                     AssetDatabase.ImportAsset(fullPath, ImportAssetOptions.ForceUpdate);
                 }
@@ -1758,6 +1762,8 @@ namespace MCPForUnity.Editor.Tools
                 {
                     if (changes)
                     {
+                        if (TextureOps.PendingImporterEdits(importer) is string pending)
+                            throw new InvalidOperationException(pending);
                         setGlobal(importer);
                         foreach (var platform in platformSettings)
                         {
@@ -1848,7 +1854,7 @@ namespace MCPForUnity.Editor.Tools
                     ["rejected"] = rejected.DeepClone(),
                     ["changed"] = changed,
                     ["reimported"] = reimported,
-                    ["persisted"] = failure == null,
+                    ["persisted"] = failure == null && !EditorUtility.IsDirty(fresh),
                     ["per_setting"] = outcomes,
                     ["platform_overrides"] = overrides,
                     ["legacy_no_op"] = legacyNoOp,

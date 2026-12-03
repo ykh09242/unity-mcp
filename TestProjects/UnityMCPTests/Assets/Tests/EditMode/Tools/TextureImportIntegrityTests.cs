@@ -930,6 +930,79 @@ namespace MCPForUnityTests.EditMode.Tools
             LogAssert.NoUnexpectedReceived();
         }
 
+        [TestCase("set_import_settings", true)]
+        [TestCase("set_import_settings", false)]
+        [TestCase("modify", true)]
+        [TestCase("modify", false)]
+        [TestCase("manage_asset", true)]
+        [TestCase("manage_asset", false)]
+        public void ImporterEditPreservesPendingChangesAndMeta(string entryPoint, bool change)
+        {
+            var importer = (TextureImporter)AssetImporter.GetAtPath(_path);
+            bool readable = importer.isReadable;
+            byte[] metadata = File.ReadAllBytes(Absolute(_path) + ".meta");
+            importer.userData = "pending inspector edit";
+            EditorUtility.SetDirty(importer);
+            var properties = new JObject { ["isReadable"] = change ? !readable : readable };
+
+            var response =
+                entryPoint == "manage_asset"
+                    ? JObject.FromObject(
+                        ManageAsset.HandleCommand(
+                            new JObject
+                            {
+                                ["action"] = "modify",
+                                ["path"] = _path,
+                                ["properties"] = properties,
+                            }
+                        )
+                    )
+                    : Send(entryPoint, new JObject { ["import_settings"] = properties });
+
+            Assert.AreEqual(!change, response.Value<bool>("success"), response.ToString());
+            if (change)
+                StringAssert.Contains("unsaved", response.Value<string>("error"));
+            if (entryPoint != "manage_asset")
+            {
+                var report = response["data"]["import_settings"];
+                Assert.IsFalse(report.Value<bool>("reimported"));
+                Assert.IsFalse(report.Value<bool>("persisted"));
+            }
+            var observed = (TextureImporter)AssetImporter.GetAtPath(_path);
+            Assert.AreEqual(readable, observed.isReadable);
+            Assert.AreEqual("pending inspector edit", observed.userData);
+            Assert.IsTrue(EditorUtility.IsDirty(observed));
+            CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Absolute(_path) + ".meta"));
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        [TestCase("modify")]
+        [TestCase("create")]
+        public void ReplacingTextureSourcePreservesPendingImporterEdits(string action)
+        {
+            byte[] source = File.ReadAllBytes(Absolute(_path));
+            byte[] metadata = File.ReadAllBytes(Absolute(_path) + ".meta");
+            var importer = (TextureImporter)AssetImporter.GetAtPath(_path);
+            importer.userData = "pending source edit";
+            EditorUtility.SetDirty(importer);
+            var options = new JObject { ["import_settings"] = new JObject { ["isReadable"] = !importer.isReadable } };
+            if (action == "modify")
+                options["setPixels"] = new JObject { ["color"] = new JArray(255, 0, 0, 255) };
+            else
+                options["fillColor"] = new JArray(255, 0, 0, 255);
+
+            var response = Send(action, options);
+
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("unsaved", response.Value<string>("error"));
+            Assert.IsFalse(response["data"].Value<bool>("source_saved"));
+            var observed = AssetImporter.GetAtPath(_path);
+            Assert.AreEqual("pending source edit", observed.userData);
+            Assert.IsTrue(EditorUtility.IsDirty(observed));
+            CollectionAssert.AreEqual(source, File.ReadAllBytes(Absolute(_path)));
+            CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Absolute(_path) + ".meta"));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ImportReportDistinguishesNoOpAndRealChange(bool readable)
