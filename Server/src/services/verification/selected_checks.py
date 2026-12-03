@@ -227,7 +227,14 @@ class SelectedChecks:
                 else:
                     evidence["test_result"] = case
         state = result["state"]
-        if row["kind"] == "test" and state == "passed":
+        if (
+            row["kind"] == "test"
+            and evidence.get("test_result_gap")
+            and evidence.get("status") in ("succeeded", "failed")
+            and (problem is None or problem["name"] == "tests")
+        ):
+            state = "incomplete"
+        elif row["kind"] == "test" and state == "passed":
             case_state = evidence.get("test_result", {}).get("state")
             if case_state != "Passed":
                 state = "failed" if case_state == "Failed" else "incomplete"

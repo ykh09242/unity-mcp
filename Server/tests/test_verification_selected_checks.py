@@ -198,21 +198,30 @@ async def test_selected_check_reports_owned_test_recovery(registered, mapped, ch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("observed_names", [["Wind.Other"], [], ["Wind.Gust", "Wind.Other"]])
+@pytest.mark.parametrize("job_status", ["succeeded", "failed"])
 async def test_unproven_retained_case_leaves_the_selected_name_outstanding(
-    mapped, child, observed_names
+    mapped, child, observed_names, job_status
 ):
     subject, ctx, _, window, _, _ = mapped
+    window.tests["status"] = job_status
+    if job_status == "failed":
+        window.tests["result"]["summary"].update(passed=0, failed=1)
     page = window.tests["result_page"]
     page.update(
-        items=[{"fullName": name, "state": "Passed"} for name in observed_names],
+        items=[
+            {"fullName": name, "state": "Passed" if job_status == "succeeded" else "Failed"}
+            for name in observed_names
+        ],
         total_count=len(observed_names),
     )
-    report = (await subject.execute(ctx, "run", {**OPTIONS, "wait_seconds": 5}))["data"]
+    started = (await subject.execute(ctx, "run", {**OPTIONS, "wait_seconds": 0}))["data"]
+    await asyncio.wait_for(subject.tasks[started["run_id"]], 60)
+    report = (await subject.execute(ctx, "report", {"run_id": started["run_id"]}))["data"]
     checked = next(row for row in report["selected_check_results"] if row["kind"] == "test")
     assert checked["evidence"]["test_result_gap"] == "exact_test_case_unavailable"
     assert "test_result" not in checked["evidence"]
     assert checked["state"] == "incomplete"
-    assert checked["evidence"]["status"] == "succeeded"
+    assert checked["evidence"]["status"] == job_status
     assert {"kind": "test", "id": "Wind.Gust"} in report["additional_checks_outstanding"]
     assert all(row["id"] != "Wind.Gust" for row in report["executed_checks"])
 
@@ -317,12 +326,16 @@ async def test_prestart_barrier_requires_matching_no_job_witness(mapped, child, 
                 else {}
             )
             return {"success": False, "error": "native_job_active", "data": data}
+        if args[2] == "manage_play_scenario" and params["action"] == "status":
+            return {"success": False, "error": "job_not_found", "data": {}}
         return await dispatch(*args, **kwargs)
 
     native.side_effect = refused
     settled = witness in {"matching", "bound_queue"}
     for _attempt in range(3 if settled else 1):
-        report = (await subject.execute(ctx, "run", {**OPTIONS, "wait_seconds": 5}))["data"]
+        started = (await subject.execute(ctx, "run", {**OPTIONS, "wait_seconds": 0}))["data"]
+        await asyncio.wait_for(subject.tasks[started["run_id"]], 60)
+        report = (await subject.execute(ctx, "report", {"run_id": started["run_id"]}))["data"]
         assert report["native_settled"] == settled
         assert report["state"] == "incomplete"
         assert any(cmd == "run_tests" for cmd, _ in window.calls) == settled
