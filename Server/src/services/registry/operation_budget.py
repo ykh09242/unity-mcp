@@ -35,6 +35,10 @@ class PublicBudgetPolicy:
     hard_seconds: float | None = None
 
 
+def bounded_test_wait_seconds(wait_timeout: object) -> float:
+    return float(wait_timeout) if type(wait_timeout) is int and 0 < wait_timeout <= 86400 else 0.0
+
+
 def resolve_public_budget(
     function, name: str, params: dict[str, JsonValue], *, trusted_builtin: bool
 ) -> PublicBudgetPolicy:
@@ -77,12 +81,7 @@ def resolve_public_budget(
             return PublicBudgetPolicy(hard_seconds=float(value))
         return PublicBudgetPolicy()
     if test_wait:
-        value = params.get("wait_timeout")
-        return (
-            PublicBudgetPolicy(float(value))
-            if type(value) is int and 0 < value <= 86400
-            else PublicBudgetPolicy()
-        )
+        return PublicBudgetPolicy(bounded_test_wait_seconds(params.get("wait_timeout")))
     action = params.get("action")
     if isinstance(action, str):
         action = (

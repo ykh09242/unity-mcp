@@ -932,14 +932,32 @@ class UnityInstanceMiddleware(Middleware):
                     message=context.message.model_copy(update={"arguments": routed})
                 )
             return await self._route_validated_tool(
-                context, call_next, user_id, name, params, public_params, public_custom, receipt
+                context,
+                call_next,
+                user_id,
+                name,
+                params,
+                public_params,
+                public_custom,
+                receipt,
+                tool=tool,
             )
         finally:
             if receipt is not None:
                 receipt.close()
 
     async def _route_validated_tool(
-        self, context, call_next, user_id, name, params, public_params, public_custom, receipt
+        self,
+        context,
+        call_next,
+        user_id,
+        name,
+        params,
+        public_params,
+        public_custom,
+        receipt,
+        *,
+        tool,
     ):
         # Authentication and SDK schema validation precede the execution clock.
         # Selection, tenant membership and the tool's transport work share it.
@@ -974,20 +992,25 @@ class UnityInstanceMiddleware(Middleware):
 
             timeout_s = max(timeout_s, REFRESH_READY_TIMEOUT_SECONDS + 5.0)
         started_at = asyncio.get_running_loop().time()
-        budget = _CommandBudget(started_at + timeout_s)
-        scope = asyncio.timeout_at(budget.expires_at)
         wait_token = None
         selection_deadline = None
         selector = public_params.get("unity_instance")
         if name == "get_test_job" and isinstance(selector, str) and full_hash(selector.strip()):
+            from services.registry.operation_budget import bounded_test_wait_seconds
             from services.tools.test_job_wait import test_job_wait_deadline
 
-            # Use the same validated integer semantics as the SDK. The registry
-            # gap, polling loop and optional retained Task share this deadline.
-            wait = TypeAdapter(int | None).validate_python(public_params.get("wait_timeout"))
-            if wait is not None and wait > 0:
-                selection_deadline = started_at + min(wait, timeout_s)
+            # Selection precedes public operation admission. Start its polling allowance
+            # here so reconnects, the handler and an optional Task share the original clock.
+            wait_timeout = TypeAdapter(int | None).validate_python(
+                public_params.get("wait_timeout")
+            )
+            if wait_timeout is not None and wait_timeout > 0:
+                if _trusted_builtin_callback(getattr(tool, "fn", None), name, None):
+                    timeout_s = max(timeout_s, bounded_test_wait_seconds(wait_timeout))
+                selection_deadline = started_at + min(wait_timeout, timeout_s)
                 wait_token = test_job_wait_deadline.set(selection_deadline)
+        budget = _CommandBudget(started_at + timeout_s)
+        scope = asyncio.timeout_at(budget.expires_at)
         token = http_request_budget.set(_HttpRequestBudget(started_at, budget, scope))
         try:
             async with scope:

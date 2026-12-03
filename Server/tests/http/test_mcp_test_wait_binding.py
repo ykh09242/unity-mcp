@@ -87,6 +87,48 @@ async def completed_wait(client, runtime, params):
 
 
 @pytest.mark.asyncio
+async def test_explicit_wait_task_captures_full_poll_budget(command_hub, tmp_path, monkeypatch):
+    from services.tools.test_job_wait import test_job_wait_deadline
+    from transport.command_budget import http_request_budget
+    from transport.models import CommandResultMessage
+    from transport.plugin_hub import PluginHub
+
+    target = "Fixture@99a6a4da94b65b84"
+    await command_hub.registry.register("session", "Fixture", target.split("@")[1], "6000")
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 1)
+    statuses = []
+
+    async def answer(message):
+        request = http_request_budget.get()
+        assert test_job_wait_deadline.get() == request.hard_expires_at == request.started_at + 3
+        assert message["timeout"] == 1
+        status = "succeeded" if statuses else "running"
+        statuses.append(status)
+        await command_hub.endpoint._handle_command_result(
+            command_hub.websocket,
+            CommandResultMessage(
+                id=message["id"],
+                result={"success": True, "data": {"job_id": "existing", "status": status}},
+            ),
+        )
+
+    command_hub.websocket.send_json = answer
+    async with bound_http(tmp_path, monkeypatch) as (client, runtime):
+        result = await completed_wait(
+            client,
+            runtime,
+            {
+                "name": "get_test_job",
+                "arguments": {"job_id": "existing", "wait_timeout": 3, "unity_instance": target},
+            },
+        )
+
+    assert statuses == ["running", "succeeded"]
+    payload = result["result"]["structuredContent"]["result"]
+    assert payload["success"] and payload["data"]["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
     [

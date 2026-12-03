@@ -23,8 +23,8 @@ def request_server():
     server.add_middleware(middleware)
 
     @server.tool
-    async def select_fixture(ctx: Context) -> dict:
-        await middleware.set_active_instance(ctx, "Fixture@hash")
+    async def select_fixture(ctx: Context, instance: str = "Fixture@hash") -> dict:
+        await middleware.set_active_instance(ctx, instance)
         return {"success": True}
 
     @server.tool
@@ -48,11 +48,12 @@ def request_server():
     server.tool(manage_play_scenario)
     server.tool(manage_build)
     from services.tools.run_tests import get_test_job
+    from services.registry.operation_invocation import wrap_tool
     from fastmcp.tools import Tool
     from services.registry.response_schema import direct_object_output_schema
 
     server.tool(get_compile_job)
-    job_tool = Tool.from_function(get_test_job)
+    job_tool = Tool.from_function(wrap_tool(get_test_job, "get_test_job", "get_test_job"))
     job_tool.output_schema = direct_object_output_schema(job_tool.output_schema)
     server.add_tool(job_tool)
 
@@ -75,6 +76,50 @@ async def answer(hub, websocket, message):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_job_wait_can_span_multiple_rpc_budgets(command_hub, monkeypatch, explicit):
+    from services.tools.test_job_wait import test_job_wait_deadline
+
+    target = "Fixture@99a6a4da94b65b84"
+    await command_hub.registry.register("session", "Fixture", target.split("@")[1], "6000")
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 1)
+    statuses = []
+
+    async def reply(message):
+        assert message["name"] == "get_test_job"
+        request = http_request_budget.get()
+        if explicit:
+            assert test_job_wait_deadline.get() == request.started_at + 3
+        assert request.budget.expires_at == request.started_at + 3
+        assert message["timeout"] == 1
+        elapsed = asyncio.get_running_loop().time() - request.started_at
+        status = "running" if elapsed < 1 else "succeeded"
+        statuses.append(status)
+        await command_hub.endpoint._handle_command_result(
+            command_hub.websocket,
+            CommandResultMessage(
+                id=message["id"],
+                result={"success": True, "data": {"job_id": "existing", "status": status}},
+            ),
+        )
+
+    command_hub.websocket.send_json = reply
+    async with Client(request_server(), mode="legacy") as client:
+        await client.call_tool("select_fixture", {"instance": target})
+        result = await client.call_tool(
+            "get_test_job",
+            {
+                "job_id": "existing",
+                "wait_timeout": 3,
+                **({"unity_instance": target} if explicit else {}),
+            },
+        )
+
+    assert result.structured_content["data"]["status"] == "succeeded"
+    assert statuses == ["running", "succeeded"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reconnect", [True, False])
 async def test_explicit_test_job_poll_spends_original_wait_on_registry_gap(
     command_hub, monkeypatch, reconnect
@@ -82,37 +127,48 @@ async def test_explicit_test_job_poll_spends_original_wait_on_registry_gap(
     from services.tools.test_job_wait import test_job_wait_deadline
 
     job = {"job_id": "existing-job", "status": "succeeded"}
+    wait_timeout = 3 if reconnect else 1
     target = "1234567890123456"
     waiting = asyncio.Event()
     wait_for_change = command_hub.registry.wait_for_change
 
     async def observe_wait(changed, timeout):
+        if reconnect:
+            request = http_request_budget.get()
+            assert (
+                request.budget.expires_at
+                == test_job_wait_deadline.get()
+                == request.started_at + wait_timeout
+            )
         waiting.set()
         return await wait_for_change(changed, timeout)
 
     async def reply(message):
         command_hub.sent.append((message["name"], message["params"]))
         assert command_hub.websocket.state.plugin_session_id == "reconnected"
-        assert test_job_wait_deadline.get() == http_request_budget.get().started_at + 1
+        assert test_job_wait_deadline.get() == http_request_budget.get().started_at + wait_timeout
         await command_hub.endpoint._handle_command_result(
             command_hub.websocket,
             CommandResultMessage(id=message["id"], result={"success": True, "data": job}),
         )
 
     monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "30")
+    if reconnect:
+        monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.1)
     monkeypatch.setattr(command_hub.registry, "wait_for_change", observe_wait)
     command_hub.websocket.send_json = reply
     async with Client(request_server(), mode="legacy") as client:
         task = asyncio.create_task(
             client.call_tool(
                 "get_test_job",
-                {"unity_instance": target, "job_id": job["job_id"], "wait_timeout": 1},
+                {"unity_instance": target, "job_id": job["job_id"], "wait_timeout": wait_timeout},
             )
         )
         try:
             await await_signal(waiting, "explicit test job reconnect", producers=(task,))
             assert not command_hub.sent
             if reconnect:
+                await asyncio.sleep(0.2)  # The registry gap outlasts one native status RPC.
                 await command_hub.registry.register("reconnected", "Main", target, "6000")
                 command_hub.websocket.state.plugin_session_id = "reconnected"
                 PluginHub._connections["reconnected"] = command_hub.websocket
