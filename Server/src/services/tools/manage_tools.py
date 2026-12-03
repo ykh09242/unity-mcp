@@ -1607,17 +1607,22 @@ def _advertised_catalog_entry(declaration, item: Tool, original, descriptor) -> 
             item.title == original.title
             and item.description == original.description
             and item.annotations == original.annotations
-            and item.meta == original.meta
+            and descriptor.meta == original.get_meta()
             and (
                 item.parameters == original.parameters
                 or item.parameters == dereference_refs(original.parameters)
             )
         )
     )
+    group = declaration.get("group") if declaration else None
+    # Without a discovery transform, the SDK's published registration tag can
+    # confirm a group for navigation, independently of reviewed action guidance.
+    if not same_registration and (original is not None or f"group:{group}" not in item.tags):
+        group = None
     return {
         **(declaration if unchanged else {"wire_only": True}),
         "name": item.name,
-        "group": declaration.get("group") if same_registration and declaration else None,
+        "group": group,
         "title": descriptor.title,
         "description": descriptor.description,
         "kwargs": {"annotations": descriptor.annotations or {}, "meta": descriptor.meta or {}},
