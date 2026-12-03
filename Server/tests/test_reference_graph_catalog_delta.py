@@ -225,8 +225,9 @@ def test_incremental_catalog_preserves_shared_keys_exclusion_and_provider_status
     assert catalog.resolve("resources", "", "all")[0] == {"asset:b"}
     catalog.update([], removed=["b", "c"])
     assert catalog.resolve("resources", "shared")[1] == "excluded"
-    assert catalog.resolve("resources", "", "all")[1] == "key_not_found"
+    assert catalog.resolve("resources", "", "all") == (set(), "excluded")
     catalog.update([], removed=["d"])
+    assert catalog.resolve("resources", "", "all") == (set(), "key_not_found")
     assert catalog.resolve("addressables", "label")[1] == "provider_unavailable"
     catalog.update([{"guid": "e", "path": "Assets/NewE"}])
     assert catalog.resolve("addressables", "label")[1] == "key_not_found"
