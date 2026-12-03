@@ -83,7 +83,11 @@ def preflight_report_output(directory: Path, names: tuple[str, ...]) -> Path:
 
 
 def publish_reports(
-    directory: Path, reports: dict[str, bytes], *, preserved: dict[str, bytes] | None = None
+    directory: Path,
+    reports: dict[str, bytes],
+    *,
+    preserved: dict[str, bytes] | None = None,
+    require_absent: tuple[str, ...] = (),
 ) -> None:
     """Serialize writers and restore the previous pair if staging or publication fails.
 
@@ -125,6 +129,8 @@ def publish_reports(
         try:
             stage = Path(tempfile.mkdtemp(prefix=".mcp-report-", dir=directory))
             before = {name: _identity(directory / name) for name in reports}
+            if any(before[name] is not None for name in require_absent):
+                raise OSError("Native report appeared while preparing export")
             for name, content in reports.items():
                 if safe_local_path(stage / name).write_bytes(content) != len(content):
                     raise OSError("Incomplete staged report write")
@@ -152,8 +158,9 @@ def publish_reports(
                         raise OSError("Report target was recreated during publication")
                     if name == COMPLETION_MANIFEST:
                         for retained, content in preserved.items():
-                            if safe_local_path(directory / retained).read_bytes() != content:
-                                raise OSError("Native report changed during publication")
+                            with safe_local_path(directory / retained).open("rb") as native:
+                                if native.read(len(content) + 1) != content:
+                                    raise OSError("Native report changed during publication")
                     os.replace(safe_local_path(stage / name), target)
                     published[name] = _identity(target)
             except BaseException:

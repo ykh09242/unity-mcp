@@ -1,6 +1,11 @@
 """Export native suite reports as bounded JUnit XML and original JSON artifacts."""
 
-from models.play_scenario_limits import MAX_REPEATS, MAX_STEP_RESULTS, MAX_SUITE_SCENARIOS
+from models.play_scenario_limits import (
+    MAX_REPEATS,
+    MAX_STEP_RESULTS,
+    MAX_SUITE_SCENARIOS,
+    REPORT_BYTES,
+)
 
 import json
 import re
@@ -10,6 +15,7 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from cli.utils.play_scenario_suite_json import encode_suite
+from cli.utils.play_scenario_soak import parse_soak_json, read_soak_bytes
 from cli.utils.play_scenario_iterations import iteration_counts
 from cli.utils.play_scenario_artifact_io import publish_reports, preflight_report_output
 
@@ -391,6 +397,22 @@ def write_player_artifacts(
     raw: dict[str, JsonValue], directory: Path, client_error: str | None = None
 ) -> tuple[Path, Path]:
     """Export a single actual Player report without fabricating a suite execution outcome."""
+    directory = preflight_report_output(directory, ("run.json", "junit.xml"))
+    json_path = directory / "run.json"
+    try:
+        native_bytes = read_soak_bytes(json_path, REPORT_BYTES)
+    except FileNotFoundError:
+        native_bytes = None
+    if native_bytes is not None:
+        try:
+            native = parse_soak_json(native_bytes)
+        except (ValueError, RecursionError) as exc:
+            raise ValueError("Invalid saved native report") from exc
+        if native.get("job_id") != raw.get("job_id") or any(
+            key not in native or native[key] != value for key, value in raw.items()
+        ):
+            raise ValueError("Saved native report differs from the admitted Player result")
+        raw = native
     scenario = raw.get("scenario")
     name = str(scenario.get("name", "player")) if isinstance(scenario, dict) else "player"
     reproduction = raw.get("reproduction")
@@ -419,13 +441,11 @@ def write_player_artifacts(
     if client_error is not None:
         adapter["client_error"] = client_error
     xml = junit_xml(adapter)
-    directory = preflight_report_output(directory, ("run.json", "junit.xml"))
-    json_path = directory / "run.json"
     xml_path = directory / "junit.xml"
     reports = {"junit.xml": xml}
-    # run.json is native evidence: preserve its exact bytes when it already exists.
-    if not json_path.exists():
+    if native_bytes is None:
         reports["run.json"] = (json.dumps(raw, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
-    preserved = {"run.json": json_path.read_bytes()} if json_path.exists() else {}
-    publish_reports(directory, reports, preserved=preserved)
+        publish_reports(directory, reports, require_absent=("run.json",))
+    else:
+        publish_reports(directory, reports, preserved={"run.json": native_bytes})
     return json_path, xml_path

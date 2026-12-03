@@ -1,5 +1,6 @@
 """Exports never follow links or leave a failed overwrite as mixed evidence."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -137,6 +138,22 @@ def test_player_export_preserves_exact_native_bytes(tmp_path):
     assert xml_path.read_bytes().startswith(b"<?xml")
 
 
+@pytest.mark.parametrize(
+    "change", [{"job_id": "foreign"}, {"status": "failed"}, {"error": "different cause"}]
+)
+def test_player_export_refuses_native_report_that_disagrees_with_admitted_outcome(tmp_path, change):
+    admitted = {"job_id": "original", "status": "failed", "error": "original cause"}
+    if change.get("status") == "failed":
+        admitted["status"] = "succeeded"
+    native = json.dumps({**admitted, **change}).encode()
+    (tmp_path / "run.json").write_bytes(native)
+    with pytest.raises(ValueError, match="native report"):
+        write_player_artifacts(admitted, tmp_path)
+    assert (tmp_path / "run.json").read_bytes() == native
+    assert not (tmp_path / "junit.xml").exists()
+    assert not (tmp_path / COMPLETION_MANIFEST).exists()
+
+
 def test_publication_never_exposes_a_complete_mixed_pair(tmp_path, monkeypatch):
     publish_reports(tmp_path, {"suite.json": b"old", "junit.xml": b"old"})
     replace = os.replace
@@ -152,6 +169,22 @@ def test_publication_never_exposes_a_complete_mixed_pair(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", observe)
     publish_reports(tmp_path, {"suite.json": b"new", "junit.xml": b"new"})
     assert all(first == second for first, second in observed)
+
+
+def test_player_export_preserves_a_native_report_created_during_preparation(tmp_path, monkeypatch):
+    from cli.utils import play_scenario_reports
+
+    native = b'{"status":"failed","job_id":"other"}'
+
+    def publish_after_native_write(directory, reports, **options):
+        (directory / "run.json").write_bytes(native)
+        publish_reports(directory, reports, **options)
+
+    monkeypatch.setattr(play_scenario_reports, "publish_reports", publish_after_native_write)
+    with pytest.raises(OSError, match="appeared"):
+        write_player_artifacts({"status": "succeeded", "job_id": "admitted"}, tmp_path)
+    assert (tmp_path / "run.json").read_bytes() == native
+    assert not (tmp_path / COMPLETION_MANIFEST).exists()
 
 
 def test_manifest_is_last_and_restored_after_failed_commit(tmp_path, monkeypatch):
