@@ -120,7 +120,10 @@ async def test_sample_scene_local_sun_reference_clears_restores_and_moves(collec
 
 
 @pytest.mark.asyncio
-async def test_upgrade_recollects_unchanged_previously_empty_yaml(collection_setup):
+@pytest.mark.parametrize("previous_version", [22, 23])
+async def test_upgrade_recollects_unchanged_previously_empty_yaml(
+    collection_setup, previous_version
+):
     from services.reference_graph.store import _hash
 
     store, workspace, editor, engine = collection_setup
@@ -137,7 +140,7 @@ async def test_upgrade_recollects_unchanged_previously_empty_yaml(collection_set
     engine._collector = collect
     assert await engine.reconcile()
     with store._connect(write=True) as db:
-        workspace._set(db, "analysis_version", 22)
+        workspace._set(db, "analysis_version", previous_version)
         db.execute(
             "UPDATE graph_documents SET payload=?,fingerprint=? WHERE owner=?",
             (
@@ -152,6 +155,9 @@ async def test_upgrade_recollects_unchanged_previously_empty_yaml(collection_set
     assert any(action == "source" for action, _ in editor.calls)
     [edge] = workspace.queries().snapshot(include_local_references=True)["edges"]
     assert edge["owner"] == edge["target"] == owner and edge["target_file_id"] == "-8"
+    editor.calls.clear()
+    assert await engine.reconcile()
+    assert not any(action == "source" for action, _ in editor.calls)
 
 
 @pytest.mark.asyncio
