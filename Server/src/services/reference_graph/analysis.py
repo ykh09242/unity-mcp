@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 35
+ANALYSIS_VERSION = 36
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -2498,14 +2498,23 @@ class AnalysisIndex:
             return matches
         owner, method, _ = plain[0]
         assembly = self.facts[owner].build.get("assembly")
+        same_type = owner == item.owner and call.scope == method.name.rpartition(".")[0]
+        caller = self.method_ids.get(call.method)
+        implicit_instance = (
+            same_type
+            and call.name.isidentifier()
+            and caller is not None
+            and caller[1].name.rpartition(".")[0] == call.scope
+            and not caller[1].static_access
+        )
         if not (
             method.static_access == "public"
             or method.static_access == "internal"
             and assembly
             and assembly == item.build.get("assembly")
-            or method.static_access
-            and owner == item.owner
-            and call.scope == method.name.rpartition(".")[0]
+            or same_type
+            and method.static_access
+            or implicit_instance
         ):
             return matches
         if any(

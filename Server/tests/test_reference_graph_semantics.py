@@ -623,6 +623,39 @@ def test_identical_inferred_signature_prefers_non_generic_wrapper():
     ]
 
 
+def test_bare_same_type_instance_overload_uses_the_callers_implicit_receiver():
+    item = facts(
+        "caller",
+        """class A {
+        void Load(string key) { UnityEngine.Resources.Load(key); }
+        void Load<T>(T key) {}
+        void Go() { Load("one"); }
+        static void ViaObject() { new A().Load("two"); }
+        }""",
+    )
+    result = AnalysisIndex([Facts.from_dict(asdict(item))], catalog()).analyze("caller")
+    assert [edge.key for edge in result.edges] == ["one"]
+    assert any(
+        issue["line"] == 5 and issue["reason"] == "unresolved_receiver"
+        for issue in result.unresolved
+    )
+
+
+@pytest.mark.parametrize("invocation", ['Load("one")', 'A.Load("one")'])
+def test_instance_tie_break_needs_an_instance_in_static_context(invocation):
+    item = facts(
+        "caller",
+        f"""class A {{
+        void Load(string key) {{ UnityEngine.Resources.Load(key); }}
+        static void Load<T>(T key) {{}}
+        static void Go() {{ {invocation}; }}
+        }}""",
+    )
+    result = AnalysisIndex([item], catalog()).analyze("caller")
+    assert not result.edges
+    assert any(issue["reason"] == "ambiguous_call" for issue in result.unresolved)
+
+
 @pytest.mark.parametrize(
     "literal",
     ["2147483648", "4_294_967_295", "0x80000000", "4294967296L", "18446744073709551615UL"],
