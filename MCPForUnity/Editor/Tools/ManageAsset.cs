@@ -605,7 +605,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         var assignments = new List<(string name, Func<object> get, Action<object> set, object previous, object next)>();
                         PrepareObjectProperties(textureImporter, properties, assignments);
-                        if (assignments.All(assignment => object.Equals(assignment.previous, assignment.next)))
+                        if (assignments.All(assignment => SamePropertyValue(assignment.previous, assignment.next)))
                             return new SuccessResponse(
                                 $"Texture importer '{fullPath}' already has the requested values; no changes were made.",
                                 GetAssetData(fullPath)
@@ -616,13 +616,15 @@ namespace MCPForUnity.Editor.Tools
                         {
                             // Importer settings need saving and reimporting
                             AssetPathUtility.GetFullAssetPath(fullPath);
+                            // Some importer setters, including spritesheet on a Multiple texture, do not mark it dirty.
+                            EditorUtility.SetDirty(textureImporter);
                             AssetDatabase.WriteImportSettingsIfDirty(fullPath);
                             AssetPathUtility.GetFullAssetPath(fullPath);
                             using (MCPForUnity.Editor.Services.Transport.CommandPhaseTiming.MeasureImport())
                             {
                                 AssetDatabase.ImportAsset(fullPath, ImportAssetOptions.ForceUpdate);
-                            } // Reimport to apply changes
-                            modified = true; // Mark overall operation as modified
+                            }
+                            return SavedAssetResponse(fullPath, $"Asset '{fullPath}' modified successfully.");
                         }
                     }
                     else
@@ -1124,7 +1126,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 return new ErrorResponse($"Failed to modify asset '{path}': {error.Message}");
             }
-            if (assignments.All(entry => SameScriptableValue(entry.previous, entry.next)))
+            if (assignments.All(entry => SamePropertyValue(entry.previous, entry.next)))
                 return new SuccessResponse($"Asset '{path}' already has the requested values; no changes were made.", GetAssetData(path));
 
             // Unity saves the whole file, including dirty sub-assets sharing this path.
@@ -1154,17 +1156,23 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static bool SameScriptableValue(object current, object requested)
+        private static bool SamePropertyValue(object current, object requested)
         {
             if (object.Equals(current, requested))
                 return true;
             if (current is not System.Collections.IList left || requested is not System.Collections.IList right || left.GetType() != right.GetType())
                 return false;
+            // Unity may populate internal SpriteMetaData.customData, which a JSON round trip cannot supply.
+            if (left is SpriteMetaData[] sprites && right is SpriteMetaData[] requestedSprites)
+                return sprites.Length == requestedSprites.Length && sprites.Select(SpriteFields).SequenceEqual(requestedSprites.Select(SpriteFields));
             // JSON conversion allocates a new container even when all serialized elements match.
             Type type = left.GetType();
             bool supported = type.IsArray ? type.GetArrayRank() == 1 : type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
             return supported && left.Count == right.Count && left.Cast<object>().SequenceEqual(right.Cast<object>());
         }
+
+        private static (string, Rect, int, Vector2, Vector4) SpriteFields(SpriteMetaData sprite) =>
+            (sprite.name, sprite.rect, sprite.alignment, sprite.pivot, sprite.border);
 
         // Validate and capture every member before making any direct asset assignment.
         private static bool ApplyObjectPropertiesAtomically(UnityEngine.Object target, JObject properties)
@@ -1220,7 +1228,7 @@ namespace MCPForUnity.Editor.Tools
                 try
                 {
                     // Earlier setters may have changed this member, including through an alias.
-                    if (object.Equals(assignments[i].get(), assignments[i].next))
+                    if (SamePropertyValue(assignments[i].get(), assignments[i].next))
                         continue;
                     if (attempted.Count == 0)
                         AssetSearchSnapshots.Invalidate();
@@ -1249,7 +1257,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         try
                         {
-                            if (!object.Equals(assignment.get(), assignment.previous))
+                            if (!SamePropertyValue(assignment.get(), assignment.previous))
                                 assignment.set(assignment.previous);
                         }
                         catch (Exception restore)
@@ -1261,7 +1269,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         try
                         {
-                            if (!object.Equals(assignment.get(), assignment.previous))
+                            if (!SamePropertyValue(assignment.get(), assignment.previous))
                                 restorationErrors.Add($"{assignment.name}: value differs from its original value");
                         }
                         catch (Exception inspect)

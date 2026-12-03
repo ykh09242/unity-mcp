@@ -14,6 +14,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
+using SpriteImportCounter = MCPForUnityTests.Editor.Tools.ManageSpriteTests.CountSpriteImports;
 
 namespace MCPForUnityTests.EditMode.Tools
 {
@@ -928,6 +929,66 @@ namespace MCPForUnityTests.EditMode.Tools
             CollectionAssert.AreEqual(source, File.ReadAllBytes(Absolute(_path)));
             Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(_path));
             LogAssert.NoUnexpectedReceived();
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void AssetModifyComparesNonemptySpritesheetByValue(bool dirty, bool changeName)
+        {
+            var importer = (TextureImporter)AssetImporter.GetAtPath(_path);
+            importer.textureType = TextureImporterType.Sprite;
+            importer.spriteImportMode = SpriteImportMode.Multiple;
+#pragma warning disable CS0618 // Exercise the spritesheet property supported by manage_asset.modify.
+            importer.spritesheet = new[]
+            {
+                new SpriteMetaData { name = "original", rect = new Rect(0, 0, 1, 1) },
+            };
+            EditorUtility.SetDirty(importer);
+            importer.SaveAndReimport();
+            importer = (TextureImporter)AssetImporter.GetAtPath(_path);
+            var requested = JArray.FromObject(importer.spritesheet, UnityJsonSerializer.Instance);
+            Assert.AreEqual(1, requested.Count);
+            if (changeName)
+                requested[0]["name"] = "renamed";
+            var metadata = File.ReadAllBytes(Absolute(_path) + ".meta");
+            if (dirty)
+            {
+                importer.userData = "pending";
+                EditorUtility.SetDirty(importer);
+            }
+
+            SpriteImportCounter.ArmedPath = _path;
+            SpriteImportCounter.Count = 0;
+            try
+            {
+                var response = JObject.FromObject(
+                    ManageAsset.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "modify",
+                            ["path"] = _path,
+                            ["properties"] = new JObject { ["spritesheet"] = requested },
+                        }
+                    )
+                );
+                bool shouldSave = changeName && !dirty;
+                Assert.AreEqual(!changeName || !dirty, response.Value<bool>("success"), response.ToString());
+                Assert.AreEqual(shouldSave ? 1 : 0, SpriteImportCounter.Count);
+                var observed = (TextureImporter)AssetImporter.GetAtPath(_path);
+                Assert.AreEqual(shouldSave ? "renamed" : "original", observed.spritesheet.Single().name);
+                Assert.AreEqual(dirty, EditorUtility.IsDirty(observed));
+                if (dirty)
+                    Assert.AreEqual("pending", observed.userData);
+                if (!shouldSave)
+                    CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Absolute(_path) + ".meta"));
+            }
+            finally
+            {
+                SpriteImportCounter.ArmedPath = null;
+            }
+#pragma warning restore CS0618
         }
 
         [TestCase("set_import_settings", true)]
