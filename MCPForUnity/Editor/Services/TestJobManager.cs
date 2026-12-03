@@ -643,7 +643,10 @@ namespace MCPForUnity.Editor.Services
                     return false;
                 lock (LockObj)
                     foreach (string id in expiredIds)
+                    {
                         Jobs.Remove(id);
+                        SessionState.EraseString(ScenePreparationKey(id));
+                    }
                 _lastPersistUnixMs = now;
                 return true;
             }
@@ -931,6 +934,7 @@ namespace MCPForUnity.Editor.Services
             };
 
             var runner = MCPServiceLocator.Tests;
+            RequireSupportedPolicy(runner, filterOptions);
             // Single lock scope for check-and-set to avoid TOCTOU race
             lock (LockObj)
             {
@@ -1031,9 +1035,18 @@ namespace MCPForUnity.Editor.Services
             var filters = admission["filters"];
             if (filters?.Type == JTokenType.Null)
                 return true;
-            if (filters is not JObject options || (options.Count != 4 && options.Count != 6))
+            if (filters is not JObject options)
                 return false;
-            if (options.Count == 6)
+            int standardFields = options.Count;
+            if (options["SceneSavePolicy"] is JToken scenePolicy)
+            {
+                if (scenePolicy.Type != JTokenType.String || (string)scenePolicy != "save" && (string)scenePolicy != "preserve")
+                    return false;
+                standardFields--;
+            }
+            if (standardFields != 4 && standardFields != 6)
+                return false;
+            if (standardFields == 6)
             {
                 if (options["RequireSourceFreshness"]?.Type != JTokenType.Boolean)
                     return false;
@@ -1055,6 +1068,12 @@ namespace MCPForUnity.Editor.Services
 
         private static TestFilterOptions FiltersFor(JObject admission) =>
             admission["filters"].Type == JTokenType.Null ? null : admission["filters"].ToObject<TestFilterOptions>();
+
+        private static void RequireSupportedPolicy(ITestRunnerService runner, TestFilterOptions options)
+        {
+            if (options?.SceneSavePolicy != null && runner is not ITestSceneSavePolicy)
+                throw new InvalidOperationException("The installed test runner does not support explicit scene save policies.");
+        }
 
         internal static void MarkRunExecuting(string id)
         {
@@ -1131,7 +1150,10 @@ namespace MCPForUnity.Editor.Services
                 return;
             try
             {
-                var task = MCPServiceLocator.Tests.RunTestsAsync(mode, FiltersFor(job.RunAdmission));
+                var runner = MCPServiceLocator.Tests;
+                var options = FiltersFor(job.RunAdmission);
+                RequireSupportedPolicy(runner, options);
+                var task = runner.RunTestsAsync(mode, options);
                 AttachFinalizer(id, task);
             }
             catch (Exception ex)
@@ -1540,6 +1562,7 @@ namespace MCPForUnity.Editor.Services
                     failures_capped = (job.FailuresSoFar != null && job.FailuresSoFar.Count >= FailureCap),
                 },
                 error = job.Error,
+                scene_preparation = ReadScenePreparation(job.JobId),
                 result = resultPayload,
                 native_control = job.NativeControl,
                 recovery,
@@ -1560,6 +1583,22 @@ namespace MCPForUnity.Editor.Services
                     EditorApplication.isUpdating
                 ),
             };
+        }
+
+        // Per-scene evidence survives Play Mode reload without consuming the small
+        // admission record that fences queued native work. It expires with the job.
+        private static string ScenePreparationKey(string id) => "MCPForUnity.TestScenePreparation." + id;
+
+        internal static void RecordScenePreparation(string id, JObject evidence)
+        {
+            if (id != null)
+                SessionState.SetString(ScenePreparationKey(id), evidence.ToString(Formatting.None));
+        }
+
+        private static JObject ReadScenePreparation(string id)
+        {
+            string value = SessionState.GetString(ScenePreparationKey(id), "");
+            return string.IsNullOrEmpty(value) ? null : JObject.Parse(value);
         }
 
         internal static void CheckpointObservedResults(string jobId, IReadOnlyList<UnityEditor.TestTools.TestRunner.Api.ITestResultAdaptor> leaves)

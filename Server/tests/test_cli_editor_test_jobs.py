@@ -29,6 +29,14 @@ def test_cli_test_job_details_use_unity_parameter_names(editor_module, monkeypat
     assert send.call_args.args[1]["includeFailedTests"] is True
 
 
+def test_cli_test_job_explicit_scene_policy_requires_support(editor_module, monkeypatch):
+    send = Mock(return_value={"success": True, "data": {"job_id": "job-1"}})
+    monkeypatch.setattr(editor_module, "run_command", send)
+    result = CliRunner().invoke(editor_module.editor, ["tests", "--scene-save-policy", "preserve"])
+    assert result.exit_code == 0, result.output
+    assert send.call_args.args[1]["mode"] == {"name": "EditMode", "scene_save_policy": "preserve"}
+
+
 @pytest.mark.parametrize("command", [["tests"], ["poll-test", "job-1"]])
 def test_cli_wait_polls_until_job_finishes(editor_module, monkeypatch, command):
     now = [0.0]

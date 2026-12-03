@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEditor.SceneManagement;
@@ -33,7 +34,7 @@ namespace MCPForUnity.Editor.Services
     /// Concrete implementation of <see cref="ITestRunnerService"/>.
     /// Coordinates Unity Test Runner operations and produces structured results.
     /// </summary>
-    internal sealed class TestRunnerService : ITestRunnerService, IBudgetedTestDiscovery, IErrorCallbacks, IDisposable
+    internal sealed class TestRunnerService : ITestRunnerService, IBudgetedTestDiscovery, ITestSceneSavePolicy, IErrorCallbacks, IDisposable
     {
         private static readonly TestMode[] AllModes = { TestMode.EditMode, TestMode.PlayMode };
         internal static Func<ExecutionSettings, string> ExecuteForTests = null;
@@ -400,11 +401,14 @@ namespace MCPForUnity.Editor.Services
                     await CheckSourceAsync();
                 // A stale queued request cannot save user scenes. Save callbacks can themselves
                 // change source or admission, so recheck before native dispatch if a save occurred.
-                if (SaveDirtyScenesIfNeeded())
+                var scenePolicy = filterOptions?.SceneSavePolicy;
+                if (PrepareDirtyScenes(jobId, scenePolicy, CheckAdmission))
                 {
                     CheckAdmission();
                     if (freshnessDeadline != null)
                         await CheckSourceAsync();
+                    if (scenePolicy == "save" && DirtyScenes().Any())
+                        throw new InvalidOperationException("Open scenes became dirty during test preparation. Inspect pending edits before retrying.");
                 }
                 // Untagged Unity callbacks can arrive during asynchronous source observation.
                 // Only the native invocation owns them and the temporary Editor preferences.
@@ -787,25 +791,64 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private bool SaveDirtyScenesIfNeeded()
+        private static IEnumerable<Scene> DirtyScenes()
         {
-            bool saved = false;
-            int sceneCount = SceneManager.sceneCount;
-            for (int i = 0; i < sceneCount; i++)
+            for (int i = 0; i < SceneManager.sceneCount; i++)
             {
                 var scene = SceneManager.GetSceneAt(i);
                 if (scene.isDirty)
+                    yield return scene;
+            }
+        }
+
+        private bool PrepareDirtyScenes(string jobId, string policy, Action checkAdmission)
+        {
+            if (policy != null && policy != "preserve" && policy != "save")
+                throw new ArgumentException("scene_save_policy must be save or preserve.");
+            var dirty = DirtyScenes().ToArray();
+            var rows = new JArray(
+                dirty.Select(scene => new JObject
                 {
+                    ["handle"] = scene.handle,
+                    ["path"] = scene.path,
+                    ["name"] = scene.name,
+                    ["outcome"] = "untouched",
+                })
+            );
+            var evidence = new JObject { ["policy"] = policy ?? "legacy", ["scenes"] = rows };
+            bool saved = false;
+            try
+            {
+                if (dirty.Length != 0 && policy == "preserve")
+                    throw new InvalidOperationException("Open scenes have pending edits. Inspect scene_preparation and save them explicitly before retrying.");
+                if (policy == "save" && dirty.Any(scene => string.IsNullOrEmpty(scene.path)))
+                    throw new InvalidOperationException("Save untitled dirty scenes to a path before retrying. See scene_preparation.");
+                for (int i = 0; i < dirty.Length; i++)
+                {
+                    checkAdmission();
+                    var scene = dirty[i];
+                    var row = rows[i];
+                    if (!scene.IsValid() || !scene.isLoaded || scene.path != (string)row["path"])
+                        throw new InvalidOperationException("The open scene set changed during test preparation. Inspect scene_preparation before retrying.");
+                    if (!scene.isDirty)
+                        continue;
                     if (string.IsNullOrEmpty(scene.path))
                     {
+                        row["outcome"] = "skipped_untitled";
                         McpLog.Warn($"[TestRunnerService] Skipping unsaved scene '{scene.name}': save it manually before running tests.");
                         continue;
                     }
+                    row["outcome"] = "save_unconfirmed";
                     bool success = SaveSceneForTests != null ? SaveSceneForTests(scene) : EditorSceneManager.SaveScene(scene);
                     if (!success)
                         throw new InvalidOperationException($"Failed to save dirty scene '{scene.path}' before test execution.");
+                    row["outcome"] = "saved";
                     saved = true;
                 }
+            }
+            finally
+            {
+                TestJobManager.RecordScenePreparation(jobId, evidence);
             }
             return saved;
         }

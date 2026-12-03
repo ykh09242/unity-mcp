@@ -478,6 +478,8 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase("save_throws", "fixture save failed")]
         [TestCase("source_changed_on_save", "source_freshness_changed")]
         [TestCase("untitled", "native-execution-witness")]
+        [TestCase("preserve", "pending edits")]
+        [TestCase("save_untitled", "Save untitled dirty scenes")]
         public async Task PublicRunChecksSourceBeforeSavingAndRejectsFailedPreparation(string scenario, string expectedError)
         {
             const string prefix = "TestRunAdmissionScene";
@@ -487,7 +489,7 @@ namespace MCPForUnityTests.Editor.Services
             try
             {
                 var owned = fixture.Create(prefix, "");
-                bool named = scenario != "untitled";
+                bool named = scenario != "untitled" && scenario != "save_untitled";
                 if (named)
                     Assert.IsTrue(EditorSceneManager.SaveScene(owned, path));
                 Assert.IsTrue(EditorSceneManager.MarkSceneDirty(owned));
@@ -515,14 +517,32 @@ namespace MCPForUnityTests.Editor.Services
                     executions++;
                     throw new InvalidOperationException("native-execution-witness");
                 });
-                var reply = JObject.FromObject(await MCPForUnity.Editor.Tools.RunTests.HandleCommand(new JObject { ["source_token"] = token }));
+                var parameters = new JObject { ["source_token"] = token };
+                if (scenario == "preserve" || scenario == "save_untitled")
+                    parameters["mode"] = new JObject { ["name"] = "EditMode", ["scene_save_policy"] = scenario == "preserve" ? "preserve" : "save" };
+                var reply = JObject.FromObject(await MCPForUnity.Editor.Tools.RunTests.HandleCommand(parameters));
                 Assert.IsTrue((bool)reply["success"], reply.ToString());
                 StringAssert.Contains(expectedError, ObserveFailure(_runner.LastRun).Message);
-                Assert.AreEqual(scenario == "stale" || !named ? 0 : 1, saves);
+                Assert.AreEqual(scenario == "stale" || scenario == "preserve" || !named ? 0 : 1, saves);
                 if (named)
                     Assert.AreEqual(scenario == "source_changed_on_save" ? 2 : 1, observations);
-                Assert.AreEqual(named ? 0 : 1, executions);
+                Assert.AreEqual(scenario == "untitled" ? 1 : 0, executions);
                 Assert.AreEqual(scenario != "source_changed_on_save", owned.isDirty);
+                if (scenario != "stale")
+                {
+                    var job = Jobs[(string)reply["data"]["job_id"]];
+                    var preparation = JObject.FromObject(TestJobManager.ToSerializable(job, false, false))["scene_preparation"];
+                    var row = preparation["scenes"].Single(item => (int)item["handle"] == owned.handle);
+                    Assert.AreEqual(owned.path, (string)row["path"]);
+                    string outcome = scenario switch
+                    {
+                        "source_changed_on_save" => "saved",
+                        "untitled" => "skipped_untitled",
+                        "save_false" or "save_throws" => "save_unconfirmed",
+                        _ => "untouched",
+                    };
+                    Assert.AreEqual(outcome, (string)row["outcome"]);
+                }
             }
             finally
             {
@@ -530,6 +550,53 @@ namespace MCPForUnityTests.Editor.Services
                 if (scenario != "untitled")
                     AssetDatabase.DeleteAsset(path);
                 fixture.RestoreRunnerBootstrap();
+            }
+        }
+
+        [Test]
+        public async Task ExplicitSaveReportsTheFirstSavedSceneWhenTheSecondSaveFails()
+        {
+            const string prefix = "TestRunPartialSave";
+            var firstFixture = new PrefabTestSceneFixture();
+            var secondFixture = new PrefabTestSceneFixture();
+            string firstPath = AssetDatabase.GenerateUniqueAssetPath("Assets/" + prefix + "A.unity");
+            string secondPath = AssetDatabase.GenerateUniqueAssetPath("Assets/" + prefix + "B.unity");
+            firstFixture.PrepareRunnerBootstrap();
+            try
+            {
+                var first = firstFixture.Create(prefix, "A");
+                Assert.IsTrue(EditorSceneManager.SaveScene(first, firstPath));
+                var second = secondFixture.Create(prefix, "B");
+                Assert.IsTrue(EditorSceneManager.SaveScene(second, secondPath));
+                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(first));
+                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(second));
+                _service.SourceAdmissionForTests = (_, _) => Task.FromResult(true);
+                _service.SaveSceneForTests = scene => scene == first && EditorSceneManager.SaveScene(scene);
+                SetSchedule(_ => throw new AssertionException("Failed scene preparation reached native execution."));
+                var parameters = new JObject
+                {
+                    ["source_token"] = new string('a', 64),
+                    ["mode"] = new JObject { ["name"] = "EditMode", ["scene_save_policy"] = "save" },
+                };
+                var reply = JObject.FromObject(await MCPForUnity.Editor.Tools.RunTests.HandleCommand(parameters));
+                Assert.IsTrue((bool)reply["success"], reply.ToString());
+                StringAssert.Contains(secondPath, ObserveFailure(_runner.LastRun).Message);
+                var job = Jobs[(string)reply["data"]["job_id"]];
+                var preparation = JObject.FromObject(TestJobManager.ToSerializable(job, false, false))["scene_preparation"];
+                Assert.AreEqual("save", (string)preparation["policy"]);
+                var rows = preparation["scenes"].ToDictionary(row => (string)row["path"], row => (string)row["outcome"]);
+                Assert.AreEqual("saved", rows[firstPath]);
+                Assert.AreEqual("save_unconfirmed", rows[secondPath]);
+                Assert.IsFalse(first.isDirty);
+                Assert.IsTrue(second.isDirty);
+            }
+            finally
+            {
+                secondFixture.Close();
+                firstFixture.Close();
+                AssetDatabase.DeleteAsset(firstPath);
+                AssetDatabase.DeleteAsset(secondPath);
+                firstFixture.RestoreRunnerBootstrap();
             }
         }
 
@@ -916,7 +983,7 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        private sealed class CapturingRunner : ITestRunnerService
+        private sealed class CapturingRunner : ITestRunnerService, ITestSceneSavePolicy
         {
             private readonly TestRunnerService _service;
             public Task<TestRunResult> LastRun { get; private set; }

@@ -15,6 +15,14 @@ _QUOTED_OR_COMMENT = re.compile(
 )
 
 
+def test_run_mode(mode: str, *, scene_save_policy: str | None) -> str | dict:
+    # Old Editors reject a structured mode before starting work. Optional
+    # top-level fields alone could be ignored and fall back to a legacy save.
+    if scene_save_policy is None:
+        return mode
+    return {"name": mode, "scene_save_policy": scene_save_policy}
+
+
 def _classify_legacy_token(match: re.Match[str]) -> str:
     token = match[0]
     if token.startswith("/"):

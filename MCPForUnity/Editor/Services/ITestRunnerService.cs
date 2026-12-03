@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Services
     /// </summary>
     public class TestFilterOptions
     {
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string SceneSavePolicy { get; set; }
+
         [Newtonsoft.Json.JsonProperty]
         internal string SourceToken { get; set; }
 
@@ -42,6 +45,9 @@ namespace MCPForUnity.Editor.Services
     {
         Task<IReadOnlyList<Dictionary<string, string>>> GetTestsAsync(TestMode? mode, System.TimeSpan budget);
     }
+
+    // Explicit policies may only be sent to a runner that enforces them.
+    internal interface ITestSceneSavePolicy { }
 
     /// <summary>
     /// Provides access to Unity Test Runner data and execution.

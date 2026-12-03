@@ -26,7 +26,7 @@ from services.tools.preflight import RefreshIfDirty, preflight
 from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import lost_test_job_read, unobserved_test_job, wait_for_test_job
-from services.test_selectors import validate_test_selectors
+from services.test_selectors import test_run_mode, validate_test_selectors
 import transport.unity_transport as unity_transport
 from transport.legacy.unity_connection import (
     async_send_command_with_retry,
@@ -348,6 +348,7 @@ class RunTestsStartData(BaseModel):
     job_id: str
     status: str
     mode: str | None = None
+    scene_save_policy: str | None = Field(default=None, exclude_if=lambda value: value is None)
     include_details: bool | None = None
     include_failed_tests: bool | None = None
     source_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -439,6 +440,9 @@ class GetTestJobData(BaseModel):
     status: str
     observation: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: str | None = None
+    scene_preparation: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     started_unix_ms: int | None = None
     finished_unix_ms: int | None = None
     last_update_unix_ms: int | None = None
@@ -564,12 +568,16 @@ async def run_tests(
         int, Field(strict=True, ge=0, le=60), "Optional initial status observation, in seconds."
     ] = 0,
     refresh_if_dirty: RefreshIfDirty = True,
+    scene_save_policy: Annotated[
+        Literal["save", "preserve"] | None,
+        "preserve refuses dirty scenes; save writes named dirty scenes and refuses untitled edits. Omit for legacy named-scene saving. Poll scene_preparation for outcomes.",
+    ] = None,
 ) -> RunTestsStartResponse | MCPResponse:
     from services.job_completion import prepare_wait, complete_job
 
     if type(refresh_if_dirty) is not bool:
         return MCPResponse(success=False, message="refresh_if_dirty must be a boolean.")
-    params: dict[str, Any] = {"mode": mode}
+    params: dict[str, Any] = {"mode": test_run_mode(mode, scene_save_policy=scene_save_policy)}
     if not clear_stuck:
         for wire_name, supplied in (
             ("testNames", test_names),

@@ -39,8 +39,11 @@ namespace MCPForUnity.Editor.Tools
                     );
                 }
 
-                string modeStr = @params?["mode"]?.ToString();
-                if (string.IsNullOrWhiteSpace(modeStr))
+                // An older Editor rejects this structured mode before it can ignore
+                // a requested preservation policy and start a legacy run.
+                var options = @params?["mode"] as JObject;
+                string modeStr = options == null ? @params?["mode"]?.ToString() : (string)options["name"];
+                if (options == null && string.IsNullOrWhiteSpace(modeStr))
                 {
                     modeStr = "EditMode";
                 }
@@ -68,6 +71,13 @@ namespace MCPForUnity.Editor.Tools
                 bool includeFailedTests = p.GetBool("includeFailedTests");
 
                 var filterOptions = GetFilterOptions(p);
+                if (options != null)
+                {
+                    var policy = (string)options["scene_save_policy"];
+                    if (options.Count != 2 || (policy != "save" && policy != "preserve"))
+                        return StartError("scene_save_policy must be save or preserve.");
+                    filterOptions.SceneSavePolicy = policy;
+                }
                 // Upgraded native peers always guard newly started public runs. Internal
                 // runner callers retain their existing service contract.
                 filterOptions.RequireSourceFreshness = true;
@@ -96,6 +106,7 @@ namespace MCPForUnity.Editor.Tools
                             include_failed_tests = includeFailedTests,
                             source_token = filterOptions.SourceToken,
                             source_freshness_required = true,
+                            scene_save_policy = filterOptions.SceneSavePolicy ?? "legacy",
                         }
                     )
                 );

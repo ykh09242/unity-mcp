@@ -12,6 +12,7 @@ from typing import Optional, Any, assert_never
 
 from pydantic import ValidationError
 from models.editor_readiness import PlayReadinessJob
+from services.test_selectors import test_run_mode
 
 from cli.utils.followup import followup_command
 from cli.utils.config import CLIConfig, get_config
@@ -546,6 +547,11 @@ def _run_test_job_command(
 @click.option("--details", is_flag=True, help="Include detailed results for all tests.")
 @click.option("--failed-only", is_flag=True, help="Include details for failed/skipped tests only.")
 @click.option(
+    "--scene-save-policy",
+    type=click.Choice(["save", "preserve"]),
+    help="Save named dirty scenes or refuse any pending scene edits.",
+)
+@click.option(
     "--clear-stuck",
     is_flag=True,
     help="Clear an orphaned running job that is blocking new runs, instead of starting a run.",
@@ -559,6 +565,7 @@ def run_tests(
     failed_only: bool,
     clear_stuck: bool,
     run_timeout_ms: int | None = None,
+    scene_save_policy: str | None = None,
 ):
     """Run Unity tests.
 
@@ -577,7 +584,7 @@ def run_tests(
         click.echo(format_output(result, config.format))
         return
 
-    params: dict[str, Any] = {"mode": mode}
+    params: dict[str, Any] = {"mode": test_run_mode(mode, scene_save_policy=scene_save_policy)}
     if run_timeout_ms is not None:
         params["runTimeoutMs"] = run_timeout_ms
     if details:

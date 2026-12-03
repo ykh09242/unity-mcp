@@ -135,6 +135,24 @@ async def test_test_selectors_keep_nonblank_members_and_omit_unspecified_filters
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["preserve", "save"])
+async def test_run_tests_policy_requires_an_option_aware_editor(monkeypatch, policy):
+    import services.tools.run_tests as mod
+
+    sender = AsyncMock(
+        return_value={
+            "success": True,
+            "data": {"job_id": "j", "status": "running", "scene_save_policy": policy},
+        }
+    )
+    monkeypatch.setattr(mod, "preflight", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod.unity_transport, "send_with_unity_instance", sender)
+    response = await mod.run_tests(DummyContext(), scene_save_policy=policy)
+    assert sender.await_args.args[3]["mode"] == {"name": "EditMode", "scene_save_policy": policy}
+    assert response.data.scene_save_policy == policy
+
+
+@pytest.mark.asyncio
 async def test_run_tests_forwards_init_timeout(monkeypatch):
     from services.tools.run_tests import run_tests
 
