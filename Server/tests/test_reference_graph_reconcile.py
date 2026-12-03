@@ -1392,9 +1392,12 @@ UnityEngine.Resources.Load("Two");
 
 
 @pytest.mark.asyncio
-async def test_script_membership_preserves_call_free_generations_and_rebinds_competing_type(setup):
+@pytest.mark.parametrize("body", ["", 'void Run() { System.Console.WriteLine("hello"); }'])
+async def test_script_membership_preserves_unrelated_generations_and_rebinds_competing_type(
+    setup, body
+):
     store, _, editor, engine = setup
-    empty = [editor.add(i, f"Assets/T{i}.cs", f"class T{i} {{}}") for i in range(1, 17)]
+    cohort = [editor.add(i, f"Assets/T{i}.cs", f"class T{i} {{ {body} }}") for i in range(1, 17)]
 
     def generations():
         with store._connect() as db:
@@ -1404,13 +1407,19 @@ async def test_script_membership_preserves_call_free_generations_and_rebinds_com
 
     assert await engine.reconcile()
     original = generations()
-    assert set(original) == set(empty)
+    assert set(original) == set(cohort)
     editor.calls.clear()
     extra = editor.add(17, "Assets/Extra.cs", "class Extra {}")
     assert await engine.reconcile()
     after_add = generations()
-    assert {owner: after_add[owner] for owner in empty} == original
+    assert {owner: after_add[owner] for owner in cohort} == original
     assert {params["guid"] for action, params in editor.calls if action == "source"} == {extra[6:]}
+    editor.assets[extra[6:]]["path"] = "Assets/Renamed.cs"
+    editor.event("Assets/Extra.cs", deleted=True)
+    editor.event("Assets/Renamed.cs")
+    assert await engine.reconcile()
+    after_rename = generations()
+    assert {owner: after_rename[owner] for owner in cohort} == original
 
     target = editor.add(18, "Assets/One.prefab", keys=[{"scheme": "resources", "value": "One"}])
     caller = editor.add(
@@ -1437,7 +1446,32 @@ async def test_script_membership_preserves_call_free_generations_and_rebinds_com
     assert [edge["target"] for edge in store.query(caller)["edges"]] == [target]
     assert [edge["target"] for edge in store.query(qualified)["edges"]] == [target]
     final = generations()
-    assert {owner: final[owner] for owner in after_add} == after_add
+    assert final[qualified] == before_shadow[qualified]
+    assert {owner: final[owner] for owner in after_rename} == after_rename
+
+
+@pytest.mark.asyncio
+async def test_new_declaration_rebinds_a_previously_unmatched_qualified_caller(setup):
+    store, _, editor, engine = setup
+    target = editor.add(1, "Assets/One.prefab", keys=[{"scheme": "resources", "value": "One"}])
+    owner = editor.add(2, "Assets/Use.cs", 'class Use { void Run() { App.Fetch("One"); } }')
+    assert await engine.reconcile()
+    assert not store.query(owner)["edges"]
+    editor.calls.clear()
+    wrapper = editor.add(
+        3,
+        "Assets/Wrapper.cs",
+        "class App { public static object Fetch(string key) => UnityEngine.Resources.Load(key); }",
+    )
+    assert await engine.reconcile()
+    assert {params["guid"] for action, params in editor.calls if action == "source"} == {
+        wrapper[6:]
+    }
+    assert [edge["target"] for edge in store.query(owner)["edges"]] == [target]
+    del editor.assets[wrapper[6:]]
+    editor.event("Assets/Wrapper.cs", deleted=True)
+    assert await engine.reconcile()
+    assert not store.query(owner)["edges"]
 
 
 @pytest.mark.asyncio

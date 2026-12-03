@@ -1309,7 +1309,6 @@ class CatalogLookups:
 
     ANY = "catalog:*"
     ADDRESSABLES_STATUS = "catalog:addressables-status"
-    CSHARP_MEMBERSHIP = "catalog:csharp-membership"
     MAX_PREFIX_DEPTH = 32
 
     dependencies: set[str] = field(default_factory=set)
@@ -1359,15 +1358,8 @@ class Catalog:
 
     @classmethod
     def changed_lookups(cls, before: dict | None, after: dict | None) -> Iterator[str]:
-        def script_path(asset: dict | None) -> str | None:
-            if asset and not asset.get("_excluded") and asset.get("source_format") == "csharp":
-                return asset["path"]
-            return None
-
-        # Until source collection, an added/removed script can change name
-        # binding even for callers with no previously resolved symbol edge.
-        if script_path(before) != script_path(after):
-            yield CatalogLookups.CSHARP_MEMBERSHIP
+        # Asset keys change at inventory time. C# binding changes are indexed
+        # by declared symbol when the corresponding source facts are updated.
         old = cls.asset_keys(before) if before else set()
         new = cls.asset_keys(after) if after else set()
         # A key can cross admission without changing spelling.
@@ -2332,18 +2324,9 @@ class AnalysisIndex:
                 )
             )
 
-    def _track_script_membership(self, owner: str, lookups: CatalogLookups) -> None:
-        # Until a new source is collected, its declarations are unknown. Fence
-        # only publications that actually used names to resolve calls. The
-        # binding index still tracks symbols supplied by call-free documents.
-        if self.facts[owner].calls and self.lookups.get(owner):
-            lookups.add(lookups.CSHARP_MEMBERSHIP)
-
     def events(self, owner: str, lookups: CatalogLookups | None = None) -> Iterator[Edge | dict]:
         """Stream concrete evidence without retaining a wrapper's entire fanout."""
         self.check()
-        if lookups is not None:
-            self._track_script_membership(owner, lookups)
         yield from self.facts[owner].diagnostics
         for call_index in range(len(self.facts[owner].calls)):
             yield from self._call_events(owner, call_index, lookups)
@@ -2407,9 +2390,7 @@ class AnalysisIndex:
     def analyze(self, owner: str) -> Analysis:
         # Convenience API for bounded component callers. The reconciler consumes
         # events into a disk-backed staging sink for potentially large owners.
-        lookups = CatalogLookups()
-        self._track_script_membership(owner, lookups)
-        result = Analysis(catalog_lookups=lookups)
+        result = Analysis(catalog_lookups=CatalogLookups())
         result.unresolved.extend(self.facts[owner].diagnostics)
         for call_index in range(len(self.facts[owner].calls)):
             edges, issues = set(), set()
