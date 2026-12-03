@@ -26,6 +26,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 profileId = null,
                 variableName = null,
                 value = null;
+            string[] affectedProfiles = null;
             if (action == "set_profile_value")
             {
                 profileId = AddressablesState.Text(request["profile_id"], "profile_id", 64);
@@ -35,14 +36,42 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 JObject variable = ((JArray)intended["variables"]).OfType<JObject>().SingleOrDefault(p => p.Value<string>("name") == variableName);
                 if (profile == null || variable == null)
                     AddressablesState.Fail("addressables_profile_not_found", "Exact existing profile and variable are required.");
-                profile["values"][variable.Value<string>("id")] = value;
-                var priorIssues = new JArray();
-                AddressablesPreflight.ProfileIssues(before, profileId, priorIssues);
+                string variableId = variable.Value<string>("id");
+                if (((JObject)profile["values"]).Property(variableId) == null)
+                {
+                    if (before.ProfileValue(profileId, variableId) != value)
+                        AddressablesState.Fail(
+                            "addressables_profile_inherited_only",
+                            "The native profile setter requires a stored local value. Edit its owning profile or create a local override in Addressables."
+                        );
+                }
+                else
+                    profile["values"][variableId] = value;
                 var proposed = new AddressablesState { Document = intended };
-                var nextIssues = new JArray();
-                AddressablesPreflight.ProfileIssues(proposed, profileId, nextIssues);
-                if (nextIssues.Any(next => !priorIssues.Any(prior => JToken.DeepEquals(prior, next))))
-                    AddressablesState.Fail("invalid_profile_value", "The proposed profile value introduces unresolved tokens or a cycle.");
+                affectedProfiles = intended["profiles"]
+                    .Select(p => (string)p["id"])
+                    .Where(id => before.ProfileValue(id, variableId) != proposed.ProfileValue(id, variableId))
+                    .ToArray();
+                var invalidProfiles = new List<string>();
+                foreach (string id in affectedProfiles)
+                {
+                    var priorIssues = new JArray();
+                    var nextIssues = new JArray();
+                    AddressablesPreflight.ProfileIssues(before, id, priorIssues);
+                    AddressablesPreflight.ProfileIssues(proposed, id, nextIssues);
+                    if (nextIssues.Except(priorIssues, JToken.EqualityComparer).Any())
+                        invalidProfiles.Add(id);
+                }
+                if (invalidProfiles.Count != 0)
+                    return new MCPForUnity.Editor.Helpers.ErrorResponse(
+                        "invalid_profile_value",
+                        new
+                        {
+                            message = "The proposed value introduces a profile token issue.",
+                            affected_profile_ids = affectedProfiles,
+                            invalid_profile_ids = invalidProfiles,
+                        }
+                    );
             }
             else
             {
@@ -86,8 +115,11 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         {
                             revision = before.Revision,
                             changed = false,
+                            affected_profile_ids = affectedProfiles,
                             content_build_started = false,
-                            verification = request.Value<bool?>("include_preflight") == true ? AddressablesPreflight.ObserveEdit(before, request) : null,
+                            verification = request.Value<bool?>("include_preflight") == true
+                                ? AddressablesPreflight.ObserveEdit(before, request, affectedProfiles)
+                                : null,
                         }
                     )
                 );
@@ -144,7 +176,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         {
                             revision = after.Revision,
                             changed = true,
-                            verification = request.Value<bool?>("include_preflight") == true ? AddressablesPreflight.ObserveEdit(after, request) : null,
+                            affected_profile_ids = affectedProfiles,
+                            verification = request.Value<bool?>("include_preflight") == true
+                                ? AddressablesPreflight.ObserveEdit(after, request, affectedProfiles)
+                                : null,
                             undo_registered = true,
                             content_build_started = false,
                             save_behavior = "Only edited assets are dirty; no global SaveAssets call.",

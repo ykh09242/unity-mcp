@@ -20,7 +20,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             "UnityEngine.AddressableAssets.Addressables.RuntimePath",
         };
 
-        internal static JObject ObserveEdit(AddressablesState state, JObject request)
+        internal static JObject ObserveEdit(AddressablesState state, JObject request, string[] affectedProfiles = null)
         {
             const string scope = "affected_addressables_entry_or_profile";
             var findings = new JArray();
@@ -66,9 +66,11 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     observed["profile_id"] = profile;
                     observed["variable_name"] = name;
                     observed["value"] = state.ProfileValue(profile, variables[name]);
+                    observed["affected_profile_ids"] = new JArray(affectedProfiles ?? Array.Empty<string>());
                     int work = 0;
-                    VisitValue(name, new HashSet<string>(), 0);
-                    void VisitValue(string variable, HashSet<string> active, int depth)
+                    foreach (string id in (affectedProfiles ?? Array.Empty<string>()).Append(profile).Distinct())
+                        VisitValue(id, name, new HashSet<string>(), 0);
+                    void VisitValue(string id, string variable, HashSet<string> active, int depth)
                     {
                         if (++work > 128 || depth > 16)
                         {
@@ -77,12 +79,12 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         }
                         if (!active.Add(variable))
                         {
-                            Add(findings, "profile_cycle", new JObject { ["variable_name"] = variable });
+                            Add(findings, "profile_cycle", new JObject { ["profile_id"] = id, ["variable_name"] = variable });
                             return;
                         }
-                        string raw = state.ProfileValue(profile, variables[variable]);
+                        string raw = state.ProfileValue(id, variables[variable]);
                         if (raw == null)
-                            Add(findings, "missing_profile_value", new JObject { ["variable_name"] = variable });
+                            Add(findings, "missing_profile_value", new JObject { ["profile_id"] = id, ["variable_name"] = variable });
                         else
                         {
                             int tokens = 0;
@@ -95,12 +97,12 @@ namespace MCPForUnity.Editor.Tools.Addressables
                                 }
                                 string token = match.Groups[1].Value;
                                 if (variables.ContainsKey(token))
-                                    VisitValue(token, active, depth + 1);
+                                    VisitValue(id, token, active, depth + 1);
                                 else if (!Deferred.Contains(token))
-                                    Add(findings, "unknown_profile_token", new JObject { ["token"] = token });
+                                    Add(findings, "unknown_profile_token", new JObject { ["profile_id"] = id, ["token"] = token });
                             }
                             if (raw.Count(c => c == '[') != raw.Count(c => c == ']'))
-                                Add(findings, "malformed_profile_token", new JObject());
+                                Add(findings, "malformed_profile_token", new JObject { ["profile_id"] = id });
                         }
                         active.Remove(variable);
                     }

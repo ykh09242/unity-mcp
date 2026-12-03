@@ -1641,6 +1641,59 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ProfileEditsValidateSparseDescendantsAndPreserveOverrides()
+        {
+            string variable = (string)Invoke(profiles, "CreateValue", "OwnedA", "plain");
+            Invoke(profiles, "CreateValue", "OwnedB", "other");
+            string child = Child("Inheriting", true);
+            string grandchild = Child("Grandchild", true, child);
+            string sibling = Child("Override", false);
+            Invoke(profiles, "SetValue", child, "OwnedB", "[OwnedA]");
+
+            string Child(string name, bool inherit, string parent = null)
+            {
+                string id = (string)Invoke(profiles, "AddProfile", name, activeProfile);
+                object native = ((IEnumerable)Get(profiles, "m_Profiles")).Cast<object>().Single(p => (string)Get(p, "m_Id") == id);
+                native.GetType().GetField("m_InheritedParent", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(native, parent ?? activeProfile);
+                if (inherit)
+                {
+                    var values = (IList)Get(native, "m_Values");
+                    values.Remove(values.Cast<object>().Single(v => (string)Get(v, "m_Id") == variable));
+                }
+                return id;
+            }
+            JObject Edit(string profile, string value) =>
+                Call(
+                    "set_profile_value",
+                    new JObject
+                    {
+                        ["profile_id"] = profile,
+                        ["variable_name"] = "OwnedA",
+                        ["value"] = value,
+                        ["expected_revision"] = Read()["revision"],
+                        ["include_preflight"] = true,
+                    }
+                );
+            var refused = Edit(activeProfile, "[OwnedB]");
+            Assert.AreEqual("invalid_profile_value", refused.Value<string>("code"), refused.ToString());
+            CollectionAssert.AreEquivalent(new[] { activeProfile, child, grandchild }, refused["data"]["affected_profile_ids"].Values<string>());
+            CollectionAssert.AreEquivalent(new[] { child }, refused["data"]["invalid_profile_ids"].Values<string>());
+            Assert.AreEqual("plain", Invoke(profiles, "GetValueByName", child, "OwnedA"));
+            Assert.AreEqual("addressables_profile_inherited_only", Edit(child, "override").Value<string>("code"));
+            var changed = Edit(activeProfile, "corrected");
+            Assert.IsTrue(changed.Value<bool>("success"), changed.ToString());
+            CollectionAssert.AreEquivalent(
+                new[] { activeProfile, child, grandchild },
+                changed["data"]["verification"]["observed_values"]["affected_profile_ids"].Values<string>()
+            );
+            Assert.AreEqual("corrected", Invoke(profiles, "GetValueByName", grandchild, "OwnedA"));
+            Assert.AreEqual("plain", Invoke(profiles, "GetValueByName", sibling, "OwnedA"));
+            var replay = Edit(child, "corrected");
+            Assert.IsTrue(replay.Value<bool>("success"), replay.ToString());
+            Assert.IsFalse((bool)replay["data"]["changed"]);
+        }
+
+        [Test]
         public void GuardedProfileCorrectionPreservesExistingProfileIdentityAndOtherValues()
         {
             string name = "Local.BuildPath";
