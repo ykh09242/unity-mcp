@@ -1072,15 +1072,15 @@ def _required_tool_parameters(entry: CatalogEntry, *, action_bound: bool = False
     function = entry.get("func")
     parameters = inspect.signature(function).parameters.values() if function else ()
     excluded = {"ctx", "action"} if action_bound else {"ctx"}
-    return [
-        name for name in entry.get("input_schema", {}).get("required", ()) if name not in excluded
-    ] + [
+    schema_required = entry.get("input_schema", {}).get("required", ())
+    signature_required = (
         parameter.name
         for parameter in parameters
-        if parameter.name not in excluded
-        and parameter.default is inspect.Parameter.empty
+        if parameter.default is inspect.Parameter.empty
         and parameter.kind not in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}
-    ]
+    )
+    required = dict.fromkeys((*schema_required, *signature_required))
+    return [name for name in required if name not in excluded]
 
 
 _DOCUMENTED_ACTION = re.compile(
