@@ -1,11 +1,11 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
+using UnityEditor;
 
 namespace MCPForUnity.Editor.Tools.Addressables
 {
@@ -87,35 +87,58 @@ namespace MCPForUnity.Editor.Tools.Addressables
         private void Gather(AddressablesState state, JObject row, string address)
         {
             string guid = row.Value<string>("guid");
-            object group = state.Groups[row.Value<string>("group_guid")];
-            Type entryType = state.Entries[guid].GetType();
-            Type listType = typeof(List<>).MakeGenericType(entryType);
-            Type filterType = typeof(Func<,>).MakeGenericType(entryType, typeof(bool));
-            // Gather writes transient SubAssets/IsFolder on its receiver. Use a detached entry for the proposed prefix.
-            var ctor = entryType.GetConstructor(
-                BindingFlags.Instance | BindingFlags.NonPublic,
-                null,
-                new[] { typeof(string), typeof(string), group.GetType(), typeof(bool) },
-                null
-            );
-            var gather = entryType.GetMethod("GatherAllAssets", new[] { listType, typeof(bool), typeof(bool), typeof(bool), filterType });
-            var children = (IList)Activator.CreateInstance(listType);
-            object[] args = { children, false, true, false, null };
-            if (gather == null)
+            string path = row.Value<string>("path");
+            // GatherAllAssets calls CreateSubEntryIfUnique, which can modify a child held in the live settings cache.
+            // Enumerate only the native catalog paths, then project the requested address onto their relative paths.
+            foreach (string file in FolderFiles(state, path))
             {
-                gather = entryType.GetMethod("GatherAllAssets", new[] { listType, typeof(bool), typeof(bool), filterType });
-                args = new object[] { children, false, true, null };
+                if (!file.StartsWith(path + "/", StringComparison.Ordinal))
+                    AddressablesState.Fail("addressables_api_unsupported", "Native folder enumeration returned a path outside the folder.");
+                string childGuid = AssetDatabase.AssetPathToGUID(file);
+                if (!string.IsNullOrEmpty(childGuid) && !state.Entries.ContainsKey(childGuid))
+                    Keys.Add((address + file.Substring(path.Length), childGuid, guid));
             }
-            if (ctor == null || gather == null || gather.ReturnType != typeof(void))
-                AddressablesState.Fail("addressables_api_unsupported", "Native folder enumeration is unavailable.");
-            object folder = ctor.Invoke(new object[] { guid, address, group, true });
-            gather.Invoke(folder, args);
-            foreach (object child in children)
+        }
+
+        private static IEnumerable<string> FolderFiles(AddressablesState state, string path)
+        {
+            Type settings = state.Settings.GetType();
+            const string ns = "UnityEditor.AddressableAssets.Settings.";
+            Type enumeration = settings.Assembly.GetType(ns + "AddressablesFileEnumeration");
+            if (enumeration != null)
             {
-                string childGuid = (string)AddressablesState.Get(child, "guid");
-                if (!state.Entries.ContainsKey(childGuid))
-                    Keys.Add(((string)AddressablesState.Get(child, "address"), childGuid, guid));
+                Type logger = Type.GetType("UnityEditor.Build.Pipeline.Interfaces.IBuildLogger, Unity.ScriptableBuildPipeline.Editor");
+                MethodInfo files =
+                    logger == null
+                        ? null
+                        : enumeration.GetMethod(
+                            "EnumerateAddressableFolder",
+                            BindingFlags.Static | BindingFlags.Public,
+                            null,
+                            new[] { typeof(string), settings, typeof(bool), logger },
+                            null
+                        );
+                if (files == null || files.ReturnType != typeof(List<string>))
+                    AddressablesState.Fail("addressables_api_unsupported", "The provider lacks compatible native folder path enumeration.");
+                return (List<string>)files.Invoke(null, new object[] { path, state.Settings, true, null });
             }
+            // The early provider walks files directly and excludes invalid paths and built-in scenes.
+            var valid = AddressablesRegistration.PathValidator(settings);
+            var scenes = settings.Assembly.GetType(ns + "BuiltinSceneCache")?.GetMethod("Contains", new[] { typeof(GUID) });
+            if (
+                scenes == null
+                || !scenes.IsStatic
+                || scenes.ReturnType != typeof(bool)
+                || settings.GetMethod("FindAssetEntry", new[] { typeof(string), typeof(bool) }) != null
+            )
+                AddressablesState.Fail("addressables_api_unsupported", "The provider lacks compatible legacy folder path enumeration.");
+            return Directory
+                .EnumerateFiles(path, "*.*", SearchOption.AllDirectories)
+                .Select(file => file.Replace('\\', '/'))
+                .Where(file =>
+                    (bool)valid.Invoke(null, new object[] { file })
+                    && !(bool)scenes.Invoke(null, new object[] { new GUID(AssetDatabase.AssetPathToGUID(file)) })
+                );
         }
 
         internal void RequireComplete()

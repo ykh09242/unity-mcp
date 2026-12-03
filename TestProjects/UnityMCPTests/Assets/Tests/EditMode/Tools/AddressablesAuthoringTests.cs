@@ -1421,6 +1421,64 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void RefusedFolderRenamePreservesCachedImplicitEntryAndPackageEvents()
+        {
+            MethodInfo lookup = settingsType.GetMethod("FindAssetEntry", new[] { typeof(string), typeof(bool) });
+            if (lookup == null)
+                Assert.Ignore("This provider has no implicit entry lookup.");
+            string folderGuid = AssetDatabase.CreateFolder(root, "Clips");
+            string childPath = root + "/Clips/Intro.asset";
+            AssetDatabase.CreateAsset(new Texture2D(1, 1), childPath);
+            string childGuid = AssetDatabase.AssetPathToGUID(childPath);
+            var folder = Invoke(settings, "CreateOrMoveEntry", folderGuid, first, false, false);
+            Invoke(folder, "SetAddress", "original", false);
+            Invoke(entry, "SetAddress", "occupied/Intro.asset", false);
+            var owned = new[] { (UnityEngine.Object)settings, (UnityEngine.Object)first, (UnityEngine.Object)second };
+            foreach (var asset in owned)
+                AssetDatabase.SaveAssetIfDirty(asset);
+            object Child() => lookup.Invoke(settings, new object[] { childGuid, true });
+            object cached = Child();
+            Assert.AreEqual("original/Intro.asset", Get(cached, "address"));
+            bool[] dirty = owned.Select(EditorUtility.IsDirty).ToArray();
+            string revision = (string)Read()["revision"];
+            PropertyInfo onModification = settingsType.GetProperty("OnModification");
+            var prior = (Delegate)onModification.GetValue(settings);
+            int events = 0;
+            var listener = (Delegate)
+                typeof(AddressablesAuthoringTests)
+                    .GetMethod(nameof(ModificationListener), BindingFlags.NonPublic | BindingFlags.Static)
+                    .MakeGenericMethod(onModification.PropertyType.GetGenericArguments().Take(2).ToArray())
+                    .Invoke(null, new object[] { (Action)(() => events++) });
+            onModification.SetValue(settings, Delegate.Combine(prior, listener));
+            try
+            {
+                var refused = Call(
+                    "set_address",
+                    new JObject
+                    {
+                        ["entry_guid"] = folderGuid,
+                        ["address"] = "occupied",
+                        ["expected_revision"] = revision,
+                    }
+                );
+                Assert.AreEqual("duplicate_address", (string)refused["code"], refused.ToString());
+                Assert.AreEqual("original/Intro.asset", Get(cached, "address"));
+                Assert.AreEqual("original/Intro.asset", Get(Child(), "address"));
+                Assert.AreEqual("original", Get(folder, "address"));
+                Assert.AreEqual(revision, (string)Read()["revision"]);
+                CollectionAssert.AreEqual(dirty, owned.Select(EditorUtility.IsDirty).ToArray());
+                Assert.Zero(events, "Addressables observation must not publish any modification events.");
+            }
+            finally
+            {
+                onModification.SetValue(settings, Delegate.Remove((Delegate)onModification.GetValue(settings), listener));
+            }
+        }
+
+        private static Delegate ModificationListener<TSettings, TEvent>(Action observed) =>
+            new Action<TSettings, TEvent, object>((settings, change, entry) => observed());
+
+        [Test]
         public void FolderBudgetReportsIncompletePreflightAndRefusesRename()
         {
             for (int i = 0; i <= 64; i++)
