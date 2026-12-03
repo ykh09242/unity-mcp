@@ -18,7 +18,7 @@ internal static class Program
 
     private static string ComputeSha256(string value) => RawSha256(StrictFileUtf8.GetBytes(value));
 
-    private static ErrorResponse ValidateOrderedFinal(string value, JObject options) => null;
+    private static ErrorResponse ValidateOrderedFinal(string value, JObject options, string path = null) => null;
 
     // PRODUCTION_COMMIT
 
