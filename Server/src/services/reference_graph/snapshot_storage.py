@@ -12,6 +12,13 @@ from services.reference_graph.response_budget import MAX_REPLAY_BYTES, PageBudge
 
 
 EVIDENCE_FORMAT: Final = 2
+LOCAL_SNAPSHOT_VERSION: Final = "v2:local:"
+
+
+def capture_options(version: str | None) -> dict:
+    if version and version.startswith(LOCAL_SNAPSHOT_VERSION):
+        return {"include_local_references": True}
+    return {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,9 +27,9 @@ class SnapshotVersion:
     sources: dict[str, int]
     schema: int
 
-    @property
-    def key(self) -> str:
-        return "v2:" + _hash((EVIDENCE_FORMAT, asdict(self)))
+    def key(self, include_local_references: bool) -> str:
+        prefix = LOCAL_SNAPSHOT_VERSION if include_local_references else "v2:"
+        return prefix + _hash((EVIDENCE_FORMAT, asdict(self)))
 
     @property
     def seed(self) -> str:
@@ -49,7 +56,12 @@ def logical_identity(edge: dict | None) -> str | None:
     if (
         not edge
         or edge["provider"] != "code"
-        or edge["kind"] not in ("serialized_object_reference", "serialized_guid_field")
+        or edge["kind"]
+        not in (
+            "serialized_object_reference",
+            "serialized_guid_field",
+            "serialized_local_reference",
+        )
         or not edge.get("source_file_id")
         or not edge.get("source_field_path")
     ):
@@ -104,14 +116,21 @@ def initialize_history(connection: sqlite3.Connection) -> None:
     )
 
 
-def begin(connection: sqlite3.Connection, identity: str, version: SnapshotVersion) -> None:
+def begin(
+    connection: sqlite3.Connection,
+    identity: str,
+    version: SnapshotVersion,
+    *,
+    include_local_references: bool = False,
+) -> None:
+    key = version.key(include_local_references)
     row = connection.execute(
         "SELECT backing FROM graph_snapshot_versions v WHERE version=? AND NOT EXISTS (SELECT 1 FROM graph_reclamation r WHERE r.kind='snapshot' AND r.identity=v.backing)",
-        (version.key,),
+        (key,),
     ).fetchone()
     connection.execute(
         "INSERT INTO graph_snapshot_refs VALUES (?,?,?,?)",
-        (identity, row[0] if row else identity, version.key, version.seed),
+        (identity, row[0] if row else identity, key, version.seed),
     )
     if row is None:
         # Only full captures started under this format can establish the proof.

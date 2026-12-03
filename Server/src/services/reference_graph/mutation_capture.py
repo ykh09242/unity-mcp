@@ -15,6 +15,7 @@ from services.reference_graph.response_budget import (
 )
 from services.reference_graph.storage_budget import file_lock
 from services.reference_graph.store import (
+    LOCAL_REFERENCE_PREFIX,
     RevisionConflict,
     _json,
     check_graph_work,
@@ -192,9 +193,9 @@ def candidates(db, backing):
     for column in ("owner", "target"):
         db.execute(
             f"INSERT OR IGNORE INTO incident SELECT id FROM edges WHERE {column} "
-            "IN (SELECT owner FROM new_mutation_owners) AND NOT EXISTS "
+            "IN (SELECT owner FROM new_mutation_owners) AND id<? AND NOT EXISTS "
             "(SELECT 1 FROM graph_snapshot_edges prior WHERE prior.snapshot=? AND prior.id=edges.id)",
-            (backing,),
+            (LOCAL_REFERENCE_PREFIX, backing),
         )
 
 

@@ -532,15 +532,25 @@ class GraphQueries:
                 route_node,
             )
 
-    def snapshot(self, *, name: str = "", limit: int = 100, cursor: str | None = None) -> dict:
+    def snapshot(
+        self,
+        *,
+        name: str = "",
+        limit: int = 100,
+        cursor: str | None = None,
+        include_local_references: bool = False,
+    ) -> dict:
         self._page_size(limit)
         if not isinstance(name, str):
             raise InvalidGraphRequest("Snapshot name must be a string")
+        if type(include_local_references) is not bool:
+            raise InvalidGraphRequest("include_local_references must be a boolean")
+        options = {"include_local_references": True} if include_local_references else {}
         with self.store._connect(write=True) as connection:
             if not connection.execute("SELECT ready FROM graph_admission WHERE id=1").fetchone()[0]:
                 raise RevisionConflict("Graph admission is incomplete; retry snapshot capture")
             job, replay, created = self._job(
-                connection, "snapshot", {"name": name, "limit": limit}, cursor
+                connection, "snapshot", {"name": name, "limit": limit, **options}, cursor
             )
             if replay is not None:
                 return replay
@@ -563,8 +573,15 @@ class GraphQueries:
                         self._sources(connection),
                         connection.execute("PRAGMA schema_version").fetchone()[0],
                     ),
+                    include_local_references=include_local_references,
                 )
-            rows = edge_candidates(connection, "id>?", (job["last"],), limit + 1)
+            rows = edge_candidates(
+                connection,
+                "id>?",
+                (job["last"],),
+                limit + 1,
+                include_local_references=include_local_references,
+            )
             edges, page_budget, more, examined, last = [], PageBudget(), False, 0, job["last"]
             for row in rows:
                 if examined == limit:
@@ -595,6 +612,7 @@ class GraphQueries:
                 ).fetchone()
             )
             snapshot["sources"] = json.loads(snapshot["sources"])
+            snapshot.update(options)
             return self._finish_page(
                 connection,
                 job,
@@ -607,12 +625,15 @@ class GraphQueries:
         if not isinstance(identity, str) or not identity:
             raise InvalidGraphRequest("Snapshot id is required")
         row = connection.execute(
-            "SELECT id,name,revision,state,captured,sources,created FROM graph_snapshots WHERE id=? AND state='ready'",
+            "SELECT s.id,s.name,s.revision,s.state,s.captured,s.sources,s.created,r.version "
+            "FROM graph_snapshots s LEFT JOIN graph_snapshot_refs r ON r.snapshot=s.id "
+            "WHERE s.id=? AND s.state='ready'",
             (identity,),
         ).fetchone()
         if row is None:
             raise InvalidGraphRequest("Snapshot is not ready or does not belong to this scope")
         result = dict(row)
+        result.update(snapshot_storage.capture_options(result.pop("version")))
         admission = connection.execute(
             "SELECT revision,ready FROM graph_admission WHERE id=1"
         ).fetchone()
@@ -664,6 +685,10 @@ class GraphQueries:
                 raise InvalidGraphRequest("Invalid legacy comparison cursor anchor")
         with self.store._connect() as connection:
             old, new = self._snapshot(connection, before), self._snapshot(connection, after)
+            if old.get("include_local_references") != new.get("include_local_references"):
+                raise InvalidGraphRequest(
+                    "Capture both snapshots with the same include_local_references setting"
+                )
             old_backing = snapshot_storage.backing(connection, before)
             new_backing = snapshot_storage.backing(connection, after)
             history = {
@@ -880,14 +905,19 @@ class GraphQueries:
         with self.store._connect() as connection:
             rows, next_after = self.store._id_page(
                 connection,
-                "SELECT id,name,revision,created FROM graph_snapshots "
-                "WHERE id>? AND state='ready' AND visibility='user' ORDER BY id LIMIT ?",
+                "SELECT s.id,s.name,s.revision,s.created,r.version FROM graph_snapshots s "
+                "LEFT JOIN graph_snapshot_refs r ON r.snapshot=s.id WHERE s.id>? "
+                "AND s.state='ready' AND s.visibility='user' ORDER BY s.id LIMIT ?",
                 after,
                 limit,
             )
             return {
                 "snapshots": [
-                    {key: row[key] for key in ("id", "name", "revision", "created")} for row in rows
+                    {
+                        **{key: row[key] for key in ("id", "name", "revision", "created")},
+                        **snapshot_storage.capture_options(row["version"]),
+                    }
+                    for row in rows
                 ],
                 "next_after": next_after,
             }

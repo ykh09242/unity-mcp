@@ -1289,8 +1289,8 @@ class Reconciler:
             )
         return (
             serialized_documents.FORMAT,
-            iter_serialized_references(text, check=check),
-            _hash(("serialized_field_paths_v1", fingerprint)),
+            iter_serialized_references(text, owner_guid=asset["guid"], check=check),
+            _hash(("serialized_local_file_ids_v1", fingerprint)),
         )
 
     async def _analysis(self) -> None:
@@ -1486,6 +1486,7 @@ class Reconciler:
         for event in events:
             if (
                 isinstance(event, Edge)
+                and event.kind != "serialized_local_reference"
                 and event.target != previous_target
                 and lookups.ANY not in lookups.dependencies
             ):

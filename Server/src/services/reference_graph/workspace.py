@@ -27,6 +27,7 @@ from services.reference_graph.store import (
     _hash,
     _json,
     check_graph_work,
+    edge_identity,
 )
 
 
@@ -1655,7 +1656,7 @@ class GraphWorkspace:
                     batch.clear()
                     batch_bytes = 0
                 if is_edge:
-                    identity = _hash((owner, provider, payload))
+                    identity = edge_identity(owner, provider, event.kind, payload)
                 else:
                     identity = _hash(payload) if provider == "code" else str(ordinal)
                 batch.append(

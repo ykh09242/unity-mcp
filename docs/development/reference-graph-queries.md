@@ -9,7 +9,7 @@ and snapshots in that same private graph database. No additional package is need
 | `explain` | `id`, `consistency?` | One recorded edge with provider, source path/line, reason, confidence, target identity and available generation-matched provenance. |
 | `impact` | `node`, `direction?`, `limit?`, `cursor?`, `max_depth?`, `consistency?` | Reachable incoming or outgoing evidence. Each node expands once; distinct edges and multiple routes remain visible. `via` identifies the first discovery parent edge. |
 | `path` | `node`, `target`, `direction?`, `limit?`, `cursor?`, `consistency?` | A shortest path in edge count using breadth-first search. `path_found` is null while searching, true when found, or false when exhausted. |
-| `snapshot` | `name?`, `limit?`, `cursor?`, `consistency?` | Copy one graph revision into a named snapshot. Continue until `snapshot.state` is `ready`; use its `id` for comparison. |
+| `snapshot` | `name?`, `limit?`, `cursor?`, `consistency?`, `include_local_references?` | Copy one graph revision into a named snapshot. Continue until `snapshot.state` is `ready` and use its `id` for comparison. |
 | `snapshots` | `after?`, `limit?` | List saved user snapshots by ID, including name, revision and creation time. Pass `next_after` as `after` until null. Duplicate names have distinct IDs. Reconnect to the same scope to recover an ID for diff or deletion. |
 | `diff` | `before`, `after`, `limit?`, `cursor?`, `comparison?` | Added, removed and modified evidence between two ready snapshot IDs, including old and new provenance. |
 | `release_query` | `id` | Invalidate a `query_id` and its cursors immediately and queue its scratch rows for cleanup. Discard an incomplete snapshot. Ready snapshots are preserved. |
@@ -141,6 +141,13 @@ without a known source object or field path use evidence comparison and are
 marked `comparison: "evidence"`. Old snapshots remain available with the
 default evidence comparison. Logical comparison requires two full snapshots
 captured with logical indexing support.
+
+To capture references between objects in the same scene or asset, set
+`include_local_references` to `true` on both snapshots and their continuation
+pages. Each `serialized_local_reference` records the owning asset, source and
+target file IDs, field path and evidence line from saved Unity YAML. Clearing a
+field removes that reference. A zero file ID represents a null reference.
+The default capture and asset dependency traversal omit these rows.
 
 ## Reproducible scale check
 

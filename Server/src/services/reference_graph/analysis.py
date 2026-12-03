@@ -2444,10 +2444,16 @@ class SerializedReference(NamedTuple):
     subobject_guid: str = ""
     source_file_id: str = ""
     source_field_path: str = ""
+    local: bool = False
 
     def edge(self) -> Edge:
         object_reference = self.file_id is not None
-        field = "guid" if object_reference else "m_AssetGUID"
+        if self.local:
+            field, kind = "fileID", "serialized_local_reference"
+        elif object_reference:
+            field, kind = "guid", "serialized_object_reference"
+        else:
+            field, kind = "m_AssetGUID", "serialized_guid_field"
         identity = (
             {"source_file_id": self.source_file_id, "source_field_path": self.source_field_path}
             if self.source_file_id and self.source_field_path
@@ -2455,7 +2461,7 @@ class SerializedReference(NamedTuple):
         )
         return (SerializedEdge if identity else Edge)(
             "asset:" + self.guid,
-            "serialized_object_reference" if object_reference else "serialized_guid_field",
+            kind,
             self.guid,
             self.line,
             "possible",
@@ -2482,6 +2488,7 @@ class _YamlContainer:
             self.index += 1
             return str(self.index - 1)
         if self.expecting_key:
+            self.index += 1
             self.expecting_key = False
             self.key = event.value if isinstance(event, ScalarEvent) else None
             self.key_line = event.start_mark.line + 1
@@ -2495,13 +2502,31 @@ class _YamlContainer:
 
 
 def iter_serialized_references(
-    source: str, *, check: Callable[[], None] = lambda: None
+    source: str, *, owner_guid: str = "", check: Callable[[], None] = lambda: None
 ) -> Iterator[SerializedReference]:
     stack = []
     source_file_id = ""
 
+    def field_path(name):
+        if not source_file_id or any(frame.segment is None for frame in stack):
+            return ""
+        parts = [frame.segment for frame in stack[1:]] + [name]
+        return "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in parts)
+
     def finish(fields):
         if not fields:
+            return
+        if owner_guid and stack[-1].index == 1 and "fileID" in fields:
+            value, line = fields["fileID"]
+            if re.fullmatch(r"-?0*[1-9][0-9]*", value) and (path := field_path("fileID")):
+                yield SerializedReference(
+                    owner_guid,
+                    line,
+                    value,
+                    source_file_id=source_file_id,
+                    source_field_path=path,
+                    local=True,
+                )
             return
         for field_name in ("guid", "m_AssetGUID"):
             value = fields.get(field_name)
@@ -2512,10 +2537,7 @@ def iter_serialized_references(
                 continue
             guid = value[0].lower()
             sub_guid = fields.get("m_SubObjectGUID", ("", 0))[0]
-            path = ""
-            if source_file_id and all(frame.segment is not None for frame in stack):
-                parts = [frame.segment for frame in stack[1:]] + [field_name]
-                path = "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in parts)
+            path = field_path(field_name)
             yield SerializedReference(
                 guid,
                 value[1],

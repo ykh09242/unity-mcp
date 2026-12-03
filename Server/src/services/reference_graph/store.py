@@ -64,9 +64,32 @@ def visible_node(alias: str) -> str:
     )
 
 
-def edge_candidates(connection, condition: str, parameters: tuple, limit: int, *, admission=None):
+# Generated hashes and declared: IDs sort before this reserved range. Seek it
+# out of ordinary asset graph pages even when a scene contains many local PPtrs.
+LOCAL_REFERENCE_PREFIX = "~local:"
+
+
+def edge_identity(owner: str, provider: str, kind: str, payload: str) -> str:
+    digest = _hash((owner, provider, payload))
+    if provider == "code" and kind == "serialized_local_reference":
+        return LOCAL_REFERENCE_PREFIX + digest
+    return digest
+
+
+def edge_candidates(
+    connection,
+    condition: str,
+    parameters: tuple,
+    limit: int,
+    *,
+    admission=None,
+    include_local_references: bool = False,
+):
     """Limit indexed candidates before filtering, retaining rejected anchors for progress."""
     admission = admission or "(SELECT ready FROM graph_admission WHERE id=1)=1"
+    if not include_local_references:
+        condition = f"({condition}) AND id<?"
+        parameters = (*parameters, LOCAL_REFERENCE_PREFIX)
     evidence = ",".join(
         f"CASE WHEN admitted THEN {name} END AS {name}"
         for name in (
@@ -667,7 +690,7 @@ class GraphStore:
         connection.execute(
             "INSERT OR REPLACE INTO edges SELECT ?,?,?,?,?,? WHERE ?='manual' OR ? LIKE 'runtime:%' OR NOT EXISTS (SELECT 1 FROM graph_excluded_nodes WHERE id=? OR id=?)",
             (
-                identity or _hash((owner, provider, payload)),
+                identity or edge_identity(owner, provider, edge.kind, payload),
                 owner,
                 provider,
                 edge.target,
