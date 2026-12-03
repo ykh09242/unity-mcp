@@ -54,9 +54,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             PlayScenarioEngine restored;
             try
             {
-                var state = Checkpoint.Read(saved).ToObject<PlayScenarioRun>(JsonSerializer.Create());
+                JObject checkpoint = Checkpoint.Read(saved);
+                var state = checkpoint.ToObject<PlayScenarioRun>(JsonSerializer.Create());
                 if (state == null)
                     return;
+                PlayScenarioSessionCheckpoint.RestoreDetailBudget(checkpoint, state);
                 restored = CreateEngine(state);
             }
             catch (Exception exception)
@@ -246,10 +248,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             var previousState = _engine?.State;
             if (previousState?.ReportError != null && previousState.ReportPath == null && RememberUnpublishedJob(previousState) is string storageError)
                 return RefusedBeforeStart(storageError);
-            PlayScenarioDefinition definition;
+            PlayScenarioRun state;
             try
             {
-                definition = frozen ?? PlayScenarioParameters.Materialize(Store.Get(name), dataset);
+                var definition = frozen ?? PlayScenarioParameters.Materialize(Store.Get(name), dataset);
+                state = PlayScenarioReportBudget.CreateRun(definition, jobId ?? Guid.NewGuid().ToString("N"), repeatCount, timeoutSeconds, Now, player: false);
             }
             catch (Exception exception)
                 when (exception is ArgumentException
@@ -261,7 +264,6 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 return RefusedBeforeStart(exception.Message);
             }
-            var state = PlayScenarioEngine.Create(definition, jobId ?? Guid.NewGuid().ToString("N"), repeatCount, timeoutSeconds, Now);
             state.RequestedName = name;
             state.RequestedDataset = dataset;
             state.Reproduction.UnityVersion = Application.unityVersion;

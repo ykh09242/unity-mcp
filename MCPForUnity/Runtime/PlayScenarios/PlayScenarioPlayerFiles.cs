@@ -7,9 +7,29 @@ using Newtonsoft.Json;
 
 namespace MCPForUnity.Runtime.PlayScenarios
 {
-    internal static class PlayScenarioPlayerReportBudget
+    internal static class PlayScenarioReportBudget
     {
-        internal static PlayScenarioRun CreateRun(PlayScenarioDefinition definition, string jobId, int repeats, int timeoutSeconds, long now)
+        internal static PlayScenarioRun CreateRun(
+            PlayScenarioDefinition definition,
+            string jobId,
+            int repeats,
+            int timeoutSeconds,
+            long now,
+            bool player = true
+        )
+        {
+            int allowance = DetailAllowance(definition, repeats);
+            if (allowance < 0)
+                throw new ArgumentException(
+                    $"The requested repetitions cannot reserve a complete {(player ? "Player" : "Editor")} report within 16 MiB. Reduce repeat_count or split the scenario."
+                );
+            var run = PlayScenarioEngine.Create(definition, jobId, repeats, timeoutSeconds, now);
+            run.ExecutionEnvironment = player ? "player" : "editor";
+            run.RemainingDetailBytes = allowance;
+            return run;
+        }
+
+        internal static int DetailAllowance(PlayScenarioDefinition definition, int repeats)
         {
             // Independent of repetitions: log tail (50), timeline (128), structured failures
             // (primary + 16 cleanup), failure text on up to 33 steps, soak/loader envelopes.
@@ -41,14 +61,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     iterationBytes += 1056; // CheckSize bounds the serialized proof itself to 1024.
             }
             reserved += (long)iterationBytes * repeats;
-            if (reserved > PlayScenarioDefinition.MaximumReportBytes)
-                throw new ArgumentException(
-                    "The requested repetitions cannot reserve a complete Player report within 16 MiB. Reduce repeat_count or split the scenario."
-                );
-            var run = PlayScenarioEngine.Create(definition, jobId, repeats, timeoutSeconds, now);
-            run.ExecutionEnvironment = "player";
-            run.RemainingDetailBytes = (int)(PlayScenarioDefinition.MaximumReportBytes - reserved);
-            return run;
+            return (int)Math.Max(-1, PlayScenarioDefinition.MaximumReportBytes - reserved);
         }
 
         internal static void RetainPassedDetail(PlayScenarioRun run, PlayScenarioStepResult result)

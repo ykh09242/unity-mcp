@@ -321,7 +321,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             result.Status = "passed";
             result.FinishedUnixMs = now;
             Timeline(now, "step_passed", result.Detail, result);
-            MCPForUnity.Runtime.PlayScenarios.PlayScenarioPlayerReportBudget.RetainPassedDetail(State, result);
+            MCPForUnity.Runtime.PlayScenarios.PlayScenarioReportBudget.RetainPassedDetail(State, result);
             _resetSnapshot = null;
             ClearStateProbe();
             ClearEventProbe();

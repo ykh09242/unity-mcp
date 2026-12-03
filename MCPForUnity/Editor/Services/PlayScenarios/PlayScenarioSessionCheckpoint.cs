@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using MCPForUnity.Runtime.PlayScenarios;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
@@ -97,6 +98,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 ? new JObject { ["id"] = next, ["value"] = JToken.FromObject(definition, JsonSerializer.Create()) }.ToString(Formatting.None)
                 : null;
             JObject mutable = JObject.FromObject(state, serializer);
+            if (run?.RemainingDetailBytes != null)
+                mutable["_remaining_detail_bytes"] = run.RemainingDetailBytes.Value;
             int blocks = run == null ? 0 : PlayScenarioCheckpointSteps.Write(key, next, mutable, run, changed ? 0 : committedBlocks, serializer, setString);
             mutable[Pointer] = next;
             string json = mutable.ToString(Formatting.None);
@@ -170,6 +173,28 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             frozen = null;
             committed = member == "scenario" ? saved : null;
             return value;
+        }
+
+        internal static void RestoreDetailBudget(JObject checkpoint, PlayScenarioRun run)
+        {
+            if (run.Status != "running")
+                return;
+            if (checkpoint.Property("_remaining_detail_bytes") != null)
+            {
+                run.RemainingDetailBytes = PlayScenarioDefinition.Integer(
+                    checkpoint,
+                    "_remaining_detail_bytes",
+                    0,
+                    PlayScenarioDefinition.MaximumReportBytes,
+                    0
+                );
+                return;
+            }
+            // Older checkpoints did not track successful detail. Charge each completed row once.
+            run.RemainingDetailBytes = Math.Max(0, PlayScenarioReportBudget.DetailAllowance(run.Scenario, run.RepeatCount));
+            foreach (var step in run.Steps)
+                if (step.Status == "passed")
+                    PlayScenarioReportBudget.RetainPassedDetail(run, step);
         }
 
         internal void Forget()

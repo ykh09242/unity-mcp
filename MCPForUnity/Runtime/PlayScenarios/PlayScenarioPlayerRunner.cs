@@ -102,7 +102,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 }
                 bundle.SelectChild(request.ScenarioName, request.DefinitionHash);
                 BeginLogCapture();
-                run = PlayScenarioPlayerReportBudget.CreateRun(bundle.Definition, request.JobId, request.RepeatCount, request.TimeoutSeconds, Now);
+                run = PlayScenarioReportBudget.CreateRun(bundle.Definition, request.JobId, request.RepeatCount, request.TimeoutSeconds, Now);
                 run.Reproduction.UnityVersion = Application.unityVersion;
                 run.Reproduction.PackageVersion = bundle.PackageVersion;
                 run.Reproduction.SourceRevision = request.SourceRevision;
@@ -361,7 +361,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             engine = null;
             run = null;
             BeginLogCapture();
-            run = PlayScenarioPlayerReportBudget.CreateRun(bundle.Definition, request.JobId, 1, request.TimeoutSeconds, Now);
+            run = PlayScenarioReportBudget.CreateRun(bundle.Definition, request.JobId, 1, request.TimeoutSeconds, Now);
             run.Reproduction.UnityVersion = Application.unityVersion;
             run.Reproduction.PackageVersion = bundle.PackageVersion;
             run.Reproduction.SourceRevision = request.SourceRevision;

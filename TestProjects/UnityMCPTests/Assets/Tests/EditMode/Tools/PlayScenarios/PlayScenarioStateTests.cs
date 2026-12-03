@@ -154,14 +154,16 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             authored["name"] = "x" + new string('\u2028', 127);
             json["steps"] = new JArray(Enumerable.Range(0, 128).Select(_ => authored.DeepClone()));
             var definition = PlayScenarioDefinition.Parse(json);
-            var error = Assert.Throws<ArgumentException>(() => PlayScenarioPlayerReportBudget.CreateRun(definition, "job", 100, 60, 1000));
+            var error = Assert.Throws<ArgumentException>(() => PlayScenarioReportBudget.CreateRun(definition, "job", 100, 60, 1000));
             StringAssert.Contains("complete Player report", error.Message);
             Assert.That(provider.Reads, Is.Zero);
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void RepeatedPlayerStateChecksPublishACompleteBoundedLedger(bool failLastStep)
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        public void RepeatedStateChecksPublishACompleteBoundedLedger(bool failLastStep, bool player)
         {
             const int stepCount = 128;
             const int repeats = 100;
@@ -189,8 +191,31 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                     ["steps"] = steps,
                 }
             );
-            var run = PlayScenarioPlayerReportBudget.CreateRun(definition, new string('a', 32), repeats, 60, 1000);
+            var run = PlayScenarioReportBudget.CreateRun(definition, new string('a', 32), repeats, 60, 1000, player);
             var engine = new PlayScenarioEngine(run, new Host());
+            if (!player)
+            {
+                // Play-entry reload restores the exact admitted allowance, including a spent portion.
+                var spent = new PlayScenarioStepResult { Detail = "observed" };
+                PlayScenarioReportBudget.RetainPassedDetail(run, spent);
+                int? remaining = run.RemainingDetailBytes;
+                string key = "MCPForUnity.Tests.Budget." + Guid.NewGuid().ToString("N");
+                var checkpoint = new PlayScenarioSessionCheckpoint(key, typeof(PlayScenarioRun), "scenario");
+                checkpoint.Write(run, definition);
+                try
+                {
+                    JObject restored = checkpoint.Read(UnityEditor.SessionState.GetString(key, ""));
+                    run = restored.ToObject<PlayScenarioRun>();
+                    PlayScenarioSessionCheckpoint.RestoreDetailBudget(restored, run);
+                    Assert.That(run.RemainingDetailBytes, Is.EqualTo(remaining));
+                    engine = new PlayScenarioEngine(run, new Host());
+                }
+                finally
+                {
+                    UnityEditor.SessionState.EraseString(key);
+                    UnityEditor.SessionState.EraseString(key + ".definition.0");
+                }
+            }
             engine.EnteredPlayMode();
             for (long now = 1000; engine.Running && now < 61000; now++)
                 engine.Tick(now, true);
@@ -201,14 +226,26 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             string directory = Path.Combine(Path.GetTempPath(), "mcp-player-report-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             _directories.Add(directory);
-            string path = Path.Combine(directory, "run.json");
-            PlayScenarioPlayerFiles.WriteNew(
-                path,
-                JObject.FromObject(run).ToString(Newtonsoft.Json.Formatting.None),
-                PlayScenarioDefinition.MaximumReportBytes
-            );
-            JObject report = JObject.Parse(PlayScenarioPlayerFiles.Read(path, PlayScenarioDefinition.MaximumReportBytes));
-            PlayScenarioPlayerSessionEditor.ValidateReport(report);
+            JObject report;
+            if (player)
+            {
+                string path = Path.Combine(directory, "run.json");
+                PlayScenarioPlayerFiles.WriteNew(
+                    path,
+                    JObject.FromObject(run).ToString(Newtonsoft.Json.Formatting.None),
+                    PlayScenarioDefinition.MaximumReportBytes
+                );
+                report = JObject.Parse(PlayScenarioPlayerFiles.Read(path, PlayScenarioDefinition.MaximumReportBytes));
+                PlayScenarioPlayerSessionEditor.ValidateReport(report);
+            }
+            else
+            {
+                var store = new PlayScenarioStore(directory);
+                string path = Path.Combine(directory, store.SaveReport(run));
+                Assert.That(new FileInfo(path).Length, Is.LessThanOrEqualTo(PlayScenarioDefinition.MaximumReportBytes));
+                report = JObject.FromObject(store.GetReport(run.JobId));
+                Assert.That((string)report["execution_environment"], Is.EqualTo("editor"));
+            }
             var rows = (JArray)report["steps"];
             Assert.That(rows.Count, Is.EqualTo((stepCount + 1) * repeats));
             Assert.That(rows.Where(row => (string)row["stage"] == "setup").Select(row => (int)row["iteration"]), Is.EqualTo(Enumerable.Range(1, repeats)));
