@@ -259,8 +259,17 @@ def test_player_qualification_dependencies_select_receiving_and_offline_validati
 
 @pytest.mark.parametrize("target", ["main", "beta"])
 @pytest.mark.parametrize("activity", ["opened", "synchronize", "reopened"])
-def test_player_evidence_checker_only_pr_selects_unity_validation(target: str, activity: str):
-    path = "tools/check_play_scenario_player_evidence.py"
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tools/check_play_scenario_player_evidence.py",
+        "Server/src/cli/utils/play_scenario_analysis_io.py",
+        "Server/src/cli/utils/play_scenario_iterations.py",
+        "Server/src/core/verification_timing.py",
+        "Server/src/models/play_scenario_limits.py",
+    ],
+)
+def test_player_dependency_only_pr_selects_unity_validation(target: str, activity: str, path: str):
     assert selected("unity-tests.yml", "pull_request", target, path, activity)
 
 

@@ -107,6 +107,10 @@ on:
       - Server/src/cli/utils/play_scenario_player*.py
       - Server/src/cli/utils/play_scenario_soak*.py
       - Server/src/cli/utils/play_scenario_reports.py
+      - Server/src/cli/utils/play_scenario_analysis_io.py
+      - Server/src/cli/utils/play_scenario_iterations.py
+      - Server/src/core/verification_timing.py
+      - Server/src/models/play_scenario_limits.py
       - Server/src/models/play_scenarios.py
       - tools/unity-native-e2e-tests.json
       - tools/unity-versions.json
