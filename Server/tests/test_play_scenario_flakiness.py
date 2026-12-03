@@ -132,6 +132,24 @@ def test_missing_compatibility_is_separate_and_incomplete(tmp_path):
     assert len(result.groups) == 2
 
 
+def test_archived_legacy_player_attempt_is_counted_once(tmp_path):
+    first = report(execution_environment="player")
+    first["reproduction"].update(replay_seed=None, start_delay_frames=0)
+    original = write_json(tmp_path / "original.json", first)
+    archive = write_json(tmp_path / "archive.json", first)
+    later = write_json(tmp_path / "later.json", {**first, "job_id": "run-b"})
+
+    result = analyze_flakiness((original, archive, later))
+
+    assert result.status == "incomplete"
+    assert [group.sources for group in result.groups] == [[str(original)], [str(later)]]
+    assert all(not group.compatible_history for group in result.groups)
+    assert [group.failure_rate_denominator for group in result.groups] == [1, 1]
+    assert len(result.unsupported_inputs) == 1
+    assert result.unsupported_inputs[0]["source"] == str(archive)
+    assert "Duplicate run identity" in result.unsupported_inputs[0]["error"]
+
+
 def test_flakiness_cli_retains_partial_json_and_exit_two(command_group, tmp_path):
     source = write_json(tmp_path / "run.json", report())
     result = CliRunner().invoke(

@@ -206,12 +206,12 @@ def analyze_flakiness(sources: tuple[Path, ...]) -> FlakinessAnalysis:
                 )
             )
             key = json.dumps(compatibility, sort_keys=True, separators=(",", ":"))
-            if not known:
-                key += str(source.absolute())
             identity = (key, run.job_id)
             if identity in identities:
                 raise AnalysisError("Duplicate run identity; an attempt may only be counted once")
             identities.add(identity)
+            if not known:
+                key += str(source.absolute())
             group = groups.setdefault(
                 key,
                 FlakinessGroup(
