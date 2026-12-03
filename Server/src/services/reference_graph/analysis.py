@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 25
+ANALYSIS_VERSION = 26
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -95,6 +95,12 @@ LOADERS = {
     "UnityEngine.AddressableAssets.Addressables.LoadSceneAsync": ("addressables", "single"),
 }
 _LOADER_METHODS = frozenset(name.rpartition(".")[2] for name in LOADERS)
+_LOADER_SYMBOLS = frozenset(
+    ".".join(parts[:length])
+    for name in LOADERS
+    for parts in [name.split(".")]
+    for length in range(1, len(parts) + 1)
+)
 _IDENT = re.compile(r"@?[^\W\d]\w*", re.UNICODE)
 _GUID = re.compile(r"^[0-9a-fA-F]{32}$")
 _LAMBDA_PREFIXES = {"return", "async", "static", "=", "=>", "(", "[", "{", ",", "?", ":", "??"}
@@ -622,8 +628,7 @@ def parse_csharp(
     root_scope = _Scope(len(tokens), "", "namespace", "", ())
     scopes = [root_scope] * len(tokens)
     import_scopes = [""] * len(tokens)
-    imports = {"": {"usings": [], "statics": [], "aliases": {}, "alias_scopes": {}}}
-    import_parents = {}
+    imports = {"": {"namespace": "", "usings": [], "statics": [], "aliases": {}}}
     active_imports = []
     types, usings, aliases, constants = [], [], {}, {}
     active = [root_scope]
@@ -684,9 +689,9 @@ def parse_csharp(
                         "usings": [],
                         "statics": [],
                         "aliases": {},
-                        "alias_scopes": {},
+                        "namespace": full,
+                        "parent": import_scope,
                     }
-                    import_parents[identity] = import_scope
                     active_imports.append((stop, identity))
         elif token.text == "using" and parent.kind == "namespace":
             end = i + 1
@@ -699,7 +704,6 @@ def parse_csharp(
                 if "=" in value:
                     name, target = value.split("=", 1)
                     imports[import_scope]["aliases"][name] = target
-                    imports[import_scope]["alias_scopes"][name] = scope
                 elif parts[0].text == "static":
                     imports[import_scope]["statics"].append("".join(t.text for t in parts[1:]))
                 else:
@@ -708,23 +712,6 @@ def parse_csharp(
                     diagnostics.append(
                         {"reason": "global_using_not_propagated", "line": token.line}
                     )
-    # Each namespace occurrence has its own import scope, including reopened
-    # namespaces with the same qualified name. Imports are inherited lexically.
-    for identity, parent in import_parents.items():
-        check()
-        imports[identity] = {
-            "usings": list(
-                dict.fromkeys([*imports[parent]["usings"], *imports[identity]["usings"]])
-            ),
-            "aliases": {**imports[parent]["aliases"], **imports[identity]["aliases"]},
-            "statics": list(
-                dict.fromkeys([*imports[parent]["statics"], *imports[identity]["statics"]])
-            ),
-            "alias_scopes": {
-                **imports[parent]["alias_scopes"],
-                **imports[identity]["alias_scopes"],
-            },
-        }
     usings, aliases = imports[""]["usings"], imports[""]["aliases"]
     candidates = []
     bare_arguments = set()
@@ -1822,8 +1809,8 @@ class AnalysisIndex:
 
     @staticmethod
     def _prefixes(item: Facts) -> set[str]:
-        names = set()
-        for name in item.types:
+        names = {group["namespace"] for group in item.imports.values() if group.get("namespace")}
+        for name in (*item.types, *names):
             while name := name.rpartition(".")[0]:
                 names.add(name)
         return names
@@ -2007,63 +1994,64 @@ class AnalysisIndex:
         self._prepare(affected)
         return affected
 
+    def _import_target(self, item: Facts, scope: str, target: str) -> str:
+        if target.startswith("global::"):
+            return target[len("global::") :]
+        first = target.partition(".")[0]
+        while scope:
+            candidate = scope + "." + first
+            self._lookup_names(item.owner, [candidate])
+            if self._declared(item, candidate):
+                return scope + "." + target
+            scope = scope.rpartition(".")[0]
+        return target
+
     def _names(
         self, item: Facts, name: str, scope: str, import_scope: str = "", *, partial_receiver=False
     ) -> list[str]:
-        imports = item.imports.get(import_scope, {"aliases": item.aliases, "usings": item.usings})
         if name.startswith("global::"):
             return self._lookup_names(item.owner, [name[len("global::") :]])
         first, _, rest = name.partition(".")
-        names = []
-        while scope:
-            if first in imports["aliases"] and scope == imports.get("alias_scopes", {}).get(first):
-                break
-            full = scope + "." + name
-            names.append(full)
-            self._lookup_names(item.owner, [full, scope + "." + first])
+        group = item.imports.get(import_scope, {"aliases": item.aliases, "usings": item.usings})
+        candidates = []
+        while True:
+            prefix = scope + "." if scope else ""
+            full = prefix + name
+            head = prefix + first
+            candidates.append(full)
+            self._lookup_names(item.owner, [full, head])
+            local_group = scope == group.get("namespace", "")
+            if local_group and first in group["aliases"]:
+                target = self._import_target(item, scope, group["aliases"][first])
+                return self._lookup_names(item.owner, [target + ("." + rest if rest else "")])
             # Cross-file fields of this type were checked by exact assembly and type identity.
             # Rechecking constants here by their dotted names would merge unrelated types.
             local_constants = partial_receiver and item.owner in self.types.get(scope, ())
-            if self._declared(item, scope + "." + first, local_constants) or self._declared(
+            if self._declared(item, head, local_constants) or self._declared(
                 item, full, local_constants
             ):
                 return [full]
+            if local_group:
+                matches = []
+                for directive in chain(group["usings"], group.get("statics", ())):
+                    imported = self._import_target(item, scope, directive) + "."
+                    member, candidate = imported + first, imported + name
+                    self._lookup_names(item.owner, [member, candidate])
+                    candidates.append(candidate)
+                    if (
+                        self._declared(item, member)
+                        or member in _LOADER_SYMBOLS
+                        or candidate in self.rules
+                    ):
+                        matches.append(candidate)
+                if matches:
+                    return list(dict.fromkeys(matches))
+                if scope:
+                    group = item.imports[group["parent"]]
+            if not scope:
+                break
             scope = scope.rpartition(".")[0]
-        if first in imports["aliases"]:
-            target = imports["aliases"][first]
-            alias_scope = imports.get("alias_scopes", {}).get(first, "")
-            if not target.startswith("global::"):
-                while alias_scope:
-                    candidate = alias_scope + "." + target
-                    self._lookup_names(item.owner, [candidate])
-                    if self._declared(item, candidate):
-                        target = candidate
-                        break
-                    alias_scope = alias_scope.rpartition(".")[0]
-            return self._lookup_names(
-                item.owner, [target.removeprefix("global::") + ("." + rest if rest else "")]
-            )
-        # A new global type/namespace can shadow a previously imported name.
-        # Track this candidate even before it exists so incremental and cold
-        # binding agree after the new source is imported.
-        self._lookup_names(item.owner, [first])
-        if self._declared(item, first) or self._declared(item, name):
-            return self._lookup_names(item.owner, [name, first])[:1]
-        return self._lookup_names(
-            item.owner,
-            list(
-                dict.fromkeys(
-                    [
-                        *names,
-                        name,
-                        *(
-                            using.removeprefix("global::") + "." + name
-                            for using in [*imports["usings"], *imports.get("statics", ())]
-                        ),
-                    ]
-                )
-            ),
-        )
+        return list(dict.fromkeys(candidates))
 
     def _visible(self, item: Facts, owner: str) -> bool:
         build = item.build

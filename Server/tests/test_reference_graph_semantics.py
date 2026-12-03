@@ -763,6 +763,31 @@ UnityEngine.Resources.Load(global::Keys.Value);
     assert keys(AnalysisIndex([item], catalog())) == {"one", "two"}
 
 
+@pytest.mark.parametrize("directive, call", [("Util", "Assets.Get"), ("static Util.Assets", "Get")])
+def test_nested_namespace_uses_imports_from_their_declaring_scope(directive, call):
+    caller = facts(
+        "caller",
+        f"""using global::Util;
+        namespace App {{ using {directive};
+            namespace Child {{
+                class Use {{ void Go() {{ {call}("one"); }} }}
+            }}
+        }}""",
+    )
+    wrappers = facts(
+        "wrappers",
+        """
+        namespace Util { public static class Assets {
+            public static void Get(string k) { UnityEngine.Resources.Load("two"); } } }
+        namespace App.Util { public static class Assets {
+            public static void Get(string k) { UnityEngine.Resources.Load(k); } } }
+        namespace App.Child.Util { public static class Assets {
+            public static void Get(string k) { UnityEngine.Resources.Load("three"); } } }
+    """,
+    )
+    assert keys(AnalysisIndex([Facts.from_dict(asdict(caller)), wrappers], catalog())) == {"one"}
+
+
 def test_relative_namespace_alias_and_static_prefix_namespace_are_not_conflated():
     item = facts(
         "caller",

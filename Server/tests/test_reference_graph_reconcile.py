@@ -130,6 +130,49 @@ async def test_catalog_key_changes_only_reanalyze_matching_lookups(setup, reopen
 
 
 @pytest.mark.asyncio
+async def test_relative_namespace_import_rebinds_when_the_nearer_namespace_changes(setup):
+    store, workspace, editor, engine = setup
+    targets = {
+        key: editor.add(
+            i, f"Assets/Resources/{key}.prefab", keys=[{"scheme": "resources", "value": key}]
+        )
+        for i, key in enumerate(("Actual", "Spurious"), 1)
+    }
+    absolute = """namespace Util { public static class Assets {
+        public static void Get(string k) { UnityEngine.Resources.Load("Spurious"); }
+    } }"""
+    relative = """namespace App.Util { public static class Assets {
+        public static void Get(string k) { UnityEngine.Resources.Load(k); }
+    } }"""
+    editor.add(3, "Assets/Global.cs", absolute)
+    editor.add(4, "Assets/Local.cs", relative)
+    caller = editor.add(
+        5,
+        "Assets/Use.cs",
+        """namespace App {
+        using Util;
+        class Use { void Go() {
+            Assets.Get("Actual");
+            App.Util.Assets.Get("Actual");
+            global::Util.Assets.Get("Actual");
+        } }
+    }""",
+    )
+    for local, expected in [
+        (relative, {4: "Actual", 5: "Actual", 6: "Spurious"}),
+        ("namespace Other { }", {4: "Spurious", 6: "Spurious"}),
+        ("namespace App.Util { }", {6: "Spurious"}),
+        (relative, {4: "Actual", 5: "Actual", 6: "Spurious"}),
+    ]:
+        editor.add(4, "Assets/Local.cs", local)
+        assert await engine.reconcile()
+        edges = store.query(caller)["edges"]
+        assert {edge["line"]: edge["target"] for edge in edges} == {
+            line: targets[key] for line, key in expected.items()
+        }
+
+
+@pytest.mark.asyncio
 async def test_load_all_reconciles_missing_excluded_and_mixed_folder_members(setup):
     store, workspace, editor, engine = setup
     workspace.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
