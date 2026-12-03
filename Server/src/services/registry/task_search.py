@@ -781,14 +781,47 @@ def search_catalog(
                 )
                 if b in group_bases
             )
-    if structured:
-        next_action = "inspect_candidates" if groups else "browse_catalog"
-    elif matches:
+    no_match = None
+    if groups:
         next_action = "inspect_candidates"
-    elif request.catalog_query is None:
-        next_action = "provide_catalog_query"
+        hint = (
+            (
+                "Routes match the declared evidence source and every required value. Check prerequisites "
+                "and any conditions for obtaining those values in the selected Editor."
+            )
+            if structured
+            else (
+                "For agent selection, resend the original query with selection=agent and compare all "
+                "operations in the chosen families. Use navigation to choose by purpose "
+                "even when words do not match or lexical suggestions are incidental. Browse the selected "
+                "domain and compare action outcomes or read a listed resource. Supply intent with a tool or tool group in catalog "
+                "to browse classified actions without matching any words. catalog_query is optional. "
+                "For another lexical search, supply the action and target in English. Keep names, paths "
+                "and requested text verbatim in the eventual call."
+            )
+        )
     else:
-        next_action = "broaden_catalog_query"
+        no_match = _diagnose_miss(
+            request,
+            structured,
+            matched_before_filters,
+            observations,
+            available_equivalents,
+            unavailable_parents,
+        )
+        hint = (
+            no_match["explanation"]
+            + " Browse the catalog to compare visible operations by purpose."
+        )
+        if no_match["reason"] == "lexical_miss":
+            next_action = (
+                "provide_catalog_query"
+                if request.catalog_query is None
+                else "broaden_catalog_query"
+            )
+            hint += " For another lexical search, supply broader English action and target terms in catalog_query."
+        else:
+            next_action = "browse_catalog"
     navigation = catalog_navigation(entries, available_resources, available_templates)
     if request.intent:
         for domain in navigation["groups"]:
@@ -806,20 +839,7 @@ def search_catalog(
             if structured
             else {}
         ),
-        **(
-            {
-                "no_match": _diagnose_miss(
-                    request,
-                    structured,
-                    matched_before_filters,
-                    observations,
-                    available_equivalents,
-                    unavailable_parents,
-                )
-            }
-            if not groups
-            else {}
-        ),
+        **({"no_match": no_match} if no_match is not None else {}),
         "catalog_language": "en",
         **(
             {
@@ -852,20 +872,7 @@ def search_catalog(
         else "browse_catalog",
         "match_basis": basis,
         "intent": request.intent,
-        "hint": (
-            "Routes match the declared evidence source and every required value. Check prerequisites "
-            "and any conditions for obtaining those values in the selected Editor."
-        )
-        if structured
-        else (
-            "For agent selection, resend the original query with selection=agent and compare all "
-            "operations in the chosen families. Use navigation to choose by purpose "
-            "even when words do not match or lexical suggestions are incidental. Browse the selected "
-            "domain and compare action outcomes or read a listed resource. Supply intent with a tool or tool group in catalog "
-            "to browse classified actions without matching any words. catalog_query is optional. "
-            "For another lexical search, supply the action and target in English. Keep names, paths "
-            "and requested text verbatim in the eventual call."
-        ),
+        "hint": hint,
         "navigation": navigation,
         "results": [item[2] for item in matches[: request.limit]],
         "routes": selected_routes,

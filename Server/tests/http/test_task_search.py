@@ -617,3 +617,19 @@ async def test_host_inventory_only_narrows_the_current_server_list(discovery_ser
             )
         ).structured_content
         assert not results["results"] and not results["route_groups"]
+
+
+@pytest.mark.asyncio
+async def test_search_on_a_filtered_surface_reports_no_actionable_group(discovery_server):
+    build, _ = discovery_server
+    server, _ = build("core")
+    async with Client(server, mode="legacy") as client:
+        result = (
+            await client.call_tool(
+                "manage_tools",
+                {"action": "search", "query": "inspect_probe", "route_surfaces": "resources"},
+            )
+        ).structured_content
+        assert result["results"] and result["route_groups"] == []
+        assert result["next_action"] == result["recommended_action"] == "browse_catalog"
+        assert result["no_match"]["explanation"] in result["hint"]

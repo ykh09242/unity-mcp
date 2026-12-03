@@ -143,3 +143,17 @@ def test_console_read_and_clear_have_separate_intents():
     clear = result("catalog", "--tool", "read_console", "--intent", "interact")
     assert [c["action"] for c in read["actions"]] == ["get"]
     assert [c["action"] for c in clear["actions"]] == ["clear"]
+
+
+def test_empty_filtered_cli_results_keep_raw_candidates_and_offer_current_scope_navigation():
+    query = "mcpforunity://editor/state"
+    controls = result("search", query, "--route-surfaces", "resources")
+    filtered = result("search", query, "--intent", "edit", "--route-surfaces", "resources")
+    evidence = result("search", "--observation-source", "editor_live", "--intent", "edit")
+
+    assert controls["results"] and filtered["results"] == controls["results"]
+    for search in (filtered, evidence):
+        assert search["route_groups"] == [] and search["total_route_groups"] == 0
+        assert search["next_action"] == search["recommended_action"] == "browse_catalog"
+        assert search["no_match"]["explanation"] in search["hint"]
+        assert "Routes match" not in search["hint"]
