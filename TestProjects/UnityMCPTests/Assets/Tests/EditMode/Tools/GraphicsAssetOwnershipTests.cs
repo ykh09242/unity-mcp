@@ -352,9 +352,10 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Full(path) + ".meta"));
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void HiddenEffectRemovalDestroysOnlyUnsharedOwnedChild(bool sharedInSameFile)
+        [TestCase("unused")]
+        [TestCase("sameFile")]
+        [TestCase("externalFile")]
+        public void HiddenEffectRemovalPreservesPersistentIdentityAcrossProfiles(string referenceLocation)
         {
             RequireVolumes();
             var profile = Track(ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType));
@@ -363,12 +364,23 @@ namespace MCPForUnityTests.Editor.Tools
             Object bloom = AddBloom(profile);
             Object survivor = AddVolumeEffect(profile, "ColorAdjustments");
             Object sibling = null;
-            if (sharedInSameFile)
+            string siblingPath = path;
+            if (referenceLocation != "unused")
             {
                 sibling = Track(ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType));
                 Components(sibling).Add(bloom);
-                AssetDatabase.AddObjectToAsset(sibling, profile);
-                sibling = PersistSubAsset(profile, sibling);
+                if (referenceLocation == "externalFile")
+                {
+                    siblingPath = PathFor(false, "Sibling.asset");
+                    AssetDatabase.CreateAsset(sibling, siblingPath);
+                    EditorUtility.SetDirty(sibling);
+                    AssetDatabase.SaveAssetIfDirty(sibling);
+                }
+                else
+                {
+                    AssetDatabase.AddObjectToAsset(sibling, profile);
+                    sibling = PersistSubAsset(profile, sibling);
+                }
             }
             Component volume = NewVolume(profile);
             Assert.IsTrue((bloom.hideFlags & HideFlags.HideInHierarchy) != 0, "Exercise Core's real hidden effect lifetime.");
@@ -391,9 +403,9 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
             Assert.AreEqual(1, Components(profile).Count);
             Assert.IsTrue(survivor == (Object)Components(profile)[0]);
-            Assert.AreEqual(sharedInSameFile, bloom != null, "Only an unshared owned native component may be destroyed.");
+            Assert.IsTrue(bloom != null, "Unlinking must retain the persistent subasset.");
             Assert.AreEqual(survivorJson, EditorJsonUtility.ToJson(survivor));
-            if (sharedInSameFile)
+            if (sibling != null)
             {
                 Assert.AreEqual(siblingJson, EditorJsonUtility.ToJson(sibling));
                 Assert.AreEqual(bloomJson, EditorJsonUtility.ToJson(bloom));
@@ -401,12 +413,22 @@ namespace MCPForUnityTests.Editor.Tools
             }
             AssetDatabase.SaveAssetIfDirty(profile);
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            if (referenceLocation == "externalFile")
+            {
+                AssetDatabase.ImportAsset(siblingPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                sibling = AssetDatabase.LoadMainAssetAtPath(siblingPath);
+                var reference = (Object)Components(sibling)[0];
+                Assert.IsTrue(reference != null);
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(reference, out string referenceGuid, out long referenceId));
+                Assert.AreEqual(guid, referenceGuid);
+                Assert.AreEqual(bloomId, referenceId);
+            }
             Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
             Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(profile, out string actualProfileGuid, out long actualProfileId));
             Assert.AreEqual(profileGuid, actualProfileGuid);
             Assert.AreEqual(profileId, actualProfileId);
             AssertPersistentChild(profile, survivor);
-            if (sharedInSameFile)
+            if (sibling != null)
             {
                 AssertPersistentChild(profile, bloom);
                 Assert.AreEqual(siblingJson, EditorJsonUtility.ToJson(sibling));
@@ -428,7 +450,7 @@ namespace MCPForUnityTests.Editor.Tools
                     Assert.AreEqual(survivorJson, EditorJsonUtility.ToJson(asset));
                 }
             }
-            Assert.AreEqual(sharedInSameFile ? 1 : 0, bloomMatches, "Reload must preserve or remove the exact hidden child identity.");
+            Assert.AreEqual(1, bloomMatches, "Reload must preserve the exact hidden child identity.");
             Assert.AreEqual(1, survivorMatches, "The unrelated effect identity must survive reload.");
         }
 
