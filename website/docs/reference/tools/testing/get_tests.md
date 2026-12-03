@@ -34,13 +34,28 @@ A `dict` containing the Unity response. The exact shape depends on the action.
 ## Examples
 
 <!-- examples:start -->
-List the first 25 Edit Mode tests. Use the returned cursor if more items are available before choosing test selectors.
+List the first 25 Edit Mode tests whose name contains `Inventory`.
 
 ```json title="MCP arguments"
 {
   "mode": "EditMode",
+  "name_pattern": "Inventory",
   "page_size": 25
 }
 ```
+
+For the next page, copy `data.nextCursor` and `data.snapshot` from the response. Keep the same Editor, mode and name filter. For example, a first page might return the following values for the next call.
+
+```json title="MCP arguments for the next page"
+{
+  "mode": "EditMode",
+  "name_pattern": "Inventory",
+  "page_size": 25,
+  "cursor": 25,
+  "snapshot": "7c19d58aa41346319bc9646dd7fbcaf5"
+}
+```
+
+If the response omits `snapshot`, pass just the returned `nextCursor` as `cursor` with the same filters. This requests a fresh discovery at that offset. If a pinned request returns `test_discovery_snapshot_invalid`, restart with the first-page arguments. Stop when `hasMore` is false.
 <!-- examples:end -->
 

@@ -178,6 +178,41 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task TwoReadersOfSameFilter_CanContinueAfterBothFirstPages()
+        {
+            int retrievals = 0;
+            var root = Suite("Cases", Leaf("First", "Cases.First"), Leaf("Second", "Cases.Second"), Leaf("Third", "Cases.Third"));
+            var budget = TimeSpan.FromMinutes(1);
+            using var service = new TestRunnerService(
+                (_, complete) =>
+                {
+                    retrievals++;
+                    complete(root);
+                },
+                budget
+            );
+            var request = new PaginationRequest { PageSize = 1 };
+            Task<TestDiscoveryPage> ReadPage(string snapshot = null) => service.GetTestPageAsync(TestMode.EditMode, budget, request, "Cases", snapshot);
+            var readerA = await ReadPage();
+            var readerB = await ReadPage();
+            Assert.IsNotNull(readerA.Snapshot);
+            Assert.IsNotNull(readerB.Snapshot);
+            int initialRetrievals = retrievals;
+            foreach (var expected in new[] { "Second", "Third" })
+            {
+                request.Cursor = readerA.NextCursor.Value;
+                readerA = await ReadPage(readerA.Snapshot);
+                request.Cursor = readerB.NextCursor.Value;
+                readerB = await ReadPage(readerB.Snapshot);
+                Assert.AreEqual(expected, readerA.Items.Single()["name"]);
+                Assert.AreEqual(expected, readerB.Items.Single()["name"]);
+            }
+            Assert.IsNull(readerA.NextCursor);
+            Assert.IsNull(readerB.NextCursor);
+            Assert.AreEqual(initialRetrievals, retrievals);
+        }
+
+        [Test]
         public async Task SequentialPages_ReuseOneTraversalAndRejectInvalidatedRevision()
         {
             int reads = 0,

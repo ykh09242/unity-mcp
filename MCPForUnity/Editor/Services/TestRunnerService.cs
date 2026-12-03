@@ -277,10 +277,9 @@ namespace MCPForUnity.Editor.Services
                 {
                     if (revision != _discoveryRevision)
                         throw new InvalidDiscoverySnapshotException();
-                    // A fresh first page observes dynamic cases even without an assembly reload.
-                    _discoverySnapshots.RemoveAll(entry => entry.Matches(mode, filter));
                     if (results.HasMore && candidate.Rows != null)
                     {
+                        // Other readers may still be paging an earlier snapshot of the same filter.
                         if (_discoverySnapshots.Count >= 4)
                             _discoverySnapshots.RemoveAt(0);
                         candidate.Expires = EditorApplication.timeSinceStartup + 300;
