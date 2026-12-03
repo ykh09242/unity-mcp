@@ -2589,31 +2589,36 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
-        [Test]
-        public void FullSetup_AllClipRangesInvalid_PreservesExistingSlicesAndMeta()
+        [TestCase(false, false, false)]
+        [TestCase(true, false, false)]
+        [TestCase(false, true, false)]
+        [TestCase(true, true, true)]
+        public void FullSetup_AllClipsInvalid_PreservesExistingSlicesAndMeta(bool deriveCols, bool deriveRows, bool missingName)
         {
-            string path = CreateSheet("range", 2, 1);
+            int cols = deriveRows && !deriveCols ? 1 : 2;
+            int rows = cols == 1 ? 2 : 1;
+            string path = CreateSheet("range", cols, rows);
             Assert.IsTrue(Slice(path, 1, 1).Value<bool>("success"));
             var spritesBefore = SpritesOf(path);
             string meta = AssetPathUtility.GetFullAssetPath(path) + ".meta";
             byte[] metaBefore = File.ReadAllBytes(meta);
             string output = $"{TempRoot}/NewClips";
 
-            var result = Run(
-                new JObject
-                {
-                    ["action"] = "full_setup",
-                    ["path"] = path,
-                    ["cols"] = 2,
-                    ["output_dir"] = output,
-                    ["clips"] = new JArray(new JObject { ["name"] = "walk", ["end_frame"] = 2 }),
-                }
-            );
+            var request = new JObject
+            {
+                ["action"] = "full_setup",
+                ["path"] = path,
+                ["output_dir"] = output,
+                ["clips"] = new JArray(missingName ? new JObject() : new JObject { ["name"] = "walk", ["end_frame"] = 2 }),
+            };
+            request[deriveCols ? "frame_width" : "cols"] = deriveCols ? Cell : cols;
+            request[deriveRows ? "frame_height" : "rows"] = deriveRows ? Cell : rows;
+            var result = Run(request);
 
             Assert.IsFalse(result.Value<bool>("success"));
             Assert.AreEqual("setup_clips", result.Value<string>("step"));
-            Assert.That(result["diagnostics"].ToString(), Does.Contain("CLIP_BAD_RANGE"));
-            Assert.That(ErrorText(result), Does.Contain("end_frame 2"));
+            Assert.That(result["diagnostics"].ToString(), Does.Contain(missingName ? "CLIP_NO_NAME" : "CLIP_BAD_RANGE"));
+            Assert.That(ErrorText(result), Does.Contain(missingName ? "name is missing" : "end_frame 2"));
             CollectionAssert.AreEqual(spritesBefore, SpritesOf(path));
             CollectionAssert.AreEqual(metaBefore, File.ReadAllBytes(meta));
             Assert.IsFalse(AssetDatabase.IsValidFolder(output));

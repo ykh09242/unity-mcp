@@ -254,7 +254,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
 
         // ── SliceSheet ───────────────────────────────────────────────────────
 
-        public static object SliceSheet(JObject @params, SpriteDiagnosticBuilder diagnostics)
+        public static object SliceSheet(JObject @params, SpriteDiagnosticBuilder diagnostics, Action<int> validateFrameCount = null)
         {
             if (!SpriteParams.TryReadAssetPath(@params, "path", out string path, out string pathError))
                 return diagnostics.Fail("BAD_PARAM", pathError);
@@ -319,10 +319,17 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             if (!SpriteParams.TryReadString(@params, "base_name", Path.GetFileNameWithoutExtension(path), out string baseName, out string nameError))
                 return diagnostics.Fail("BAD_PARAM", nameError);
 
+            var gridFailure = ResolveGrid(importer, diagnostics, ref cols, ref rows, ref frameW, ref frameH, out int texH);
+            if (gridFailure != null)
+                return gridFailure;
+            validateFrameCount?.Invoke(cols * rows);
+            if (diagnostics.HasErrors)
+                return diagnostics.Fail();
+
             var snapshot = new ImporterSnapshot(importer);
             try
             {
-                return SliceTexture(baseName, diagnostics, path, importer, snapshot, cols, rows, frameW, frameH, filterMode);
+                return SliceTexture(baseName, diagnostics, path, importer, snapshot, cols, rows, frameW, frameH, texH, filterMode);
             }
             catch
             {
@@ -339,24 +346,21 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             }
         }
 
-        private static object SliceTexture(
-            string baseName,
-            SpriteDiagnosticBuilder diagnostics,
-            string path,
+        private static object ResolveGrid(
             TextureImporter importer,
-            ImporterSnapshot snapshot,
-            int cols,
-            int rows,
-            int frameW,
-            int frameH,
-            FilterMode filterMode
+            SpriteDiagnosticBuilder diagnostics,
+            ref int cols,
+            ref int rows,
+            ref int frameW,
+            ref int frameH,
+            out int texH
         )
         {
             // Sprite rects are in source pixels; texture.width/height is the imported size,
             // which Max Size shrinks. Measured on 6000.6.4f1: a 4096x256 sheet at the default
             // Max Size of 2048 imported at 2048x128, and an 8-column grid cut from that size
             // gave 8 sprites over the left half of the sheet, each half a frame, as a success.
-            importer.GetSourceTextureWidthAndHeight(out int texW, out int texH);
+            importer.GetSourceTextureWidthAndHeight(out int texW, out texH);
 
             if (frameW <= 0)
                 frameW = texW / cols;
@@ -421,7 +425,25 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 );
             }
 
-            var metas = new SpriteMetaData[(int)totalFrames];
+            return null;
+        }
+
+        private static object SliceTexture(
+            string baseName,
+            SpriteDiagnosticBuilder diagnostics,
+            string path,
+            TextureImporter importer,
+            ImporterSnapshot snapshot,
+            int cols,
+            int rows,
+            int frameW,
+            int frameH,
+            int texH,
+            FilterMode filterMode
+        )
+        {
+            int totalFrames = cols * rows;
+            var metas = new SpriteMetaData[totalFrames];
             for (int r = 0; r < rows; r++)
             {
                 for (int c = 0; c < cols; c++)

@@ -95,15 +95,14 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     return Stop("add_to_scene", diagnostics);
             }
 
-            string refusedStep = PreflightDestinations(clipsToken, outputDir, controllerPath, overwrite, PredictSpriteCount(@params), diagnostics);
-            if (refusedStep != null)
-                return Stop(refusedStep, diagnostics);
-
             // ── Step 1: Slice ──────────────────────────────────────────────────
 
-            SpriteImportSetup.SliceSheet(@params, diagnostics);
+            string refusedStep = null;
+            SpriteImportSetup.SliceSheet(@params, diagnostics, frameCount =>
+                refusedStep = PreflightDestinations(clipsToken, outputDir, controllerPath, overwrite, frameCount, diagnostics)
+            );
             if (diagnostics.HasErrors)
-                return Stop("slice_sheet", diagnostics);
+                return Stop(refusedStep ?? "slice_sheet", diagnostics);
 
             // ── Step 2: Clips ──────────────────────────────────────────────────
 
@@ -244,28 +243,12 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
 
         // Inspect predictable output refusals before the first importer or asset mutation.
         // The builders keep their checks too: project import callbacks can change the paths.
-        private static int? PredictSpriteCount(JObject parameters)
-        {
-            // Explicit columns/rows fix the successful slice count without importing. If a
-            // dimension is derived from source pixels, leave the count unknown here.
-            if (
-                !SpriteParams.TryReadWholeNumber(parameters, "cols", 0, out int cols, out _)
-                || !SpriteParams.TryReadWholeNumber(parameters, "rows", 0, out int rows, out _)
-                || !SpriteParams.TryReadWholeNumber(parameters, "frame_height", 0, out int frameHeight, out _)
-            )
-                return null;
-            if ((parameters["rows"] == null || parameters["rows"].Type == JTokenType.Null) && frameHeight <= 0)
-                rows = 1;
-            long count = (long)cols * rows;
-            return cols > 0 && rows > 0 && count <= int.MaxValue ? (int?)count : null;
-        }
-
         private static string PreflightDestinations(
             JArray clips,
             string outputDir,
             string controllerPath,
             bool overwrite,
-            int? spriteCount,
+            int spriteCount,
             SpriteDiagnosticBuilder diagnostics
         )
         {
@@ -285,31 +268,10 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             var skippedClips = new SpriteDiagnosticBuilder();
             int existingClips = 0;
             int folderClips = 0;
-            bool uncertainClips = false;
             foreach (var clip in clips)
             {
-                (string name, string path, int startFrame, int frameCount, float fps, bool loop, float duration) definition;
-                if (spriteCount.HasValue)
-                {
-                    if (!SpriteClipDefinition.TryRead(clip, spriteCount.Value, outputDir, skippedClips, out definition))
-                        continue;
-                }
-                else
-                {
-                    // With an unknown slice count, reject a path conflict only for a clip
-                    // eligible at every possible positive count. Range/default-end and duration
-                    // validity are monotonic between these endpoints; uncertain clips stay with
-                    // the builders' execution checks rather than blocking a valid skipped clip.
-                    var predictionDiagnostics = new SpriteDiagnosticBuilder();
-                    if (
-                        !SpriteClipDefinition.TryRead(clip, 1, outputDir, predictionDiagnostics, out definition)
-                        || !SpriteClipDefinition.TryRead(clip, int.MaxValue, outputDir, predictionDiagnostics, out _)
-                    )
-                    {
-                        uncertainClips = true;
-                        continue;
-                    }
-                }
+                if (!SpriteClipDefinition.TryRead(clip, spriteCount, outputDir, skippedClips, out var definition))
+                    continue;
                 string name = definition.name;
                 string clipPath = definition.path;
                 if (Directory.Exists(AssetPathUtility.GetFullAssetPath(clipPath)))
@@ -336,7 +298,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             }
             // A skipped destination can coexist with valid new clips. Preserve that successful
             // partial setup and let the builder emit its warnings exactly once at execution.
-            if (!uncertainClips && plannedPaths.Count == 0)
+            if (plannedPaths.Count == 0)
             {
                 var skippedDiagnostics = skippedClips.Build();
                 foreach (var skipped in skippedDiagnostics)
