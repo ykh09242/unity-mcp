@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 24
+ANALYSIS_VERSION = 25
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1481,8 +1481,6 @@ class Catalog:
     @classmethod
     def _member_keys(cls, asset):
         keys = cls.asset_keys(asset)
-        if asset.get("_excluded"):
-            return keys
         # Keep each folder's GUID order at catalog-update time. Multiple aliases
         # share one membership. Incremental hashing bounds the space for deep
         # paths without retaining a copy of every progressively longer prefix.
@@ -1659,15 +1657,12 @@ class Catalog:
                     if prefix.count("/") <= lookups.MAX_PREFIX_DEPTH
                     else lookups.ANY
                 )
+            keys.append(
+                ("resources-prefix", sha256(prefix.encode("utf-8", "surrogatepass")).hexdigest())
+            )
             if target_order:
                 # The folder index lookup replaces one descendant-prefix seek.
                 visit()
-                keys.append(
-                    (
-                        "resources-prefix",
-                        sha256(prefix.encode("utf-8", "surrogatepass")).hexdigest(),
-                    )
-                )
                 matches = self._ordered_matches(keys, visit)
             else:
                 matches = self._resource_matches(key, prefix, visit)
@@ -1675,9 +1670,7 @@ class Catalog:
             matches = self._ordered_matches(keys, visit)
         first = next(matches, None)
         if first is None:
-            if (scheme, key) in self.blocked or (
-                scheme == "addressables" and ("addressables_label", key) in self.blocked
-            ):
+            if any(candidate in self.blocked for candidate in keys):
                 yield None, "excluded"
                 return
             if scheme in {"addressables", "addressables_label"}:

@@ -130,6 +130,38 @@ async def test_catalog_key_changes_only_reanalyze_matching_lookups(setup, reopen
 
 
 @pytest.mark.asyncio
+async def test_load_all_reconciles_missing_excluded_and_mixed_folder_members(setup):
+    store, workspace, editor, engine = setup
+    workspace.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    owner = editor.add(
+        1, "Assets/Loader.cs", 'class C { void M() { UnityEngine.Resources.LoadAll("Group"); } }'
+    )
+    assert await engine.reconcile()
+    assert [issue["reason"] for issue in workspace.diagnostics(owner)["issues"]] == [
+        "key_not_found"
+    ]
+    hidden = editor.add(
+        2,
+        "Assets/Private/Resources/Group/Leaf.prefab",
+        keys=[{"scheme": "resources", "value": "Group/Leaf"}],
+    )
+    assert await engine.reconcile()
+    assert not store.query(owner)["edges"] and not workspace.diagnostics(owner)["issues"]
+    assert workspace.key_admission().resolve_detail("resources", "Group/", "all")[1] == "excluded"
+    visible = editor.add(
+        3,
+        "Assets/Resources/Group/Visible.prefab",
+        keys=[{"scheme": "resources", "value": "Group/Visible"}],
+    )
+    assert await engine.reconcile()
+    assert [edge["target"] for edge in store.query(owner)["edges"]] == [visible]
+    assert not workspace.diagnostics(owner)["issues"]
+    workspace.set_policy({"exclude": []}, expected_version=1)
+    assert await engine.reconcile()
+    assert {edge["target"] for edge in store.query(owner)["edges"]} == {hidden, visible}
+
+
+@pytest.mark.asyncio
 async def test_excluded_catalog_key_replaces_missing_issue_until_removed(setup):
     _, workspace, editor, engine = setup
     workspace.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
