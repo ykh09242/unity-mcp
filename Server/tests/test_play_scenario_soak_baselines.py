@@ -82,7 +82,9 @@ def test_registered_name_never_overwrites_original_reference(tmp_path):
     assert registry.read_bytes() == before
 
 
-@pytest.mark.parametrize("damage", ["unknown", "mismatch", "legacy", "unsupported"])
+@pytest.mark.parametrize(
+    "damage", ["unknown", "mismatch", "legacy", "unsupported", "opposite_mode", "missing_mode"]
+)
 def test_named_selection_refuses_unknown_or_incompatible_environment(tmp_path, damage):
     registry = tmp_path / "registry.json"
     left = _known_evidence(tmp_path / "left", [0, 1, 2])
@@ -91,6 +93,8 @@ def test_named_selection_refuses_unknown_or_incompatible_environment(tmp_path, d
     baselines.set_baseline_pin(registry, "stable", (True, "Reviewed"))
     if damage == "legacy":
         right = _evidence(tmp_path / "legacy", [0, 2, 3])
+    elif damage in {"opposite_mode", "missing_mode"}:
+        _change_reproduction(right, batch_mode=False if damage == "opposite_mode" else None)
     else:
         change = {
             "unknown": {"runtime_version": None},

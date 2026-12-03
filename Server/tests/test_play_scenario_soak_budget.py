@@ -153,6 +153,19 @@ def test_recorded_environment_knowns_remove_unverified_diagnostic_claims(tmp_pat
     # Then: canonical environment evidence is exposed without inventing flat legacy facts.
     assert result.status == "compared" and result.environment_unverified == []
     assert result.baseline["environment"] == ENVIRONMENT and result.baseline["platform"] is None
+    assert result.baseline["batch_mode"] is True
+
+
+@pytest.mark.parametrize("mode", [False, None])
+def test_budget_requires_matching_known_batch_mode(tmp_path, mode):
+    baseline = _known_evidence(tmp_path / "left", [0, 1, 2])
+    candidate = _known_evidence(tmp_path / "right", [0, 1, 2])
+    _change_reproduction(candidate, batch_mode=mode)
+    if mode is None:
+        diagnostic = compare_soak_metrics(baseline, candidate)
+        assert "batch_mode" in diagnostic.environment_unverified
+    with pytest.raises(SoakComparisonError, match="batch_mode"):
+        check_soak_budget(baseline, candidate, _policy(tmp_path / "policy.json"))
 
 
 @pytest.mark.parametrize(

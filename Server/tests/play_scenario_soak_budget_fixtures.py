@@ -17,7 +17,7 @@ ENVIRONMENT = {
 
 def _known_evidence(directory, values):
     result = _evidence(directory, values)
-    _change_reproduction(result, environment=ENVIRONMENT)
+    _change_reproduction(result, environment=ENVIRONMENT, batch_mode=True)
     return result
 
 

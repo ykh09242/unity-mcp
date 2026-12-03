@@ -71,6 +71,7 @@ class _Environment(BaseModel):
     runtime: Label | None = None
     scripting_backend: Label | None = None
     architecture: Label | None = None
+    batch_mode: bool | None = None
     environment: RecordedEnvironment | None = None
 
 
@@ -225,6 +226,10 @@ def require_compatible(baseline: SavedSoak, candidate: SavedSoak) -> list[str]:
         if left != right:
             raise SoakContractError(f"Incompatible {label}")
     unknown = []
+    if baseline.environment.batch_mode is None or candidate.environment.batch_mode is None:
+        unknown.append("batch_mode")
+    elif baseline.environment.batch_mode != candidate.environment.batch_mode:
+        raise SoakContractError("Incompatible recorded environment: batch_mode")
     for field in ENVIRONMENT_FIELDS:
         left, right = getattr(baseline.environment, field), getattr(candidate.environment, field)
         if left is None or right is None:

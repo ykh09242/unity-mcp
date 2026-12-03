@@ -129,13 +129,15 @@ def check_soak_budget(baseline: Path, candidate: Path, policy_path: Path) -> Soa
         ) from exc
     left, right = _read_history(baseline, "baseline"), _read_history(candidate, "candidate")
     try:
-        require_compatible(left, right)
+        unknown = require_compatible(left, right)
         for history in (left, right):
             if history.environment.environment is None:
                 raise SoakComparisonError(
                     "Budget requires a recorded schema-1 environment snapshot"
                 )
             history.environment.environment.require_budget_support()
+        if "batch_mode" in unknown:
+            raise SoakComparisonError("Budget requires a known batch_mode for both runs")
     except ValueError as exc:
         raise SoakComparisonError(str(exc)) from exc
     metrics = tuple(
