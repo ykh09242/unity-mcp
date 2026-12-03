@@ -4,9 +4,12 @@
 `build`, `package`, `scenario`, `recording`, `auditor`, or `test`. The `package`
 kind includes list/search queries, mutations, and resolve. The `scenario` kind
 covers individual jobs. Use the original Editor and job ID from the domain tool.
-`wait_timeout=0` makes one status query. Positive values bound the observation to
-at most 60 seconds. Native jobs retain their original deadlines and can outlive
-any number of explicitly requested waits.
+`wait_timeout=0` performs one polling iteration. For a test job, that iteration
+requests the first page of failed tests. If the page is unavailable, it queries
+the same job on the same connection once more for its retained summary. A
+terminal summary recovered this way includes `result_page_available=false`.
+Positive values bound the observation to at most 60 seconds. Native jobs retain
+their original deadlines and can outlive any number of explicitly requested waits.
 
 When `unity-mcp packages list` or `unity-mcp packages search` returns a pending
 receipt, use the printed `packages status` command to fetch the original job's
