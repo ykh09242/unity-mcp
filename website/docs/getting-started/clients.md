@@ -129,7 +129,7 @@ This beta checkout uses the following immutable server source. Unity and Python 
         "--python",
         ">=3.11",
         "--from",
-        "https://github.com/ykh09242/unity-mcp/archive/ed1d752d50d73fffdefc99aa46cc9dcc32ef7fa6.zip#subdirectory=Server",
+        "https://github.com/ykh09242/unity-mcp/archive/02f5fb1072a22275d25d72a1ec148dbecd1a2ef9.zip#subdirectory=Server",
         "mcp-for-unity",
         "--transport",
         "stdio"
