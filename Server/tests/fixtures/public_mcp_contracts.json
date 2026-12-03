@@ -23804,34 +23804,6 @@
               {
                 "if": {
                   "properties": {
-                    "catalog_fingerprint": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "catalog_fingerprint"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "action": {
-                      "enum": [
-                        "search",
-                        "catalog"
-                      ]
-                    },
-                    "selection": {
-                      "const": "agent"
-                    }
-                  },
-                  "required": [
-                    "selection"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
                     "action": {
                       "enum": [
                         "read_resource",
@@ -23916,6 +23888,13 @@
                 }
               },
               {
+                "else": {
+                  "properties": {
+                    "catalog_fingerprint": {
+                      "type": "null"
+                    }
+                  }
+                },
                 "if": {
                   "anyOf": [
                     {
@@ -56041,34 +56020,6 @@
               {
                 "if": {
                   "properties": {
-                    "catalog_fingerprint": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "catalog_fingerprint"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "action": {
-                      "enum": [
-                        "search",
-                        "catalog"
-                      ]
-                    },
-                    "selection": {
-                      "const": "agent"
-                    }
-                  },
-                  "required": [
-                    "selection"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
                     "action": {
                       "enum": [
                         "read_resource",
@@ -56153,6 +56104,13 @@
                 }
               },
               {
+                "else": {
+                  "properties": {
+                    "catalog_fingerprint": {
+                      "type": "null"
+                    }
+                  }
+                },
                 "if": {
                   "anyOf": [
                     {
