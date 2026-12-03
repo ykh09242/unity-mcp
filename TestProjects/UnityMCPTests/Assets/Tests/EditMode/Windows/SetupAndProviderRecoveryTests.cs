@@ -353,7 +353,7 @@ namespace MCPForUnityTests.EditMode.Windows
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN", null);
                 Environment.SetEnvironmentVariable("UNITY_MCP_LOCAL_AUTH_TOKEN_FILE", tokenFile);
                 WithReadySetup(
-                    (window, _) =>
+                    (window, dependencyProbe) =>
                     {
                         var codex = new SetupCodexClient(originalCodexFile);
                         var http = new SetupHttpClient(configFile);
