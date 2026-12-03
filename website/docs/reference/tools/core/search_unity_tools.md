@@ -14,7 +14,7 @@ description: "Search Unity tools, actions and readable resources without changin
 
 ## Description
 
-Search Unity tools, actions and readable resources without changing selection or invoking Unity. For exhaustive browsing, pass "selection": "agent". Omit query for requests over 512 characters and use the original locally to choose families. Supply all search fields together at the top level or in one query object. To open a family, set "family" to its returned ID in open_family.arguments. Follow next_offset. For lexical or required evidence searches, use selection=ranked. catalog_query, intent, observation_source and required_values are ranked only. Inspect route_groups for invocations and evidence limits, or no_match for scoped alternatives.
+Search Unity tools, actions and readable resources without changing selection or invoking Unity. For exhaustive browsing, pass "selection": "agent". Omit query for requests over 512 characters and use the original locally to choose families. Supply all search fields together at the top level or in one query object. To open a family, set "family" to its returned ID in open_family.arguments. Follow next_call. For lexical or required evidence searches, use selection=ranked. catalog_query, intent, observation_source and required_values are ranked only. Inspect route_groups for invocations and evidence limits, or no_match for scoped alternatives.
 
 ## Parameters
 
@@ -31,7 +31,8 @@ Search Unity tools, actions and readable resources without changing selection or
 | `host_tool_evidence` | `HostToolEvidence \| None` | — | Bounded exact-name checks from this host on the same connection and target. Use instead of host_tool_names. Incomplete misses stay unknown. |
 | `selection` | `Literal['ranked', 'agent']` | — | Choose agent for exhaustive browsing or ranked for lexical and required evidence search. |
 | `family` | `str \| None` | — | Agent browse only. Provide an exact family ID. query is optional. |
-| `offset` | `int` | — | Agent browse only. Follow next_offset. |
+| `catalog_fingerprint` | `str \| None` | — | Agent browse only. Copy from the preceding catalog page. |
+| `offset` | `int` | — | Agent browse only. Follow next_call. |
 | `unity_instance` | `str \| int \| None` | — | Target Unity instance for this call: Name@hash or hash prefix; an integer selects only that exact port over stdio and is rejected over HTTP. Read mcpforunity://instances for available targets. Omit to use the legacy active selection or the sole available instance. |
 
 ## Returns

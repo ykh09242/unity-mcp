@@ -15124,6 +15124,32 @@
                 ],
                 "default": null
               },
+              "offset": {
+                "anyOf": [
+                  {
+                    "maximum": 20,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "page_size": {
+                "anyOf": [
+                  {
+                    "maximum": 20,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "repeat_count": {
                 "anyOf": [
                   {
@@ -23778,6 +23804,34 @@
               {
                 "if": {
                   "properties": {
+                    "catalog_fingerprint": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "catalog_fingerprint"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "search",
+                        "catalog"
+                      ]
+                    },
+                    "selection": {
+                      "const": "agent"
+                    }
+                  },
+                  "required": [
+                    "selection"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
                     "action": {
                       "enum": [
                         "read_resource",
@@ -23935,6 +23989,9 @@
                           }
                         ],
                         "properties": {
+                          "catalog_fingerprint": {
+                            "type": "null"
+                          },
                           "family": {
                             "type": "null"
                           },
@@ -24330,6 +24387,18 @@
                 ],
                 "default": null
               },
+              "catalog_fingerprint": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "catalog_query": {
                 "anyOf": [
                   {
@@ -24592,6 +24661,9 @@
                             }
                           ],
                           "properties": {
+                            "catalog_fingerprint": {
+                              "type": "null"
+                            },
                             "family": {
                               "type": "null"
                             },
@@ -24655,6 +24727,18 @@
                       }
                     ],
                     "properties": {
+                      "catalog_fingerprint": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
                       "catalog_query": {
                         "anyOf": [
                           {
@@ -29953,6 +30037,9 @@
                     }
                   ],
                   "properties": {
+                    "catalog_fingerprint": {
+                      "type": "null"
+                    },
                     "family": {
                       "type": "null"
                     },
@@ -30036,6 +30123,18 @@
               }
             ],
             "properties": {
+              "catalog_fingerprint": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "catalog_query": {
                 "anyOf": [
                   {
@@ -30221,6 +30320,9 @@
                             }
                           ],
                           "properties": {
+                            "catalog_fingerprint": {
+                              "type": "null"
+                            },
                             "family": {
                               "type": "null"
                             },
@@ -30284,6 +30386,18 @@
                       }
                     ],
                     "properties": {
+                      "catalog_fingerprint": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
                       "catalog_query": {
                         "anyOf": [
                           {
@@ -47247,6 +47361,32 @@
                 ],
                 "default": null
               },
+              "offset": {
+                "anyOf": [
+                  {
+                    "maximum": 20,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "page_size": {
+                "anyOf": [
+                  {
+                    "maximum": 20,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "repeat_count": {
                 "anyOf": [
                   {
@@ -55901,6 +56041,34 @@
               {
                 "if": {
                   "properties": {
+                    "catalog_fingerprint": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "catalog_fingerprint"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "search",
+                        "catalog"
+                      ]
+                    },
+                    "selection": {
+                      "const": "agent"
+                    }
+                  },
+                  "required": [
+                    "selection"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
                     "action": {
                       "enum": [
                         "read_resource",
@@ -56058,6 +56226,9 @@
                           }
                         ],
                         "properties": {
+                          "catalog_fingerprint": {
+                            "type": "null"
+                          },
                           "family": {
                             "type": "null"
                           },
@@ -56453,6 +56624,18 @@
                 ],
                 "default": null
               },
+              "catalog_fingerprint": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "catalog_query": {
                 "anyOf": [
                   {
@@ -56715,6 +56898,9 @@
                             }
                           ],
                           "properties": {
+                            "catalog_fingerprint": {
+                              "type": "null"
+                            },
                             "family": {
                               "type": "null"
                             },
@@ -56778,6 +56964,18 @@
                       }
                     ],
                     "properties": {
+                      "catalog_fingerprint": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
                       "catalog_query": {
                         "anyOf": [
                           {
@@ -62076,6 +62274,9 @@
                     }
                   ],
                   "properties": {
+                    "catalog_fingerprint": {
+                      "type": "null"
+                    },
                     "family": {
                       "type": "null"
                     },
@@ -62159,6 +62360,18 @@
               }
             ],
             "properties": {
+              "catalog_fingerprint": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "catalog_query": {
                 "anyOf": [
                   {
@@ -62344,6 +62557,9 @@
                             }
                           ],
                           "properties": {
+                            "catalog_fingerprint": {
+                              "type": "null"
+                            },
                             "family": {
                               "type": "null"
                             },
@@ -62407,6 +62623,18 @@
                       }
                     ],
                     "properties": {
+                      "catalog_fingerprint": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
                       "catalog_query": {
                         "anyOf": [
                           {

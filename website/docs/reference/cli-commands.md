@@ -3077,6 +3077,8 @@ Read retained terminal reports once; history outcomes do not change query succes
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | --name | text | optional | nargs=1 | — | — | Optional saved scenario name filter. |
+| --page-size | integer range: [1..20] | optional | nargs=1 | — | — | List a page of compact job IDs. |
+| --offset | integer range: [0..20] | optional | nargs=1 | — | — | Start a summary page at next_offset. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp play-scenario run`
@@ -3152,6 +3154,8 @@ Query retained native suite reports once.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | --name | text | optional | nargs=1 | — | — |  |
+| --page-size | integer range: [1..20] | optional | nargs=1 | — | — | List a page of compact suite IDs. |
+| --offset | integer range: [0..20] | optional | nargs=1 | — | — | Start a summary page at next_offset. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp play-scenario suite-run`
@@ -4431,6 +4435,15 @@ Describe NAME for this CLI connection; hidden-tool causes may be unknown.
 | --protocol | choice: auto, legacy | optional | nargs=1 | "auto" | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
+## `unity-mcp tool families`
+
+Print the complete offline family directory as compact JSON in one call.
+
+| Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| --route-surfaces | choice: both, tools, resources | optional | nargs=1 | "both" | — | Select which invocation surfaces to include. |
+| --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
+
 ## `unity-mcp tool list`
 
 List project custom tools, or the live MCP inventory with --advertised.
@@ -4438,6 +4451,15 @@ List project custom tools, or the live MCP inventory with --advertised.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | --advertised | boolean | optional | nargs=1, flag | — | — | Read all tools advertised by the connected MCP server. |
+| --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
+
+## `unity-mcp tool read-skill`
+
+Print an offline packaged skill file by its exact skill:// URI.
+
+| Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| uri | text | required | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp tool scaffold`
@@ -4476,6 +4498,7 @@ Search the offline local catalog by task purpose, without a Unity connection. Op
 | --selection | choice: ranked, agent | optional | nargs=1 | "ranked" | — | Use agent for exhaustive browsing or ranked for lexical and required evidence search. |
 | --family | text | optional | nargs=1 | — | — | Agent browse only. An exact family ID. QUERY is optional. |
 | --offset | integer range: [0..None] | optional | nargs=1 | 0 | — | Agent selection page offset. |
+| --catalog-fingerprint | text | optional | nargs=1 | — | — | Agent selection fingerprint returned by the preceding page. |
 | --catalog-query | text | optional | nargs=1 | — | — | Ranked search only. Alternate terms such as a known API identifier. |
 | --intent | choice: observe, interact, edit | optional | nargs=1 | — | — | Ranked search only. Filter routes by the requested outcome. |
 | --observation-source | choice: editor_live, asset_file, imported_asset, compile_job, scenario_job | optional | nargs=1 | — | — | Ranked search only. Require this evidence source. QUERY is optional. |
