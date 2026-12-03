@@ -1,6 +1,8 @@
 """Tool listing and inspection of actual server-advertised schemas."""
 
-from typing import get_args
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, get_args
 
 import click
 
@@ -12,6 +14,22 @@ from cli.commands.custom_tool_scaffold import scaffold_command
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error
 from cli.utils.connection import run_list_custom_tools, handle_unity_errors
+
+if TYPE_CHECKING:
+    from services.registry.action_catalog import CatalogEntry, CatalogResource
+
+
+def _load_offline_catalog() -> tuple[list[CatalogEntry], list[CatalogResource]]:
+    from pathlib import Path
+
+    import services.resources as resources_package
+    import services.tools as tools_package
+    from services.registry import get_registered_resources, get_registered_tools
+    from utils.module_discovery import discover_modules
+
+    list(discover_modules(Path(tools_package.__file__).parent, tools_package.__name__))
+    list(discover_modules(Path(resources_package.__file__).parent, resources_package.__name__))
+    return get_registered_tools(), get_registered_resources()
 
 
 def _list_custom_tools() -> None:
@@ -145,14 +163,8 @@ def search(
     QUERY is optional for agent browsing. Omit it for requests over 512 characters.
     Advertisement and project readiness remain unobserved in this offline scope.
     """
-    from pathlib import Path
-
-    import services.resources as resources_package
-    import services.tools as tools_package
     from pydantic import ValidationError
-    from services.registry import get_registered_resources, get_registered_tools
     from services.registry.task_search import SearchRequest, search_catalog
-    from utils.module_discovery import discover_modules
 
     try:
         request = SearchRequest(
@@ -171,13 +183,8 @@ def search(
     except ValidationError as error:
         detail = error.errors(include_input=False)[0]
         raise click.UsageError(detail["msg"]) from error
-    list(discover_modules(Path(tools_package.__file__).parent, tools_package.__name__))
-    list(discover_modules(Path(resources_package.__file__).parent, resources_package.__name__))
-    result = search_catalog(
-        request,
-        get_registered_tools(),
-        resources=get_registered_resources(),
-    )
+    entries, resources = _load_offline_catalog()
+    result = search_catalog(request, entries, resources=resources)
     config = get_config()
     from cli.utils.resource_guidance import add_resource_guidance
 
@@ -215,6 +222,35 @@ def search(
         click.echo(format_task_search(result, config))
     else:
         click.echo(format_output(result, config.format))
+
+
+@tool.command("families")
+@click.option(
+    "--route-surfaces",
+    type=click.Choice(get_args(RouteSurfaces)),
+    default="both",
+    show_default=True,
+    help="Select which invocation surfaces to include.",
+)
+def families(route_surfaces: RouteSurfaces) -> None:
+    """Print the complete offline family directory as compact JSON in one call."""
+    import json
+    from services.registry.family_catalog import local_family_directory
+
+    entries, resources = _load_offline_catalog()
+    directory = local_family_directory(entries, resources, route_surfaces)
+    result = {
+        "scope": "local_catalog",
+        "route_surfaces": route_surfaces,
+        "readiness": "unobserved",
+        "total": len(directory),
+        "families": [
+            {field: row[field] for field in ("family", "kind", "purpose", "count")}
+            for row in directory
+        ],
+        "hint": "Open a family with tool search --selection agent --family ID.",
+    }
+    click.echo(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
 
 
 @tool.command("catalog")

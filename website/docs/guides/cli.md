@@ -22,16 +22,19 @@ For another installed Unity revision, use its `mcpServerSource`. If `unity-mcp` 
 
 ## Find a tool in the user's language
 
-Use `--selection agent` to open the family directory. Read through its last `next_offset`,
-then open each relevant family. Compare the purposes, inputs and effects with the complete
-request in context. `QUERY` is optional for agent browsing. Omit it for requests over 512
-characters.
+Use `tool families` for the complete offline directory in one compact JSON response. Add
+`--route-surfaces tools` or `--route-surfaces resources` to narrow the list. Open each relevant
+family, then compare its purposes, inputs and effects with the complete request in context.
 
 ```bash
-unity-mcp --format json tool search --selection agent --limit 20
+unity-mcp tool families
+unity-mcp tool search --selection agent --family manage_scene --limit 20
 ```
 
-Use `--family ID` to expand a returned family and `--offset N` for the next page.
+The paged directory remains available through `tool search --selection agent` without
+`--family`. For either paged view, run the returned `next_command` to keep the same scope,
+offset and catalog fingerprint. If the catalog changes, restart from the first page.
+`QUERY` is optional for agent browsing. Omit it for requests over 512 characters.
 The CLI browses local declarations. In an MCP session, `search_unity_tools` uses the host's
 public catalog. Agents interpret the original language. The server uses no search model.
 A plain `tool search QUERY` matches catalog words and exact identifiers. For a required
