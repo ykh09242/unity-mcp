@@ -23,7 +23,7 @@ Manages Unity materials (properties, colors, shaders, render state). Read-only a
 | `action` | `Literal['ping', 'create', 'set_material_shader_property', 'set_material_color', 'assign_material_to_renderer', 'set_renderer_color', 'get_material_info', 'get_render_state', 'set_render_state']` | yes | Action to perform. |
 | `material_path` | `str \| None` | — | Path to material asset (Assets/...) |
 | `property` | `str \| None` | — | Shader property name (e.g., _BaseColor, _MainTex) |
-| `shader` | `str \| None` | — | Shader name (default: Standard) |
+| `shader` | `str \| None` | — | Shader name or alias for create. Omit for the pipeline default. An unavailable name fails. |
 | `properties` | `dict[str, Any] \| str \| None` | — | Initial properties to set as {name: value} dict. |
 | `value` | `list[Any] \| dict[str, Any] \| float \| int \| str \| bool \| None` | — | Value to set: scalar, color/vector array or object, texture path or {"find": "Assets/...", "method": "by_path"} instruction. JSON-encoded strings remain supported. The native shader-property type validates the value shape. |
 | `color` | `list[float] \| dict[str, float] \| str \| None` | — | Color as [r, g, b] or [r, g, b, a] array, {r, g, b, a} object, JSON string or hex. Numeric components use color_range; hex colors always use byte components. |

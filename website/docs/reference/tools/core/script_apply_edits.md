@@ -22,6 +22,7 @@ Edit C# source using operations scoped to the intended members or text.
     - options.mixed_order='request' prepares mixed edits in request order against the current buffer.
     - Ordered apply requires precondition_bytes_sha256 and candidate_bytes_sha256 from its preview; it commits once.
     - Omitted or text_first mixed_order preserves text-first execution and unsupported mixed preview.
+    - regex_replace selects one match by default (best/last for text-only, first for mixed). Use count > 1 for the first N matches or count=0 for all. A miss aborts text-first execution. Ordered results list skipped misses by zero-based index in unmatched_edits; set allow_noop=false on an ordered regex edit to refuse a miss.
     - For Codex-native file visibility, verify local target/workspace and original SHA, use an exposed native file tool only if it preserves exact candidate bytes, then verify candidate_bytes_sha256 before Unity validate/refresh.
     - Native patch capabilities vary: CRLF, BOM and missing final newline may require a byte-preserving tool or direct Unity edit fallback. Never normalize string bytes or fabricate file events.
     - Use member operations for whole-method changes; use text/anchor operations for precise literal edits.
@@ -36,7 +37,7 @@ Edit C# source using operations scoped to the intended members or text.
     - position: start | end | after | before (insert_method only)
     - afterMethodName / beforeMethodName: string (required when position='after'/'before')
     - anchor: regex string (for anchor_* ops)
-    - text: string (for anchor_insert/anchor_replace)
+    - text: string (for anchor_insert/anchor_replace); anchor_insert requires a non-empty payload and accepts replacementBase64. Use anchor_delete to delete the matched text.
 
 ## Parameters
 

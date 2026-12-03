@@ -1644,6 +1644,9 @@ Run Unity tests. Examples: unity-mcp editor tests unity-mcp editor tests --mode 
 | --run-timeout-ms | integer range: [1..86400000] | optional | nargs=1 | — | — | Opt-in native job deadline; requires supported native control. |
 | --details | boolean | optional | nargs=1, flag | — | — | Include detailed results for all tests. |
 | --failed-only | boolean | optional | nargs=1, flag | — | — | Include details for failed/skipped tests only. |
+| --scene-save-policy | choice: save, preserve | optional | nargs=1 | — | — | Save named dirty scenes or refuse any pending scene edits. |
+| --case-id | text | optional | nargs=1 | — | — | Select this single discovered case in the requested mode. |
+| --snapshot | text | optional | nargs=1 | — | — | Discovery snapshot returned with --case-id. |
 | --clear-stuck | boolean | optional | nargs=1, flag | — | — | Clear an orphaned running job that is blocking new runs, instead of starting a run. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -3937,11 +3940,12 @@ Get scenes in build settings.
 
 ## `unity-mcp scene close`
 
-Close/unload a loaded scene. Examples: unity-mcp scene close "Level2" unity-mcp scene close "Level2" --remove
+Close/unload a loaded scene. Examples: unity-mcp scene close "Level2" unity-mcp scene close --scene-path "Assets/Scenes/Level2.unity" --remove
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
-| scene_name | text | required | nargs=1 | — | — |  |
+| scene_name | text | optional | nargs=1 | — | — |  |
+| --scene-path | text | optional | nargs=1 | — | — | Select a loaded scene by its exact asset path. |
 | --remove | boolean | optional | nargs=1, flag | — | — | Fully remove scene instead of just unloading. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -3989,12 +3993,13 @@ List all currently loaded scenes. Examples: unity-mcp scene loaded
 
 ## `unity-mcp scene move-to`
 
-Move a root GameObject to another loaded scene. Examples: unity-mcp scene move-to "Player" "Level2" unity-mcp scene move-to --by-id -- -123 "Level2"
+Move a root GameObject to another loaded scene. Examples: unity-mcp scene move-to "Player" "Level2" unity-mcp scene move-to "Player" --scene-path "Assets/Scenes/Level2.unity" unity-mcp scene move-to --by-id -- -123 "Level2"
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
-| scene_name | text | required | nargs=1 | — | — |  |
+| scene_name | text | optional | nargs=1 | — | — |  |
+| --scene-path | text | optional | nargs=1 | — | — | Select a loaded scene by its exact asset path. |
 | --by-id | boolean | optional | nargs=1, flag | — | — | Treat target as a signed 32-bit instance ID. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -4019,11 +4024,12 @@ Save the current scene. Examples: unity-mcp scene save unity-mcp scene save --pa
 
 ## `unity-mcp scene set-active`
 
-Set a loaded scene as the active scene. Examples: unity-mcp scene set-active "Level2"
+Set a loaded scene as the active scene. Examples: unity-mcp scene set-active "Level2" unity-mcp scene set-active --scene-path "Assets/Scenes/Level2.unity"
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
-| scene_name | text | required | nargs=1 | — | — |  |
+| scene_name | text | optional | nargs=1 | — | — |  |
+| --scene-path | text | optional | nargs=1 | — | — | Select a loaded scene by its exact asset path. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp scene validate`
@@ -4243,13 +4249,13 @@ Read Sprite geometry and exact IDs; continuation requires the observed revision.
 
 ## `unity-mcp sprite info`
 
-Show a sheet's import settings, size and slices. The tool also sends the sheet as a base64 image for a model to look at. The CLI leaves it out: the image is the file at PATH. Examples: unity-mcp sprite info Assets/Sprites/hero.png unity-mcp sprite info Assets/Sprites/atlas.png --cursor 512
+Show a sheet's import settings, size and frames in clip order. Use the returned frame_index values for setup-clips. The tool also sends the sheet as a base64 image for a model to look at. The CLI leaves it out: the image is the file at PATH. Examples: unity-mcp sprite info Assets/Sprites/hero.png unity-mcp sprite info Assets/Sprites/atlas.png --cursor 512
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | required | nargs=1 | — | — |  |
 | --page-size | integer | optional | nargs=1 | — | — | Slices to list (1-4096, default 512). |
-| --cursor | integer | optional | nargs=1 | — | — | Slice index to start at; pass back next_cursor. |
+| --cursor | integer | optional | nargs=1 | — | — | Frame index to start at; pass back next_cursor. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp sprite resolve-reference`

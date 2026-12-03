@@ -33,6 +33,9 @@ Starts a Unity test run asynchronously and returns a job_id immediately. Poll wi
 | `require_source_freshness` | `bool` | — | Require source, compilation and loaded assembly evidence; upgraded native peers always recheck admission |
 | `wait_timeout` | `int` | — | Optional initial status observation, in seconds. |
 | `refresh_if_dirty` | `bool` | — | Set false to skip optional asset refreshes before this command. True preserves the operation's existing refresh policy and permissions. |
+| `scene_save_policy` | `Literal['save', 'preserve'] \| None` | — | preserve refuses dirty scenes; save writes named dirty scenes and refuses untitled edits. Omit for legacy named-scene saving. Poll scene_preparation for outcomes. |
+| `case_id` | `str \| None` | — | Select one case from get_tests with its mode and snapshot. Ambiguous cases are refused before execution. |
+| `snapshot` | `str \| None` | — | Discovery snapshot returned with case_id. |
 | `unity_instance` | `str \| int \| None` | — | Target Unity instance for this call: Name@hash or hash prefix; an integer selects only that exact port over stdio and is rejected over HTTP. Read mcpforunity://instances for available targets. Omit to use the legacy active selection or the sole available instance. |
 
 ## Returns

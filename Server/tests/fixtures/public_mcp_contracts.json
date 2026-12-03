@@ -6738,6 +6738,18 @@
                             ],
                             "default": null
                           },
+                          "scene_preparation": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": true,
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "started_unix_ms": {
                             "anyOf": [
                               {
@@ -28624,6 +28636,17 @@
                 ],
                 "default": null
               },
+              "case_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "category_names": {
                 "anyOf": [
                   {
@@ -28703,6 +28726,32 @@
                     "maximum": 86400000,
                     "minimum": 1,
                     "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "scene_save_policy": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "save",
+                      "preserve"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "snapshot": {
+                "anyOf": [
+                  {
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -28809,6 +28858,17 @@
                             "type": "string"
                           },
                           "mode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "scene_save_policy": {
                             "anyOf": [
                               {
                                 "type": "string"
@@ -39245,6 +39305,18 @@
                             ],
                             "default": null
                           },
+                          "scene_preparation": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": true,
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "started_unix_ms": {
                             "anyOf": [
                               {
@@ -61131,6 +61203,17 @@
                 ],
                 "default": null
               },
+              "case_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "category_names": {
                 "anyOf": [
                   {
@@ -61210,6 +61293,32 @@
                     "maximum": 86400000,
                     "minimum": 1,
                     "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "scene_save_policy": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "save",
+                      "preserve"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "snapshot": {
+                "anyOf": [
+                  {
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -61316,6 +61425,17 @@
                             "type": "string"
                           },
                           "mode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "scene_save_policy": {
                             "anyOf": [
                               {
                                 "type": "string"
