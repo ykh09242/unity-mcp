@@ -645,6 +645,65 @@ def test_new_global_type_shadow_invalidates_an_imported_constant_binding():
     assert keys(index) == {"one"}
 
 
+def test_inherited_receiver_uses_partial_base_assembly_and_generic_arity():
+    caller = facts(
+        "caller",
+        """using UnityEngine; partial class Use {
+        void Go() { Resources.Load("one"); global::UnityEngine.Resources.Load("two"); }
+    }""",
+        context("Game", references=("Library",)),
+    )
+    base_part = facts(
+        "part", "partial class Use : Bridge { }", context("Game", references=("Library",))
+    )
+    bridge = facts(
+        "bridge",
+        "using Lib; class Bridge : Root<int> { }",
+        context("Game", references=("Library",)),
+    )
+    library = """namespace Lib {
+        public class Root { protected Provider Resources; }
+        public class Root<T> { ACCESS Provider Resources { get; } }
+    }"""
+    index = AnalysisIndex([caller, base_part, bridge], catalog())
+    assert keys(index) == {"two"}  # Unavailable base leaves the short receiver uncertain.
+    for access, expected in [("internal", {"one", "two"}), ("protected", {"two"})]:
+        changed = Facts.from_dict(
+            asdict(facts("lib", library.replace("ACCESS", access), context("Library")))
+        )
+        assert "caller" in index.update([changed])
+        assert keys(index) == expected
+        assert index.analyze("caller") == AnalysisIndex(
+            [caller, base_part, bridge, changed], catalog()
+        ).analyze("caller")
+    assert "caller" in index.update([], removed=["part"])
+    assert keys(index) == {"one", "two"}
+
+
+@pytest.mark.parametrize(
+    ("base", "members", "expected"),
+    [
+        ("MonoBehaviour", "", {"one", "two"}),
+        ("UnknownBase", "", {"two"}),
+        (
+            "Base",
+            "class Base { protected class Resources { public static void Load(string k) {} } }",
+            {"two"},
+        ),
+    ],
+)
+def test_inherited_short_loader_preserves_known_bases_and_explicit_controls(
+    base, members, expected
+):
+    caller = facts(
+        "caller",
+        f"""using UnityEngine;
+        class Use : {base} {{ void Run() {{ Resources.Load("one"); UnityEngine.Resources.Load("two"); }} }}
+        {members}""",
+    )
+    assert keys(AnalysisIndex([caller], catalog())) == expected
+
+
 @pytest.mark.parametrize(("type_", "value"), [("int", "32"), ("string", '"ignored"')])
 def test_partial_constant_receiver_rebinds_without_hiding_string_key_constants(type_, value):
     caller = facts(

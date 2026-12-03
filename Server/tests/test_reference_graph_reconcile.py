@@ -130,6 +130,42 @@ async def test_catalog_key_changes_only_reanalyze_matching_lookups(setup, reopen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("separate", [False, True])
+async def test_inherited_receiver_rebinds_after_base_field_edit(setup, separate):
+    store, workspace, editor, engine = setup
+    for number, key in enumerate(("Spurious", "Actual"), 1):
+        editor.add(
+            number, f"Assets/Resources/{key}.prefab", keys=[{"scheme": "resources", "value": key}]
+        )
+    caller_code = """class Derived : Base { void Go() {
+        Resources.Load("Spurious");
+        UnityEngine.Resources.Load("Actual");
+        global::UnityEngine.Resources.Load("Actual");
+    } }"""
+    caller = None
+    for modifier, shadow in [("protected", True), ("private", False), ("protected", True)]:
+        base_code = f"""class Provider {{ public void Load(string key) {{ }} }}
+            class Base {{ {modifier} Provider Resources = new Provider(); }}"""
+        if separate:
+            editor.add(3, "Assets/Base.cs", base_code)
+        if not separate or caller is None:
+            caller = editor.add(
+                4,
+                "Assets/Derived.cs",
+                "using UnityEngine;\n" + caller_code + ("" if separate else base_code),
+            )
+        assert await engine.reconcile()
+        assert [
+            edge["key"] for edge in sorted(store.query(caller)["edges"], key=lambda e: e["line"])
+        ] == (["Actual", "Actual"] if shadow else ["Spurious", "Actual", "Actual"])
+        assert [
+            issue["reason"]
+            for issue in workspace.diagnostics(caller)["issues"]
+            if issue["reason"] == "unresolved_receiver"
+        ] == (["unresolved_receiver"] if shadow else [])
+
+
+@pytest.mark.asyncio
 async def test_relative_namespace_import_rebinds_when_the_nearer_namespace_changes(setup):
     store, workspace, editor, engine = setup
     targets = {
@@ -3214,6 +3250,10 @@ async def test_yaml_stop_interrupts_work_and_releases_lease(setup, monkeypatch, 
         (18, 19, False),
         (19, 20, True),
         (7, 22, False),
+        (22, 27, True),
+        (23, 27, False),
+        (24, 27, False),
+        (26, 27, False),
     ],
 )
 async def test_analysis_version_upgrade_scopes_only_known_migration(

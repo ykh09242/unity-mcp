@@ -278,9 +278,16 @@ class GraphWorkspace:
                 affected = " OR ".join(criteria)
                 connection.execute("UPDATE graph_assets SET dirty=1 WHERE " + affected)
                 owner_query = "SELECT 'asset:' || guid FROM graph_assets WHERE " + affected
-            elif previous in range(7, 19) and previous < version <= 19:
+            elif (
+                previous in range(7, 19)
+                and previous < version <= 19
+                or previous in range(23, 27)
+                and previous < version <= 27
+            ):
                 # Known upgrades preserve proven YAML GUID/fileID observations.
                 # Version 17 can also recover BOM text previously classified as binary.
+                # Version 23 already captured local YAML references. Versions
+                # 24-27 change source binding and string-key catalog resolution.
                 affected = "json_extract(graph_assets.payload,'$.source_format')='csharp'"
                 if previous < 17 <= version:
                     affected += (

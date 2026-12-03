@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 26
+ANALYSIS_VERSION = 27
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -95,6 +95,17 @@ LOADERS = {
     "UnityEngine.AddressableAssets.Addressables.LoadSceneAsync": ("addressables", "single"),
 }
 _LOADER_METHODS = frozenset(name.rpartition(".")[2] for name in LOADERS)
+_BASES_WITHOUT_LOADER_MEMBERS = frozenset(
+    {
+        "object",
+        "System.Object",
+        "UnityEngine.Object",
+        "UnityEngine.Component",
+        "UnityEngine.Behaviour",
+        "UnityEngine.MonoBehaviour",
+        "UnityEngine.ScriptableObject",
+    }
+)
 _LOADER_SYMBOLS = frozenset(
     ".".join(parts[:length])
     for name in LOADERS
@@ -355,6 +366,7 @@ class Call:
     target_type: str = ""
     receiver_fields: tuple[str, ...] = ()
     local_function: str = ""
+    receiver_type: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +377,22 @@ class Method:
     calls: tuple[int, ...]
     parameter_types: tuple[str, ...] = ()
     defaults: tuple[Expr | None, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ClassDeclaration:
+    name: str
+    identity: str
+    scope: str
+    import_scope: str
+    base: str
+    base_arity: int
+    members: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def arity(self) -> int:
+        simple = self.identity.rpartition("|")[2].rsplit("+", 1)[-1].rsplit(".", 1)[-1]
+        return int(simple.partition("`")[2] or 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +411,7 @@ class Facts:
     diagnostics: tuple[dict, ...] = ()
     partial_fields: tuple[str, ...] = ()
     local_constants: dict[str, Expr] = field(default_factory=dict)
+    classes: tuple[ClassDeclaration, ...] = ()
 
     def field_symbol(self, name: str) -> str:
         # Referenced assemblies can expose identically named types, but cannot share members.
@@ -425,6 +454,7 @@ class Facts:
                     item.get("target_type", ""),
                     tuple(item.get("receiver_fields", ())),
                     item.get("local_function", ""),
+                    item.get("receiver_type", ""),
                 )
                 for item in data["calls"]
             ),
@@ -434,6 +464,7 @@ class Facts:
             tuple(data.get("diagnostics", ())),
             tuple(data.get("partial_fields", ())),
             {key: tuple(map(tuple, expr)) for key, expr in data.get("local_constants", {}).items()},
+            tuple(ClassDeclaration(**part) for part in data.get("classes", ())),
         )
 
 
@@ -467,6 +498,42 @@ def _type_identity(parent, name, tokens, declaration, end, pairs, owner, check):
             return owner + "|" + identity
         modifier -= 1
     return identity
+
+
+def _base_class(tokens, start, end, pairs, check):
+    # Only the first type in a class base list may be its base class. Skip
+    # primary-constructor parameters and ignore constraints on type parameters.
+    while start < end:
+        check()
+        if tokens[start].text == "where":
+            break
+        if tokens[start].text == ":":
+            start += 1
+            name = []
+            while start < end and tokens[start].kind == "id" and tokens[start].text != "where":
+                check()
+                name.append(tokens[start].text)
+                start += 1
+                if start == end or tokens[start].text not in (".", "::"):
+                    break
+                name.append(tokens[start].text)
+                start += 1
+            arity = 0
+            if start < end and tokens[start].text == "<":
+                depth, arity = 1, 1
+                start += 1
+                while start < end and depth:
+                    check()
+                    token = tokens[start].text
+                    if token == "," and depth == 1:
+                        arity += 1
+                    depth += (token == "<") - (token == ">")
+                    start = pairs.get(start, start) + 1 if token in ("(", "[") else start + 1
+            if start < end and tokens[start].text not in (",", "where", "("):
+                return "?", 0
+            return "".join(name) or "?", arity
+        start = pairs.get(start, start) + 1 if tokens[start].text in ("(", "[") else start + 1
+    return "", 0
 
 
 def _variable_declarators(tokens, name, pairs, generic_ends, check):
@@ -633,6 +700,9 @@ def parse_csharp(
     types, usings, aliases, constants = [], [], {}, {}
     active = [root_scope]
     partial_bodies = {}
+    class_bodies = {}
+    classes = []
+    inherited_types = set()
     for i, token in enumerate(tokens):
         check()
         if token.kind == "unscanned_interpolation":
@@ -670,6 +740,7 @@ def parse_csharp(
                 if token.text == "namespace"
                 else _type_identity(parent, name, tokens, i, end, pairs, owner, check)
             )
+            header = end
             while end < len(tokens) and tokens[end].text not in ("{", ";"):
                 check()
                 end += 1
@@ -683,6 +754,13 @@ def parse_csharp(
                 active.append(_Scope(stop, full, token.text, type_id, partial_types))
                 if token.text != "namespace":
                     types.append(full)
+                    base, arity = _base_class(tokens, header, end, pairs, check)
+                    part = ClassDeclaration(full, type_id, scope, import_scope, base, arity)
+                    classes.append(part)
+                    if tokens[end].text == "{":
+                        class_bodies[end] = part
+                    if base or type_id in partial_types:
+                        inherited_types.add(type_id)
                 else:
                     identity = str(i)
                     imports[identity] = {
@@ -977,21 +1055,31 @@ def parse_csharp(
     partial_fields = set()
     delimiters = []
     initializer_bodies = set()
+    modifiers = set()
     for i in range(1, len(tokens) - 1):
         check()
-        if partial_bodies:
+        if class_bodies:
             previous = i - 1
             if previous in pairs:
                 if pairs[previous] > previous:
                     delimiters.append(previous)
                 elif delimiters:
                     delimiters.pop()
-        body = delimiters[-1] if delimiters and delimiters[-1] in partial_bodies else None
+        body = delimiters[-1] if delimiters and delimiters[-1] in class_bodies else None
+        inherited_member = False
         if body is not None:
+            if tokens[i - 1].text in ("{", "}", ";"):
+                modifiers.clear()
+            if tokens[i].text in ("private", "protected", "internal", "public"):
+                modifiers.add(tokens[i].text)
             if tokens[i].text in ("=", "=>"):
                 initializer_bodies.add(body)
             elif tokens[i].text in (";", ","):
                 initializer_bodies.discard(body)
+            inherited_member = tokens[i].kind == "id" and (
+                tokens[i - 1].text in ("class", "struct", "record", "interface", "enum")
+                or i + 1 in declarations
+            )
         if (
             not inside_body[i]
             and i not in bare_arguments
@@ -1020,7 +1108,14 @@ def parse_csharp(
             if i not in constant_ends:
                 fields[scopes[i].type_id].add(tokens[i].text)
             if body is not None and body not in initializer_bodies:
-                partial_fields.add(partial_bodies[body] + "." + tokens[i].text)
+                if body in partial_bodies:
+                    partial_fields.add(partial_bodies[body] + "." + tokens[i].text)
+                inherited_member = True
+        if inherited_member and body not in initializer_bodies:
+            if "public" in modifiers or "protected" in modifiers and "private" not in modifiers:
+                class_bodies[body].members[tokens[i].text] = "inherited"
+            elif "internal" in modifiers or "protected" in modifiers:
+                class_bodies[body].members[tokens[i].text] = "assembly"
 
     def lexical_binding(position, name):
         if ranges := loop_ranges.get(name):
@@ -1127,6 +1222,7 @@ def parse_csharp(
             if scope.partial_types and "." in name and "::" not in receiver
             else (),
             local_function,
+            scope.type_id if scope.type_id in inherited_types else "",
         )
         method_calls[identity].append(len(calls))
         calls.append(call)
@@ -1148,6 +1244,7 @@ def parse_csharp(
         diagnostics=tuple(diagnostics),
         partial_fields=tuple(sorted(partial_fields)),
         local_constants=local_constants,
+        classes=tuple(classes),
     )
 
 
@@ -1793,6 +1890,7 @@ class AnalysisIndex:
         self.methods: dict[str, list[tuple[str, Method]]] = defaultdict(list)
         self.method_ids = {}
         self.types = defaultdict(set)
+        self.class_parts: dict[str, list[tuple[str, ClassDeclaration]]] = defaultdict(list)
         self.namespaces = defaultdict(set)
         self.partial_fields: dict[str, set[str]] = defaultdict(set)
         self.dependencies: dict[str, set[str]] = defaultdict(set)
@@ -1822,6 +1920,7 @@ class AnalysisIndex:
             *item.constants,
             *(method.name for method in item.methods),
             *(item.field_symbol(name) for name in item.partial_fields),
+            *(item.field_symbol(part.identity + ":base") for part in item.classes if part.base),
             *AnalysisIndex._prefixes(item),
         }
 
@@ -1841,6 +1940,8 @@ class AnalysisIndex:
         self.facts[item.owner] = item
         for name in item.types:
             self.types[name].add(item.owner)
+        for part in item.classes:
+            self.class_parts[part.name].append((item.owner, part))
         for name in item.partial_fields:
             self.partial_fields[item.field_symbol(name)].add(item.owner)
         for name in self._prefixes(item):
@@ -1876,6 +1977,7 @@ class AnalysisIndex:
         for mapping, names in (
             (self.constants, item.constants),
             (self.methods, {m.name for m in item.methods}),
+            (self.class_parts, {part.name for part in item.classes}),
         ):
             for name in names:
                 mapping[name] = [row for row in mapping[name] if row[0] != owner]
@@ -1909,9 +2011,10 @@ class AnalysisIndex:
             self.check()
             item = self.facts[owner]
             resolved = []
+            inherited = {}
             for call in item.calls:
                 self.check()
-                resolved.append(self._resolve_call(item, call))
+                resolved.append(self._resolve_call(item, call, inherited))
                 for expression in call.arguments:
                     self._expand(item, expression, {})
             self.resolutions[owner] = tuple(resolved)
@@ -1994,23 +2097,31 @@ class AnalysisIndex:
         self._prepare(affected)
         return affected
 
-    def _import_target(self, item: Facts, scope: str, target: str) -> str:
+    def _import_target(self, item: Facts, scope: str, target: str, lookup_owner: str) -> str:
         if target.startswith("global::"):
             return target[len("global::") :]
         first = target.partition(".")[0]
         while scope:
             candidate = scope + "." + first
-            self._lookup_names(item.owner, [candidate])
+            self._lookup_names(lookup_owner, [candidate])
             if self._declared(item, candidate):
                 return scope + "." + target
             scope = scope.rpartition(".")[0]
         return target
 
     def _names(
-        self, item: Facts, name: str, scope: str, import_scope: str = "", *, partial_receiver=False
+        self,
+        item: Facts,
+        name: str,
+        scope: str,
+        import_scope: str = "",
+        *,
+        partial_receiver=False,
+        lookup_owner: str | None = None,
     ) -> list[str]:
+        lookup_owner = lookup_owner or item.owner
         if name.startswith("global::"):
-            return self._lookup_names(item.owner, [name[len("global::") :]])
+            return self._lookup_names(lookup_owner, [name[len("global::") :]])
         first, _, rest = name.partition(".")
         group = item.imports.get(import_scope, {"aliases": item.aliases, "usings": item.usings})
         candidates = []
@@ -2019,11 +2130,11 @@ class AnalysisIndex:
             full = prefix + name
             head = prefix + first
             candidates.append(full)
-            self._lookup_names(item.owner, [full, head])
+            self._lookup_names(lookup_owner, [full, head])
             local_group = scope == group.get("namespace", "")
             if local_group and first in group["aliases"]:
-                target = self._import_target(item, scope, group["aliases"][first])
-                return self._lookup_names(item.owner, [target + ("." + rest if rest else "")])
+                target = self._import_target(item, scope, group["aliases"][first], lookup_owner)
+                return self._lookup_names(lookup_owner, [target + ("." + rest if rest else "")])
             # Cross-file fields of this type were checked by exact assembly and type identity.
             # Rechecking constants here by their dotted names would merge unrelated types.
             local_constants = partial_receiver and item.owner in self.types.get(scope, ())
@@ -2034,9 +2145,9 @@ class AnalysisIndex:
             if local_group:
                 matches = []
                 for directive in chain(group["usings"], group.get("statics", ())):
-                    imported = self._import_target(item, scope, directive) + "."
+                    imported = self._import_target(item, scope, directive, lookup_owner) + "."
                     member, candidate = imported + first, imported + name
-                    self._lookup_names(item.owner, [member, candidate])
+                    self._lookup_names(lookup_owner, [member, candidate])
                     candidates.append(candidate)
                     if (
                         self._declared(item, member)
@@ -2184,11 +2295,77 @@ class AnalysisIndex:
                 bound.append(self._expand(self.facts[owner], default, {}))
         return tuple(bound)
 
+    def _inherited_receiver(self, item: Facts, call: Call, receiver: str) -> bool:
+        """Only accept a short loader qualifier after accounting for its class hierarchy."""
+        assembly = item.build.get("assembly", "")
+        self._lookup_names(item.owner, [item.field_symbol(call.receiver_type + ":base")])
+        pending = [
+            (owner, part)
+            for owner, part in self.class_parts.get(call.scope, ())
+            if part.base
+            and part.identity == call.receiver_type
+            and self.facts[owner].build.get("assembly", "") == assembly
+        ]
+        seen = set()
+        while pending:
+            self.check()
+            owner, part = pending.pop()
+            if id(part) in seen:
+                continue
+            seen.add(id(part))
+            self._depend(item.owner, (owner,))
+            source = self.facts[owner]
+            names = self._names(
+                source, part.base, part.scope, part.import_scope, lookup_owner=item.owner
+            )
+            parents = []
+            for name in names:
+                for base_owner, base in self.class_parts.get(name, ()):
+                    self.check()
+                    if (
+                        base.arity == part.base_arity
+                        and self._visible(source, base_owner)
+                        and ("|" not in base.identity or base_owner == owner)
+                    ):
+                        parents.append((base_owner, base))
+            if not parents:
+                # These built-in classes have no Resources or Addressables member.
+                if receiver in (
+                    "Resources",
+                    "Addressables",
+                ) and not _BASES_WITHOUT_LOADER_MEMBERS.isdisjoint(names):
+                    continue
+                return True
+            # Distinct visible types of the same arity cannot establish a base binding.
+            if (
+                len({(self.facts[o].build.get("assembly", ""), b.identity) for o, b in parents})
+                != 1
+            ):
+                return True
+            for base_owner, base in parents:
+                self._depend(item.owner, (base_owner,))
+                access = base.members.get(receiver)
+                if access == "inherited" or (
+                    access == "assembly"
+                    and self.facts[base_owner].build.get("assembly", "") == assembly
+                ):
+                    return True
+                if base.base:
+                    pending.append((base_owner, base))
+        return False
+
     def _resolve_call(
-        self, item: Facts, call: Call
+        self, item: Facts, call: Call, inherited: dict[tuple[str, str], bool]
     ) -> tuple[list[Effect], str | None, str | None, tuple[Expr, ...]]:
         if call.shadowed_receiver:
             return [], None, "unresolved_receiver", ()
+        qualifier, _, method = call.name.rpartition(".")
+        if call.receiver_type and method in _LOADER_METHODS and qualifier.isidentifier():
+            key = (call.receiver_type, qualifier)
+            if key not in inherited:
+                inherited[key] = self._inherited_receiver(item, call, qualifier)
+            if inherited[key]:
+                return [], None, "unresolved_receiver", ()
         for field in call.receiver_fields:
             symbol = item.field_symbol(field)
             self._lookup_names(item.owner, [symbol])
@@ -2249,7 +2426,6 @@ class AnalysisIndex:
             self._visible(item, owner) for name in names for owner, _ in self.methods.get(name, ())
         ):
             return [], None, "unsupported_call_binding", ()
-        qualifier, _, method = call.name.rpartition(".")
         if method not in _LOADER_METHODS:
             return [], None, None, ()
         qualified = self._names(
