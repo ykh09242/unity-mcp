@@ -424,7 +424,9 @@ def test_offline_catalog_preserves_callback_signature(monkeypatch):
     declared = inspect.signature(lookup)
     entry = {"name": "lookup", "description": "Look up a key.", "kwargs": {}, "func": lookup}
     monkeypatch.setattr(tools, "get_registered_tools", lambda: [entry])
-    [item] = tools.declared_tool_catalog_entries()
+    entries = tools.declared_tool_catalog_entries()
+    assert len(entries) == 1
+    item = entries[0]
     assert item["func"] is lookup
     assert inspect.signature(lookup) == declared
     assert item["input_schema"]["required"] == ["key"]
