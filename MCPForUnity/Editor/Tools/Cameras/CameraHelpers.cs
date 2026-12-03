@@ -82,72 +82,46 @@ namespace MCPForUnity.Editor.Tools.Cameras
 
         internal static GameObject FindTargetGameObject(JObject @params)
         {
-            var targetToken = @params["target"];
-            if (targetToken == null)
+            string searchMethod = ParamCoercion.CoerceString(@params["searchMethod"] ?? @params["search_method"], null);
+            return ResolveGameObjectRef(@params["target"], searchMethod);
+        }
+
+        internal static GameObject ResolveGameObjectRef(object reference, string searchMethod = null)
+        {
+            if (searchMethod == null && reference is JToken { Type: JTokenType.Integer } integer)
+                return GameObjectLookup.FindById(integer.ReadScalar<int>());
+
+            string selector = reference switch
+            {
+                string text => text,
+                JToken { Type: JTokenType.String or JTokenType.Integer } token => token.ToString(),
+                _ => null,
+            };
+            if (selector == null)
                 return null;
 
-            string searchMethod = ParamCoercion.CoerceString(@params["searchMethod"] ?? @params["search_method"], null);
-
-            if (searchMethod != null)
-                return GameObjectLookup.FindByTarget(targetToken, searchMethod, true);
-
-            if (targetToken.Type == JTokenType.Integer)
+            if (searchMethod == null && int.TryParse(selector, out int id))
             {
-                int instanceId = targetToken.ReadScalar<int>();
-                return GameObjectLookup.FindById(instanceId);
-            }
-
-            string targetStr = targetToken.ToString();
-            if (int.TryParse(targetStr, out int parsedId))
-            {
-                var byId = GameObjectLookup.FindById(parsedId);
+                var byId = GameObjectLookup.FindById(id);
                 if (byId != null)
                     return byId;
             }
 
-            return GameObjectLookup.FindByTarget(targetToken, targetStr.Contains("/") ? "by_path" : "by_name", true);
+            var ids = GameObjectLookup.SearchGameObjects(
+                searchMethod ?? (selector.Contains("/") ? "by_path" : "by_name"),
+                selector,
+                includeInactive: true,
+                maxResults: 2
+            );
+            if (ids.Count > 1)
+                throw new AmbiguousTargetException(selector);
+            return ids.Count == 1 ? GameObjectLookup.FindById(ids[0]) : null;
         }
 
-        internal static GameObject ResolveGameObjectRef(object reference)
+        internal sealed class AmbiguousTargetException : ArgumentException
         {
-            if (reference == null)
-                return null;
-
-            if (reference is JToken jt)
-            {
-                if (jt.Type == JTokenType.Integer)
-                    return GameObjectLookup.FindById(jt.ReadScalar<int>());
-                if (jt.Type == JTokenType.String)
-                {
-                    string str = jt.ToString();
-                    if (int.TryParse(str, out int id))
-                    {
-                        var byId = GameObjectLookup.FindById(id);
-                        if (byId != null)
-                            return byId;
-                    }
-                    return GameObjectLookup.FindByTarget(jt, str.Contains("/") ? "by_path" : "by_name", true);
-                }
-            }
-
-            if (reference is string s)
-            {
-                if (int.TryParse(s, out int id))
-                {
-                    var byId = GameObjectLookup.FindById(id);
-                    if (byId != null)
-                        return byId;
-                }
-                var ids = GameObjectLookup.SearchGameObjects(
-                    s.Contains("/") ? GameObjectLookup.SearchMethod.ByPath : GameObjectLookup.SearchMethod.ByName,
-                    s,
-                    includeInactive: true,
-                    maxResults: 1
-                );
-                return ids.Count > 0 ? GameObjectLookup.FindById(ids[0]) : null;
-            }
-
-            return null;
+            internal AmbiguousTargetException(string selector)
+                : base($"Target '{selector}' is ambiguous. Use an instance ID or a unique hierarchy path.") { }
         }
 
         internal static Component FindCinemachineCamera(JObject @params)
@@ -273,22 +247,6 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return false;
             prop.SetValue(component, value);
             return true;
-        }
-
-        internal static void SetTransformTarget(Component cmCamera, string propertyName, JToken targetRef)
-        {
-            if (cmCamera == null)
-                return;
-
-            if (targetRef == null || targetRef.Type == JTokenType.Null)
-            {
-                SetReflectionProperty(cmCamera, propertyName, null);
-                return;
-            }
-
-            var go = ResolveGameObjectRef(targetRef);
-            if (go != null)
-                SetReflectionProperty(cmCamera, propertyName, go.transform);
         }
 
         internal static Type ResolveComponentType(string typeName, Component camera = null)

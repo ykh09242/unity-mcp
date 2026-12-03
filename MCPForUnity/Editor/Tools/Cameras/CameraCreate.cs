@@ -29,6 +29,8 @@ namespace MCPForUnity.Editor.Tools.Cameras
             float fov = ParamCoercion.CoerceFloat(props["fieldOfView"], 60f);
             float near = ParamCoercion.CoerceFloat(props["nearClipPlane"], 0.3f);
             float far = ParamCoercion.CoerceFloat(props["farClipPlane"], 1000f);
+            var follow = CameraHelpers.ResolveGameObjectRef(props["follow"]);
+            var lookAt = CameraHelpers.ResolveGameObjectRef(props["lookAt"] ?? props["look_at"]);
 
             var go = new GameObject(name);
             bool completed = false;
@@ -42,23 +44,11 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 cam.nearClipPlane = near;
                 cam.farClipPlane = far;
 
-                // Position near follow target if provided
-                string follow = ParamCoercion.CoerceString(props["follow"], null);
                 if (follow != null)
-                {
-                    var target = CameraHelpers.ResolveGameObjectRef(follow);
-                    if (target != null)
-                        go.transform.position = target.transform.position + new Vector3(0, 5, -10);
-                }
+                    go.transform.position = follow.transform.position + new Vector3(0, 5, -10);
 
-                // Look at target if provided
-                string lookAt = ParamCoercion.CoerceString(props["lookAt"] ?? props["look_at"], null);
                 if (lookAt != null)
-                {
-                    var target = CameraHelpers.ResolveGameObjectRef(lookAt);
-                    if (target != null)
-                        go.transform.LookAt(target.transform);
-                }
+                    go.transform.LookAt(lookAt.transform);
 
                 CameraHelpers.MarkDirty(go);
                 completed = true;
@@ -103,6 +93,8 @@ namespace MCPForUnity.Editor.Tools.Cameras
             float? fieldOfView = ParamCoercion.CoerceFloatNullable(props["fieldOfView"]);
             float? nearClipPlane = ParamCoercion.CoerceFloatNullable(props["nearClipPlane"]);
             float? farClipPlane = ParamCoercion.CoerceFloatNullable(props["farClipPlane"]);
+            var follow = CameraHelpers.ResolveGameObjectRef(props["follow"]);
+            var lookAt = CameraHelpers.ResolveGameObjectRef(props["lookAt"] ?? props["look_at"]);
 
             var go = new GameObject(name);
             bool completed = false;
@@ -148,12 +140,10 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 if (aimType != null && CameraConfigure.SwapPipelineComponent(go, "Aim", aimType) == null)
                     return new ErrorResponse($"Could not add {presetDef.aim} component.");
 
-                var followToken = props["follow"];
-                if (followToken != null && followToken.Type != JTokenType.Null)
-                    CameraHelpers.SetTransformTarget(cmCamera, "Follow", followToken);
-                var lookAtToken = props["lookAt"] ?? props["look_at"];
-                if (lookAtToken != null && lookAtToken.Type != JTokenType.Null)
-                    CameraHelpers.SetTransformTarget(cmCamera, "LookAt", lookAtToken);
+                if (follow != null)
+                    CameraHelpers.SetReflectionProperty(cmCamera, "Follow", follow.transform);
+                if (lookAt != null)
+                    CameraHelpers.SetReflectionProperty(cmCamera, "LookAt", lookAt.transform);
 
                 CameraHelpers.MarkDirty(go);
                 completed = true;
@@ -185,20 +175,13 @@ namespace MCPForUnity.Editor.Tools.Cameras
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
 
             string cameraRef = ParamCoercion.CoerceString(props["camera"], null);
-            UnityEngine.Camera cam = null;
-            Component existingBrain;
-            if (cameraRef != null)
-            {
-                var camGo = CameraHelpers.ResolveGameObjectRef(cameraRef);
-                cam = camGo != null ? camGo.GetComponent<UnityEngine.Camera>() : null;
-                if (cam == null)
-                    return new ErrorResponse("No Camera found to add CinemachineBrain to.");
-                existingBrain = cam.gameObject.GetComponent(CameraHelpers.CinemachineBrainType);
-            }
-            else
-            {
-                existingBrain = CameraHelpers.FindBrain();
-            }
+            var target = cameraRef == null ? null : CameraHelpers.ResolveGameObjectRef(cameraRef);
+            var cam = cameraRef == null ? CameraHelpers.FindMainCamera() : target?.GetComponent<UnityEngine.Camera>();
+            if (cam == null)
+                return new ErrorResponse("No Camera found to add CinemachineBrain to.");
+
+            var brainType = CameraHelpers.CinemachineBrainType;
+            var existingBrain = cam.gameObject.GetComponent(brainType);
             if (existingBrain != null)
             {
                 return new
@@ -209,23 +192,17 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 };
             }
 
-            // Find target camera
-            if (cam == null)
-                cam = CameraHelpers.FindMainCamera();
-
-            if (cam == null)
-                return new ErrorResponse("No Camera found to add CinemachineBrain to.");
-
-            var brainType = CameraHelpers.CinemachineBrainType;
             string blendStyle = ParamCoercion.CoerceString(props["defaultBlendStyle"] ?? props["default_blend_style"], null);
             float blendDuration = ParamCoercion.CoerceFloat(props["defaultBlendDuration"] ?? props["default_blend_duration"], -1f);
 
-            Undo.RecordObject(cam.gameObject, "Add CinemachineBrain");
-            Component brain = null;
+            Undo.FlushUndoRecordObjects();
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Add CinemachineBrain");
             bool completed = false;
             try
             {
-                brain = cam.gameObject.AddComponent(brainType);
+                var brain = Undo.AddComponent(cam.gameObject, brainType);
                 if (brain == null)
                     return new ErrorResponse("Could not add CinemachineBrain component.");
 
@@ -253,8 +230,12 @@ namespace MCPForUnity.Editor.Tools.Cameras
             }
             finally
             {
-                if (!completed && brain != null)
-                    UnityEngine.Object.DestroyImmediate(brain);
+                Undo.FlushUndoRecordObjects();
+                if (completed)
+                    Undo.CollapseUndoOperations(group);
+                else
+                    Undo.RevertAllDownToGroup(group);
+                Undo.IncrementCurrentGroup();
             }
         }
     }

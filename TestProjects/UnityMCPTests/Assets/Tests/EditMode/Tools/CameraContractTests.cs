@@ -638,6 +638,92 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void AmbiguousLensSelectorLeavesBothCamerasAndUndoUntouched()
+        {
+            var side = new GameObject("Side");
+            side.transform.SetParent(_rig.transform);
+            var other = new GameObject(_cameraGo.name);
+            other.transform.SetParent(side.transform);
+            var otherCamera = other.AddComponent<Camera>();
+            _camera.fieldOfView = 60;
+            otherCamera.fieldOfView = 60;
+
+            var originalPosition = _rig.transform.localPosition;
+            Undo.IncrementCurrentGroup();
+            Undo.RecordObject(_rig.transform, "Preceding camera rig edit");
+            _rig.transform.localPosition = originalPosition + Vector3.up;
+            Undo.FlushUndoRecordObjects();
+            Undo.IncrementCurrentGroup();
+            int undo = Undo.GetCurrentGroup();
+            int cameraDirty = EditorUtility.GetDirtyCount(_camera);
+            int otherDirty = EditorUtility.GetDirtyCount(otherCamera);
+            var request = new JObject
+            {
+                ["action"] = "set_lens",
+                ["target"] = _cameraGo.name,
+                ["properties"] = new JObject { ["fieldOfView"] = 35 },
+            };
+
+            var rejected = JObject.FromObject(ManageCamera.HandleCommand(request));
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains("ambiguous", rejected.ToString());
+            Assert.AreEqual(60f, _camera.fieldOfView);
+            Assert.AreEqual(60f, otherCamera.fieldOfView);
+            Assert.AreEqual(cameraDirty, EditorUtility.GetDirtyCount(_camera));
+            Assert.AreEqual(otherDirty, EditorUtility.GetDirtyCount(otherCamera));
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+            Undo.FlushUndoRecordObjects();
+            Undo.PerformUndo();
+            Assert.AreEqual(originalPosition, _rig.transform.localPosition);
+
+            request["target"] = "/" + _rig.name + "/" + _cameraGo.name;
+            var byPath = JObject.FromObject(ManageCamera.HandleCommand(request));
+            Assert.IsTrue(byPath.Value<bool>("success"), byPath.ToString());
+            Assert.AreEqual(35f, _camera.fieldOfView);
+            Assert.AreEqual(60f, otherCamera.fieldOfView);
+
+            request["target"] = other.GetInstanceIDCompat();
+            request["properties"]["fieldOfView"] = 42;
+            var byId = JObject.FromObject(ManageCamera.HandleCommand(request));
+            Assert.IsTrue(byId.Value<bool>("success"), byId.ToString());
+            Assert.AreEqual(35f, _camera.fieldOfView);
+            Assert.AreEqual(42f, otherCamera.fieldOfView);
+        }
+
+        [Test]
+        public void BasicCameraRejectsAmbiguousLookAtWithoutChangingRotation()
+        {
+            var first = new GameObject("Aim");
+            first.transform.SetParent(_rig.transform);
+            first.transform.localPosition = Vector3.right * 5;
+            var second = new GameObject(first.name);
+            second.transform.SetParent(_rig.transform);
+            second.transform.localPosition = Vector3.left * 5;
+            var rotation = _cameraGo.transform.rotation;
+            int undo = Undo.GetCurrentGroup();
+            int dirty = EditorUtility.GetDirtyCount(_cameraGo.transform);
+            var request = new JObject
+            {
+                ["action"] = "set_target",
+                ["target"] = _cameraGo.GetInstanceIDCompat(),
+                ["properties"] = new JObject { ["look_at"] = "/" + _rig.name + "/" + first.name },
+            };
+
+            var rejected = JObject.FromObject(ManageCamera.HandleCommand(request));
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains("ambiguous", rejected.ToString());
+            Assert.AreEqual(rotation, _cameraGo.transform.rotation);
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(_cameraGo.transform));
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+
+            request["properties"]["look_at"] = second.GetInstanceIDCompat();
+            var exact = JObject.FromObject(ManageCamera.HandleCommand(request));
+            Assert.IsTrue(exact.Value<bool>("success"), exact.ToString());
+            var direction = (second.transform.position - _cameraGo.transform.position).normalized;
+            Assert.Less(Vector3.Angle(direction, _cameraGo.transform.forward), 0.01f);
+        }
+
+        [Test]
         public void FollowAndLookAtReferencesAcceptHierarchyPaths()
         {
             string path = _rig.name + "/Cam";

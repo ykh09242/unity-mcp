@@ -136,6 +136,10 @@ namespace MCPForUnity.Editor.Tools.Cameras
             {
                 throw;
             }
+            catch (CameraHelpers.AmbiguousTargetException ex)
+            {
+                return new ErrorResponse(ex.Message);
+            }
             catch (Exception ex)
             {
                 McpLog.Error($"[ManageCamera] Action '{action}' failed: {ex}");

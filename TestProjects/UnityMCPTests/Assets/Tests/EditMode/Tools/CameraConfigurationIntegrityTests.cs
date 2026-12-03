@@ -184,6 +184,34 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(componentDirty, EditorUtility.GetDirtyCount(camera));
         }
 
+        [TestCase("follow")]
+        [TestCase("lookAt")]
+        public void AmbiguousReferenceLeavesBothTargetsAndUndoUntouched(string ambiguousField)
+        {
+            var duplicate = Owned("Duplicate");
+            duplicate.name = newReference.name;
+            int undo = Undo.GetCurrentGroup();
+            int dirty = EditorUtility.GetDirtyCount(camera);
+            var properties = new JObject { ["follow"] = newReference.GetInstanceIDCompat(), ["lookAt"] = newReference.GetInstanceIDCompat() };
+            properties[ambiguousField] = newReference.name;
+            var response = Send("set_target", properties);
+
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("ambiguous", response.ToString());
+            Assert.AreSame(oldReference.transform, TargetValue("Follow"));
+            Assert.AreSame(oldReference.transform, TargetValue("LookAt"));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(camera));
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+
+            var parent = Owned("Parent");
+            newReference.transform.SetParent(parent.transform);
+            properties[ambiguousField] = "/" + parent.name + "/" + newReference.name;
+            var exact = Send("set_target", properties);
+            Assert.IsTrue(exact.Value<bool>("success"), exact.ToString());
+            Assert.AreSame(newReference.transform, TargetValue("Follow"));
+            Assert.AreSame(newReference.transform, TargetValue("LookAt"));
+        }
+
         [Test]
         public void ExplicitNullClearsBothReferences()
         {

@@ -129,6 +129,33 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase(false)]
         [TestCase(true)]
+        public void AmbiguousReferenceDoesNotCreateCamera(bool cinemachine)
+        {
+            if (!cinemachine)
+                BasicMode();
+            else if (!CameraHelpers.HasCinemachine)
+                Assert.Ignore("Cinemachine is not installed.");
+            var first = NewObject();
+            var second = NewObject();
+            second.name = first.name;
+            int undo = Undo.GetCurrentGroup();
+            var response = Send(
+                "create_camera",
+                new JObject
+                {
+                    ["name"] = UniqueName(),
+                    ["follow"] = first.name,
+                    ["look_at"] = first.GetInstanceIDCompat(),
+                }
+            );
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("ambiguous", response.ToString());
+            Assert.AreEqual(2, ownedScene.rootCount);
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void MalformedPropertiesRejectBeforeCreatingObject(bool encoded)
         {
             BasicMode();
@@ -198,18 +225,47 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(2f, brain.DefaultBlend.Time);
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void OmittedOrNullCameraRetainsGlobalExistingBrainBehavior(bool explicitNull)
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void OmittedOrNullCameraAddsBrainToMainCameraAndOnlyOnce(bool explicitNull, bool installedCinemachine)
         {
-            SyntheticBrainMode();
-            Assert.IsNull(UnityFindObjectsCompat.FindAny(typeof(CameraCreationTestBrain)), "Unowned test Brain exists.");
-            var brain = NewObject().AddComponent<CameraCreationTestBrain>();
+            if (installedCinemachine)
+                UseInstalledCinemachine();
+            else
+                SyntheticBrainMode();
+            if (Camera.main != null)
+                Assert.Ignore("An unowned MainCamera is present.");
+            var main = NewObject();
+            main.tag = "MainCamera";
+            var mainCamera = main.AddComponent<Camera>();
+            var minimap = NewObject();
+            minimap.AddComponent<Camera>().enabled = false;
+            var brainType = CameraHelpers.CinemachineBrainType;
+            var minimapBrain = minimap.AddComponent(brainType);
+            Assert.AreSame(mainCamera, Camera.main);
+
             JObject props = explicitNull ? new JObject { ["camera"] = JValue.CreateNull() } : new JObject();
-            var response = Send("ensure_brain", props);
-            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
-            Assert.AreEqual(brain.gameObject.GetInstanceIDCompat(), response["data"].Value<int>("instanceID"));
-            Assert.IsTrue(response["data"].Value<bool>("alreadyExisted"));
+            var first = Send("ensure_brain", props);
+            Assert.IsTrue(first.Value<bool>("success"), first.ToString());
+            Assert.AreEqual(main.GetInstanceIDCompat(), first["data"].Value<int>("instanceID"));
+            Assert.IsFalse(first["data"].Value<bool>("alreadyExisted"));
+            var mainBrain = main.GetComponent(brainType);
+            Assert.IsNotNull(mainBrain);
+
+            var second = Send("ensure_brain", props);
+            Assert.IsTrue(second.Value<bool>("success"), second.ToString());
+            Assert.AreEqual(main.GetInstanceIDCompat(), second["data"].Value<int>("instanceID"));
+            Assert.IsTrue(second["data"].Value<bool>("alreadyExisted"));
+            Assert.AreSame(mainBrain, main.GetComponent(brainType));
+            Assert.AreSame(minimapBrain, minimap.GetComponent(brainType));
+
+            Undo.PerformUndo();
+            Assert.IsNull(main.GetComponent(brainType));
+            Assert.AreSame(minimapBrain, minimap.GetComponent(brainType));
+            Undo.PerformRedo();
+            Assert.IsNotNull(main.GetComponent(brainType));
         }
 
         [TestCase(true, "defaultBlendDuration")]
@@ -220,7 +276,11 @@ namespace MCPForUnityTests.Editor.Tools
         {
             SyntheticBrainMode();
             Assert.IsNull(UnityFindObjectsCompat.FindAny(typeof(CameraCreationTestBrain)), "Unowned test Brain exists.");
+            if (!explicitCamera && Camera.main != null)
+                Assert.Ignore("An unowned MainCamera is present.");
             GameObject target = NewObject();
+            if (!explicitCamera)
+                target.tag = "MainCamera";
             target.AddComponent<Camera>();
             var brain = target.AddComponent<CameraCreationTestBrain>();
             int dirtyCount = EditorUtility.GetDirtyCount(target);
