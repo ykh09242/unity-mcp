@@ -1,4 +1,13 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
+using MCPForUnity.Editor.Dependencies;
+using MCPForUnity.Editor.Dependencies.Models;
+using MCPForUnity.Editor.Dependencies.PlatformDetectors;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Server;
 using NUnit.Framework;
@@ -216,6 +225,93 @@ namespace MCPForUnityTests.Editor.Services.Server
         #endregion
 
         #region TryBuildCommand Tests
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task ConfigurationsUseTheAbsoluteUvSelectedBySetup(bool useSupplementalPath)
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "mcp-uv-selection-" + Guid.NewGuid().ToString("N"));
+            string desktopPath = Path.Combine(directory, "desktop");
+            string supplementalPath = Path.Combine(directory, "supplemental");
+            Directory.CreateDirectory(desktopPath);
+            Directory.CreateDirectory(supplementalPath);
+            string suffix = Path.DirectorySeparatorChar == '\\' ? ".exe" : "";
+            string stale = Path.Combine(desktopPath, "uvx" + suffix);
+            string working = Path.Combine(useSupplementalPath ? supplementalPath : desktopPath, "uv" + suffix);
+            File.WriteAllText(stale, "stale shim");
+            File.WriteAllText(working, "0.9.18");
+            string oldPath = Environment.GetEnvironmentVariable("PATH");
+            string oldOverride = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, "");
+            var oldResolver = MCPServiceLocator.Paths;
+            var detectorSlot = typeof(DependencyManager).GetField("_currentDetector", BindingFlags.Static | BindingFlags.NonPublic);
+            var oldDetector = detectorSlot.GetValue(null);
+            try
+            {
+                Environment.SetEnvironmentVariable("PATH", desktopPath);
+                EditorPrefs.DeleteKey(EditorPrefKeys.UvxPathOverride);
+                EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
+                EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:8080");
+                EditorConfigurationCache.Instance.Refresh();
+                var resolver = new PathResolverService(path => path == working ? File.ReadAllText(path) : null);
+                MCPServiceLocator.Register<IPathResolverService>(resolver);
+                detectorSlot.SetValue(null, new DesktopDependencyDetector(useSupplementalPath ? supplementalPath : null));
+                Assert.That(resolver.GetUvxPath(), Is.EqualTo(stale));
+
+                var setup = await DependencyManager.CheckAllDependenciesAsync(force: true);
+
+                Assert.That(setup.IsSystemReady, Is.True, setup.Summary);
+                Assert.That(setup.Dependencies.Find(dep => dep.Name == "uv Package Manager").Path, Is.EqualTo(working));
+                Assert.That(_builder.TryBuildLaunchCommand(out string executable, out var arguments, out string error), Is.True, error);
+                Assert.That(executable, Is.EqualTo(working));
+                Assert.That(arguments.Take(2), Is.EqualTo(new[] { "tool", "run" }));
+                var stdio = ClientConfigurationChangeService.CaptureStdioInputs();
+                Assert.That(stdio.Command, Is.EqualTo(working));
+                Assert.That(stdio.Args.Take(2), Is.EqualTo(new[] { "tool", "run" }));
+
+                File.WriteAllText(working, "replaced after Setup");
+                Assert.That(_builder.TryBuildLaunchCommand(out _, out _, out string staleError), Is.False);
+                Assert.That(staleError, Does.Contain("Refresh dependencies in Local Setup"));
+                Assert.Throws<AssetPathUtility.UvxUnavailableException>(() => ClientConfigurationChangeService.CaptureStdioInputs());
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", oldPath);
+                if (string.IsNullOrEmpty(oldOverride))
+                    EditorPrefs.DeleteKey(EditorPrefKeys.UvxPathOverride);
+                else
+                    EditorPrefs.SetString(EditorPrefKeys.UvxPathOverride, oldOverride);
+                MCPServiceLocator.Register(oldResolver);
+                detectorSlot.SetValue(null, oldDetector);
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        private sealed class DesktopDependencyDetector : PlatformDetectorBase
+        {
+            private readonly string supplementalPath;
+
+            internal DesktopDependencyDetector(string supplementalPath) => this.supplementalPath = supplementalPath;
+
+            protected override string UvSearchPathAdditions => supplementalPath;
+            public override string PlatformName => "Synthetic desktop";
+            public override bool CanDetect => true;
+
+            public override DependencyStatus DetectPython() => new DependencyStatus("Python", true) { IsAvailable = true };
+
+            public override DependencyStatus DetectGit() => new DependencyStatus("Git", false);
+
+            public override string GetPythonInstallUrl() => "";
+
+            public override string GetUvInstallUrl() => "";
+
+            public override string GetInstallationRecommendations() => "";
+
+            protected override bool TryFindInPath(string executable, out string fullPath)
+            {
+                fullPath = null;
+                return false;
+            }
+        }
 
         [Test]
         public void TryBuildCommand_HttpDisabled_ReturnsFalse()

@@ -571,6 +571,8 @@ namespace MCPForUnity.Editor.Windows
                             result =
                                 JsonFileMcpConfigurator.LocalServerRequiredReason + " Open connection controls, click Start Server, then retry this client.";
                         }
+                        else if (error is AssetPathUtility.UvxUnavailableException)
+                            result = error.Message;
                         else
                             result = "Configuration failed or validation is incomplete. Check client instructions, installation and permissions, then retry.";
                         if (!retry)

@@ -82,7 +82,7 @@ namespace MCPForUnity.Editor.Helpers
             bool useHttp = automatic?.MigrationOnly != true && EditorConfigurationCache.Instance.UseHttpTransport && mcpClient?.SupportsHttpTransport != false;
             string uvxPath = useHttp ? null : MCPServiceLocator.Paths.GetUvxPath();
             if (!useHttp && string.IsNullOrEmpty(uvxPath))
-                return "uv package manager not found. Please install uv first.";
+                return PathResolverService.UvxUnavailableMessage;
 
             var inputs =
                 useHttp ? CaptureStaticHttpInputs()
@@ -179,7 +179,7 @@ namespace MCPForUnity.Editor.Helpers
             string uvxPath = useHttp ? null : MCPServiceLocator.Paths.GetUvxPath();
             if (!useHttp && string.IsNullOrEmpty(uvxPath))
             {
-                return "uv package manager not found. Please install uv first.";
+                return PathResolverService.UvxUnavailableMessage;
             }
 
             var inputs = automatic?.MigrationOnly == true ? ClientConfigurationChangeService.CaptureStdioInputs() : null;

@@ -96,50 +96,7 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
 Note: Make sure ~/.local/bin is in your PATH for user-local installations.";
         }
 
-        public override DependencyStatus DetectUv()
-        {
-            // First, honor overrides and cross-platform resolution via the base implementation
-            var status = base.DetectUv();
-            if (status.IsAvailable)
-            {
-                return status;
-            }
-
-            // If the user configured an override path but fallback was not used, keep the base result
-            // (failure typically means the override path is invalid and no system fallback found)
-            if (HasExplicitUvxOverride && !HasUvxFallback)
-            {
-                return status;
-            }
-
-            try
-            {
-                string augmentedPath = BuildAugmentedPath();
-
-                // Try uv first, then uvx, using ExecPath.TryRun for proper timeout handling
-                if (
-                    TryValidateUvWithPath("uv", augmentedPath, out string version, out string fullPath)
-                    || TryValidateUvWithPath("uvx", augmentedPath, out version, out fullPath)
-                )
-                {
-                    status.IsAvailable = true;
-                    status.Version = version;
-                    status.Path = fullPath;
-                    status.Details = $"Found uv {version} in PATH";
-                    status.ErrorMessage = null;
-                    return status;
-                }
-
-                status.ErrorMessage = "uv not found in PATH";
-                status.Details = "Install uv package manager and ensure it's added to PATH.";
-            }
-            catch (Exception ex)
-            {
-                status.ErrorMessage = $"Error detecting uv: {ex.Message}";
-            }
-
-            return status;
-        }
+        protected override string UvSearchPathAdditions => BuildAugmentedPath();
 
         protected virtual bool TryValidatePython(string pythonPath, out string version, out string fullPath)
         {

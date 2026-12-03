@@ -381,10 +381,18 @@ namespace MCPForUnity.Editor.Helpers
         public static (string uvxPath, string fromUrl, string packageName) GetUvxCommandParts()
         {
             string uvxPath = MCPServiceLocator.Paths.GetUvxPath();
+            if (string.IsNullOrEmpty(uvxPath))
+                throw new UvxUnavailableException();
             string fromUrl = GetMcpServerPackageSource();
             string packageName = "mcp-for-unity";
 
             return (uvxPath, fromUrl, packageName);
+        }
+
+        internal sealed class UvxUnavailableException : InvalidOperationException
+        {
+            internal UvxUnavailableException()
+                : base(PathResolverService.UvxUnavailableMessage) { }
         }
 
         /// <summary>

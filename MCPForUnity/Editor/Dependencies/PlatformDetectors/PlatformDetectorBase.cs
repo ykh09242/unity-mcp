@@ -24,13 +24,17 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
         private bool capturedOverride;
         private bool capturedFallback;
         private Func<string, System.Threading.Tasks.Task<string>> validateUvx;
+        private PathResolverService capturedResolver;
+        private string capturedSearchKey;
 
         // Capture preferences on the Editor thread; the clone is owned by one background check.
         internal PlatformDetectorBase CaptureForBackground()
         {
             var copy = (PlatformDetectorBase)MemberwiseClone();
             var paths = MCPServiceLocator.Paths;
-            copy.capturedUvxPath = paths.GetUvxPath();
+            copy.capturedResolver = paths as PathResolverService;
+            copy.capturedSearchKey = copy.capturedResolver?.UvxSearchKey;
+            copy.capturedUvxPath = copy.capturedResolver == null ? paths.GetUvxPath() : copy.capturedResolver.GetUvxCandidatePath();
             copy.capturedOverride = paths.HasUvxPathOverride;
             copy.capturedFallback = paths.HasUvxPathFallback;
             copy.validateUvx = paths.ValidateUvxExecutableAsync;
@@ -38,10 +42,20 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
             return copy;
         }
 
-        internal string UvxInputIdentity => capturedUvxPath + "|" + capturedOverride + "|" + capturedFallback;
+        internal string UvxInputIdentity => capturedSearchKey + "|" + capturedUvxPath + "|" + capturedOverride + "|" + capturedFallback;
         internal string UvxInputPath => capturedUvxPath;
+
+        internal void RecordUvxSelection(DependencyStatus status)
+        {
+            if (capturedResolver == null || capturedResolver.RecordUvxSelection(capturedSearchKey, status.IsAvailable ? status.Path : null, capturedFallback))
+                return;
+            status.IsAvailable = false;
+            status.ErrorMessage = "The uv executable changed during validation. Refresh to check it again.";
+        }
+
         protected bool HasExplicitUvxOverride => pathsCaptured ? capturedOverride : MCPServiceLocator.Paths.HasUvxPathOverride;
         protected bool HasUvxFallback => pathsCaptured ? capturedFallback : MCPServiceLocator.Paths.HasUvxPathFallback;
+        protected virtual string UvSearchPathAdditions => null;
 
         protected bool TryFindPythonViaUv(out string version, out string fullPath)
         {
@@ -99,12 +113,26 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
             try
             {
                 // Get uv path from PathResolverService (respects override)
-                string uvxPath = pathsCaptured ? capturedUvxPath : MCPServiceLocator.Paths.GetUvxPath();
+                var paths = pathsCaptured ? null : MCPServiceLocator.Paths;
+                string uvxPath =
+                    pathsCaptured ? capturedUvxPath
+                    : paths is PathResolverService resolver ? resolver.GetUvxCandidatePath()
+                    : paths.GetUvxPath();
 
                 // Verify uv executable and get version
-                string version = pathsCaptured
-                    ? validateUvx(uvxPath).GetAwaiter().GetResult()
-                    : (MCPServiceLocator.Paths.TryValidateUvxExecutable(uvxPath, out string detected) ? detected : null);
+                string version = ProbeUvx(uvxPath);
+                if (version == null && (!HasExplicitUvxOverride || HasUvxFallback))
+                {
+                    string additions = UvSearchPathAdditions;
+                    if (
+                        TryValidateUvWithPath("uv", additions, out string discoveredVersion, out string discoveredPath)
+                        || TryValidateUvWithPath("uvx", additions, out discoveredVersion, out discoveredPath)
+                    )
+                    {
+                        version = discoveredVersion;
+                        uvxPath = discoveredPath;
+                    }
+                }
                 if (version != null)
                 {
                     status.IsAvailable = true;
@@ -114,18 +142,19 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
                     // Check if we used fallback from override to system path
                     if (HasUvxFallback)
                     {
-                        status.Details = $"Found uv {version} (fallback to system path)";
-                        status.ErrorMessage = "Override path not found, using system path";
+                        status.Details = $"Using {uvxPath} (override unavailable)";
                     }
                     else
                     {
-                        status.Details = HasExplicitUvxOverride ? $"Found uv {version} (override path)" : $"Found uv {version} in system path";
+                        status.Details = $"Using {uvxPath}";
                     }
                     return status;
                 }
 
-                status.ErrorMessage = "uvx not found";
-                status.Details = "Install uv package manager or configure path override in Advanced Settings.";
+                status.ErrorMessage =
+                    HasExplicitUvxOverride && !HasUvxFallback
+                        ? "The configured uv override could not be validated. Check Advanced Settings and refresh."
+                        : "No usable uv or uvx executable was found.";
             }
             catch (Exception ex)
             {
@@ -222,38 +251,30 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
             return false;
         }
 
-        // In PlatformDetectorBase.cs
-        protected bool TryValidateUvWithPath(string command, string augmentedPath, out string version, out string fullPath)
+        private string ProbeUvx(string executable) =>
+            pathsCaptured
+                ? validateUvx(executable).GetAwaiter().GetResult()
+                : (MCPServiceLocator.Paths.TryValidateUvxExecutable(executable, out string detected) ? detected : null);
+
+        private bool TryValidateUvWithPath(string command, string augmentedPath, out string version, out string fullPath)
         {
             version = null;
             fullPath = null;
 
             try
             {
-                string commandToRun = command;
-                if (TryFindInPath(command, out string resolvedPath))
+                foreach (string candidate in PathResolverService.EnumerateCommandCandidates(command, augmentedPath))
                 {
-                    commandToRun = resolvedPath;
-                }
-
-                if (!ExecPath.TryRun(commandToRun, "--version", null, out string stdout, out string stderr, 5000, augmentedPath))
-                    return false;
-
-                string output = string.IsNullOrWhiteSpace(stdout) ? stderr.Trim() : stdout.Trim();
-
-                if (output.StartsWith("uvx ") || output.StartsWith("uv "))
-                {
-                    int spaceIndex = output.IndexOf(' ');
-                    if (spaceIndex >= 0)
-                    {
-                        var remainder = output.Substring(spaceIndex + 1).Trim();
-                        int nextSpace = remainder.IndexOf(' ');
-                        int parenIndex = remainder.IndexOf('(');
-                        int endIndex = Math.Min(nextSpace >= 0 ? nextSpace : int.MaxValue, parenIndex >= 0 ? parenIndex : int.MaxValue);
-                        version = endIndex < int.MaxValue ? remainder.Substring(0, endIndex).Trim() : remainder;
-                        fullPath = commandToRun;
-                        return true;
-                    }
+                    if (!File.Exists(candidate))
+                        continue;
+                    string absolutePath = Path.GetFullPath(candidate);
+                    // Probe the exact path with the inherited environment that can also
+                    // be used by a client launched separately from Unity.
+                    version = ProbeUvx(absolutePath);
+                    if (version == null)
+                        continue;
+                    fullPath = absolutePath;
+                    return true;
                 }
             }
             catch

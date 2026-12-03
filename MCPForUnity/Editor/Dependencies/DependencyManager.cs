@@ -69,9 +69,10 @@ namespace MCPForUnity.Editor.Dependencies
             }
         }
 
-        public static DependencyCheckResult CheckAllDependencies() => CheckDependencies(GetCurrentPlatformDetector(), CancellationToken.None);
+        public static DependencyCheckResult CheckAllDependencies() =>
+            CheckDependencies(((PlatformDetectorBase)GetCurrentPlatformDetector()).CaptureForBackground(), CancellationToken.None);
 
-        private static DependencyCheckResult CheckDependencies(IPlatformDetector detector, CancellationToken token)
+        private static DependencyCheckResult CheckDependencies(PlatformDetectorBase detector, CancellationToken token)
         {
             var result = new DependencyCheckResult();
 
@@ -93,6 +94,8 @@ namespace MCPForUnity.Editor.Dependencies
                 result.Dependencies.Add(detector.DetectGit());
 
                 // Generate summary and recommendations
+                token.ThrowIfCancellationRequested();
+                detector.RecordUvxSelection(uvStatus);
                 result.GenerateSummary();
                 GenerateRecommendations(result, detector);
 

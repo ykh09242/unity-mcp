@@ -89,56 +89,7 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
 3. MCP Server: Will be installed automatically by MCP for Unity Bridge";
         }
 
-        public override DependencyStatus DetectUv()
-        {
-            // First, honor overrides and cross-platform resolution via the base implementation
-            var status = base.DetectUv();
-            if (status.IsAvailable)
-            {
-                return status;
-            }
-
-            // If the user configured an override path but fallback was not used, keep the base result
-            // (failure typically means the override path is invalid and no system fallback found)
-            if (HasExplicitUvxOverride && !HasUvxFallback)
-            {
-                return status;
-            }
-
-            try
-            {
-                string augmentedPath = BuildAugmentedPath();
-
-                // try to find uv
-                if (TryValidateUvWithPath("uv.exe", augmentedPath, out string uvVersion, out string uvPath))
-                {
-                    status.IsAvailable = true;
-                    status.Version = uvVersion;
-                    status.Path = uvPath;
-                    status.Details = $"Found uv {uvVersion} at {uvPath}";
-                    return status;
-                }
-
-                // try to find uvx
-                if (TryValidateUvWithPath("uvx.exe", augmentedPath, out string uvxVersion, out string uvxPath))
-                {
-                    status.IsAvailable = true;
-                    status.Version = uvxVersion;
-                    status.Path = uvxPath;
-                    status.Details = $"Found uvx {uvxVersion} at {uvxPath} (fallback)";
-                    return status;
-                }
-
-                status.ErrorMessage = "uv not found in PATH";
-                status.Details = "Install uv package manager and ensure it's added to PATH.";
-            }
-            catch (Exception ex)
-            {
-                status.ErrorMessage = $"Error detecting uv: {ex.Message}";
-            }
-
-            return status;
-        }
+        protected override string UvSearchPathAdditions => BuildAugmentedPath();
 
         /// <summary>
         /// Every python-like executable reachable from PATH, in priority order and de-duplicated.

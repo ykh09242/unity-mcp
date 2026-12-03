@@ -17,10 +17,14 @@ namespace MCPForUnity.Editor.Services
     /// </summary>
     public class PathResolverService : IPathResolverService
     {
+        internal const string UvxUnavailableMessage =
+            "No verified uv executable is available. Refresh dependencies in Local Setup or set a uv override in Advanced Settings.";
+
         private bool _hasUvxPathFallback;
         private readonly object _validationLock = new object();
         private readonly Dictionary<string, (DateTime Started, string Identity, Task<string> Result)> _validations = new();
         private readonly Func<string, string> _probe;
+        private (string SearchKey, string Path, string Identity, bool IsFallback)? _validatedSelection;
 
         public PathResolverService()
             : this(null) { }
@@ -36,6 +40,44 @@ namespace MCPForUnity.Editor.Services
 
         public string GetUvxPath()
         {
+            return TryGetCheckedUvxPath(out string path) ? path : GetUvxCandidatePath();
+        }
+
+        internal bool TryGetCheckedUvxPath(out string path)
+        {
+            string searchKey = UvxSearchKey;
+            lock (_validationLock)
+            {
+                if (_validatedSelection is { } selected && selected.SearchKey == searchKey)
+                {
+                    _hasUvxPathFallback = selected.IsFallback;
+                    // A known failure or a replaced executable requires another Setup check.
+                    // Do not quietly switch back to the first existing executable.
+                    path = selected.Path != null && selected.Identity == ExecutableIdentity(selected.Path) ? selected.Path : null;
+                    return true;
+                }
+            }
+            path = null;
+            return false;
+        }
+
+        internal string UvxSearchKey => (Environment.GetEnvironmentVariable("PATH") ?? "") + "\n" + EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, "");
+
+        internal bool RecordUvxSelection(string searchKey, string path, bool isFallback)
+        {
+            lock (_validationLock)
+            {
+                // Keep the checked identity, including when an executable changes between the
+                // version probe and publishing the dependency result.
+                string identity = path != null && _validations.TryGetValue(path, out var probe) ? probe.Identity : null;
+                bool current = path == null || (Path.IsPathRooted(path) && identity == ExecutableIdentity(path));
+                _validatedSelection = (searchKey, current ? path : null, identity, isFallback);
+                return current;
+            }
+        }
+
+        internal string GetUvxCandidatePath()
+        {
             // Reset fallback flag at the start of each resolution
             _hasUvxPathFallback = false;
 
@@ -43,6 +85,8 @@ namespace MCPForUnity.Editor.Services
             if (HasUvxPathOverride)
             {
                 string overridePath = EditorPrefs.GetString(EditorPrefKeys.UvxPathOverride, string.Empty);
+                if (File.Exists(overridePath))
+                    overridePath = Path.GetFullPath(overridePath);
                 // Resolution must never start a process on focus/repaint. Validation is
                 // asynchronous; a known failed probe enables the existing fallback behavior.
                 bool knownInvalid = false;
@@ -99,7 +143,7 @@ namespace MCPForUnity.Editor.Services
                     {
                         if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
                         {
-                            return candidate;
+                            return Path.GetFullPath(candidate);
                         }
                     }
                 }
@@ -156,6 +200,7 @@ namespace MCPForUnity.Editor.Services
                 throw new ArgumentException("The selected uvx executable does not exist");
             }
 
+            path = Path.GetFullPath(path);
             EditorPrefs.SetString(EditorPrefKeys.UvxPathOverride, path);
             lock (_validationLock)
                 _validations.Remove(path);
@@ -327,21 +372,18 @@ namespace MCPForUnity.Editor.Services
         /// Enumerates candidate paths for a generic command name.
         /// Searches PATH and common locations.
         /// </summary>
-        private static IEnumerable<string> EnumerateCommandCandidates(string commandName)
+        internal static IEnumerable<string> EnumerateCommandCandidates(string commandName, string extraPath = null)
         {
             string exeName = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && !commandName.EndsWith(".exe") ? commandName + ".exe" : commandName;
 
-            // Search PATH first
-            string pathEnv = Environment.GetEnvironmentVariable("PATH");
-            if (!string.IsNullOrEmpty(pathEnv))
+            // Platform-specific additions take precedence when probing the supplemental paths.
+            string pathEnv = extraPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+            foreach (string rawDir in pathEnv.Split(Path.PathSeparator))
             {
-                foreach (string rawDir in pathEnv.Split(Path.PathSeparator))
-                {
-                    if (string.IsNullOrWhiteSpace(rawDir))
-                        continue;
-                    string dir = rawDir.Trim();
-                    yield return Path.Combine(dir, exeName);
-                }
+                if (string.IsNullOrWhiteSpace(rawDir))
+                    continue;
+                string dir = rawDir.Trim().Trim('"');
+                yield return Path.Combine(dir, exeName);
             }
 
             // User-local binary directories

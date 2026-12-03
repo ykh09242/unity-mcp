@@ -63,12 +63,6 @@ namespace MCPForUnity.Editor.Services.Server
                 error = ex.Message;
                 return false;
             }
-            if (string.IsNullOrEmpty(uvxPath))
-            {
-                error = "uv is not installed or found in PATH. Install it or set an override in Advanced Settings.";
-                return false;
-            }
-
             var args = AssetPathUtility.UvxArgumentPrefix(uvxPath);
             args.AddRange(AssetPathUtility.GetUvxDevFlagsList());
             args.AddRange(AssetPathUtility.GetBetaServerFromArgsList());

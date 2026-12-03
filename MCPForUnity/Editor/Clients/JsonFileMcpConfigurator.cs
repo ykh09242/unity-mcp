@@ -299,9 +299,17 @@ namespace MCPForUnity.Editor.Clients
             }
             if (string.IsNullOrEmpty(executable) || !File.Exists(executable))
                 return "Generated stdio executable is missing. Choose the current uv installation, then click Configure to repair the entry.";
-            if (MCPServiceLocator.Paths.HasUvxPathOverride)
+            var paths = MCPServiceLocator.Paths;
+            if (paths is PathResolverService resolver && resolver.TryGetCheckedUvxPath(out string checkedPath))
             {
-                string selected = MCPServiceLocator.Paths.GetUvxPath();
+                if (checkedPath == null)
+                    return PathResolverService.UvxUnavailableMessage;
+                if (!McpConfigurationHelper.PathsEqual(executable, checkedPath))
+                    return "Generated stdio executable differs from the one verified in Local Setup. Click Configure to repair the entry.";
+            }
+            else if (paths.HasUvxPathOverride)
+            {
+                string selected = paths.GetUvxPath();
                 if (string.IsNullOrEmpty(selected) || !McpConfigurationHelper.PathsEqual(executable, selected))
                     return "Generated stdio executable differs from the selected override. Click Configure to repair the entry.";
             }
