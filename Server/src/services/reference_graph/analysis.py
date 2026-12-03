@@ -328,7 +328,7 @@ def _tokens(source: str, check: Callable[[], None] = lambda: None) -> list[Token
             result.append(Token(match[0].lstrip("@"), line, "id"))
             continue
         pair = source[offset : offset + 2]
-        if pair in ("=>", "::", "?.", "??"):
+        if pair in ("=>", "::", "?.", "??", "<=", ">=", "<<"):
             offset += 2
             result.append(Token(pair, line))
         else:
@@ -1171,7 +1171,7 @@ def _type_argument_openings(
         elif token.text == ">":
             start = openings.pop()
             following = tokens[i + 1].text if i + 1 < len(tokens) else ""
-            if following in _TYPE_ARGUMENT_SUFFIXES:
+            if following in _TYPE_ARGUMENT_SUFFIXES and (following != ">" or openings):
                 matches[i] = start
             elif i + 1 < len(tokens) and tokens[i + 1].kind == "id":
                 # A generic type pattern may precede a designation. Otherwise
