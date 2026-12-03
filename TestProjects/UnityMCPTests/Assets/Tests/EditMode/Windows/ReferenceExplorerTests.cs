@@ -51,6 +51,41 @@ namespace MCPForUnityTests.EditMode.Windows
             typeof(Clickable).GetMethod("Invoke", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(button.clickable, new object[] { null });
         }
 
+        [Test]
+        public void ExactPathUsesSelectedOrEnteredObjectIdsAcrossPages()
+        {
+            var requests = new List<JObject>();
+            var explorer = new McpReferenceExplorer(Root, (action, options) =>
+            {
+                Assert.AreEqual("path", action);
+                requests.Add(options);
+                return Task.CompletedTask;
+            });
+            explorer.SetAvailable(true);
+            Root.Q<DropdownField>("graph-explorer-view").value = "Path";
+            Root.Q<ObjectField>("graph-explorer-asset").value = Asset();
+            Root.Q<ObjectField>("graph-explorer-target").value = Asset();
+            Root.Q<Toggle>("graph-explorer-exact-objects").value = true;
+            var targetId = Root.Q<TextField>("graph-explorer-target-file-id");
+            targetId.value = "0";
+            Click("graph-explorer-search");
+            Assert.IsEmpty(requests);
+            Assert.That(Root.Q<Label>("graph-explorer-status").text, Does.Contain("nonzero"));
+            targetId.value = "-31";
+            Click("graph-explorer-search");
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(Asset(), out string _, out long id));
+            Assert.AreEqual(id.ToString(System.Globalization.CultureInfo.InvariantCulture), requests[0].Value<string>("node_file_id"));
+            Assert.AreEqual("-31", requests[0].Value<string>("target_file_id"));
+            explorer.Receive("path", JObject.Parse("{'path_scope':'object','asset_only_evidence_seen':true,'next_cursor':'next'}"));
+            Assert.That(Root.Q<Label>("graph-explorer-status").text, Does.Contain("asset-only"));
+            Click("graph-explorer-next");
+            Assert.AreEqual("-31", requests[1].Value<string>("target_file_id"));
+            Assert.AreEqual("next", requests[1].Value<string>("cursor"));
+            Root.Q<Toggle>("graph-explorer-exact-objects").value = false;
+            Click("graph-explorer-search");
+            Assert.IsNull(requests[2]["node_file_id"]);
+        }
+
         [TestCase("query", true)]
         [TestCase("impact", true)]
         [TestCase("path", true)]

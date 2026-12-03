@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -18,6 +19,9 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             actionFeedback;
         private readonly ObjectField asset,
             target;
+        private readonly Toggle exactObjects;
+        private readonly TextField sourceFileId,
+            targetFileId;
         private readonly DropdownField view,
             direction;
         private readonly Label status,
@@ -62,14 +66,16 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             fields.Add(direction);
             target = AssetField(fields, "Path target", "graph-explorer-target");
             target.style.display = DisplayStyle.None;
-            asset.RegisterValueChangedCallback(_ => ResetPage());
-            target.RegisterValueChangedCallback(_ => ResetPage());
+            exactObjects = new Toggle("Match object file IDs") { name = "graph-explorer-exact-objects" };
+            fields.Add(exactObjects);
+            exactObjects.style.display = DisplayStyle.None;
+            sourceFileId = FileIdField("Start file ID", "graph-explorer-source-file-id");
+            targetFileId = FileIdField("Target file ID", "graph-explorer-target-file-id");
+            asset.RegisterValueChangedCallback(evt => SelectObject(sourceFileId, evt.newValue));
+            target.RegisterValueChangedCallback(evt => SelectObject(targetFileId, evt.newValue));
+            exactObjects.RegisterValueChangedCallback(_ => SetPathMode());
             direction.RegisterValueChangedCallback(_ => ResetPage());
-            view.RegisterValueChangedCallback(_ =>
-            {
-                target.style.display = view.value == "Path" ? DisplayStyle.Flex : DisplayStyle.None;
-                ResetPage();
-            });
+            view.RegisterValueChangedCallback(_ => SetPathMode());
             var actions = new VisualElement();
             actions.AddToClassList("graph-actions");
             fields.Add(actions);
@@ -110,6 +116,36 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             parent.Add(field);
             return field;
         }
+
+        private TextField FileIdField(string label, string name)
+        {
+            var field = new TextField(label) { name = name };
+            fields.Add(field);
+            field.style.display = DisplayStyle.None;
+            field.RegisterValueChangedCallback(_ => ResetPage());
+            return field;
+        }
+
+        private void SelectObject(TextField fileId, UnityEngine.Object value)
+        {
+            fileId.SetValueWithoutNotify(
+                value != null && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(value, out string _, out long id) && id != 0
+                    ? id.ToString(CultureInfo.InvariantCulture)
+                    : ""
+            );
+            ResetPage();
+        }
+
+        private void SetPathMode()
+        {
+            bool path = view.value == "Path";
+            exactObjects.style.display = target.style.display = path ? DisplayStyle.Flex : DisplayStyle.None;
+            sourceFileId.style.display = targetFileId.style.display = path && exactObjects.value ? DisplayStyle.Flex : DisplayStyle.None;
+            ResetPage();
+        }
+
+        private static bool TryFileId(TextField field, out long id) =>
+            long.TryParse(field.value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out id) && id != 0;
 
         private static Label Note(VisualElement parent, string text, string name = null)
         {
@@ -156,7 +192,19 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                 ["limit"] = PageSize,
             };
             if (pageAction == "path")
+            {
                 pageOptions["target"] = destination;
+                if (exactObjects.value)
+                {
+                    if (!TryFileId(sourceFileId, out long startId) || !TryFileId(targetFileId, out long endId))
+                    {
+                        status.text = "Enter a nonzero signed 64-bit file ID for each object.";
+                        return;
+                    }
+                    pageOptions["node_file_id"] = startId.ToString(CultureInfo.InvariantCulture);
+                    pageOptions["target_file_id"] = endId.ToString(CultureInfo.InvariantCulture);
+                }
+            }
             await request(pageAction, (JObject)pageOptions.DeepClone());
         }
 
@@ -202,6 +250,8 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             queryId = null;
             asset.SetValueWithoutNotify(null);
             target.SetValueWithoutNotify(null);
+            sourceFileId.SetValueWithoutNotify("");
+            targetFileId.SetValueWithoutNotify("");
             ResetPage();
             status.text = "";
             status.AddToClassList("hidden");
@@ -365,6 +415,12 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                         : " No path was recorded."
                     )
                     : "";
+            if (data.Value<string>("path_scope") == "object")
+            {
+                route += " Matched by GUID and file ID.";
+                if (data.Value<bool?>("asset_only_evidence_seen") == true)
+                    route += " The search also encountered asset-only references.";
+            }
             status.RemoveFromClassList("hidden");
             status.text =
                 $"Page {pageNumber} · {edges.Count} references · revision {data["revision"] ?? data["graph_status"]?["revision"]}. "
@@ -401,6 +457,8 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                     : edge.Value<bool?>("target_exists") == false ? "missing"
                     : "unknown"
                 );
+            if (!string.IsNullOrEmpty(edge.Value<string>("source_file_id")) && !string.IsNullOrEmpty(edge.Value<string>("target_file_id")))
+                text += $"\nObject file IDs: {edge["source_file_id"]} → {edge["target_file_id"]}";
             if (detailed)
                 text +=
                     "\nEvidence: "

@@ -42,6 +42,16 @@ REQUEST_MARKER = ContextVar("graph_test_request_marker", default=None)
         ("query", {"node": "asset:fixture", "limti": 10}),
         ("query", {"node": "asset:fixture", "direction": "both"}),
         ("query", {"limit": 10}),
+        ("path", {"node": "asset:" + "a" * 32, "target": "asset:" + "b" * 32, "node_file_id": "1"}),
+        (
+            "path",
+            {
+                "node": "asset:" + "a" * 32,
+                "target": "asset:" + "b" * 32,
+                "node_file_id": 1,
+                "target_file_id": 2,
+            },
+        ),
         ("cleanup", {}),
         ("begin_mutation", {}),
         ("add_mutation_targets", {"id": "receipt", "paths": [], "guids": []}),
@@ -65,6 +75,28 @@ async def test_graph_tool_distinguishes_request_errors_from_unavailability(actio
         missing = SimpleNamespace(fastmcp=SimpleNamespace())
         unavailable = await manage_reference_graph(missing, "query", {"node": "asset:fixture"})
         assert unavailable["error"] == "reference_graph_unavailable"
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_mcp_exact_path_excludes_coarse_direct_dependency(setup, monkeypatch):
+    service, _, ctx = setup
+    monkeypatch.setattr(service, "start", lambda *_, **__: None)
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        start, end = ("asset:" + char * 32 for char in "ab")
+        store = entry.workspace.store
+        generation = store.observe(start, "unity", "native")
+        assert store.publish(start, "unity", generation, [Edge(end, "dependency")])
+        options = {"node": start, "target": end, "direction": "outgoing"}
+        asset_page = await manage_reference_graph(ctx, "path", options)
+        assert asset_page["data"]["path_found"]
+        options.update(node_file_id="11", target_file_id="21")
+        exact_page = await manage_reference_graph(ctx, "path", options)
+        assert exact_page["data"]["asset_only_evidence_seen"]
+        assert not exact_page["data"]["path_found"]
     finally:
         await service.aclose()
 

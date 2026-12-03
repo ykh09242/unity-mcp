@@ -24,10 +24,11 @@ class GraphOptions:
     optional: tuple[str, ...] = ()
     exactly_one: tuple[str, ...] = ()
     conditions: tuple[RequiredWhen, ...] = ()
+    file_ids: tuple[str, ...] = ()
 
     @property
     def fields(self) -> tuple[str, ...]:
-        return self.required + self.optional + self.exactly_one
+        return self.required + self.optional + self.exactly_one + self.file_ids
 
     def missing(self, options: dict) -> list[str]:
         names = list(self.required)
@@ -35,7 +36,10 @@ class GraphOptions:
             default = condition.value if condition.matches_omitted else None
             if options.get(condition.field, default) == condition.value:
                 names.extend(condition.required)
-        return [name for name in names if name not in options]
+        missing = [name for name in names if name not in options]
+        if options.keys() & self.file_ids:
+            missing.extend(key for key in self.file_ids if options.get(key) is None)
+        return missing
 
     def schema(self) -> dict:
         # The general tool accepts null as an empty options object. Keep that
@@ -51,6 +55,12 @@ class GraphOptions:
             schema["oneOf"] = [{"required": [name]} for name in self.exactly_one]
         if self.conditions:
             schema["allOf"] = [condition.schema() for condition in self.conditions]
+        if self.file_ids:
+            for key in self.file_ids:
+                schema["properties"][key] = {"type": "string", "pattern": "^-?[0-9]{1,19}$"}
+            schema["dependentRequired"] = {
+                key: [other for other in self.file_ids if other != key] for key in self.file_ids
+            }
         return schema
 
 
@@ -77,7 +87,11 @@ GRAPH_ACTION_OPTIONS: Final = {
     "impact": GraphOptions(
         ("node",), ("direction", "limit", "cursor", "max_depth", "consistency", "commit")
     ),
-    "path": GraphOptions(("node", "target"), ("direction", "limit", "cursor", "consistency")),
+    "path": GraphOptions(
+        ("node", "target"),
+        ("direction", "limit", "cursor", "consistency"),
+        file_ids=("node_file_id", "target_file_id"),
+    ),
     "snapshots": GraphOptions(optional=("after", "limit")),
     "snapshot": GraphOptions(
         optional=("name", "limit", "cursor", "consistency", "include_local_references")

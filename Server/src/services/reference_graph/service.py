@@ -1207,6 +1207,15 @@ class ReferenceGraphService:
             not isinstance(options.get("target"), str) or not options["target"]
         ):
             raise InvalidGraphRequest("A target node is required")
+        if action == "path" and options.keys() & contract.file_ids:
+            from services.reference_graph.queries import require_object_endpoints
+
+            require_object_endpoints(
+                options["node"],
+                options["target"],
+                options.get("node_file_id"),
+                options.get("target_file_id"),
+            )
         if action == "diff" and not all(
             isinstance(options.get(key), str) and options[key] for key in ("before", "after")
         ):

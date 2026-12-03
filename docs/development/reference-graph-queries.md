@@ -8,7 +8,7 @@ and snapshots in that same private graph database. No additional package is need
 | --- | --- | --- |
 | `explain` | `id`, `consistency?` | One recorded edge with provider, source path/line, reason, confidence, target identity and available generation-matched provenance. |
 | `impact` | `node`, `direction?`, `limit?`, `cursor?`, `max_depth?`, `consistency?` | Reachable incoming or outgoing evidence. Each node expands once; distinct edges and multiple routes remain visible. `via` identifies the first discovery parent edge. |
-| `path` | `node`, `target`, `direction?`, `limit?`, `cursor?`, `consistency?` | A shortest path in edge count using breadth-first search. `path_found` is null while searching, true when found, or false when exhausted. |
+| `path` | `node`, `target`, `node_file_id?`, `target_file_id?`, `direction?`, `limit?`, `cursor?`, `consistency?` | A shortest path in edge count using breadth-first search. `path_found` is null while searching, true when found, or false when exhausted. |
 | `snapshot` | `name?`, `limit?`, `cursor?`, `consistency?`, `include_local_references?` | Copy one graph revision into a named snapshot. Continue until `snapshot.state` is `ready` and use its `id` for comparison. |
 | `snapshots` | `after?`, `limit?` | List saved user snapshots by ID, including name, revision and creation time. Pass `next_after` as `after` until null. Duplicate names have distinct IDs. Reconnect to the same scope to recover an ID for diff or deletion. |
 | `diff` | `before`, `after`, `limit?`, `cursor?`, `comparison?` | Added, removed and modified evidence between two ready snapshot IDs, including old and new provenance. |
@@ -101,6 +101,17 @@ an arbitrarily deep path in memory. Reverse the accumulated path, or order its
 edges by ascending `depth`, for a start-to-target display. A tie chooses the first
 edge in deterministic ID order. This is an asset/evidence path through the recorded
 graph; wrapper call labels are retained as evidence, not invented call-stack nodes.
+
+The default `path_scope` is `asset`. To request an object path, use
+`asset:<GUID>` for each endpoint and supply both `node_file_id` and
+`target_file_id` as nonzero signed 64-bit decimal strings. In the Editor's
+Path view, enable **Match object file IDs**. The selected assets supply their
+file IDs, and either ID can be edited to select an object inside a saved asset.
+Object paths follow anchored serialized object references and same-asset local
+references. Every intermediate hop must match both GUID and file ID.
+`path_scope: "object"` identifies these results. `asset_only_evidence_seen`
+records whether the search encountered evidence without a usable pair of
+object identities through the current page. Such records do not connect objects.
 
 ## Freshness and authorization
 

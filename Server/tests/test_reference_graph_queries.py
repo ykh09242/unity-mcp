@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from services.reference_graph.action_options import GRAPH_ACTION_OPTIONS
+from services.reference_graph.analysis import iter_serialized_references
 from services.reference_graph.queries import GraphQueries
 from services.reference_graph import queries as query_module
 from services.reference_graph import path_proof
@@ -48,6 +50,76 @@ def snapshot(queries, name="test", limit=2):
         cursor = result["next_cursor"]
         if not cursor:
             return result["snapshot"]["id"]
+
+
+@pytest.mark.parametrize("direction", ["outgoing", "incoming"])
+@pytest.mark.parametrize("middle", ["disconnected", "matching", "local_bridge"])
+def test_object_path_joins_both_ids_and_pages_the_route(graph, direction, middle):
+    store, queries = graph
+    a, b, c = (char * 32 for char in "abc")
+    start, end = "asset:" + a, "asset:" + c
+
+    def save(guid, yaml):
+        owner = "asset:" + guid
+        generation = store.observe(owner, "code", "1")
+        refs = iter_serialized_references(yaml, owner_guid=guid)
+        assert store.publish(owner, "code", generation, (ref.edge() for ref in refs))
+
+    save(a, f"--- !u!1 &11\nA:\n  b: {{fileID: 21, guid: {b}}}\n")
+    bridge = "--- !u!1 &21\nB:\n  sibling: {fileID: 22}\n" if middle == "local_bridge" else ""
+    anchor = "21" if middle == "matching" else "22"
+    save(b, bridge + f"--- !u!1 &{anchor}\nB:\n  c: {{fileID: -31, guid: {c}}}\n")
+    # The native provider records a direct asset dependency without object coordinates.
+    generation = store.observe(start, "unity", "native")
+    assert store.publish(start, "unity", generation, [Edge(end, "dependency")])
+    start_id, end_id = "11", "-31"
+    if direction == "incoming":
+        start, end = end, start
+        start_id, end_id = end_id, start_id
+    assert queries.path(start, end, direction=direction)["path_scope"] == "asset"
+    assert queries.path(start, end, direction=direction)["path_found"]
+    options = {
+        "node": start,
+        "target": end,
+        "direction": direction,
+        "limit": 1,
+        "node_file_id": start_id,
+        "target_file_id": end_id,
+    }
+    page = queries.path(**options)
+    route = list(page["edges"])
+    progress = FixtureProgress(30, "object path")
+    while cursor := page["next_cursor"]:
+        progress.step(cursor)
+        with pytest.raises(ValueError, match="another"):
+            queries.path(**{**options, "target_file_id": "71"}, cursor=cursor)
+        page = queries.path(**options, cursor=cursor)
+        assert queries.path(**options, cursor=cursor) == page
+        route.extend(page["edges"])
+    assert page["path_found"] == (middle != "disconnected")
+    assert page["path_scope"] == "object" and page["asset_only_evidence_seen"]
+    expected = {"matching": 2, "disconnected": 0, "local_bridge": 3}[middle]
+    assert [edge["depth"] for edge in route] == list(range(expected, 0, -1))
+    assert all(edge["provider"] == "code" for edge in route)
+    if middle == "local_bridge":
+        assert route[1]["kind"] == "serialized_local_reference"
+
+
+def test_object_path_endpoint_contract_and_same_asset(graph):
+    _, queries = graph
+    node = "asset:" + "a" * 32
+    assert queries.path(node, node, node_file_id="1", target_file_id="1")["path_found"]
+    assert not queries.path(node, node, node_file_id="1", target_file_id="2")["path_found"]
+    options = GRAPH_ACTION_OPTIONS["path"]
+    assert options.missing({"node": node, "target": node, "node_file_id": "1"}) == [
+        "target_file_id"
+    ]
+    assert options.schema()["dependentRequired"]["target_file_id"] == ["node_file_id"]
+    for invalid in (None, 1, True, "0", "1.2", str(2**63)):
+        with pytest.raises(ValueError, match="Object paths"):
+            queries.path(node, node, node_file_id="1", target_file_id=invalid)
+    with pytest.raises(ValueError, match="asset:"):
+        queries.path("label", node, node_file_id="1", target_file_id="1")
 
 
 def test_impact_preserves_cycles_multiple_routes_and_replayable_pages(graph):

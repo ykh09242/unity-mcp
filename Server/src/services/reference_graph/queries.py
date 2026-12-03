@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 import uuid
 
@@ -58,6 +59,37 @@ def decode_cursor(scope: str, cursor: str) -> dict:
         return data
     except (ValueError, TypeError, UnicodeError) as error:
         raise InvalidGraphRequest("Invalid graph query cursor") from error
+
+
+def _object_key(asset, file_id):
+    """Canonical queue identity for a persistent Unity object, or None for coarse evidence."""
+    if not isinstance(asset, str) or not re.fullmatch(r"asset:[a-fA-F0-9]{32}", asset):
+        return None
+    if not isinstance(file_id, str) or not re.fullmatch(r"-?[0-9]{1,19}", file_id):
+        return None
+    number = int(file_id)
+    if not number or not -(2**63) <= number < 2**63:
+        return None
+    return f"{asset.lower()}/{number}"
+
+
+def _object_hop(evidence, direction):
+    if evidence["provider"] != "code" or evidence["kind"] not in {
+        "serialized_object_reference",
+        "serialized_local_reference",
+    }:
+        return None, None
+    source = _object_key(evidence["owner"], evidence.get("source_file_id"))
+    target = _object_key(evidence["target"], evidence.get("target_file_id"))
+    return (source, target) if direction == "outgoing" else (target, source)
+
+
+def require_object_endpoints(node, target, node_file_id, target_file_id):
+    if not _object_key(node, node_file_id) or not _object_key(target, target_file_id):
+        raise InvalidGraphRequest(
+            "Object paths require two asset:<GUID> endpoints and both node_file_id "
+            "and target_file_id as nonzero signed 64-bit decimal strings"
+        )
 
 
 class GraphQueries:
@@ -273,10 +305,19 @@ class GraphQueries:
         direction: str = "incoming",
         limit: int = 100,
         cursor: str | None = None,
+        node_file_id: str | None = None,
+        target_file_id: str | None = None,
     ) -> dict:
         if not isinstance(target, str) or not target:
             raise InvalidGraphRequest("A target node is required")
-        return self._traverse(node, target=target, direction=direction, limit=limit, cursor=cursor)
+        objects = {}
+        if node_file_id is not None or target_file_id is not None:
+            require_object_endpoints(node, target, node_file_id, target_file_id)
+            node, target = node.lower(), target.lower()
+            objects = {"node_file_id": node_file_id, "target_file_id": target_file_id}
+        return self._traverse(
+            node, target=target, direction=direction, limit=limit, cursor=cursor, objects=objects
+        )
 
     def _traverse(
         self,
@@ -287,6 +328,7 @@ class GraphQueries:
         limit: int = 100,
         cursor: str | None = None,
         max_depth: int | None = None,
+        objects: dict | None = None,
     ) -> dict:
         self._page_size(limit)
         if not isinstance(node, str) or not node or direction not in {"incoming", "outgoing"}:
@@ -317,6 +359,7 @@ class GraphQueries:
                     "direction": direction,
                     "limit": limit,
                     "max_depth": max_depth,
+                    **(objects or {}),
                 },
                 cursor,
             )
@@ -329,14 +372,16 @@ class GraphQueries:
                     )
             if replay is not None:
                 return replay
+            start = _object_key(node, objects["node_file_id"]) if objects else node
+            goal = _object_key(target, objects["target_file_id"]) if objects else target
             visited = job["visited"]
             if created:
                 visited = 1
                 connection.execute(
-                    "INSERT INTO graph_query_nodes VALUES (?,?,0,NULL)", (job["id"], node)
+                    "INSERT INTO graph_query_nodes VALUES (?,?,0,NULL)", (job["id"], start)
                 )
                 connection.execute(
-                    "INSERT INTO graph_query_queue(job,node) VALUES (?,?)", (job["id"], node)
+                    "INSERT INTO graph_query_queue(job,node) VALUES (?,?)", (job["id"], start)
                 )
 
             # Search progress depends on every examined protected edge. Its
@@ -381,7 +426,8 @@ class GraphQueries:
             edges, budget = [], limit * 2
             page_budget, full = PageBudget(), False
             examined = 0
-            route_node = job["last"] or (node if target == node else "")
+            coarse = prior.get("asset_only_evidence_seen", False)
+            route_node = job["last"] or (start if goal == start else "")
             while not route_node and budget and examined < limit and not full:
                 queued = connection.execute(
                     "SELECT q.*,n.depth,n.via FROM graph_query_queue q JOIN graph_query_nodes n ON n.job=q.job AND n.node=q.node WHERE q.job=? ORDER BY q.seq LIMIT 1",
@@ -400,8 +446,12 @@ class GraphQueries:
                 rows = edge_candidates(
                     connection,
                     f"{column}=? AND id>?",
-                    (queued["node"], queued["last"]),
+                    (
+                        queued["node"].partition("/")[0] if objects else queued["node"],
+                        queued["last"],
+                    ),
                     count,
+                    include_local_references=bool(objects),
                 )
                 processed, last_edge = 0, None
                 for row in rows:
@@ -420,6 +470,26 @@ class GraphQueries:
                         # Enforce the per-edge budget even when no route is returned.
                         PageBudget().require(row)
                     neighbor = row["target"] if direction == "outgoing" else row["owner"]
+                    evidence = self._evidence(row)
+                    if target is not None and (
+                        evidence["provider"].startswith(("external:", "runtime:"))
+                        or evidence["provider"] == "manual"
+                        and (
+                            evidence["owner"].startswith("external:")
+                            or evidence["target"].startswith("external:")
+                        )
+                    ):
+                        retain_evidence(evidence)
+                    examined += 1
+                    processed += 1
+                    last_edge = row["id"]
+                    if objects:
+                        source, neighbor = _object_hop(evidence, direction)
+                        if source is None or neighbor is None:
+                            coarse = True
+                            continue
+                        if source != queued["node"]:
+                            continue
                     inserted = connection.execute(
                         "INSERT OR IGNORE INTO graph_query_nodes VALUES (?,?,?,?)",
                         (job["id"], neighbor, queued["depth"] + 1, row["id"]),
@@ -433,27 +503,12 @@ class GraphQueries:
                     if target is None:
                         edges.append(
                             {
-                                **self._evidence(row),
+                                **evidence,
                                 "depth": queued["depth"] + 1,
                                 "via": queued["via"],
                             }
                         )
-                    else:
-                        # Discovery still rejects corrupt evidence outside the
-                        # chosen route, but need not retain its decoded payload.
-                        evidence = self._evidence(row)
-                        if evidence["provider"].startswith(("external:", "runtime:")) or (
-                            evidence["provider"] == "manual"
-                            and (
-                                evidence["owner"].startswith("external:")
-                                or evidence["target"].startswith("external:")
-                            )
-                        ):
-                            retain_evidence(evidence)
-                    examined += 1
-                    processed += 1
-                    last_edge = row["id"]
-                    if target == neighbor:
+                    if goal == neighbor:
                         route_node = neighbor
                         break
                 rows.close()
@@ -482,7 +537,7 @@ class GraphQueries:
                 if route_node:
                     # Trace the BFS parent links backwards in bounded pages;
                     # clients may order by depth to present start-to-target.
-                    while route_node != node and len(edges) < limit:
+                    while route_node != start and len(edges) < limit:
                         parent = connection.execute(
                             "SELECT depth,via FROM graph_query_nodes WHERE job=? AND node=?",
                             (job["id"], route_node),
@@ -492,12 +547,18 @@ class GraphQueries:
                         ).fetchone()
                         if not page_budget.admit(row):
                             break
-                        edges.append({**self._evidence(row), "depth": parent["depth"]})
-                        route_node = row["owner"] if direction == "outgoing" else row["target"]
-                    more = route_node != node
+                        evidence = self._evidence(row)
+                        edges.append({**evidence, "depth": parent["depth"]})
+                        if objects:
+                            route_node, _ = _object_hop(evidence, direction)
+                        else:
+                            route_node = row["owner"] if direction == "outgoing" else row["target"]
+                    more = route_node != start
                 detail = {
                     "path_found": True if route_node else None if more else False,
                     "path_order": "target_to_start",
+                    "path_scope": "object" if objects else "asset",
+                    **({**objects, "asset_only_evidence_seen": coarse} if objects else {}),
                     "target": target,
                     "_search_proof": path_proof.marker(connection, self.store.scope.key, job["id"]),
                 }
