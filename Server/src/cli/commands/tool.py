@@ -96,6 +96,9 @@ def _validate_query(_ctx, _param, value):
     "--offset", type=click.IntRange(min=0), default=0, help="Agent selection page offset."
 )
 @click.option(
+    "--catalog-fingerprint", help="Agent selection fingerprint returned by the preceding page."
+)
+@click.option(
     "--catalog-query",
     callback=_validate_query,
     help="Ranked search only. Alternate terms such as a known API identifier.",
@@ -134,6 +137,7 @@ def search(
     selection: str,
     family: str | None,
     offset: int,
+    catalog_fingerprint: str | None,
 ) -> None:
     """Search the offline local catalog by task purpose, without a Unity connection.
 
@@ -155,6 +159,7 @@ def search(
             selection=selection,
             family=family,
             offset=offset,
+            catalog_fingerprint=catalog_fingerprint,
             query=query,
             catalog_query=catalog_query,
             limit=limit,
@@ -176,7 +181,28 @@ def search(
     config = get_config()
     if selection == "agent":
         import json
+        from cli.utils.followup import followup_command
 
+        if (next_offset := result.get("next_offset")) is not None:
+            arguments = [
+                "tool",
+                "search",
+                "--selection",
+                "agent",
+                "--limit",
+                str(request.limit),
+                "--offset",
+                str(next_offset),
+                "--route-surfaces",
+                request.route_surfaces,
+                "--catalog-fingerprint",
+                result["catalog_fingerprint"],
+            ]
+            if request.family is not None:
+                arguments.extend(["--family", request.family])
+            if request.query is not None:
+                arguments.extend(["--", request.query])
+            result["next_command"] = followup_command(config, arguments)
         click.echo(json.dumps(result, ensure_ascii=False, indent=2))
         if result.get("success") is False:
             raise click.exceptions.Exit(2)

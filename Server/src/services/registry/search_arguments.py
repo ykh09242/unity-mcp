@@ -28,7 +28,11 @@ SEARCH_INPUT = {
     },
     "else": {
         **_one_search_value("query", "observation_source", "required_values"),
-        "properties": {"family": {"type": "null"}, "offset": {"const": 0}},
+        "properties": {
+            "family": {"type": "null"},
+            "offset": {"const": 0},
+            "catalog_fingerprint": {"type": "null"},
+        },
     },
 }
 

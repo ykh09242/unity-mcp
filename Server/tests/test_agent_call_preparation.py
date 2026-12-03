@@ -450,7 +450,14 @@ async def test_agent_directory_provides_followups_for_the_same_scope(server):
             }
             first = (await client.call_tool(name, arguments)).structured_content
             assert "selectable_catalog" not in first
-            assert first["next_call"] == {"tool": name, "arguments": {**arguments, "offset": 1}}
+            assert first["next_call"] == {
+                "tool": name,
+                "arguments": {
+                    **arguments,
+                    "offset": 1,
+                    "catalog_fingerprint": first["catalog_fingerprint"],
+                },
+            }
             assert (
                 await client.call_tool(name, first["next_call"]["arguments"])
             ).structured_content["offset"] == 1
@@ -577,3 +584,54 @@ async def test_describe_and_prepare_share_the_selected_operations_inputs(
             raise_on_error=False,
         )
         assert prepared.structured_content["ready"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["manage_tools", "search_unity_tools"])
+async def test_directory_continuations_recheck_current_public_bindings(server, monkeypatch, name):
+    from importlib import import_module
+
+    module = import_module("services.tools.manage_tools")
+    visible = {"a", "b", "c"}
+    actions = ["list", "set"]
+    entries = {
+        key: {
+            "name": key,
+            "description": "Meter",
+            "kwargs": {},
+            "input_schema": {"properties": {"action": {"enum": actions}}},
+        }
+        for key in ("a", "b", "c", "d")
+    }
+
+    async def inventory(*_args):
+        return entries, visible
+
+    monkeypatch.setattr(module, "_catalog_inventory", inventory)
+    async with Client(server, mode="legacy") as client:
+
+        async def call(args):
+            return (await client.call_tool(name, args, raise_on_error=False)).structured_content
+
+        args = {"selection": "agent", "limit": 1, "route_surfaces": "tools"}
+        if name == "manage_tools":
+            args["action"] = "search"
+        first = await call(args)
+        assert first["families"][0]["family"] == "a"
+        continuation = first["next_call"]["arguments"]
+        assert (await call(continuation))["families"][0]["family"] == "b"
+        visible.remove("a")
+        visible.add("d")
+        stale = await call(continuation)
+        assert stale["error_code"] == "catalog_changed" and "families" not in stale
+        assert stale["restart_call"] == {"tool": name, "arguments": args}
+        restarted = await call(stale["restart_call"]["arguments"])
+        assert restarted["families"][0]["family"] == "b"
+        family_args = {**restarted["open_family"]["arguments"], "family": "b"}
+        family = await call(family_args)
+        assert family["operations"][0]["action"] == "list"
+        actions[0] = "inspect"
+        stale = await call(family["next_call"]["arguments"])
+        assert stale["error_code"] == "catalog_changed" and "operations" not in stale
+        assert (await call(restarted["next_call"]["arguments"]))["error_code"] == "catalog_changed"
+        assert (await call({**args, "offset": 1}))["families"][0]["family"] == "c"

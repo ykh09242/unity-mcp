@@ -1,6 +1,8 @@
 """A scoped, deterministic directory for agents choosing operations from their declarations."""
 
 from collections import defaultdict
+import hashlib
+import json
 from typing import Literal, NotRequired, TypedDict
 
 from services.registry.action_catalog import (
@@ -29,6 +31,9 @@ class FamilyCatalogResponse(TypedDict):
     hint: NotRequired[str]
     total: NotRequired[int]
     next_offset: NotRequired[int | None]
+    catalog_fingerprint: NotRequired[str]
+    error_code: NotRequired[Literal["catalog_changed"]]
+    restart_call: NotRequired[dict]
     next_call: NotRequired[dict]
     open_family: NotRequired[dict]
     selectable_catalog: NotRequired[dict]
@@ -40,14 +45,12 @@ def _summary(description):
     return (description or "").strip().partition("\n")[0].partition(". ")[0][:240]
 
 
-def browse_families(
-    request, entries, resources, *, visible_names, blocked
-) -> FamilyCatalogResponse:
+def _family_directory(entries, resources, route_surfaces, *, visible_names, blocked):
     advertised = True if visible_names is not None else None
     directory = {}
     tools = {}
     reads = {}
-    if request.route_surfaces != "resources":
+    if route_surfaces != "resources":
         owners = defaultdict(list)
         for entry in sorted(entries, key=lambda item: item["name"]):
             name = entry["name"]
@@ -71,7 +74,7 @@ def browse_families(
                 "tools": list(dict.fromkeys(e["name"] for e, _ in bindings)),
                 "count": len(bindings),
             }
-    if request.route_surfaces != "tools":
+    if route_surfaces != "tools":
         for item in [*concrete_resources(resources), *resource_templates(resources)]:
             template = "uri_template" in item
             kind = "resource_template" if template else "resource"
@@ -100,6 +103,31 @@ def browse_families(
                 "advertised": advertised,
                 "readiness": "unobserved",
             }
+    return directory, tools, reads
+
+
+def local_family_directory(entries, resources, route_surfaces):
+    """Collect the complete offline directory in the same order as agent browsing."""
+    directory, _, _ = _family_directory(
+        entries, resources, route_surfaces, visible_names=None, blocked=set()
+    )
+    return [directory[key] for key in sorted(directory)]
+
+
+def browse_families(
+    request, entries, resources, *, visible_names, blocked
+) -> FamilyCatalogResponse:
+    directory, tools, reads = _family_directory(
+        entries, resources, request.route_surfaces, visible_names=visible_names, blocked=blocked
+    )
+    advertised = True if visible_names is not None else None
+    # Rebuild from visible bindings on every call so a continuation cannot retain revoked access.
+    inventory = [
+        (directory[key], [(entry["name"], action) for entry, action in tools.get(key, ())])
+        for key in sorted(directory)
+    ]
+    encoded = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("ascii")
+    fingerprint = hashlib.sha256(encoded).hexdigest()
     response = {
         "scope": "mcp_context" if visible_names is not None else "local_catalog",
         "selection": "agent",
@@ -109,6 +137,14 @@ def browse_families(
         "readiness": "unobserved",
         "offset": request.offset,
     }
+    if request.catalog_fingerprint is not None and request.catalog_fingerprint != fingerprint:
+        return {
+            **response,
+            "success": False,
+            "error_code": "catalog_changed",
+            "error": "The visible catalog changed. Restart the directory without offset, family or catalog_fingerprint.",
+        }
+    response["catalog_fingerprint"] = fingerprint
     start, end = request.offset, request.offset + request.limit
     if request.family is None:
         keys = sorted(directory)
@@ -116,7 +152,7 @@ def browse_families(
         response.update(
             view="families",
             families=[directory[k] for k in keys[start:end]],
-            hint="Read the directory through next_offset. Compare each family's purpose with the user's request, then open relevant IDs with selection=agent.",
+            hint="Continue with next_offset and catalog_fingerprint. Compare each family's purpose with the user's request, then open relevant IDs with selection=agent.",
         )
     elif request.family in directory:
         family = request.family

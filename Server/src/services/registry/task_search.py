@@ -61,7 +61,8 @@ from services.registry.integration_action_guidance import MENU_INVENTORY_OBSERVA
 RequiredValues = Annotated[list[ObservationValue], Field(min_length=1, max_length=32)]
 RouteSurfaces = Literal["both", "tools", "resources"]
 RANKED_SEARCH_FIELDS: Final = ("catalog_query", "intent", "observation_source", "required_values")
-AGENT_SEARCH_FIELDS: Final = ("family", "offset")
+AGENT_SEARCH_FIELDS: Final = ("family", "offset", "catalog_fingerprint")
+CatalogFingerprint = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 class SearchRequest(BaseModel):
@@ -70,6 +71,7 @@ class SearchRequest(BaseModel):
     query: StrictStr | None = Field(default=None, min_length=1, max_length=512)
     family: StrictStr | None = Field(default=None, min_length=1)
     offset: StrictInt = Field(default=0, ge=0)
+    catalog_fingerprint: CatalogFingerprint | None = None
     limit: StrictInt = Field(default=5, ge=1, le=20)
     catalog_query: StrictStr | None = Field(default=None, min_length=1, max_length=512)
     intent: ActionIntent | None = None

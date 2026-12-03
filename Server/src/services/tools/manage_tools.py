@@ -62,7 +62,12 @@ from services.registry.call_preparation import (
 )
 from services.registry.input_choices import OPERATION_SELECTOR_MAX_LENGTH
 from services.registry.preview_continuation import PreviewBinding
-from services.registry.task_search import RANKED_SEARCH_FIELDS, RequiredValues, RouteSurfaces
+from services.registry.task_search import (
+    CatalogFingerprint,
+    RANKED_SEARCH_FIELDS,
+    RequiredValues,
+    RouteSurfaces,
+)
 from services.registry.search_arguments import SEARCH_INPUT
 
 logger = logging.getLogger("mcp-for-unity-server")
@@ -156,7 +161,7 @@ _SEARCH_DESCRIPTION = (
     "characters and use the original locally to choose families. "
     "Supply all search fields together at the top level or in one query object. "
     'To open a family, set "family" to its returned ID in open_family.arguments. '
-    "Follow next_offset. For lexical or required evidence searches, "
+    "Follow next_call. For lexical or required evidence searches, "
     "use selection=ranked. catalog_query, intent, observation_source and required_values are ranked only."
 )
 _Selection = Annotated[
@@ -379,8 +384,11 @@ async def search_unity_tools(
     ] = None,
     selection: _Selection = "ranked",
     family: _Family = None,
+    catalog_fingerprint: Annotated[
+        CatalogFingerprint | None, "Agent browse only. Copy from the preceding catalog page."
+    ] = None,
     offset: Annotated[
-        int, Field(strict=True, ge=0, description="Agent browse only. Follow next_offset.")
+        int, Field(strict=True, ge=0, description="Agent browse only. Follow next_call.")
     ] = 0,
 ) -> dict[str, Any]:
     from services.registry.task_search import (
@@ -394,6 +402,7 @@ async def search_unity_tools(
     arguments = {
         "selection": selection,
         "family": family,
+        "catalog_fingerprint": catalog_fingerprint,
         "query": query,
         "catalog_query": catalog_query,
         "limit": min(limit, _MAX_DISCOVERY_PAGE) if type(limit) is int else limit,
@@ -474,10 +483,27 @@ async def search_unity_tools(
         visible_names=set(visible),
         resources=resources,
     )
+    if outcome.get("error_code") == "catalog_changed":
+        restart = request.model_dump(
+            mode="json",
+            exclude_none=True,
+            exclude_defaults=True,
+            exclude={"offset", "family", "catalog_fingerprint"},
+        )
+        outcome["restart_call"] = {
+            "tool": "search_unity_tools",
+            "arguments": {**restart, **await _retry_project_binding(ctx)},
+        }
+        return outcome
     if outcome.get("view") in {"families", "operations"}:
         page = request.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
         project = await _retry_project_binding(ctx)
-        page.update(selection="agent", limit=request.limit, **project)
+        page.update(
+            selection="agent",
+            limit=request.limit,
+            catalog_fingerprint=outcome["catalog_fingerprint"],
+            **project,
+        )
         if outcome["view"] == "families":
             outcome["open_family"] = {
                 "tool": "search_unity_tools",
@@ -591,6 +617,19 @@ async def search_unity_tools(
     unity_target=None,
     group=None,
     input_conditions=(
+        {
+            "if": {
+                "required": ["catalog_fingerprint"],
+                "properties": {"catalog_fingerprint": {"type": "string"}},
+            },
+            "then": {
+                "required": ["selection"],
+                "properties": {
+                    "action": {"enum": ["search", "catalog"]},
+                    "selection": {"const": "agent"},
+                },
+            },
+        },
         {
             "if": {"properties": {"action": {"enum": ["read_resource", "read_skill"]}}},
             "then": {
@@ -831,6 +870,9 @@ async def manage_tools(
     ] = None,
     selection: _Selection = "ranked",
     family: _Family = None,
+    catalog_fingerprint: Annotated[
+        CatalogFingerprint | None, "Agent browse only. Copy from the preceding catalog page."
+    ] = None,
     arguments: Annotated[
         dict[str, Any] | None,
         Field(max_length=128),
@@ -868,6 +910,8 @@ async def manage_tools(
         return {"success": False, "error": "uri requires read_resource."}
     if action == "catalog" and query is not None and group is None and tool is None:
         action = "search"
+    if catalog_fingerprint is not None and action != "search":
+        return {"success": False, "error": "catalog_fingerprint requires agent search."}
     if type(limit) is int and limit > _MAX_DISCOVERY_PAGE:
         if action == "catalog" or (action == "describe" and operation is None):
             limit = _MAX_DISCOVERY_PAGE
@@ -1066,6 +1110,7 @@ async def manage_tools(
             ctx,
             selection=selection,
             family=family,
+            catalog_fingerprint=catalog_fingerprint,
             offset=offset,
             query=query,
             catalog_query=catalog_query,
@@ -1081,7 +1126,7 @@ async def manage_tools(
             retry["arguments"]["action"] = "search"
         if "retry_search" in result:
             result["retry_search"]["arguments"]["action"] = "search"
-        for key in ("next_call", "open_family"):
+        for key in ("next_call", "open_family", "restart_call"):
             if key in result:
                 result[key]["tool"] = "manage_tools"
                 result[key]["arguments"]["action"] = "search"
