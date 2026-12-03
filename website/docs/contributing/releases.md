@@ -205,7 +205,8 @@ the source and imported manifests, package lock, NUnit XML and Editor evidence.
 
 Publishing a stable fork release starts **Verify published UPM tag**. It compares the
 public Git tag's commit with the full Unity package commit in the release evidence table.
-The final attempt of **Exact beta release qualification** must pass the gate. The verifier
+The final attempt of **Exact beta release qualification** must pass the gate by
+GitHub's recorded `published_at` time. The verifier
 reads the Unity version matrix at the tagged commit and checks the actual compile job
 for each version in that qualification run. Each job must pass its checkout check, compiler
 step and summary for the exact receiving SHA. A partial rerun can carry successful rows
@@ -214,7 +215,8 @@ Windows execution in that run must pass signed Editor provisioning, the cold HTT
 native import and the public UPM lock check at the same SHA. When GitHub reruns only
 failed jobs, the Windows result can carry forward from an earlier attempt. Any newer
 Windows result takes precedence. The workflow retains the public tag URL, commit,
-qualification attempt, and actual Windows job ID and attempt for 30 days.
+qualification attempt, gate completion time, publication time, and actual Windows job ID
+and attempt for 30 days.
 Check that receipt before reporting that the published tag points to the qualified package.
 
 To recheck a stable tag, run **Verify published UPM tag** from the canonical repository's
@@ -224,6 +226,8 @@ of the current UPM and wheel against their committed sources. The Windows job al
 installs both archives. Its `current-release-...` artifact records the release ID,
 observation time, commit and asset digests separately from the release event's
 `published-...` receipts. Before installation it requires the release's tag provenance.
+When exact qualification completed after publication, the current observation reports
+the gate completion time alongside the original publication time.
 For releases published before the current qualification contract, it verifies that the
 tagged source predates the compile gate and checks the public tag and notes against
 the stable selections committed on the trusted beta lineage. It records the historical

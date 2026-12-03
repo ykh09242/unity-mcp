@@ -242,7 +242,7 @@ def release_fixture(tag, commit):
         "tag_name": tag,
         "draft": False,
         "prerelease": False,
-        "published_at": "2026-12-01T00:00:00Z",
+        "published_at": "2026-12-03T00:00:00Z",
         "body": f"""Package release
 
 <!-- release-evidence:start -->
@@ -331,6 +331,8 @@ def test_published_tag_resolves_to_the_successfully_qualified_package(history, a
         "qualified_commit": sha,
         "qualification_run_id": 123,
         "qualification_run_attempt": 2,
+        "qualification_completed_at": "2026-12-02T00:30:00+00:00",
+        "published_at": "2026-12-03T00:00:00+00:00",
         "compile_jobs": {
             f"compile / Compile lts Unity {version} (win/osx/linux)": {
                 "job_id": 600 + index,
@@ -342,6 +344,61 @@ def test_published_tag_resolves_to_the_successfully_qualified_package(history, a
         "windows_upm_attempt": 2,
         "upm_url": f"{BASE}.git?path=/MCPForUnity#{tag}",
     }
+
+
+@pytest.mark.parametrize(
+    "gate_completed_at,accepted",
+    [
+        ("2026-12-02T23:59:59Z", True),
+        ("2026-12-03T09:00:00+09:00", True),
+        ("2026-12-03T00:00:01Z", False),
+        ("2026-12-03T00:00:00", False),
+        (None, False),
+    ],
+)
+def test_publication_requires_a_timed_gate_success_by_publication(
+    history, gate_completed_at, accepted
+):
+    # Given: the stable tag and all exact-SHA checks match; the gate time varies.
+    repo, _, sha = history
+    tag = "ykh09242-v1.0.0"
+    git(repo, "tag", tag, sha)
+    arguments = {
+        "remote": repo.as_uri(),
+        "fetch": provider(sha, gate_changes={"completed_at": gate_completed_at}),
+    }
+
+    # When/Then: historical proof only admits a gate complete by publication.
+    if accepted:
+        assert verify_release(release_fixture(tag, sha), **arguments)["qualified_commit"] == sha
+    else:
+        with pytest.raises(EvidenceError, match="completed by publication"):
+            verify_release(release_fixture(tag, sha), **arguments)
+
+
+def test_current_dispatch_records_later_gate_success_at_its_actual_time(history, monkeypatch):
+    # Given: the release uses the modern contract and its qualification completed a day later.
+    repo, _, _ = history
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-02T12:00:00Z")
+    put(repo, QUALIFICATION, "jobs:\n  compile:\n    runs-on: ubuntu-latest\n")
+    sha = commit(repo)
+    tag = "ykh09242-v1.0.0"
+    git(repo, "tag", tag, sha)
+    release = release_fixture(tag, sha)
+
+    # When: an operator dispatches a current-state verification.
+    proof = verify_release(
+        release,
+        remote=repo.as_uri(),
+        manual_repo=repo,
+        fetch=provider(sha, gate_changes={"completed_at": "2026-12-04T00:00:00Z"}),
+    )
+
+    # Then: the current proof records the later completion alongside the original publication.
+    assert (proof["qualification_completed_at"], proof["published_at"]) == (
+        "2026-12-04T00:00:00+00:00",
+        "2026-12-03T00:00:00+00:00",
+    )
 
 
 def test_published_tag_rejects_a_different_commit_from_the_qualified_release_input(history):
@@ -663,6 +720,7 @@ def provider(
         "status": "completed",
         "conclusion": "success",
         "steps": [{"name": "Require every exact-SHA evidence job", "conclusion": "success"}],
+        "completed_at": f"2026-12-{final_attempt:02}T00:30:00Z",
         **(gate_changes or {}),
     }
     windows = [windows_job(sha, final_attempt, 456)] if windows_jobs is None else windows_jobs

@@ -9,6 +9,7 @@ import subprocess
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
+from typing import NamedTuple
 from zipfile import BadZipFile, ZipFile
 
 from check_release_evidence import (
@@ -43,6 +44,25 @@ WINDOWS_STEPS = frozenset(
         "Verify locked direct Git dependency at the public URL and exact SHA",
     }
 )
+
+
+class QualifiedRun(NamedTuple):
+    run_id: int
+    attempt: int
+    windows_attempt: int
+    windows_job_id: int
+    completed_at: datetime
+    compile_jobs: dict
+
+
+def utc_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+        return timestamp.astimezone(UTC) if timestamp.utcoffset() is not None else None
+    except (ValueError, OverflowError):
+        return None
 
 
 def claimed_package_commit(notes: str) -> str:
@@ -153,7 +173,9 @@ def compile_jobs(sha: str, fetch) -> dict[str, frozenset[str]]:
     }
 
 
-def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int, dict]:
+def qualification_run(
+    sha: str, *, completed_by: datetime | None = None, fetch=github_api
+) -> QualifiedRun:
     base = f"repos/{REPOSITORY}/actions"
     expected = compile_jobs(sha, fetch)
     runs = json.loads(
@@ -187,6 +209,9 @@ def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int
             gates[0], run_id, sha, frozenset({"Require every exact-SHA evidence job"})
         ):
             continue
+        completed_at = utc_timestamp(gates[0].get("completed_at"))
+        if completed_at is None or (completed_by is not None and completed_at > completed_by):
+            continue
         windows = latest_execution(
             [job for job in jobs if job["name"].rsplit(" / ", 1)[-1] == WINDOWS_JOB],
             run_id,
@@ -204,9 +229,12 @@ def qualification_run(sha: str, *, fetch=github_api) -> tuple[int, int, int, int
             if row:
                 compiled[name] = {"job_id": row["id"], "attempt": row["run_attempt"]}
         if len(compiled) == len(expected):
-            return run_id, attempt, windows["run_attempt"], windows["id"], compiled
+            return QualifiedRun(
+                run_id, attempt, windows["run_attempt"], windows["id"], completed_at, compiled
+            )
+    deadline = f" completed by publication at {completed_by.isoformat()}" if completed_by else ""
     raise EvidenceError(
-        f"No successful exact beta qualification with public Windows UPM and complete compile evidence found for {sha}"
+        f"No successful exact beta qualification with public Windows UPM and complete compile evidence found for {sha}{deadline}"
     )
 
 
@@ -300,6 +328,9 @@ def legacy_observation(repo, release, revision):
 def verify_release(
     release: dict, *, remote: str = REMOTE, fetch=github_api, manual_repo: Path | None = None
 ) -> dict:
+    published_at = utc_timestamp(release["published_at"])
+    if published_at is None:
+        raise EvidenceError("Expected a timezone-aware release publication time")
     expected = public_package(release, remote, allow_unrecorded=manual_repo is not None)
     tag = release["tag_name"]
     if manual_repo is not None:
@@ -307,18 +338,20 @@ def verify_release(
         if legacy is not None:
             return legacy
         require(START in (release.get("body") or ""), "Expected a published release evidence block")
-    run_id, attempt, windows_attempt, windows_job_id, compiled = qualification_run(
-        expected, fetch=fetch
+    run = qualification_run(
+        expected, completed_by=published_at if manual_repo is None else None, fetch=fetch
     )
     return {
         "tag": tag,
         "package_commit": expected,
         "qualified_commit": expected,
-        "qualification_run_id": run_id,
-        "qualification_run_attempt": attempt,
-        "compile_jobs": compiled,
-        "windows_upm_job_id": windows_job_id,
-        "windows_upm_attempt": windows_attempt,
+        "published_at": published_at.isoformat(),
+        "qualification_run_id": run.run_id,
+        "qualification_run_attempt": run.attempt,
+        "qualification_completed_at": run.completed_at.isoformat(),
+        "compile_jobs": run.compile_jobs,
+        "windows_upm_job_id": run.windows_job_id,
+        "windows_upm_attempt": run.windows_attempt,
         "upm_url": f"{REMOTE}?path=/MCPForUnity#{tag}",
     }
 
@@ -537,6 +570,8 @@ def main() -> int:
         if args.archives:
             return 0
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+            if manual:
+                summary.write(f"Current published state observed at `{proof['observed_at']}`.\n\n")
             if "qualification_status" in proof:
                 summary.write(
                     f"Public tag `{proof['tag']}` resolves to `{proof['package_commit']}`. "
@@ -545,8 +580,9 @@ def main() -> int:
                 return 0
             run = f"{BASE}/actions/runs/{proof['qualification_run_id']}"
             summary.write(
-                f"Public UPM tag `{proof['tag']}` resolves to qualified package commit "
-                f"`{proof['package_commit']}`. "
+                f"Public UPM tag `{proof['tag']}` resolves to `{proof['package_commit']}`. "
+                f"Its qualification gate completed at `{proof['qualification_completed_at']}`. "
+                f"GitHub records publication at `{proof['published_at']}`. "
                 f"[Qualification attempt]({run}/attempts/{proof['qualification_run_attempt']}) "
                 f"and [public Windows UPM job from attempt {proof['windows_upm_attempt']}]"
                 f"({run}/job/{proof['windows_upm_job_id']}).\n"
