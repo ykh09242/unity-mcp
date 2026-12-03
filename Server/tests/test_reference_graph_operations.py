@@ -821,6 +821,26 @@ async def hosted_graph(setup, command_hub, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["set_rule", "import_config"])
+async def test_rule_enabled_requires_json_boolean(hosted_graph, action):
+    graph = hosted_graph
+    options = {"id": "wrapper", "expected_version": 0}
+    if action == "import_config":
+        options["kind"] = "rule"
+    rule = {"call": "Custom.Loader.Load", "scheme": "resources"}
+    for enabled in (True, False):
+        result = await graph.invoke(action, {**options, "config": {**rule, "enabled": enabled}})
+        assert result["success"], result
+        options["expected_version"] = result["data"]["version"]
+    store = next(iter(graph.service.entries.values())).workspace.store
+    before = (store.rules_state(), store.status()["revision"])
+    for config in ({**rule, "enabled": "false"}, {**rule, "enabled": 1}, {"enabled": 0}):
+        result = await graph.invoke(action, {**options, "config": config})
+        assert not result["success"], result
+        assert (store.rules_state(), store.status()["revision"]) == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("restricted", ["requester", "plugin", None])
 async def test_hosted_rule_import_requires_both_grants_on_rest_and_mcp(hosted_graph, restricted):
     graph = hosted_graph

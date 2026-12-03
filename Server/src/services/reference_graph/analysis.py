@@ -1888,6 +1888,8 @@ class Analysis:
 
 
 def validate_rule(rule: dict) -> None:
+    if isinstance(rule, dict) and type(rule.get("enabled", True)) is not bool:
+        raise ValueError("Wrapper enabled must be boolean")
     if not isinstance(rule, dict) or not isinstance(rule.get("call"), str) or not rule["call"]:
         raise ValueError("Wrapper rules require a qualified call name")
     if rule.get("scheme") not in ("resources", "addressables", "guid", "path") or rule.get(
@@ -1917,6 +1919,8 @@ class AnalysisIndex:
         self.rules = {}
         for rule in rules:
             validate_rule(rule)
+            if rule.get("enabled") is False:
+                continue
             if rule["call"] in self.rules:
                 raise ValueError("Duplicate wrapper rule")
             self.rules[rule["call"]] = rule
