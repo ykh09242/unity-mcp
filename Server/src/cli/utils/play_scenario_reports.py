@@ -10,10 +10,10 @@ from models.play_scenario_limits import (
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Final
+from typing import Annotated, Final, Self
 from xml.etree import ElementTree
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from cli.utils.play_scenario_suite_json import encode_suite
 from cli.utils.play_scenario_soak import parse_soak_json, read_soak_bytes
 from cli.utils.play_scenario_iterations import iteration_counts
@@ -52,6 +52,12 @@ class ReportEvidence(BaseModel):
     steps: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=MAX_STEP_RESULTS)
 
 
+class RetainedSummary(ReportEvidence):
+    """The native suite keeps the scenario identity along with its bounded child evidence."""
+
+    scenario: dict[str, JsonValue]
+
+
 class SuiteCase(BaseModel):
     """One scenario outcome, including unstarted scenarios explicitly marked skipped."""
 
@@ -61,6 +67,8 @@ class SuiteCase(BaseModel):
     definition_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     job_id: str | None = None
     report: ReportEvidence | None = None
+    report_ref: str | None = None
+    report_summary: RetainedSummary | None = None
     skip_reason: str | None = None
 
 
@@ -82,6 +90,28 @@ class SuiteReport(BaseModel):
     report_path: str | None = None
     repeat_count: int | None = None
     timeout_seconds: int | None = None
+
+    @model_validator(mode="after")
+    def validate_retained_children(self) -> Self:
+        for entry in self.scenarios:
+            summary = entry.report_summary
+            if entry.report_ref is None and summary is None:
+                continue
+            if (
+                entry.report is not None
+                or summary is None
+                or not re.fullmatch(r"[a-f0-9]{32}", self.suite_id)
+                or not re.fullmatch(r"[a-f0-9]{32}", entry.job_id or "")
+                or entry.report_ref
+                != f"Library/MCPForUnity/PlayScenarioSuiteRuns/{self.suite_id}/{entry.job_id}.json"
+                or entry.definition_hash is None
+                or summary.job_id != entry.job_id
+                or summary.status != entry.status
+                or summary.scenario.get("name") != entry.name
+                or summary.reproduction.get("definition_hash") != entry.definition_hash
+            ):
+                raise ValueError("Suite retained child evidence does not match its entry")
+        return self
 
 
 def _xml_text(value: str) -> str:
@@ -281,7 +311,7 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
     )
     counts = {"failures": 0, "errors": 0, "skipped": 0}
     for entry in report.scenarios:
-        evidence = entry.report or ReportEvidence()
+        evidence = entry.report or entry.report_summary or ReportEvidence()
         case = ElementTree.SubElement(
             suite,
             "testcase",
@@ -295,6 +325,8 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
             **evidence.metadata,
             **evidence.reproduction,
         }
+        if entry.report_ref is not None:
+            properties["report_ref"] = entry.report_ref
         if evidence.repeat_count is not None:
             counted = iteration_counts(
                 evidence.model_dump(mode="json", exclude_unset=True), evidence.repeat_count

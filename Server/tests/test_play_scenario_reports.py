@@ -6,6 +6,65 @@ import pytest
 from cli.utils.play_scenario_reports import junit_xml, write_suite_artifacts
 
 
+def _retained_case():
+    suite_id, job_id, digest = "a" * 32, "b" * 32, "c" * 64
+    return {
+        "suite_id": suite_id,
+        "scenarios": [
+            {
+                "name": "large",
+                "job_id": job_id,
+                "definition_hash": digest,
+                "status": "failed",
+                "report": None,
+                "report_ref": f"Library/MCPForUnity/PlayScenarioSuiteRuns/{suite_id}/{job_id}.json",
+                "report_summary": {
+                    "scenario": {"name": "large"},
+                    "job_id": job_id,
+                    "status": "failed",
+                    "reproduction": {"definition_hash": digest},
+                    "started_unix_ms": 200,
+                    "finished_unix_ms": 950,
+                    "error": "child assertion",
+                },
+            }
+        ],
+    }
+
+
+def test_junit_uses_identity_bound_retained_child_summary():
+    raw = _retained_case()
+    case = ElementTree.fromstring(junit_xml(raw)).find("testcase")
+    assert case.attrib["time"] == "0.750"
+    assert case.find("failure").text == "child assertion"
+    assert (
+        case.find("properties/property[@name='report_ref']").get("value")
+        == raw["scenarios"][0]["report_ref"]
+    )
+
+
+@pytest.mark.parametrize("change", ["status", "child", "parent", "missing", "both", "name", "hash"])
+def test_junit_rejects_mismatched_retained_evidence(change):
+    raw = _retained_case()
+    row = raw["scenarios"][0]
+    if change == "status":
+        row["report_summary"]["status"] = "succeeded"
+    elif change == "child":
+        row["report_summary"]["job_id"] = "d" * 32
+    elif change == "parent":
+        raw["suite_id"] = "e" * 32
+    elif change == "missing":
+        del row["report_summary"]
+    elif change == "both":
+        row["report"] = {"status": "failed"}
+    elif change == "name":
+        row["report_summary"]["scenario"]["name"] = "other"
+    else:
+        row["report_summary"]["reproduction"]["definition_hash"] = "f" * 64
+    with pytest.raises(ValueError, match="retained child"):
+        junit_xml(raw)
+
+
 def test_junit_preserves_outcomes_when_suite_has_mixed_results():
     # Given: one native suite records success, assertion failure, timeout and skipped work.
     report = {
