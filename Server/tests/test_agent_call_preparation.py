@@ -635,3 +635,32 @@ async def test_directory_continuations_recheck_current_public_bindings(server, m
         assert stale["error_code"] == "catalog_changed" and "operations" not in stale
         assert (await call(restarted["next_call"]["arguments"]))["error_code"] == "catalog_changed"
         assert (await call({**args, "offset": 1}))["families"][0]["family"] == "c"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_managed_catalog_fingerprint_is_valid_only_for_search_routes(server, mode):
+    async with Client(server, mode=mode) as client:
+        definition = next(item for item in await client.list_tools() if item.name == "manage_tools")
+        schema = Draft202012Validator(definition.input_schema)
+        browse = {"selection": "agent", "route_surfaces": "tools", "limit": 1}
+        first = (
+            await client.call_tool("manage_tools", {"action": "search", **browse})
+        ).structured_content
+        page = {**browse, "offset": 1, "catalog_fingerprint": first["catalog_fingerprint"]}
+        for arguments, allowed in (
+            ({"action": "search", **page}, True),
+            ({"action": "catalog", "query": "inspect", "group": None, "tool": None, **page}, True),
+            ({"action": "catalog", "query": page}, True),
+            ({"action": "catalog", **page}, False),
+            ({"action": "catalog", "query": None, **page}, False),
+            ({"action": "catalog", "query": "inspect", "tool": "manage_tools", **page}, False),
+            ({"action": "catalog", "query": "inspect", "group": "core", **page}, False),
+            ({"action": "list_groups", **page}, False),
+        ):
+            assert schema.is_valid(arguments) == allowed, arguments
+            result = await client.call_tool("manage_tools", arguments, raise_on_error=False)
+            assert result.is_error == (not allowed), arguments
+            if allowed:
+                assert result.structured_content["offset"] == 1
+                assert result.structured_content["view"] == "families"

@@ -618,19 +618,6 @@ async def search_unity_tools(
     group=None,
     input_conditions=(
         {
-            "if": {
-                "required": ["catalog_fingerprint"],
-                "properties": {"catalog_fingerprint": {"type": "string"}},
-            },
-            "then": {
-                "required": ["selection"],
-                "properties": {
-                    "action": {"enum": ["search", "catalog"]},
-                    "selection": {"const": "agent"},
-                },
-            },
-        },
-        {
             "if": {"properties": {"action": {"enum": ["read_resource", "read_skill"]}}},
             "then": {
                 "properties": {
@@ -688,6 +675,7 @@ async def search_unity_tools(
                     "include_schema": {"const": False},
                 },
             },
+            "else": {"properties": {"catalog_fingerprint": {"type": "null"}}},
         },
         {
             "if": {
