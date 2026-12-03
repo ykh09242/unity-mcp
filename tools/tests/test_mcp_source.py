@@ -374,20 +374,51 @@ def test_unrecognized_source_package_preserves_project_manifest(repo, manifest, 
     assert manifest.read_bytes() == original
 
 
-def test_switch_reads_remote_tip_after_an_independent_package_rename(repo, manifest):
+@pytest.mark.parametrize("linked", [False, True])
+def test_switch_reads_remote_tip_after_an_independent_package_rename(
+    repo, manifest, linked, monkeypatch
+):
     url = "https://example.invalid/published.git"
     published = repo.parent / "published"
     git(repo, "clone", str(repo), str(published))
+    git(published, "config", "uploadpack.allowFilter", "true")
+    if linked:
+        checkout = repo.parent / "linked"
+        git(repo, "branch", "-m", "base")
+        git(repo, "worktree", "add", "-b", "topic", str(checkout), "HEAD")
+        git(repo, "config", "extensions.worktreeConfig", "true")
+        repo = checkout
     git(repo, "remote", "add", "origin", url)
-    map_remote(published, url)
+    # A conditional checkout-local rewrite must apply to both transport calls.
+    included = repo.parent / "transport.config"
+    git(repo, "config", "--file", str(included), f"url.{published.as_uri()}.insteadOf", url)
+    git(
+        repo,
+        "config",
+        "--worktree" if linked else "--local",
+        "includeIf.onbranch:topic.path",
+        str(included),
+    )
     git(repo, "update-ref", "refs/remotes/origin/topic", "HEAD")
     declare_package(published, mcp_source.UPSTREAM_PKG_NAME)
     git(published, "commit", "-am", "rename the published package")
     original_refs = git(repo, "show-ref")
+    git_dir = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    fetch_head = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"))
+    config_before = (git_dir / "config").read_bytes()
+    fetch_head.write_bytes(b"previous fetch\n")
+    original_objects = sorted((git_dir / "objects").rglob("*"))
+    if linked:
+        monkeypatch.setenv("GIT_DIR", git(repo, "rev-parse", "--absolute-git-dir"))
+        monkeypatch.setenv("GIT_COMMON_DIR", str(git_dir))
     result = run_switch(repo, manifest, "3")
     assert result.returncode == 0, result.stderr
     assert_source(manifest, f"{url}?path=/MCPForUnity#topic", mcp_source.UPSTREAM_PKG_NAME)
     assert git(repo, "show-ref") == original_refs
+    assert sorted((git_dir / "objects").rglob("*")) == original_objects
+    assert fetch_head.read_bytes() == b"previous fetch\n"
+    assert (git_dir / "config").read_bytes() == config_before
+    assert not (git_dir / "shallow").exists()
 
 
 @pytest.mark.parametrize("detached", [False, True])

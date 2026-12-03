@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -27,8 +28,10 @@ UPSTREAM_PKG_NAME = "com.coplaydev.unity-mcp"
 BRIDGE_SUBPATH = "MCPForUnity"
 
 
-def run_git(repo: pathlib.Path, *args: str) -> str:
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, encoding="utf-8")
+def run_git(repo: pathlib.Path, *args: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, encoding="utf-8", env=env
+    )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"git {' '.join(args)} failed")
     return result.stdout.strip()
@@ -134,42 +137,107 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def inspection_environment(
+    repo: pathlib.Path, scratch: pathlib.Path
+) -> tuple[pathlib.Path, dict[str, str]]:
+    """Keep Git's transport context while isolating fetched objects and common metadata."""
+    env = {
+        **os.environ,
+        "GIT_DIR": str(scratch),
+        "GIT_COMMON_DIR": str(scratch),
+        "GIT_OBJECT_DIRECTORY": str(scratch / "objects"),
+    }
+    env.pop("GIT_WORK_TREE", None)
+    try:
+        git_dir = run_git(repo, "rev-parse", "--absolute-git-dir")
+    except RuntimeError:
+        # Upstream choices also work when the caller has no Git repository.
+        run_git(scratch, "init", "--bare", "--quiet", env=env)
+        return scratch, env
+
+    object_format = run_git(repo, "rev-parse", "--show-object-format")
+    run_git(scratch, "init", "--bare", "--quiet", f"--object-format={object_format}", env=env)
+    # Git reads the original config by reference, including conditional files.
+    # The worktree extension is resolved before Git expands include.path.
+    config_path = run_git(repo, "rev-parse", "--path-format=absolute", "--git-path", "config")
+    config_args = ("config", "--file", str(scratch / "config"))
+    run_git(scratch, *config_args, "--add", "include.path", config_path, env=env)
+    worktree_config = run_git(
+        repo, "config", "--type=bool", "--default=false", "--get", "extensions.worktreeConfig"
+    )
+    if worktree_config == "true":
+        run_git(scratch, *config_args, "extensions.worktreeConfig", "true", env=env)
+    objects = run_git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    (scratch / "objects/info/alternates").write_bytes((objects + "\n").encode("utf-8"))
+    env["GIT_DIR"] = git_dir
+    return repo, env
+
+
 def remote_declaration(repo: pathlib.Path, source: str, package_path: str, detached: bool) -> str:
     remote, revision = source.rsplit(f"?path=/{BRIDGE_SUBPATH}#", 1)
     ref = revision if detached else f"refs/heads/{revision}"
     expected = revision
     if not detached:
-        advertised = run_git(repo, "ls-remote", "--exit-code", "--refs", "--", remote, ref)
+        try:
+            advertised = run_git(repo, "ls-remote", "--exit-code", "--refs", "--", remote, ref)
+        except RuntimeError:
+            raise ValueError("Git could not read the selected remote branch.") from None
         expected, _, advertised_ref = advertised.partition("\t")
         if advertised_ref != ref:
             raise ValueError(f"The remote did not advertise the selected branch {revision}.")
         try:
-            return run_git(repo, "show", f"{expected}:{package_path}")
+            return run_git(
+                repo,
+                "show",
+                f"{expected}:{package_path}",
+                env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            )
         except RuntimeError:
             pass  # An untracked remote tip may be absent from the local object store.
 
-    # Confirm a detached commit is fetchable and inspect cold branch tips without
-    # modifying the contributor's refs, working files or Git object database.
+    # Keep Git in the original checkout so transport configuration (including
+    # worktree and conditional includes) is evaluated just as for ls-remote.
     with tempfile.TemporaryDirectory(prefix="mcp-source-") as directory:
         scratch = pathlib.Path(directory)
-        run_git(scratch, "init", "--bare", "--quiet")
-        run_git(scratch, "remote", "add", "source", remote)
-        run_git(
-            scratch,
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--depth=1",
-            "--filter=blob:none",
-            "source",
-            ref,
-        )
-        resolved = run_git(scratch, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-        if resolved != expected:
-            raise ValueError(
-                "The selected remote revision changed during inspection. Retry the switch."
+        repo, env = inspection_environment(repo, scratch)
+        # Keep the transport address out of config files. The same transient
+        # remote must be available to Git when show lazily reads the package blob.
+        remote_name = scratch.name
+        transport = ("-c", f"remote.{remote_name}.url={remote}")
+        try:
+            run_git(
+                repo,
+                *transport,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-prune",
+                "--refmap=",
+                "--no-write-fetch-head",
+                "--no-auto-maintenance",
+                "--no-write-commit-graph",
+                "--no-recurse-submodules",
+                "--depth=1",
+                "--filter=blob:none",
+                # A local detached SHA must actually be served by the remote.
+                *(["--refetch"] if detached else []),
+                "--",
+                remote_name,
+                ref,
+                env=env,
             )
-        return run_git(scratch, "show", f"{resolved}:{package_path}")
+            if (
+                not detached
+                and run_git(repo, "ls-remote", "--exit-code", "--refs", "--", remote, ref)
+                != advertised
+            ):
+                raise ValueError(
+                    "The selected remote revision changed during inspection. Retry the switch."
+                )
+            return run_git(repo, *transport, "show", f"{expected}:{package_path}", env=env)
+        except RuntimeError:
+            # Remote helper diagnostics can contain rewritten transport URLs.
+            raise ValueError("Git could not fetch or read the selected remote revision.") from None
 
 
 def selected_package_name(repo: pathlib.Path, source: str, detached: bool) -> str:
