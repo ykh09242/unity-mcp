@@ -1,5 +1,6 @@
 """Grouped search exposes executable bindings without spending slots on equivalent reads."""
 
+import inspect
 import json
 
 from click.testing import CliRunner
@@ -411,3 +412,20 @@ def test_resource_only_lexical_match_filtered_by_intent():
         ],
     )
     assert result["no_match"]["reason"] == "no_visible_route"
+
+
+def test_offline_catalog_preserves_callback_signature(monkeypatch):
+    from fastmcp import Context
+    from services import tools
+
+    async def lookup(ctx: Context, key: str) -> dict:
+        return {"key": key}
+
+    declared = inspect.signature(lookup)
+    entry = {"name": "lookup", "description": "Look up a key.", "kwargs": {}, "func": lookup}
+    monkeypatch.setattr(tools, "get_registered_tools", lambda: [entry])
+    [item] = tools.declared_tool_catalog_entries()
+    assert item["func"] is lookup
+    assert inspect.signature(lookup) == declared
+    assert item["input_schema"]["required"] == ["key"]
+    assert "ctx" not in item["input_schema"]["properties"]

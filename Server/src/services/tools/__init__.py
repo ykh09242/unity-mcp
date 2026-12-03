@@ -2,6 +2,7 @@
 
 import logging
 import os
+from functools import partial, update_wrapper
 from pathlib import Path
 from typing import Callable, TypeVar
 
@@ -73,15 +74,15 @@ def _build_tool_definition(tool_info: dict, function: Callable) -> Tool:
 def declared_tool_catalog_entries() -> list[CatalogEntry]:
     """Load built-in schemas for offline discovery without registering a server."""
     list(discover_modules(Path(__file__).parent, __package__))
-    return [
-        {
-            **tool_info,
-            "input_schema": _build_tool_definition(tool_info, tool_info["func"])
-            .to_mcp_tool()
-            .input_schema,
-        }
-        for tool_info in get_registered_tools()
-    ]
+    entries = []
+    for tool_info in get_registered_tools():
+        # FastMCP rewrites the callable signature for Context injection. Give the
+        # offline descriptor its own callable, as live registration already does.
+        declaration = tool_info["func"]
+        schema_callback = update_wrapper(partial(declaration), declaration)
+        schema = _build_tool_definition(tool_info, schema_callback).to_mcp_tool().input_schema
+        entries.append({**tool_info, "input_schema": schema})
+    return entries
 
 
 def register_all_tools(mcp: FastMCP, *, project_scoped_tools: bool = True):
