@@ -47,6 +47,38 @@ def test_agent_can_compare_every_public_binding_without_a_ranker(monkeypatch):
     assert request(host_tool_names=[])["families"] == []
 
 
+def test_one_item_pages_render_only_the_returned_cards_and_revalidate_reviewed_guidance(
+    monkeypatch,
+):
+    from services.registry import action_catalog, family_catalog
+    from services.registry.action_guidance_types import ActionGuidance, ToolGuidance
+
+    entries = [tool("ports", ["status", "list", "set", "reset"])]
+    rendered = []
+    render = family_catalog.action_card
+
+    def record(entry, action):
+        rendered.append(action)
+        return render(entry, action)
+
+    monkeypatch.setattr(family_catalog, "action_card", record)
+    request = task_search.SearchRequest(selection="agent", limit=1, route_surfaces="tools")
+    first = task_search.search_catalog(request, entries, visible_names={"ports"})
+    assert rendered == []
+    opened = request.model_copy(
+        update={"family": "ports", "catalog_fingerprint": first["catalog_fingerprint"]}
+    )
+    page = task_search.search_catalog(opened, entries, visible_names={"ports"})
+    assert rendered == [page["operations"][0]["action"]]
+    monkeypatch.setitem(
+        action_catalog.TOOL_GUIDANCE,
+        "ports",
+        ToolGuidance(actions={"status": ActionGuidance("Read the selected port.")}),
+    )
+    stale = task_search.search_catalog(opened, entries, visible_names={"ports"})
+    assert stale["error_code"] == "catalog_changed" and len(rendered) == 1
+
+
 def test_resources_and_templates_present_independent_public_read_contracts():
     resources = [
         {

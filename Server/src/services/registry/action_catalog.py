@@ -1168,6 +1168,39 @@ def action_intent(guidance: ActionGuidance | None, tool: CatalogTool) -> ActionI
     return "observe" if read_only is True else None
 
 
+def tool_contract_descriptor(entry: CatalogEntry) -> tuple:
+    """Source inputs for this tool's compact cards and their full input contract."""
+    name = entry["name"]
+    metadata = entry.get("kwargs", {}).get("meta") or {}
+    function = entry.get("func")
+    parameters = inspect.signature(function).parameters.values() if function else ()
+    public = (
+        entry.get("title"),
+        entry.get("maturity", "stable"),
+        entry.get("kwargs", {}).get("annotations"),
+        tool_description(entry),
+        entry.get("input_schema"),
+        [(p.name, p.kind.name, p.default is inspect.Parameter.empty) for p in parameters],
+        metadata.get(OBSERVATION_META),
+        metadata.get(ACTION_OBSERVATIONS_META),
+    )
+    if entry.get("wire_only"):
+        return public
+    capability = _CAPABILITIES.get(name)
+    inherited = guidance_for(capability.source).actions if capability else {}
+    return (
+        *public,
+        action_maturity(name),
+        guidance_for(name).actions,
+        {action: inherited[action] for action in capability.actions if action in inherited}
+        if capability
+        else {},
+        ACTION_CONTRACTS.get(name),
+        ACTION_RULES.get(name),
+        GRAPH_ACTION_OPTIONS if name == "manage_reference_graph" else None,
+    )
+
+
 def _action_purpose(
     action: str | None, guidance: ActionGuidance | None, tool_description: str
 ) -> str:

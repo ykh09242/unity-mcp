@@ -5,6 +5,8 @@ import hashlib
 import json
 from typing import Literal, NotRequired, TypedDict
 
+from pydantic_core import to_jsonable_python
+
 from services.registry.action_catalog import (
     action_card,
     concrete_resources,
@@ -12,6 +14,7 @@ from services.registry.action_catalog import (
     operation_owner,
     resource_observation,
     resource_templates,
+    tool_contract_descriptor,
     tool_description,
 )
 
@@ -122,18 +125,20 @@ def browse_families(
     )
     advertised = True if visible_names is not None else None
     # Rebuild from visible bindings on every call so a continuation cannot retain revoked access.
-    # Action cards expose operation-specific effects and evidence. The full input
-    # schema also covers constraints omitted from compact cards. Include it once per tool.
-    schemas = {}
+    # Hash each effective descriptor once; materialize only the requested page's cards.
+    descriptors = {}
     families = []
     for key in sorted(directory):
-        cards = []
+        bindings = []
         for entry, action in tools.get(key, ()):
-            schemas[entry["name"]] = entry.get("input_schema")
-            cards.append(action_card(entry, action))
-        families.append((directory[key], cards if cards else reads[key]))
-    inventory = (families, schemas)
-    encoded = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("ascii")
+            name = entry["name"]
+            if name not in descriptors:
+                descriptors[name] = tool_contract_descriptor(entry)
+            bindings.append((name, action))
+        families.append((directory[key], bindings if bindings else reads[key]))
+    encoded = json.dumps(
+        (families, descriptors), sort_keys=True, separators=(",", ":"), default=to_jsonable_python
+    ).encode("ascii")
     fingerprint = hashlib.sha256(encoded).hexdigest()
     response = {
         "scope": "mcp_context" if visible_names is not None else "local_catalog",
