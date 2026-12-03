@@ -31,7 +31,13 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (request.ToString(Newtonsoft.Json.Formatting.None).Length > 1048576)
                 throw new ArgumentException("Animation round-trip request exceeds 1 MiB.");
             string path = AnimationAssetAccess.Path(request, "clipPath");
-            AnimationClip clip = AnimationAssetAccess.LoadClip(request, path, forWrite: action == "replace_curve" || action == "delete_curve");
+            // The binding and expected revision must come from a read of the same clip.
+            AnimationClip clip = AnimationAssetAccess.LoadClip(
+                request,
+                path,
+                forWrite: action == "replace_curve" || action == "delete_curve",
+                defaultToMainClip: true
+            );
             if (clip == null)
                 throw new ArgumentException($"AnimationClip not found at '{path}'.");
             var bindings = AnimationUtility

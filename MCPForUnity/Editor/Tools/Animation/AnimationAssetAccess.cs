@@ -30,7 +30,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             return path;
         }
 
-        internal static AnimationClip LoadClip(JObject request, string path, bool forWrite)
+        internal static AnimationClip LoadClip(JObject request, string path, bool forWrite, bool defaultToMainClip = false)
         {
             if (
                 forWrite
@@ -42,10 +42,10 @@ namespace MCPForUnity.Editor.Tools.Animation
                 throw new ArgumentException("Imported/read-only clips cannot be edited; use a native .anim/.asset clip.");
 
             JToken id = request["clipFileId"];
-            if (!forWrite && id == null && AssetDatabase.LoadMainAssetAtPath(path) is AnimationClip main)
-                return main;
-
-            var clips = AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>();
+            var clips =
+                defaultToMainClip && id == null && AssetDatabase.LoadMainAssetAtPath(path) is AnimationClip main
+                    ? new[] { main }
+                    : AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>();
             if (id != null)
                 clips = clips.Where(clip => Id(clip) == id.ToString());
             AnimationClip[] matches = clips.Take(2).ToArray();
