@@ -64,13 +64,16 @@ def install_menu_factor(server, factor):
     from fastmcp.server.middleware import Middleware
     from services.registry.action_catalog import SEARCH_TERMS_META
     from services.registry.capability_catalog import MENU_DECLARATIONS_URI
+    from transport.protocol import is_internal_catalog_list
 
     searching = ContextVar("menu_trial_search", default=False)
 
     class MenuFactor(Middleware):
         async def on_list_tools(self, context, call_next):
             listed = await call_next(context)
-            if factor != "menu-wording-baseline":
+            # Discovery reads its own tools/list while building cards and ranks.
+            # Apply trial wording only when returning that inventory to the client.
+            if factor != "menu-wording-baseline" or is_internal_catalog_list(context):
                 return listed
             projected = []
             for tool in listed:
