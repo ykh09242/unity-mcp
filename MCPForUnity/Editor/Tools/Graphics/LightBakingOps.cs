@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
@@ -119,16 +120,29 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (!go.TryGetComponent(out ReflectionProbe probe))
                 return new ErrorResponse($"GameObject '{go.name}' does not have a ReflectionProbe component.");
 
-            string dir = "Assets/Lightmaps";
-            string outputPath = AssetPathUtility.GetContainedAssetPath($"{dir}/{probe.name}_ReflectionProbe.exr");
+            string outputPath = ReflectionProbeOutputPath(probe);
+            AssetPathUtility.GetFullAssetPath(outputPath + ".meta");
+            Texture current = probe.mode == ReflectionProbeMode.Custom ? probe.customBakedTexture : probe.bakedTexture;
+            if (AssetPathUtility.IsAssetDestinationOccupied(outputPath) && (current == null || AssetDatabase.GetAssetPath(current) != outputPath))
+                return new ErrorResponse($"Reflection probe bake destination '{outputPath}' is already occupied by another asset.");
+
             using var folders = new AssetFolderScope();
             folders.EnsureParentDirectory(outputPath);
 
-            bool result = Lightmapping.BakeReflectionProbe(probe, outputPath);
-            if (!result)
+            if (!Lightmapping.BakeReflectionProbe(probe, outputPath))
                 return new ErrorResponse($"Failed to bake reflection probe '{probe.name}'.");
 
             folders.Complete();
+            AssetDatabase.ImportAsset(outputPath, ImportAssetOptions.ForceSynchronousImport);
+            var texture = AssetDatabase.LoadAssetAtPath<Texture>(outputPath);
+            if (texture == null)
+                return new ErrorResponse($"The baked reflection texture at '{outputPath}' could not be loaded.");
+            if (probe.mode == ReflectionProbeMode.Custom)
+                probe.customBakedTexture = texture;
+            else
+                probe.bakedTexture = texture;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(probe);
+            GraphicsHelpers.MarkDirty(probe);
             return new
             {
                 success = true,
@@ -140,6 +154,17 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     instanceID = go.GetInstanceIDCompat(),
                 },
             };
+        }
+
+        internal static string ReflectionProbeOutputPath(ReflectionProbe probe)
+        {
+            string scene = probe.gameObject.scene.path;
+            var id = GlobalObjectId.GetGlobalObjectIdSlow(probe);
+            // Unsaved probes have no durable scene identity. Allocate a fresh destination until the scene is saved.
+            bool saved = !string.IsNullOrEmpty(scene) && id.targetObjectId != 0 && id.identifierType != 0;
+            string key = saved ? id.ToString() : Guid.NewGuid().ToString("N");
+            string parent = saved && scene.StartsWith("Assets/", StringComparison.Ordinal) ? Path.GetDirectoryName(scene) : "Assets";
+            return AssetPathUtility.GetContainedAssetPath($"{parent}/Lightmaps/ReflectionProbe-{key}.exr");
         }
 
         // === bake_get_settings ===

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Tools.Graphics;
 using MCPForUnity.Runtime.Helpers;
@@ -219,6 +220,74 @@ namespace MCPForUnityTests.Editor.Tools
             finally
             {
                 LightBakingOps.IsBakeRunning = previous;
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SameNameReflectionProbesUseIndependentSavedDestinations(bool bake)
+        {
+            if (bake && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                Assert.Ignore("A graphics device is required to bake reflection probes.");
+            string root = "Assets/" + UniqueName();
+            string guid = AssetDatabase.CreateFolder("Assets", Path.GetFileName(root));
+            Assert.AreEqual(root, AssetDatabase.GUIDToAssetPath(guid));
+            var scenes = new Scene[2];
+            var probes = new ReflectionProbe[2];
+            var paths = new string[2];
+            try
+            {
+                for (int i = 0; i < scenes.Length; i++)
+                {
+                    scenes[i] = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                    var go = new GameObject("Room");
+                    SceneManager.MoveGameObjectToScene(go, scenes[i]);
+                    probes[i] = go.AddComponent<ReflectionProbe>();
+                    probes[i].mode = ReflectionProbeMode.Custom;
+                    probes[i].resolution = 16;
+                    Assert.IsTrue(EditorSceneManager.SaveScene(scenes[i], $"{root}/Room{i}.unity"));
+                    paths[i] = LightBakingOps.ReflectionProbeOutputPath(probes[i]);
+                    StringAssert.StartsWith(root + "/", paths[i]);
+                }
+                Assert.AreNotEqual(paths[0], paths[1]);
+                if (!bake)
+                {
+                    string file = Path.GetFullPath(paths[0]);
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    byte[] original = { 17, 2, 49 };
+                    File.WriteAllBytes(file, original);
+                    var rejected = Send("bake_reflection_probe", new JObject { ["target"] = probes[0].gameObject.GetInstanceIDCompat() });
+                    Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+                    StringAssert.Contains("occupied", rejected.Value<string>("error"));
+                    CollectionAssert.AreEqual(original, File.ReadAllBytes(file));
+                    Assert.IsNull(probes[0].customBakedTexture);
+                    return;
+                }
+                for (int i = 0; i < probes.Length; i++)
+                {
+                    var response = Send("bake_reflection_probe", new JObject { ["target"] = probes[i].gameObject.GetInstanceIDCompat() });
+                    Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                    Assert.AreEqual(paths[i], (string)response["data"]["outputPath"]);
+                    Assert.IsTrue(File.Exists(paths[i]));
+                    Assert.IsTrue(EditorSceneManager.SaveScene(scenes[i]));
+                }
+                for (int i = 0; i < scenes.Length; i++)
+                {
+                    string scenePath = scenes[i].path;
+                    Assert.IsTrue(EditorSceneManager.CloseScene(scenes[i], true));
+                    scenes[i] = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                    var probe = scenes[i].GetRootGameObjects().Single().GetComponent<ReflectionProbe>();
+                    Assert.AreEqual(paths[i], LightBakingOps.ReflectionProbeOutputPath(probe));
+                    Assert.AreEqual(paths[i], AssetDatabase.GetAssetPath(probe.customBakedTexture));
+                }
+            }
+            finally
+            {
+                foreach (var scene in scenes)
+                    if (scene.IsValid() && scene.isLoaded)
+                        EditorSceneManager.CloseScene(scene, true);
+                Assert.AreEqual(root, AssetDatabase.GUIDToAssetPath(guid));
+                Assert.IsTrue(AssetDatabase.DeleteAsset(root));
             }
         }
 
