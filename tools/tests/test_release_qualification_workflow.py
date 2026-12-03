@@ -27,6 +27,7 @@ def workflow(name):
 
 def passing_qualification_results(gate):
     results = {name: {"result": "success"} for name in gate["needs"]}
+    results["editor"]["outputs"] = {"checked_sha": PACKAGE_COMMIT}
     results["compile"]["outputs"] = {"checked_sha": PACKAGE_COMMIT}
     results["identity"]["outputs"] = {"selected_server": SERVER_COMMIT}
     results["selected_server"]["outputs"] = {"tested_sha": SERVER_COMMIT}
@@ -126,6 +127,7 @@ def test_qualification_reuses_exact_sha_and_selected_pair_with_full_native_scope
     jobs = config["jobs"]
     assert config["permissions"] == {"contents": "read"}
     for name, file in {
+        "editor": "unity-tests.yml",
         "bridge": "e2e-bridge.yml",
         "reload": "assetgen-reload-tests.yml",
         "windows_vfx": "unity-windows-vfx.yml",
@@ -139,6 +141,8 @@ def test_qualification_reuses_exact_sha_and_selected_pair_with_full_native_scope
         assert "identity" in job["needs"]
         assert "vars.UNITY_RUN_LICENSED_TESTS == 'true'" in job["if"]
         assert "github.event_name == 'workflow_dispatch'" in job["if"]
+    assert jobs["editor"]["with"]["editor_only"] is True
+    assert jobs["editor"]["with"]["require_native_e2e"] is True
     assert jobs["bridge"]["with"]["pair_mode"] == "selected"
     assert jobs["bridge"]["with"]["require_native"] is True
     server = jobs["selected_server"]
@@ -154,7 +158,7 @@ def test_qualification_reuses_exact_sha_and_selected_pair_with_full_native_scope
         "require_player_e2e": True,
         "native_control": "${{ github.repository == 'ykh09242/unity-mcp' && 'project-states' || 'none' }}",
     }
-    assert jobs["player"]["needs"] == ["identity", "reload", "windows_vfx"]
+    assert jobs["player"]["needs"] == ["identity", "reload", "editor", "windows_vfx"]
     assert jobs["player"]["secrets"] == {
         "UNITY_" + key: "${{ secrets.UNITY_" + key + " }}"
         for key in ("EMAIL", "PASSWORD", "SERIAL")
@@ -186,6 +190,7 @@ def test_qualification_reuses_exact_sha_and_selected_pair_with_full_native_scope
         "compile",
         "selected_server",
         "bridge",
+        "editor",
         "reload",
         "windows_vfx",
         "player",
@@ -288,6 +293,7 @@ def test_fork_selection_matches_qualification_trigger():
         call["with"]["qualification_owns_player"]
         == "${{ vars.UNITY_RUN_LICENSED_TESTS == 'true' && needs.changes.outputs.qualification_selected == 'true' }}"
     )
+    assert call["with"]["qualification_owns_editor"] == call["with"]["qualification_owns_player"]
     assert call["with"]["qualification_owns_upm"] == call["with"]["qualification_owns_player"]
 
 
@@ -323,6 +329,7 @@ def test_player_route_only_delegates_licensed_fork_beta_push(
     expression = unity["jobs"]["playerAssurance"]["if"]
     for name, value in {
         "inputs.qualification_owns_player": delegate,
+        "inputs.editor_only": False,
         "github.event_name": event,
         "github.ref": ref,
         "github.repository": repository,
@@ -358,6 +365,7 @@ def test_player_delegation_requires_the_qualification_commit():
         "compile",
         "selected_server",
         "bridge",
+        "editor",
         "reload",
         "windows_vfx",
         "player",
@@ -397,6 +405,7 @@ def test_qualification_gate_requires_every_actual_success(monkeypatch, tmp_path,
 @pytest.mark.parametrize(
     "job,evidence",
     [
+        ("editor", "exact-SHA native Editor"),
         ("compile", "exact-SHA Unity compile matrix"),
         ("package_shapes", "exact-SHA Windows native package shapes"),
     ],
@@ -437,10 +446,12 @@ def test_bridge_required_gate_cannot_inherit_success_from_a_skipped_matrix(monke
         exec(compile(program, "required-bridge", "exec"), {})
 
 
-@pytest.mark.parametrize("require_native", [False, True])
+@pytest.mark.parametrize(
+    "event,require_native", [("pull_request", False), ("workflow_dispatch", False), ("push", True)]
+)
 @pytest.mark.parametrize("playmode_failed", [False, True])
 def test_actual_bridge_command_makes_failed_playmode_block_qualification(
-    require_native, playmode_failed
+    event, require_native, playmode_failed
 ):
     import local_harness
 
@@ -457,12 +468,13 @@ def test_actual_bridge_command_makes_failed_playmode_block_qualification(
         for step in workflow("e2e-bridge.yml")["jobs"]["e2e-bridge"]["steps"]
         if step.get("id") == "harness"
     )
+    strict = require_native or event == "pull_request"
     script = "python3() { printf '%s\\0' \"$@\"; }\n" + step["run"]
     result = subprocess.run(
         [bash, "--noprofile", "--norc", "-c", script],
         env={
             **os.environ,
-            "REQUIRE_NATIVE": str(require_native).lower(),
+            "STRICT_PLAYMODE": str(strict).lower(),
             "UNITY_PROJECT_ROOT": "qualification-project",
         },
         capture_output=True,
@@ -480,9 +492,12 @@ def test_actual_bridge_command_makes_failed_playmode_block_qualification(
             "playmode", "fail" if playmode_failed else "pass", blocking=args.strict_playmode
         ),
     ]
-    assert local_harness.aggregate_exit(outcomes) == int(require_native and playmode_failed)
-    assert args.strict_playmode is require_native
-    assert step["env"]["REQUIRE_NATIVE"] == "${{ inputs.require_native }}"
+    assert local_harness.aggregate_exit(outcomes) == int(strict and playmode_failed)
+    assert args.strict_playmode is strict
+    assert (
+        step["env"]["STRICT_PLAYMODE"]
+        == "${{ inputs.require_native || github.event_name == 'pull_request' }}"
+    )
 
 
 @pytest.mark.parametrize(

@@ -136,6 +136,20 @@ jobs:
       UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
       UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
 
+  editor:
+    needs: [identity, reload]
+    if: vars.UNITY_RUN_LICENSED_TESTS == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/unity-tests.yml
+    with:
+      ref: ${{ github.sha }}
+      editor_only: true
+      require_native_e2e: true
+    secrets:
+      UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+      UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+      UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+      UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+
   windows_vfx:
     needs: [identity]
     if: vars.UNITY_RUN_LICENSED_TESTS == 'true' || github.event_name == 'workflow_dispatch'
@@ -163,7 +177,7 @@ jobs:
   player:
     # Wait for the Linux license owners and protected Windows VFX owner to settle.
     # The reusable Player job retains its shared Windows license concurrency gate.
-    needs: [identity, reload, windows_vfx]
+    needs: [identity, reload, editor, windows_vfx]
     if: vars.UNITY_RUN_LICENSED_TESTS == 'true' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/unity-player-tests.yml
     with:
@@ -202,7 +216,7 @@ jobs:
 
   qualification:
     name: Require complete release qualification
-    needs: [identity, compile, selected_server, bridge, reload, windows_vfx, player, package_shapes, distribution, upm]
+    needs: [identity, compile, selected_server, bridge, reload, editor, windows_vfx, player, package_shapes, distribution, upm]
     if: always() && (vars.UNITY_RUN_LICENSED_TESTS == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -219,10 +233,12 @@ jobs:
           import os
 
           results = json.loads(os.environ['JOB_RESULTS'])
-          required = ('identity', 'compile', 'selected_server', 'bridge', 'reload', 'windows_vfx', 'player', 'package_shapes', 'distribution', 'upm')
+          required = ('identity', 'compile', 'selected_server', 'bridge', 'reload', 'editor', 'windows_vfx', 'player', 'package_shapes', 'distribution', 'upm')
           missing = [name for name in required if results.get(name, {}).get('result') != 'success']
           if results.get('compile', {}).get('outputs', {}).get('checked_sha') != os.environ['QUALIFICATION_SHA']:
               missing.append('exact-SHA Unity compile matrix')
+          if results.get('editor', {}).get('outputs', {}).get('checked_sha') != os.environ['QUALIFICATION_SHA']:
+              missing.append('exact-SHA native Editor scenario and Play Mode reload evidence')
           selected = results.get('identity', {}).get('outputs', {}).get('selected_server')
           if not selected or results.get('selected_server', {}).get('outputs', {}).get('tested_sha') != selected:
               missing.append('selected-server Python suite at the package-pinned SHA')
@@ -234,7 +250,7 @@ jobs:
               raise SystemExit('Release is NOT qualified: required evidence failed, was skipped or is missing: ' + ', '.join(missing))
           message = (
               'Exact receiving SHA `' + os.environ['QUALIFICATION_SHA'] + '` passed the Unity compile matrix, '
-              'the focused Python suite at selected server `' + selected + '`, its real Editor bridge, both real reload probes, Windows VFX, '
+              'the focused Python suite at selected server `' + selected + '`, its real Editor bridge, both real reload probes, persisted Editor scenarios, Play Mode reload matrix, Windows VFX, '
               'Windows standalone Player (Mono, standard), Windows native package shapes on all pinned Editors, '
               'untouched UPM installation on floor/current Editors and full distribution canary. '
               'No publication was performed.'

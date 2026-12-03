@@ -24,6 +24,10 @@ on:
         required: false
         default: false
   workflow_call:
+    outputs:
+      checked_sha:
+        description: "Checkout verified by the required native Editor matrix."
+        value: ${{ jobs.testAllModes.outputs.checked_sha }}
     secrets:
       UNITY_LICENSE:
         required: false
@@ -52,6 +56,14 @@ on:
         description: "Fail unless required native scenario E2E executes with fresh evidence."
         type: boolean
         required: false
+        default: false
+      editor_only:
+        description: "Run only the canonical Editor matrix and its prerequisites."
+        type: boolean
+        default: false
+      qualification_owns_editor:
+        description: "The exact-SHA qualification owns the beta push Editor matrix."
+        type: boolean
         default: false
       qualification_owns_upm:
         description: "Fork beta push delegates untouched UPM evidence to release qualification."
@@ -128,14 +140,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: unity-tests-${{ github.event.pull_request.number || github.ref }}
+  group: unity-tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   playerAssurance:
     name: Windows Mono Player assurance
     if: >-
-      !(inputs.qualification_owns_player && github.event_name == 'push' &&
+      !inputs.editor_only && !(inputs.qualification_owns_player && github.event_name == 'push' &&
       github.ref == 'refs/heads/beta' && github.repository != 'CoplayDev/unity-mcp' &&
       vars.UNITY_RUN_LICENSED_TESTS == 'true' && inputs.player_backend == 'mono' &&
       inputs.player_profile == 'standard' && inputs.ref == github.sha)
@@ -293,6 +305,7 @@ jobs:
           fi
 
   optionalPackageInputs:
+    if: ${{ !inputs.editor_only }}
     name: Prepare optional packages for Unity ${{ matrix.unity.version }}
     needs: [matrix]
     runs-on: ubuntu-26.04
@@ -596,7 +609,7 @@ jobs:
   untouchedUpmInstall:
     # Qualification owns the same exact-SHA floor/current bodies on licensed fork beta pushes.
     if: >-
-      !(inputs.qualification_owns_upm && github.event_name == 'push' &&
+      !inputs.editor_only && !(inputs.qualification_owns_upm && github.event_name == 'push' &&
       github.ref == 'refs/heads/beta' && github.repository != 'CoplayDev/unity-mcp' &&
       vars.UNITY_RUN_LICENSED_TESTS == 'true' && inputs.ref == github.sha)
     uses: ./.github/workflows/unity-upm-install.yml
@@ -611,7 +624,9 @@ jobs:
   testAllModes:
     name: Test ${{ matrix.unity.channel }} Unity ${{ matrix.unity.version }} (${{ matrix.testMode }}, reload ${{ matrix.domainReload }})
     needs: [matrix, license]
-    if: needs.license.outputs.unity_ok == 'true'
+    outputs:
+      checked_sha: ${{ steps.candidate.outputs.checked_sha }}
+    if: needs.license.outputs.unity_ok == 'true' && !inputs.qualification_owns_editor
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -641,6 +656,7 @@ jobs:
         shell: bash
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Record checked candidate
+        id: candidate
         shell: bash
         env:
           CANDIDATE_REF: ${{ inputs.ref || github.sha }}
@@ -650,6 +666,7 @@ jobs:
           if [[ "$CANDIDATE_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
             test "$actual" = "$CANDIDATE_REF"
           fi
+          echo "checked_sha=$actual" >> "$GITHUB_OUTPUT"
           printf 'Checked candidate: `%s` (requested `%s`)\n' "$actual" "$CANDIDATE_REF" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare Unity Editor image

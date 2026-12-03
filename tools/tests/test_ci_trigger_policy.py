@@ -120,7 +120,10 @@ def test_reusable_python_and_unity_inputs_and_license_boundaries_remain_availabl
         "UNITY_PASSWORD",
         "UNITY_SERIAL",
     }
-    assert unity["jobs"]["testAllModes"]["if"] == "needs.license.outputs.unity_ok == 'true'"
+    assert (
+        unity["jobs"]["testAllModes"]["if"]
+        == "needs.license.outputs.unity_ok == 'true' && !inputs.qualification_owns_editor"
+    )
     for name in ("python-tests.yml", "unity-tests.yml"):
         config = workflow(name)
         assert "pull_request_target" not in config.get("on", config.get(True))

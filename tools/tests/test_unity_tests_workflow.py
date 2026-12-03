@@ -155,7 +155,10 @@ def test_native_gate_requires_opt_in_before_reading_license_secrets(filename):
     )
     for name in native_jobs:
         assert "license" in config["jobs"][name]["needs"]
-        assert config["jobs"][name]["if"] == "needs.license.outputs.unity_ok == 'true'"
+        condition = "needs.license.outputs.unity_ok == 'true'"
+        if name == "testAllModes":
+            condition += " && !inputs.qualification_owns_editor"
+        assert config["jobs"][name]["if"] == condition
 
 
 def test_manual_live_suite_cannot_bypass_license_free_policy():
@@ -171,7 +174,7 @@ def test_optional_package_preparation_remains_independent_of_native_policy():
     config = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     prepare = config["jobs"]["optionalPackageInputs"]
     assert prepare["needs"] == ["matrix"]
-    assert "if" not in prepare
+    assert prepare["if"] == "${{ !inputs.editor_only }}"
     assert "secrets." not in json.dumps(prepare)
     assert "game-ci/unity-test-runner" not in json.dumps(prepare)
 
@@ -213,7 +216,9 @@ def test_strict_native_mode_is_opt_in_and_checks_fresh_evidence_after_execution(
 def test_playmode_reload_rows_require_fresh_bodies_under_existing_license_policy():
     config = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     job = config["jobs"]["testAllModes"]
-    assert job["if"] == "needs.license.outputs.unity_ok == 'true'"
+    assert (
+        job["if"] == "needs.license.outputs.unity_ok == 'true' && !inputs.qualification_owns_editor"
+    )
     matrix = job["strategy"]["matrix"]
     assert matrix["testMode"] == ["editmode", "playmode"]
     assert matrix["domainReload"] == ["on", "off"]

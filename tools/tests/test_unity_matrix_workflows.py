@@ -398,7 +398,9 @@ def test_optional_package_inputs_and_contracts_trigger_relevant_validation(name,
 
 def test_licensed_jobs_keep_license_gate_and_isolate_version_caches():
     job = workflow("unity-tests.yml")["jobs"]["testAllModes"]
-    assert job["if"] == "needs.license.outputs.unity_ok == 'true'"
+    assert (
+        job["if"] == "needs.license.outputs.unity_ok == 'true' && !inputs.qualification_owns_editor"
+    )
     assert job["strategy"]["max-parallel"] == 1
     cache = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/cache@"))
     assert "${{ matrix.unity.version }}" in cache["with"]["key"]
@@ -503,7 +505,7 @@ def named_step(job_name, name):
 def test_optional_preparation_validates_immutable_inputs_without_license_or_slim_cache():
     job = workflow("unity-tests.yml")["jobs"]["optionalPackageInputs"]
     assert job["needs"] == ["matrix"]
-    assert "if" not in job
+    assert job["if"] == "${{ !inputs.editor_only }}"
     assert job["strategy"]["fail-fast"] is False
     assert (
         job["strategy"]["matrix"]["unity"]

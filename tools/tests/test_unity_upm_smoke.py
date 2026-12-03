@@ -375,6 +375,7 @@ def test_upm_delegates_only_matching_licensed_beta_qualification(
     expression = job["if"]
     values = {
         "inputs.qualification_owns_upm": delegate,
+        "inputs.editor_only": False,
         "github.event_name": event,
         "github.ref": ref,
         "github.repository": repository,
