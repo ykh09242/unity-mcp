@@ -769,6 +769,66 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("position", "local")]
+        [TestCase("position", "world")]
+        [TestCase("rotation", "local")]
+        [TestCase("rotation", "world")]
+        [TestCase("scale", "local")]
+        public void SmallExplicitTransformChangesPersistAndUndoInOneStep(string field, string space)
+        {
+            string path = assetRoot + "/PreciseTransform.unity";
+            string targetName = target.name;
+            bool rotation = field == "rotation";
+            bool scale = field == "scale";
+            float initial = scale ? 1f : 0f;
+            float requested = rotation ? 0.1f : initial + 0.000001f;
+            float Measure(Transform transform) =>
+                rotation ? Mathf.Abs(transform.localRotation.y)
+                : scale ? transform.localScale.x
+                : transform.localPosition.x;
+            var request = new JObject { ["space"] = space, [field] = rotation ? new JArray(0, requested, 0) : new JArray(requested, initial, initial) };
+            float expected = rotation ? Mathf.Abs(Quaternion.Euler(0, requested, 0).y) : requested;
+            Assert.IsTrue(EditorSceneManager.SaveScene(targetScene, path));
+            var changed = Send("modify", request);
+            Assert.IsTrue(changed.Value<bool>("success"), changed.ToString());
+            Assert.AreEqual(expected, Measure(target.transform), 1e-10f);
+            Assert.IsTrue(targetScene.isDirty);
+            Assert.IsTrue(EditorSceneManager.SaveScene(targetScene));
+
+            Undo.PerformUndo();
+            Assert.AreEqual(initial, Measure(target.transform), 1e-10f);
+            Undo.PerformRedo();
+            Assert.AreEqual(expected, Measure(target.transform), 1e-10f);
+
+            SceneManager.SetActiveScene(activeScene);
+            Assert.IsTrue(EditorSceneManager.CloseScene(targetScene, true));
+            targetScene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            var restored = Array.Find(targetScene.GetRootGameObjects(), obj => obj.name == targetName);
+            Assert.IsNotNull(restored);
+            Assert.AreEqual(expected, Measure(restored.transform), 1e-10f);
+        }
+
+        [Test]
+        public void IdenticalTransformAndEquivalentQuaternionSignPreserveCleanScene()
+        {
+            target.transform.localRotation = new Quaternion(0, 0, 0, -1);
+            Assert.IsTrue(EditorSceneManager.SaveScene(targetScene, assetRoot + "/UnchangedTransform.unity"));
+            float sign = target.transform.localRotation.w;
+            var unchanged = Send(
+                "modify",
+                new JObject
+                {
+                    ["position"] = new JArray(0, 0, 0),
+                    ["rotation"] = new JArray(0, 0, 0),
+                    ["scale"] = new JArray(1, 1, 1),
+                }
+            );
+            Assert.IsTrue(unchanged.Value<bool>("success"), unchanged.ToString());
+            StringAssert.Contains("No modifications applied", unchanged.Value<string>("message"));
+            Assert.AreEqual(sign, target.transform.localRotation.w);
+            Assert.IsFalse(targetScene.isDirty);
+        }
+
         [Test]
         public void MalformedVector_RejectsBeforeMutation()
         {

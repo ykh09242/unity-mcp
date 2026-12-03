@@ -103,6 +103,12 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             return null;
         }
 
+        // Unity's vector and quaternion operators use tolerances; an explicit edit compares stored components.
+        private static bool SameVector(Vector3 a, Vector3 b) => a.x == b.x && a.y == b.y && a.z == b.z;
+
+        private static bool SameRotation(Quaternion a, Quaternion b) =>
+            (a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w) || (a.x == -b.x && a.y == -b.y && a.z == -b.z && a.w == -b.w);
+
         internal bool Apply(Transform transform, Vector3? position, Vector3? rotation, Vector3? scale)
         {
             bool changed = false;
@@ -128,7 +134,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 #endif
                 changed = true;
             }
-            if (position.HasValue && (World ? transform.position : transform.localPosition) != position.Value)
+            if (position.HasValue && !SameVector(World ? transform.position : transform.localPosition, position.Value))
             {
                 if (World)
                     transform.position = position.Value;
@@ -139,7 +145,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             if (rotation.HasValue)
             {
                 Quaternion desired = Quaternion.Euler(rotation.Value);
-                if ((World ? transform.rotation : transform.localRotation) != desired)
+                if (!SameRotation(World ? transform.rotation : transform.localRotation, desired))
                 {
                     if (World)
                         transform.rotation = desired;
@@ -148,7 +154,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     changed = true;
                 }
             }
-            if (scale.HasValue && transform.localScale != scale.Value)
+            if (scale.HasValue && !SameVector(transform.localScale, scale.Value))
             {
                 transform.localScale = scale.Value;
                 changed = true;
