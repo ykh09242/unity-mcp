@@ -155,10 +155,12 @@ def _timeline(job):
     """Return unique recognized phases in the Actions step order."""
     result = {}
     numbers = set()
+    previous = 0
     for step in job.get("steps", []):
         number = step.get("number")
-        if type(number) is not int or number <= 0 or number in numbers:
+        if type(number) is not int or number <= previous or number in numbers:
             raise JobEvidenceConflict("Invalid Actions step identity")
+        previous = number
         numbers.add(number)
         if phase := phase_name(step["name"]):
             if phase in result:
@@ -225,7 +227,7 @@ def _refresh_terminal(repository, job, fetch):
         except JobEvidenceConflict:
             raise
         except API_ERRORS:
-            break
+            continue
     return job
 
 
@@ -275,9 +277,16 @@ def _compatible_summary(old, observed, job, kind, store):
         detail = _confirmed_job(store.run.repository, job, store.fetch)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Cannot corroborate the retained job against Actions") from exc
-    if summarize(detail, kind, observed["attempt"]) != observed:
-        return False
+    latest = summarize(detail, kind, observed["attempt"])
     phases = _timeline(detail)
+    return _phase_progress(old, observed, phases) and _phase_progress(observed, latest, phases)
+
+
+def _phase_progress(old, observed, phases):
+    if old["first_unsuccessful"] is None and observed["first_unsuccessful"] is not None:
+        failed = phases.get(observed["first_unsuccessful"], {})
+        if failed.get("number", 0) < phases.get(old["last_started"], {}).get("number", 0):
+            return False
     for field in ("last_started", "last_succeeded"):
         prior = old[field]
         if prior is None:

@@ -234,3 +234,29 @@ def test_checkpoint_is_stored_before_install_and_attempt_names_are_immutable(
     assert not installer.get("continue-on-error")
     assert job in jobs["archive_attempts"]["needs"]
     assert "always()" in jobs["archive_attempts"]["if"]
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_transient_job_detail_read_uses_bounded_second_observation(recover):
+    pending = example_job(1, "success", [(INSTALL, "in_progress", None, "2026-12-01T00:00:00Z")])
+    pending.update(
+        status="completed",
+        runner_id=1,
+        started_at="2026-12-01T00:00:00Z",
+        completed_at="2026-12-01T00:05:00Z",
+    )
+    settled = dict(
+        pending, steps=[dict(pending["steps"][0], status="completed", conclusion="success")]
+    )
+    calls = 0
+
+    def fetch(_):
+        nonlocal calls
+        calls += 1
+        if calls == 1 or not recover:
+            raise TimeoutError()
+        return json.dumps(settled)
+
+    result = attempts._refresh_terminal("owner/project", pending, fetch)
+    assert calls == 2
+    assert result == (settled if recover else pending)

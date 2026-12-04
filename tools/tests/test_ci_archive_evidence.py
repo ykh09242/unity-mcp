@@ -83,6 +83,7 @@ class Actions:
             ],
         }
         self.jobs.setdefault(number, []).append(job)
+        source = RUN.checked_sha if row.kind == "candidate" else RUN.source_pin
         for role, name, expected in ev.expected_artifacts(row, job, RUN):
             if not expected:
                 continue
@@ -98,7 +99,7 @@ class Actions:
                         **identity,
                         "platform": row.runner,
                         "python_requested": row.python,
-                        "source_commit": RUN.source_pin,
+                        "source_commit": source,
                         "checked_commit": RUN.checked_sha,
                     }
                 }
@@ -110,7 +111,7 @@ class Actions:
                         "python": row.python,
                         "current": {
                             "outcome": phases[row.step_name],
-                            "source_commit": RUN.source_pin,
+                            "source_commit": source,
                         },
                     }
                 }
@@ -121,8 +122,10 @@ class Actions:
                     "server_commit": RUN.source_pin,
                     "server_source": f"https://github.com/ykh09242/unity-mcp/archive/{RUN.source_pin}.zip#subdirectory=Server",
                 }
+                if row.kind == "candidate":
+                    files["source.json"] = {"candidate_sha": source, "python_version": row.python}
                 files["behavior.json"] = {
-                    "candidate_sha": RUN.source_pin,
+                    "candidate_sha": source,
                     "python": row.python + ".2",
                 }
             self.add_artifact(name, files)
@@ -552,3 +555,37 @@ def test_settled_and_exhausted_job_views_reject_contradictory_steps(actions, cha
             json.dumps(detail).encode() if path.endswith(f"/jobs/{job['id']}") else fetch(path)
         )
     assert actions.reconcile()["issues"]
+
+
+@pytest.mark.parametrize("kind", ["published", "candidate", "bootstrap"])
+@pytest.mark.parametrize("settles", [True, False])
+def test_each_archive_workflow_bounds_transient_install_evidence(kind, settles):
+    row = ev.InstallRow(kind, "windows-latest", "3.11")
+    api = Actions()
+    job = api.add_job(row, 1)
+    gate = "candidate" if kind == "bootstrap" else kind
+    install = ev.BOOTSTRAP if kind == "bootstrap" else row.step_name
+    if kind == "bootstrap":
+        job["name"] = f"Server Bootstrap ({row.runner})"
+        next(s for s in job["steps"] if s["name"] == row.step_name)["name"] = install
+    settled = deepcopy(job)
+    next(s for s in job["steps"] if s["name"] == install).update(
+        status="in_progress", conclusion=None
+    )
+    reads = 0
+
+    def fetch(endpoint):
+        nonlocal reads
+        if endpoint.endswith(f"/jobs/{job['id']}"):
+            reads += 1
+            if reads == 1 or not settles:
+                raise TimeoutError()
+            return json.dumps(settled).encode()
+        return api.fetch(endpoint)
+
+    report = audit.reconcile(RUN, gate, {job["name"]: row}, fetch, False)
+    assert reads == 2
+    if settles:
+        assert report["issues"] == []
+    else:
+        assert "install_unverified" in str(report)

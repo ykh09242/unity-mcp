@@ -790,7 +790,8 @@ def provider(
 
 
 @pytest.mark.parametrize("latest", ["success", "failure"])
-def test_prepublication_gate_survives_later_rerun(latest):
+@pytest.mark.parametrize("stale_list", [False, True])
+def test_prepublication_gate_survives_later_rerun(latest, stale_list):
     from datetime import datetime, timezone
 
     sha = "a" * 40
@@ -801,7 +802,7 @@ def test_prepublication_gate_survives_later_rerun(latest):
         "Require complete release qualification",
         ["Require every exact-SHA evidence job"],
     )
-    fetch = provider(
+    original = provider(
         sha,
         final_attempt=4,
         earlier_gates=[earlier],
@@ -810,7 +811,48 @@ def test_prepublication_gate_survives_later_rerun(latest):
         windows_jobs=[windows_job(sha, 2, 501)],
         compile_jobs=[compile_job(sha, v, 2, 600 + i) for i, v in enumerate(COMPILE_VERSIONS)],
     )
+    initial_read = True
+
+    def fetch(endpoint):
+        nonlocal initial_read
+        body = original(endpoint)
+        if stale_list and initial_read and "/workflows/" in endpoint:
+            initial_read = False
+            rows = json.loads(body)
+            rows["workflow_runs"][0]["run_attempt"] = 2
+            return json.dumps(rows).encode()
+        return body
+
     proof = qualification_run(
         sha, completed_by=datetime(2026, 12, 3, tzinfo=timezone.utc), fetch=fetch
     )
     assert proof.completed_at.day == 2
+
+
+@pytest.mark.parametrize("drift", ["total", "older_jobs"])
+@pytest.mark.parametrize("historical", [False, True])
+def test_racing_pages_are_reloaded_for_qualification(drift, historical):
+    from datetime import datetime, timezone
+
+    sha = "a" * 40
+    current = provider(sha, final_attempt=3)
+    old = provider(sha, final_attempt=2)
+    first_page_reads = 0
+
+    def fetch(endpoint):
+        nonlocal first_page_reads
+        if "jobs?filter=all" in endpoint:
+            if endpoint.endswith("page=1"):
+                first_page_reads += 1
+            if first_page_reads == 1:
+                if drift == "older_jobs":
+                    return old(endpoint)
+                if endpoint.endswith("page=2"):
+                    body = json.loads(current(endpoint))
+                    body["total_count"] += 1
+                    return json.dumps(body).encode()
+        return current(endpoint)
+
+    cutoff = datetime(2026, 12, 4, tzinfo=timezone.utc) if historical else None
+    assert qualification_run(sha, completed_by=cutoff, fetch=fetch).completed_at.day == 3
+    assert first_page_reads == 2

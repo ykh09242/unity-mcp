@@ -85,6 +85,10 @@ def claimed_package_commit(notes: str) -> str:
     return label
 
 
+class JobInventoryChanged(EvidenceError):
+    """The paginated listing no longer describes one inventory."""
+
+
 def all_run_jobs(url: str, fetch) -> list[dict]:
     """Fetch the complete Actions job inventory, including earlier executions."""
     jobs: list[dict] = []
@@ -93,6 +97,8 @@ def all_run_jobs(url: str, fetch) -> list[dict]:
     for page in range(1, 51):
         data = json.loads(fetch(f"{url}/jobs?filter=all&per_page=10&page={page}"))
         count, batch = data["total_count"], data["jobs"]
+        if type(count) is int and 0 <= count <= 500 and total is not None and total != count:
+            raise JobInventoryChanged("Incomplete qualification job inventory")
         require(
             type(count) is int
             and 0 <= count <= 500
@@ -190,31 +196,64 @@ def qualification_run(
     base = f"repos/{REPOSITORY}/actions"
     expected = compile_jobs(sha, fetch)
     status_filter = "" if completed_by is not None else "&status=success"
-    runs = json.loads(
-        fetch(
-            f"{base}/workflows/release-qualification.yml/runs"
-            f"?head_sha={sha}&branch=beta{status_filter}&per_page=100"
+    inventory_url = (
+        f"{base}/workflows/release-qualification.yml/runs"
+        f"?head_sha={sha}&branch=beta{status_filter}&per_page=100"
+    )
+
+    def eligible(run):
+        return (
+            run["head_sha"] == sha
+            and run["head_branch"] == "beta"
+            and run["head_repository"]["full_name"] == REPOSITORY
+            and run["path"].split("@", 1)[0] == QUALIFICATION
+            and run["event"] in {"push", "workflow_dispatch"}
+            and (
+                completed_by is not None
+                or run["status"] == "completed"
+                and run["conclusion"] == "success"
+            )
         )
-    )["workflow_runs"]
+
+    runs = json.loads(fetch(inventory_url))["workflow_runs"]
     for run in runs:
-        if (
-            run["head_sha"] != sha
-            or run["head_branch"] != "beta"
-            or run["head_repository"]["full_name"] != REPOSITORY
-            or run["path"].split("@", 1)[0] != QUALIFICATION
-            or run["event"] not in {"push", "workflow_dispatch"}
-            or completed_by is None
-            and (run["status"] != "completed" or run["conclusion"] != "success")
-        ):
+        if not eligible(run):
             continue
         run_id, attempt = run["id"], run["run_attempt"]
         if type(run_id) is not int or type(attempt) is not int or min(run_id, attempt) < 1:
             continue
-        jobs = all_run_jobs(f"{base}/runs/{run_id}", fetch)
         grouped_gates = {}
-        if any(
-            type(job.get("run_attempt")) is not int or not 0 < job["run_attempt"] <= attempt
-            for job in jobs
+        for read in range(2):
+            try:
+                jobs = all_run_jobs(f"{base}/runs/{run_id}", fetch)
+            except JobInventoryChanged:
+                jobs = None
+            numbers = [] if jobs is None else [job.get("run_attempt") for job in jobs]
+            if any(type(number) is not int or number < 1 for number in numbers):
+                break
+            highest = max(numbers, default=0)
+            if jobs is not None and (
+                highest == attempt or read and completed_by is not None and 0 < highest < attempt
+            ):
+                break
+            if read:
+                jobs = None
+                break
+            fresh = [
+                row
+                for row in json.loads(fetch(inventory_url))["workflow_runs"]
+                if row["id"] == run_id and eligible(row)
+            ]
+            if (
+                len(fresh) != 1
+                or type(fresh[0]["run_attempt"]) is not int
+                or fresh[0]["run_attempt"] < max(attempt, highest)
+            ):
+                jobs = None
+                break
+            attempt = fresh[0]["run_attempt"]
+        if jobs is None or any(
+            type(number) is not int or not 0 < number <= attempt for number in numbers
         ):
             continue
         for job in jobs:
