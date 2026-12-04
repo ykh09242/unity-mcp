@@ -3579,3 +3579,30 @@ async def test_v36_reopens_unchanged_constraints_and_replaces_obsolete_edge(setu
     assert any(action == "source" for action, _ in editor.calls)
     assert {row["target"] for row in store.query(caller)["edges"]} == {a}
     assert all(row["data"]["version"] == ANALYSIS_VERSION for row in workspace.documents())
+
+
+@pytest.mark.asyncio
+async def test_v37_declaration_context_is_reparsed_in_a_new_store(setup):
+    store, workspace, editor, engine = setup
+    target = editor.add(
+        1, "Assets/Resources/One.prefab", keys=[{"scheme": "resources", "value": "One"}]
+    )
+    editor.add(
+        2,
+        "Assets/Api.cs",
+        "using F = global::System; class Api { public static void Get(F::String p){UnityEngine.Resources.Load(p);} }",
+    )
+    caller = editor.add(3, "Assets/Use.cs", 'class Use {void Run(){Api.Get("One");}}')
+    assert await engine.reconcile()
+    with store._connect(write=True) as db:
+        workspace._set(db, "analysis_version", 37)
+        db.execute("UPDATE graph_documents SET payload=json_set(payload,'$.version',37)")
+        db.execute("DELETE FROM edges WHERE owner=?", (caller,))
+    editor.calls.clear()
+    reopened = GraphStore(store.path, store.scope)
+    assert await Reconciler(GraphWorkspace(reopened), editor, allowed).reconcile()
+    assert any(action == "source" for action, _ in editor.calls)
+    assert [row["target"] for row in reopened.query(caller)["edges"]] == [target]
+    assert all(
+        row["data"]["version"] == ANALYSIS_VERSION for row in GraphWorkspace(reopened).documents()
+    )

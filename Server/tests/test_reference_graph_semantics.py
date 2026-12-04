@@ -673,7 +673,7 @@ def test_instance_tie_break_needs_an_instance_in_static_context(invocation):
     )
     result = AnalysisIndex([item], catalog()).analyze("caller")
     assert not result.edges
-    assert any(issue["reason"] == "ambiguous_call" for issue in result.unresolved)
+    assert not any(issue["reason"] == "ambiguous_call" for issue in result.unresolved)
 
 
 @pytest.mark.parametrize(
@@ -1283,3 +1283,153 @@ def test_inherited_field_changes_refresh_unqualified_wrapper_only():
     for change, expected in ((shadow, {"three"}), (clear, {"one", "three"})):
         assert "caller" in index.update([change])
         assert keys(index) == keys(AnalysisIndex([api, mid, change, caller], catalog())) == expected
+
+
+@pytest.mark.parametrize(
+    "spelling,prefix",
+    [
+        ("System.String", ""),
+        ("String", "using System;"),
+        ("S", "using S = global::System.String;"),
+        ("Framework.String", "using Framework = global::System;"),
+        ("Framework::String", "using Framework = global::System;"),
+    ],
+)
+def test_framework_signatures_bind_at_the_declaration(spelling, prefix):
+    helper = facts(
+        "helper",
+        prefix
+        + " public static class Api { public static void Get("
+        + spelling
+        + " p) { UnityEngine.Resources.Load(p); } }",
+    )
+    caller = facts("caller", 'using S = Other; class Use { void Run() { Api.Get("one"); } }')
+    assert keys(AnalysisIndex([helper, caller], catalog())) == {"one"}
+
+
+@pytest.mark.parametrize("receiver", ["", "A."])
+def test_static_context_excludes_an_exact_instance_signature(receiver):
+    caller = facts(
+        "caller",
+        "class A { void Get(string p) { UnityEngine.Resources.Load(p); } static void Get(object p) {} static void Run() { "
+        + receiver
+        + 'Get("one"); } }',
+    )
+    assert not keys(AnalysisIndex([caller], catalog()))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "void Run(){void Local(){this.Get(1);}Local();}",
+        "int Value {get {return Get(1);}}",
+        "int Value => Get(1);",
+        "void Run(){System.Func<int> f = () => Get(1);}",
+    ],
+)
+def test_instance_overload_in_lexical_receiver_and_partial_class(body):
+    first = facts(
+        "helper",
+        'partial class A {private int Get(int n){UnityEngine.Resources.Load("one");return n;} private static int Get(object n){return 0;} }',
+    )
+    caller = facts("caller", "partial class A {" + body + "}")
+    assert keys(AnalysisIndex([first, caller], catalog())) == {"one"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "void Run(){static void Local(){Get(1);}Local();}",
+        "static int Value {get {return Get(1);}}",
+        "static int Value => Get(1);",
+        "void Run(){System.Func<int> f = static () => Get(1);}",
+    ],
+)
+def test_static_context_within_lexical_receiver_excludes_instance_overload(body):
+    first = facts(
+        "helper",
+        'partial class A {private int Get(int n){UnityEngine.Resources.Load("one");return n;} private static int Get(object n){return 0;} }',
+    )
+    caller = facts("caller", "partial class A {" + body + "}")
+    assert not keys(AnalysisIndex([first, caller], catalog()))
+
+
+@pytest.mark.parametrize(
+    "spelling", ["string", "System.String", "global::System.String", "F::String"]
+)
+@pytest.mark.parametrize("overload", ["object", "generic"])
+def test_aliases_preserve_identity_conversion_and_nongeneric_tie(spelling, overload):
+    other = (
+        "public static void Get(object p) {}"
+        if overload == "object"
+        else "public static void Get<T>(T p) {}"
+    )
+    api = facts(
+        "api",
+        "using F = global::System; class Api {public static void Get("
+        + spelling
+        + " p) {UnityEngine.Resources.Load(p);} "
+        + other
+        + "}",
+    )
+    caller = facts(
+        "caller",
+        "using F = global::System; class Use {void Forward("
+        + spelling
+        + ' value){Api.Get(value);} void Run(){Forward("one");}}',
+    )
+    assert keys(AnalysisIndex([api, caller], catalog())) == {"one"}
+
+
+def test_partial_declarations_in_the_consuming_assembly_hide_referenced_homonyms():
+    game = context("Game", ["Lib"])
+    consumer = facts("caller", "partial class A {static int Value => Get(1);}", game)
+    local = facts(
+        "local",
+        'partial class A {private static int Get(object n){UnityEngine.Resources.Load("one");return 0;}}',
+        game,
+    )
+    foreign = facts(
+        "other",
+        'public partial class A {public static int Get(int n){UnityEngine.Resources.Load("two");return 0;}}',
+        context("Lib"),
+    )
+    index = AnalysisIndex([consumer, local], catalog())
+    assert keys(index) == {"one"}
+    index.update([foreign])
+    assert keys(index) == keys(AnalysisIndex([foreign, local, consumer], catalog())) == {"one"}
+
+
+@pytest.mark.parametrize("receiver", ["", "this."])
+def test_inherited_instance_overload_has_identical_implicit_and_explicit_receivers(receiver):
+    api = facts(
+        "api",
+        'public class A {public int Get(int n){UnityEngine.Resources.Load("one");return 1;} public static int Get(object n){UnityEngine.Resources.Load("two");return 2;}}',
+    )
+    consumer = facts("caller", "class B : A {int Value => " + receiver + "Get(1);}")
+    assert keys(AnalysisIndex([api, consumer], catalog())) == {"one"}
+
+
+@pytest.mark.parametrize("receiver", ["", "this."])
+def test_foreign_member_cannot_hide_inherited_local_method(receiver):
+    game = context("Game", ["Lib"])
+    parent = facts(
+        "parent",
+        'public class Parent {public int Get(int n){UnityEngine.Resources.Load("one");return n;}}',
+        game,
+    )
+    declaration = facts("partial", "public partial class A : Parent {}", game)
+    caller = facts("caller", "public partial class A { int Value => " + receiver + "Get(1);}", game)
+    foreign = facts(
+        "other",
+        'public class A {public static int Get(int n){UnityEngine.Resources.Load("two");return n;}}',
+        context("Lib"),
+    )
+    index = AnalysisIndex([caller, declaration, parent], catalog())
+    assert keys(index) == {"one"}
+    index.update([foreign])
+    assert (
+        keys(index)
+        == keys(AnalysisIndex([caller, declaration, parent, foreign], catalog()))
+        == {"one"}
+    )

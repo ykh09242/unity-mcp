@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 37
+ANALYSIS_VERSION = 38
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -224,6 +224,7 @@ class Token:
     kind: str = "symbol"
     value: str | None = None
     lambda_parameter: bool = False
+    static_lambda: bool = False
 
 
 def _string_value(value: str, check: Callable[[], None] = lambda: None) -> str | None:
@@ -347,7 +348,9 @@ def _tokens(source: str, check: Callable[[], None] = lambda: None) -> list[Token
             # Escaped type keywords name user types. Keep them distinct from CLR aliases.
             result.append(
                 Token(
-                    spelling if spelling.startswith("@") and name in _BUILTIN_TYPES else name,
+                    spelling
+                    if spelling.startswith("@") and name in (_BUILTIN_TYPES | {"this", "base"})
+                    else name,
                     line,
                     "id",
                 )
@@ -484,6 +487,7 @@ class Call:
     local_function: str = ""
     receiver_types: tuple[tuple[str, str], ...] = ()
     type_arguments: tuple[str, ...] = ()
+    has_instance: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -497,6 +501,9 @@ class Method:
     type_parameters: tuple[str, ...] = ()
     static_access: str = ""
     constraints: tuple[tuple[str, str], ...] = ()
+    import_scope: str = ""
+    instance_member: bool = False
+    inherited_access: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,6 +515,7 @@ class ClassDeclaration:
     base: str
     base_arity: int
     members: dict[str, str] = field(default_factory=dict)
+    partial: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -555,6 +563,9 @@ class Facts:
                     tuple(item.get("type_parameters", ())),
                     item.get("static_access", ""),
                     tuple(tuple(pair) for pair in item.get("constraints", ())),
+                    item.get("import_scope", ""),
+                    item.get("instance_member", False),
+                    item.get("inherited_access", ""),
                 )
                 for item in data["methods"]
             ),
@@ -574,6 +585,7 @@ class Facts:
                     item.get("local_function", ""),
                     tuple(tuple(scope) for scope in item.get("receiver_types", ())),
                     tuple(item.get("type_arguments", ())),
+                    item.get("has_instance", False),
                 )
                 for item in data["calls"]
             ),
@@ -885,7 +897,15 @@ def parse_csharp(
                 if token.text != "namespace":
                     types.append(full)
                     base, arity = _base_class(tokens, header, end, pairs, check)
-                    part = ClassDeclaration(full, type_id, scope, import_scope, base, arity)
+                    part = ClassDeclaration(
+                        full,
+                        type_id,
+                        scope,
+                        import_scope,
+                        base,
+                        arity,
+                        partial=end in partial_bodies,
+                    )
                     classes.append(part)
                     if tokens[end].text == "{":
                         class_bodies[end] = part
@@ -941,6 +961,20 @@ def parse_csharp(
     statement_ends = {}
     scoped_declarations = set()
     indexer_parameters, accessor_bodies = {}, []
+    instance_bodies = {}
+
+    def has_static_modifier(position):
+        while position > 0:
+            check()
+            position -= 1
+            text = tokens[position].text
+            if text == "static":
+                return True
+            if text in {"{", "}", ";", "=>"}:
+                break
+            position = min(position, pairs.get(position, position))
+        return False
+
     parameter_positions = set()
     local_functions = defaultdict(dict)
     lambda_headers = (
@@ -977,6 +1011,7 @@ def parse_csharp(
                 if tokens[after].text == "{":
                     indexer_parameters[after] = parameters
                 else:
+                    instance_bodies[after] = True
                     accessor_bodies.append(
                         (after, _body_end(tokens, after, pairs, check), parameters, None)
                     )
@@ -993,9 +1028,20 @@ def parse_csharp(
             parameters = indexer_parameters.get(block, ())
             if token.text != "get":
                 parameters = (*parameters, "value")
+            instance_bodies[i + 1] = not has_static_modifier(block)
             accessor_bodies.append(
                 (i + 1, _body_end(tokens, i + 1, pairs, check), parameters, None)
             )
+        elif (
+            token.text == "=>"
+            and i
+            and tokens[i - 1].kind == "id"
+            and i - 1 not in lambda_headers
+            and pairs.get(block) == scopes[i].stop
+            and scopes[i].kind != "namespace"
+        ):
+            instance_bodies[i] = not has_static_modifier(i)
+            accessor_bodies.append((i, _body_end(tokens, i, pairs, check), (), None))
         if token.text == "const" and i + 1 < len(tokens) and tokens[i + 1].text == "string":
             member = scopes[i].kind != "namespace" and pairs.get(block) == scopes[i].stop
             for position, end in _variable_declarators(tokens, i + 2, pairs, generic_ends, check):
@@ -1199,6 +1245,8 @@ def parse_csharp(
     initializer_bodies = set()
     modifiers = set()
     static_access = {}
+    instance_members = set()
+    inherited_access = {}
     for i in range(1, len(tokens) - 1):
         check()
         if class_bodies:
@@ -1220,6 +1268,22 @@ def parse_csharp(
             elif tokens[i].text in (";", ","):
                 initializer_bodies.discard(body)
             parameter_list = generic_ends.get(i + 1, i) + 1
+            if (
+                parameter_list in declarations
+                and "static" not in modifiers
+                and tokens[i].kind == "id"
+            ):
+                instance_members.add(declarations[parameter_list][0])
+            if parameter_list in declarations:
+                inherited_access[declarations[parameter_list][0]] = (
+                    "inherited"
+                    if "public" in modifiers
+                    or "protected" in modifiers
+                    and "private" not in modifiers
+                    else "assembly"
+                    if "internal" in modifiers or "protected" in modifiers
+                    else ""
+                )
             if parameter_list in declarations and "static" in modifiers:
                 identity = declarations[parameter_list][0]
                 static_access[identity] = (
@@ -1322,6 +1386,20 @@ def parse_csharp(
             if body is None and any(kind == "symbol" for kind, _ in expression):
                 expression = UNKNOWN
             local_constants[str(position)] = expression
+    # A local function can capture the enclosing receiver until a static boundary.
+    for header, declaration in declarations.items():
+        start, identity = declaration[3], declaration[0]
+        if declaration[1].startswith("local:"):
+            enclosing = inside_body[header]
+            instance_bodies[start] = bool(
+                enclosing
+                and instance_bodies.get(enclosing[0])
+                and not tokens[header].static_lambda
+                and not has_static_modifier(header)
+            )
+        else:
+            instance_bodies[start] = identity in instance_members and identity not in static_access
+
     calls, method_calls = [], defaultdict(list)
     for i, name, start, end, block in candidates:
         check()
@@ -1380,8 +1458,9 @@ def parse_csharp(
             if scope.partial_types and "." in name and "::" not in receiver
             else (),
             local_function,
-            scope.inherited_types if "." in name and receiver.isidentifier() else (),
+            scope.inherited_types if "." in name and _IDENT.fullmatch(receiver) else (),
             method_types,
+            bool(body and instance_bodies.get(body[0]) and not tokens[i].static_lambda),
         )
         method_calls[identity].append(len(calls))
         calls.append(call)
@@ -1396,6 +1475,9 @@ def parse_csharp(
             m[7],
             static_access.get(m[0], ""),
             m[8],
+            import_scopes[m[3]],
+            m[0] in instance_members and m[0] not in static_access,
+            inherited_access.get(m[0], ""),
         )
         for m in method_ranges
     )
@@ -1566,6 +1648,14 @@ def _mark_lambda_parameters(
                 if i + 1 < len(tokens) and tokens[i + 1].text == "{"
                 else stop
             )
+            if (
+                introducer == "static"
+                or introducer == "async"
+                and start >= 2
+                and tokens[start - 2].text == "static"
+            ):
+                events[i].append(("", 1))
+                events[end].append(("", -1))
             for name in _parameter_names(tokens[start:i], check):
                 events[i].append((name, 1))
                 events[end].append((name, -1))
@@ -1578,6 +1668,8 @@ def _mark_lambda_parameters(
                 active[name] += change
                 if not active[name]:
                     del active[name]
+            if "" in active:
+                token = tokens[i] = replace(token, static_lambda=True)
             if (
                 token.kind == "id"
                 and token.text in active
@@ -2369,6 +2461,7 @@ class AnalysisIndex:
         import_scope: str = "",
         *,
         partial_receiver=False,
+        framework_types=False,
         lookup_owner: str | None = None,
         inherited_members: dict | None = None,
     ) -> list[str]:
@@ -2424,6 +2517,9 @@ class AnalysisIndex:
                     candidates.append(candidate)
                     if (
                         self._declared(item, member)
+                        or framework_types
+                        and member.startswith("System.")
+                        and member[7:] in _TYPE_ALIASES
                         or member in _LOADER_SYMBOLS
                         or candidate in self.rules
                     ):
@@ -2454,13 +2550,30 @@ class AnalysisIndex:
             for key, value in sorted(build.items())
         )
 
+    def _owner_visible(self, item: Facts, owner: str, declaring_type: str) -> bool:
+        if not self._visible(item, owner):
+            return False
+        assembly = item.build.get("assembly")
+        if not assembly or self.facts[owner].build.get("assembly") == assembly:
+            return True
+        # C# binds the local type before looking up its members, including inherited ones.
+        return not any(
+            self.facts[source].build.get("assembly") == assembly
+            for source in self.types.get(declaring_type, ())
+        )
+
     def _declared(self, item: Facts, name: str, local_constants: bool = False) -> bool:
+        declaring_type = name.rpartition(".")[0]
         return (
             any(self._visible(item, owner) for owner in self.types.get(name, ()))
             or any(self._visible(item, owner) for owner in self.namespaces.get(name, ()))
-            or any(self._visible(item, owner) for owner, _ in self.methods.get(name, ()))
             or any(
-                (not local_constants or owner == item.owner) and self._visible(item, owner)
+                self._owner_visible(item, owner, declaring_type)
+                for owner, _ in self.methods.get(name, ())
+            )
+            or any(
+                (not local_constants or owner == item.owner)
+                and self._owner_visible(item, owner, declaring_type)
                 for owner, _ in self.constants.get(name, ())
             )
         )
@@ -2482,7 +2595,7 @@ class AnalysisIndex:
             (full, row)
             for full in self._names(item, name, scope, import_scope, inherited_members={})
             for row in self.constants.get(full, ())
-            if self._visible(item, row[0])
+            if self._owner_visible(item, row[0], full.rpartition(".")[0])
         ]
         self._depend(item.owner, (row[0] for _, row in matches))
         if len(matches) != 1 or matches[0][0] in active:
@@ -2525,13 +2638,54 @@ class AnalysisIndex:
         # symbol dependencies needed to invalidate cached uncertainty later.
         return _compose(pieces())
 
-    def _bound_type(self, item, name):
-        if name.startswith("global::System."):
-            full = name.removeprefix("global::")
-            self._lookup_names(item.owner, [full])
-            if self.class_parts.get(full):
+    def _bound_type(self, item, name, scope="", import_scope="", consumer=None):
+        if "::" in name and not name.startswith("global::"):
+            alias, _, suffix = name.partition("::")
+            group = item.imports.get(import_scope, {"aliases": item.aliases})
+            while (
+                alias not in group["aliases"]
+                and "parent" in group
+                and group["parent"] in item.imports
+            ):
+                parent = item.imports[group["parent"]]
+                if parent is group:
+                    break
+                group = parent
+            if alias not in group["aliases"]:
                 return name
-        return _canonical_type(name)
+            target = self._import_target(
+                item, group, group["aliases"][alias], consumer or item.owner
+            )
+            if target is None:
+                return name
+            name = "global::" + target + "." + suffix
+        if (
+            not name
+            or name in _BUILTIN_TYPES
+            or not all(_IDENT.fullmatch(part) for part in name.removeprefix("global::").split("."))
+        ):
+            return name
+        consumer = consumer or item.owner
+        names = self._names(
+            item, name, scope, import_scope, lookup_owner=consumer, framework_types=True
+        )
+        visible = [
+            (candidate, owner)
+            for candidate in names
+            for owner in self.types.get(candidate, ())
+            if self._visible(item, owner)
+        ]
+        if visible:
+            self._depend(consumer, (owner for _, owner in visible))
+            return (
+                "global::" + visible[0][0]
+                if len({candidate for candidate, _ in visible}) == 1
+                else name
+            )
+        for candidate in names:
+            if candidate.startswith("System.") and candidate[7:] in _TYPE_ALIASES:
+                return _TYPE_ALIASES[candidate[7:]]
+        return name
 
     def _bind(
         self, item: Facts, call: Call, owner: str, method: Method
@@ -2541,7 +2695,23 @@ class AnalysisIndex:
             return None
         if call.type_arguments and len(call.type_arguments) != len(method.type_parameters):
             return None
-        type_bindings = dict(zip(method.type_parameters, call.type_arguments))
+
+        def caller_type(name):
+            return self._bound_type(item, name, call.scope, call.import_scope)
+
+        def declared_type(name):
+            return self._bound_type(
+                self.facts[owner],
+                name,
+                method.name.rpartition(".")[0],
+                method.import_scope,
+                item.owner,
+            )
+
+        type_bindings = {
+            parameter: caller_type(name)
+            for parameter, name in zip(method.type_parameters, call.type_arguments)
+        }
         infer = set(method.type_parameters) - type_bindings.keys()
         uncertain = set()
         constructed_inference = False
@@ -2559,6 +2729,7 @@ class AnalysisIndex:
             argument_type = call.argument_types[index] if call.argument_types else ""
             if not argument_type and self._bound(item, expression, {}) != UNKNOWN:
                 argument_type = "string"
+            argument_type = caller_type(argument_type)
             parameter_type = method.parameter_types[target] if method.parameter_types else ""
             if parameter_type in infer:
                 if argument_type:
@@ -2570,9 +2741,11 @@ class AnalysisIndex:
                 uncertain.update(nested)
                 constructed_inference = True
                 parameter_type = ""
-            parameter_type = type_bindings.get(parameter_type, parameter_type)
-            parameter_type = self._bound_type(item, parameter_type)
-            argument_type = self._bound_type(item, argument_type)
+            parameter_type = (
+                type_bindings[parameter_type]
+                if parameter_type in type_bindings
+                else declared_type(parameter_type)
+            )
             if argument_type and parameter_type and argument_type != parameter_type:
                 if parameter_type == "object" and argument_type in _BUILTIN_VALUE_TYPES | {
                     "string"
@@ -2599,7 +2772,7 @@ class AnalysisIndex:
             # A type parameter absent from every supplied parameter is not inferable.
             return None
         for variable, constraint in method.constraints:
-            actual = self._bound_type(item, type_bindings.get(variable, ""))
+            actual = type_bindings.get(variable, "")
             if actual not in _BUILTIN_TYPES or constraint not in {"class", "struct"}:
                 constructed_inference = True
             elif (constraint == "struct") != (actual in _BUILTIN_VALUE_TYPES):
@@ -2616,24 +2789,71 @@ class AnalysisIndex:
         return False if missing or constructed_inference else tuple(bound)
 
     def _non_generic_winner(self, item: Facts, call: Call, matches: list) -> list:
-        # The non-generic tie-break applies after conversion ranking. Limit the
-        # proof to positional, fully supplied, exact built-in argument types.
-        # A proven identity conversion beats a numeric widening on every argument.
+        argument_types = tuple(
+            self._bound_type(item, name, call.scope, call.import_scope)
+            for name in call.argument_types
+        )
+
+        def parameter_type(source, method, spelling):
+            if spelling in method.type_parameters:
+                return spelling
+            return self._bound_type(
+                self.facts[source],
+                spelling,
+                method.name.rpartition(".")[0],
+                method.import_scope,
+                item.owner,
+            )
+
+        def same_declaring_type(source, method):
+            if call.scope != method.name.rpartition(".")[0]:
+                return False
+            if source == item.owner:
+                return True
+            if self.facts[source].build.get("assembly") != item.build.get("assembly"):
+                return False
+            parts = self.class_parts.get(call.scope, ())
+            caller_parts = {
+                part.identity for owner, part in parts if owner == item.owner and part.partial
+            }
+            return any(
+                owner == source and part.partial and part.identity in caller_parts
+                for owner, part in parts
+            )
+
+        def accessible_instance(source, method):
+            if not method.instance_member or not call.has_instance:
+                return False
+            if same_declaring_type(source, method):
+                return True
+            return method.inherited_access == "inherited" or (
+                method.inherited_access == "assembly"
+                and self.facts[source].build.get("assembly") == item.build.get("assembly")
+            )
+
+        # Only rank proven identity conversions on fully supplied positional arguments.
         if (
             not any(call.argument_names)
-            and call.argument_types
-            and all(kind in _BUILTIN_TYPES for kind in call.argument_types)
+            and argument_types
+            and all(kind in _BUILTIN_TYPES for kind in argument_types)
             and all(
                 not candidate.type_parameters
                 and len(candidate.parameter_types) == len(call.arguments)
                 for _, candidate, _ in matches
             )
         ):
-            exact = [row for row in matches if row[1].parameter_types == call.argument_types]
+            exact = [
+                row
+                for row in matches
+                if tuple(parameter_type(row[0], row[1], name) for name in row[1].parameter_types)
+                == argument_types
+            ]
             if len(exact) == 1 and exact[0][2] is not False:
                 source, candidate, _ = exact[0]
-                if candidate.static_access == "public" or (
-                    source == item.owner and call.scope == candidate.name.rpartition(".")[0]
+                if (
+                    candidate.static_access == "public"
+                    or same_declaring_type(source, candidate)
+                    or accessible_instance(source, candidate)
                 ):
                     return exact
         plain = [row for row in matches if not row[1].type_parameters]
@@ -2645,15 +2865,7 @@ class AnalysisIndex:
             return matches
         owner, method, _ = plain[0]
         assembly = self.facts[owner].build.get("assembly")
-        same_type = owner == item.owner and call.scope == method.name.rpartition(".")[0]
-        caller = self.method_ids.get(call.method)
-        implicit_instance = (
-            same_type
-            and call.name.isidentifier()
-            and caller is not None
-            and caller[1].name.rpartition(".")[0] == call.scope
-            and not caller[1].static_access
-        )
+        same_type = same_declaring_type(owner, method)
         if not (
             method.static_access == "public"
             or method.static_access == "internal"
@@ -2661,7 +2873,7 @@ class AnalysisIndex:
             and assembly == item.build.get("assembly")
             or same_type
             and method.static_access
-            or implicit_instance
+            or accessible_instance(owner, method)
         ):
             return matches
         if any(
@@ -2670,18 +2882,15 @@ class AnalysisIndex:
             or bindings is False
             or len(candidate.parameter_types) != len(call.arguments)
             or not all(
-                kind in _EXACT_ARGUMENT_TYPES or kind in candidate.type_parameters
+                kind in candidate.type_parameters
+                or parameter_type(source, candidate, kind) in _EXACT_ARGUMENT_TYPES
                 for kind in candidate.parameter_types
             )
             for source, candidate, bindings in matches
         ):
             return matches
-        for index, (argument, kind) in enumerate(
-            zip(call.arguments, call.argument_types, strict=True)
-        ):
-            if self._bound_type(item, method.parameter_types[index]) != (
-                self._bound_type(item, kind) if kind else "string"
-            ):
+        for index, (argument, kind) in enumerate(zip(call.arguments, argument_types, strict=True)):
+            if parameter_type(owner, method, method.parameter_types[index]) != (kind or "string"):
                 return matches
             if kind in _EXACT_ARGUMENT_TYPES:
                 continue
@@ -2720,7 +2929,7 @@ class AnalysisIndex:
             for name in names:
                 for base_owner, base in self.class_parts.get(name, ()):
                     self.check()
-                    if self._visible(source, base_owner) and (
+                    if self._owner_visible(source, base_owner, name) and (
                         "|" not in base.identity or base_owner == owner
                     ):
                         parents.append((base_owner, base))
@@ -2763,10 +2972,15 @@ class AnalysisIndex:
         if call.shadowed_receiver:
             return [], None, "unresolved_receiver", ()
         qualifier, _, method = call.name.rpartition(".")
+        this_receiver = qualifier == "this"
+        has_instance = call.has_instance
+        if this_receiver and not has_instance:
+            return [], None, "unresolved_receiver", ()
         receiver = qualifier.partition(".")[0]
         if (
             call.receiver_types
-            and receiver.isidentifier()
+            and not this_receiver
+            and _IDENT.fullmatch(receiver)
             and (
                 method in _LOADER_METHODS
                 or any(
@@ -2807,11 +3021,11 @@ class AnalysisIndex:
             if call.local_function
             else self._names(
                 item,
-                call.name,
+                method if this_receiver else call.name,
                 call.scope,
                 call.import_scope,
                 partial_receiver=partial_receiver,
-                inherited_members=inherited if not qualifier else None,
+                inherited_members=inherited if not qualifier or this_receiver else None,
             )
         )
         if not names:
@@ -2848,7 +3062,9 @@ class AnalysisIndex:
             (owner, method, bindings)
             for name in names
             for owner, method in self.methods.get(name, ())
-            if self._visible(item, owner)
+            if self._owner_visible(item, owner, name.rpartition(".")[0])
+            and (not this_receiver or method.instance_member)
+            and (not method.instance_member or has_instance and (not qualifier or this_receiver))
             and (bindings := self._bind(item, call, owner, method)) is not None
         ]
         if matches:
