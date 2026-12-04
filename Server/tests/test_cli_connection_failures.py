@@ -10,6 +10,33 @@ from cli.main import cli
 from cli.utils import connection
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("failure", [httpx.ReadError, httpx.RemoteProtocolError, httpx.ReadTimeout])
+async def test_ordinary_command_preserves_transport_failure_category(monkeypatch, guarded, failure):
+    from cli.utils.config import CLIConfig
+
+    def fail(request):
+        assert request.url.path == ("/api/context-command" if guarded else "/api/command")
+        raise failure("controlled transport loss")
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection, "_http_client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(fail))
+    )
+    cfg = CLIConfig(unity_instance="a" * 16, expected_project_root="/Owned" if guarded else None)
+    with pytest.raises(connection.UnityConnectionError) as caught:
+        await connection.send_command("manage_scene", {"action": "get_active"}, cfg, timeout=7)
+    if failure is httpx.ReadTimeout:
+        assert type(caught.value) is connection.UnityCommandTimeoutError
+        assert "timed out after 7s" in str(caught.value)
+    else:
+        assert type(caught.value) is connection.UnityConnectionError
+        assert ("inspect the selected server" if guarded else "controlled transport loss") in str(
+            caught.value
+        )
+
+
 @pytest.mark.parametrize(
     "failure",
     [

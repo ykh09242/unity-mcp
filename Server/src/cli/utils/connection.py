@@ -418,8 +418,20 @@ async def send_command(
             f"Make sure the server is running and Unity is connected.\n"
             f"Error: {e}"
         )
-    except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as error:
-        if starting_tests:
+    except httpx.HTTPStatusError as e:
+        _raise_known_no_editor(e.response)
+        if guarded:
+            raise UnityConnectionError(
+                "Project context request refused; verify the selected local server supports guarded commands."
+            ) from None
+        _raise_structured_target_refusal(e.response)
+        raise UnityConnectionError(
+            f"HTTP error from server: {e.response.status_code} - {e.response.text}"
+        )
+    except Exception as error:
+        if starting_tests and isinstance(
+            error, (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError)
+        ):
             from services.test_selectors import test_start_recovery
 
             mode = params.get("mode")
@@ -444,26 +456,16 @@ async def send_command(
                     ),
                 }
             raise UnityCommandError(recovery) from error
-        raise UnityCommandTimeoutError(
-            f"Connection to Unity timed out after {timeout or cfg.timeout}s. "
-            f"Unity may be busy or unresponsive."
-        ) from error
-    except httpx.HTTPStatusError as e:
-        _raise_known_no_editor(e.response)
-        if guarded:
-            raise UnityConnectionError(
-                "Project context request refused; verify the selected local server supports guarded commands."
-            ) from None
-        _raise_structured_target_refusal(e.response)
-        raise UnityConnectionError(
-            f"HTTP error from server: {e.response.status_code} - {e.response.text}"
-        )
-    except Exception as e:
+        if isinstance(error, httpx.TimeoutException):
+            raise UnityCommandTimeoutError(
+                f"Connection to Unity timed out after {timeout or cfg.timeout}s. "
+                f"Unity may be busy or unresponsive."
+            ) from error
         if guarded:
             raise UnityConnectionError(
                 "Project context request failed; inspect the selected server before retrying."
             ) from None
-        raise UnityConnectionError(f"Unexpected error: {e}")
+        raise UnityConnectionError(f"Unexpected error: {error}") from error
 
 
 def run_command(
