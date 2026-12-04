@@ -628,6 +628,56 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("v1_preview_atlas_requires_reopen", refused.Code);
         }
 
+        [TestCase("configure")]
+        [TestCase("add_packables")]
+        [TestCase("remove_packables")]
+        public void V1WritersPreserveAnIndependentlyDirtySibling(string action)
+        {
+            if (IsV2)
+                Assert.Ignore("Only V1 stores the writable atlas object and its subassets in one file.");
+            Create(properties: new JObject { ["include_in_build"] = false, ["packables"] = new JArray(Reference(sprites[0])) });
+            var atlas = AssetDatabase.LoadAssetAtPath<SpriteAtlas>(atlasPath);
+            var sibling = new AnimationClip { name = "EmbeddedMotion", frameRate = 24f };
+            AssetDatabase.AddObjectToAsset(sibling, atlas);
+            EditorUtility.SetDirty(atlas);
+            AssetDatabase.SaveAssetIfDirty(atlas);
+            AssetDatabase.ImportAsset(atlasPath, ImportAssetOptions.ForceSynchronousImport);
+            atlas = AssetDatabase.LoadAssetAtPath<SpriteAtlas>(atlasPath);
+            sibling = AssetDatabase.LoadAllAssetsAtPath(atlasPath).OfType<AnimationClip>().Single();
+            var state = Read();
+            byte[] saved = File.ReadAllBytes(Full(atlasPath));
+            sibling.frameRate = 48f;
+            EditorUtility.SetDirty(sibling);
+            Assert.IsFalse(EditorUtility.IsDirty(atlas));
+            var change =
+                action == "configure"
+                    ? new JObject { ["include_in_build"] = true }
+                    : new JObject { ["packables"] = new JArray(Reference(sprites[action == "add_packables" ? 1 : 0])) };
+
+            var refused = Send(action, atlasPath, Guard(state, change));
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            StringAssert.Contains("unsaved Editor changes", refused.Value<string>("error"));
+            Assert.IsFalse(refused["data"].Value<bool>("mutation_may_have_occurred"));
+            Assert.IsTrue(EditorUtility.IsDirty(sibling));
+            Assert.AreEqual(48f, sibling.frameRate);
+            Assert.IsFalse(atlas.IsIncludeInBuild());
+            CollectionAssert.AreEqual(new[] { sprites[0] }, atlas.GetPackables());
+            CollectionAssert.AreEqual(saved, File.ReadAllBytes(Full(atlasPath)));
+
+            sibling.frameRate = 24f;
+            EditorUtility.SetDirty(sibling);
+            AssetDatabase.SaveAssetIfDirty(sibling);
+            var changed = Data(Send(action, atlasPath, Guard(Read(), change)));
+            Assert.IsTrue(changed.Value<bool>("changed"));
+            Assert.AreEqual(
+                action == "add_packables" ? 2
+                    : action == "remove_packables" ? 0
+                    : 1,
+                changed.Value<int>("packable_count")
+            );
+            Assert.AreEqual(24f, AssetDatabase.LoadAllAssetsAtPath(atlasPath).OfType<AnimationClip>().Single().frameRate);
+        }
+
         [Test]
         public void V1ConfigureDoesNotCommitUnrelatedUnsavedEdits()
         {

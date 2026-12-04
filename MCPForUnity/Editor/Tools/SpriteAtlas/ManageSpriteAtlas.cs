@@ -356,8 +356,8 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
 
         private static void RequireCleanV1(SpriteAtlas atlas)
         {
-            if (AssetPathUtility.PendingAssetEdits(atlas) is string pending)
-                throw new ArgumentException(pending);
+            if (AssetPathUtility.PendingAssetEdits(atlas) != null)
+                throw new ArgumentException("The V1 atlas has unsaved Editor changes. Save them explicitly and read the atlas again before authoring.");
         }
 
         private static void SaveV1(SpriteAtlas atlas, string path)
