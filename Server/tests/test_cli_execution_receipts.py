@@ -296,3 +296,16 @@ def test_ordinary_command_never_enables_receipts(receipt_peer):
     assert result.exit_code == 0, result.output
     assert len(receipt_peer.requests) == 1
     assert "execution" not in receipt_peer.requests[0][1]
+
+
+def test_receipted_test_start_without_native_job_id_keeps_receipt_lookup(receipt_peer):
+    args = execute_args(
+        command="run_tests", params=json.dumps({"mode": "EditMode", "source_token": "a" * 64})
+    )
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code != 0, result.output
+    assert "get_execution_receipt" in result.output and KEY in result.output
+    assert [body["type"] for _, body in receipt_peer.requests] == [
+        "get_execution_receipt",
+        "run_tests",
+    ]

@@ -7,6 +7,7 @@ from typing import Literal
 
 from models.source_freshness import SourceFreshness, parse_freshness
 from services.operation_permissions import remote_operation_allowed
+from services.test_selectors import legacy_test_capability
 from transport import unity_transport
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.native_arbitration import VerifiedNotDispatched
@@ -93,7 +94,13 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
         except Exception:
             # A disconnected observer does not authorize another compilation.
             return SourceFreshness(reason="observation_unavailable")
-        if not isinstance(reply, dict) or reply.get("success") is not True:
+        if (
+            not isinstance(reply, dict)
+            or reply.get("success") is not True
+            or reply.get("_mcp_status") in {"error", "pending"}
+            or reply.get("source_freshness") is None
+            and not legacy_test_capability(reply.get("data"), compile_id)
+        ):
             return SourceFreshness(reason="observation_unavailable")
         evidence = parse_freshness(reply.get("source_freshness"))
         pair = (evidence.project_id, evidence.session_id)

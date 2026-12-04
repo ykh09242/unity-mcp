@@ -43,6 +43,30 @@ def bind_test_start(params, session_id):
     return {**params, "mode": options}
 
 
+class TestCapabilityUnavailable(ValueError):
+    def refusal(self):
+        return {
+            "success": False,
+            "error": "test_job_capability_unavailable",
+            "data": {"command": "run_tests", "dispatch": "not_dispatched"},
+        }
+
+
+def legacy_test_capability(data, compile_id):
+    if not isinstance(data, dict) or data.get("error"):
+        return False
+    if not data.get("reason"):
+        return True
+    # A legacy Editor returns the normal terminal ledger for the new, unowned probe ID.
+    return (
+        data.get("schema_version") == "unity-mcp/compile_job@1"
+        and data.get("compile_id") == compile_id
+        and data.get("state") == "finished"
+        and data.get("outcome") == "unknown"
+        and data.get("reason") == "result_unavailable"
+    )
+
+
 async def bind_supported_test_start(params, dispatch):
     """Negotiate ownership without refreshing source or changing a submitted source token."""
     import uuid
@@ -51,41 +75,92 @@ async def bind_supported_test_start(params, dispatch):
     mode = params.get("mode")
     if isinstance(mode, dict) and ("job_id" in mode or "job_session" in mode):
         return params
-    reply = await dispatch(
-        "get_compile_job", {"compile_id": uuid.uuid4().hex, "observe_source": False}
-    )
+    compile_id = uuid.uuid4().hex
+    reply = await dispatch("get_compile_job", {"compile_id": compile_id, "observe_source": False})
     metadata = normalize_unity_response(reply)
-    evidence = metadata.get("source_freshness") if isinstance(metadata, dict) else None
     if (
-        isinstance(evidence, dict)
-        and evidence.get("test_job_identity") is True
-        and evidence.get("session_id")
+        not isinstance(metadata, dict)
+        or metadata.get("success") is not True
+        or metadata.get("_mcp_status") in {"pending", "error"}
+    ):
+        raise TestCapabilityUnavailable()
+    evidence = metadata.get("source_freshness")
+    if evidence is None:
+        if legacy_test_capability(metadata.get("data"), compile_id):
+            return params
+        raise TestCapabilityUnavailable()
+    if not isinstance(evidence, dict) or evidence.get("status") not in {
+        None,
+        "observed_current",
+        "stale",
+        "unsupported",
+    }:
+        raise TestCapabilityUnavailable()
+    supported = evidence.get("test_job_identity")
+    if (
+        supported is True
+        and isinstance(evidence.get("session_id"), str)
+        and evidence["session_id"].strip()
     ):
         return bind_test_start(params, evidence["session_id"])
-    return params
+    if (
+        supported is False
+        or supported is None
+        and evidence.get("status") in {"observed_current", "unsupported"}
+    ):
+        return params
+    raise TestCapabilityUnavailable()
 
 
 def project_test_start(reply, job_id, instance=None):
     """Keep a bound request observable through an uncertain or contradictory response."""
-    if not isinstance(reply, dict):
-        return test_start_recovery(job_id, instance) if job_id else reply
+    if not isinstance(reply, dict) or type(reply.get("success")) is not bool:
+        return test_start_recovery(job_id, instance)
     data = reply.get("data")
     data = data if isinstance(data, dict) else {}
-    if reply.get("success") is True:
-        if job_id and data.get("job_id") != job_id:
-            return test_start_recovery(job_id, instance)
-    elif reply.get("success") is False:
-        refused = (
-            data.get("test_job_created") is False
-            or data.get("dispatch") == "not_dispatched"
-            or data.get("reason") == "command_not_dispatched"
+    refused = (
+        data.get("test_job_created") is False
+        or data.get("dispatch") == "not_dispatched"
+        or data.get("reason") == "command_not_dispatched"
+    )
+    if refused:
+        return reply
+    if (
+        reply["success"]
+        and (
+            not isinstance(data.get("job_id"), str)
+            or not data["job_id"].strip()
+            or job_id
+            and data["job_id"] != job_id
         )
-        if not refused and (
-            (job_id and str(reply.get("error", "")).startswith("Failed to start test job:"))
+        or not reply["success"]
+        and (
+            job_id
+            and str(reply.get("error", "")).startswith("Failed to start test job:")
             or data.get("reason") == "outcome_unknown"
             and data.get("command") == "run_tests"
-        ):
-            return test_start_recovery(job_id, instance)
+            or data.get("dispatch") == "dispatched"
+            and data.get("phase") == "result_delivery"
+        )
+    ):
+        recovery = test_start_recovery(job_id, instance)
+        recovery["data"].update(
+            {
+                key: data[key]
+                for key in (
+                    "command_id",
+                    "session_id",
+                    "reason",
+                    "phase",
+                    "dispatch",
+                    "observed",
+                    "outcome",
+                    "completion",
+                )
+                if key in data
+            }
+        )
+        return recovery
     return reply
 
 

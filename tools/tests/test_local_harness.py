@@ -781,7 +781,7 @@ class TestStartUtfTestsRunning:
 
         def fake_send(cmd, params, **kw):
             if cmd == "get_compile_job":
-                return {"success": True}
+                return {"success": True, "data": {}}
             calls["n"] += 1
             if calls["n"] == 1:
                 return {
@@ -801,7 +801,7 @@ class TestStartUtfTestsRunning:
 
         def fake_send(cmd, params, **kw):
             if cmd == "get_compile_job":
-                return {"success": True}
+                return {"success": True, "data": {}}
             calls["n"] += 1
             return {
                 "success": False,
@@ -824,7 +824,7 @@ class TestStartUtfTestsRunning:
     def test_success_returns_job_id(self):
         def fake_send(cmd, params, **kw):
             if cmd == "get_compile_job":
-                return {"success": True}
+                return {"success": True, "data": {}}
             assert params.get("initTimeout") == 120000
             return {"success": True, "data": {"job_id": 7}}
 
@@ -873,12 +873,13 @@ class TestUtfTransportResilience:
         def fake_send(cmd, params, **kw):
             if cmd == "get_compile_job":
                 return {
+                    "success": True,
                     "source_freshness": {
                         "status": "observed_current",
                         "source_token": "a" * 64,
                         "test_job_identity": True,
                         "session_id": "owned",
-                    }
+                    },
                 }
             calls["n"] += 1
             calls["job_id"] = params["mode"]["job_id"]
@@ -1254,3 +1255,23 @@ def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wra
 
     actual, _ = lh._start_utf(send, "EditMode", "owned", None, 0, 0)
     assert len(sent) == 1 and actual == (None if refused else sent[0])
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"success": True, "data": {"reason": "busy"}},
+        {"status": "success", "result": {"success": False, "data": {}}},
+        {"success": True, "_mcp_status": "pending", "data": {}},
+        {"status": "success", "result": {"_mcp_status": "pending"}},
+    ],
+)
+def test_ambiguous_harness_capability_never_starts_utf(reply):
+    calls = []
+
+    def send(command, params, **kwargs):
+        calls.append(command)
+        return reply
+
+    job, _ = lh._start_utf(send, "EditMode", "project", None, 1, 1)
+    assert job is None and calls == ["get_compile_job"]

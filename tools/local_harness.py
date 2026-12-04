@@ -1605,9 +1605,34 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
         reply = send("get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts)
         if hasattr(reply, "model_dump"):
             reply = reply.model_dump()
+        if (
+            isinstance(reply, dict)
+            and reply.get("status") == "success"
+            and isinstance(reply.get("result"), dict)
+            and "success" in reply["result"]
+        ):
+            reply = reply["result"]
         evidence = _dig(reply, "source_freshness")
+        if not _ok(reply) or _dig(reply, "_mcp_status") in {"pending", "error"}:
+            return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
         if not isinstance(evidence, dict):
-            return None  # Legacy Editor without freshness observations.
+            legacy = reply.get("data", reply.get("result"))
+            if (
+                isinstance(legacy, dict)
+                and not legacy.get("error")
+                and (
+                    not legacy.get("reason")
+                    or (
+                        legacy.get("schema_version") == "unity-mcp/compile_job@1"
+                        and legacy.get("compile_id") == compile_id
+                        and legacy.get("state") == "finished"
+                        and legacy.get("outcome") == "unknown"
+                        and legacy.get("reason") == "result_unavailable"
+                    )
+                )
+            ):
+                return None
+            return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
         pair = (evidence.get("project_id"), evidence.get("session_id"))
         if identity is not None and identity != pair:
             return {"status": "unavailable", "reason": "editor_identity_changed"}
@@ -1719,13 +1744,35 @@ def _start_utf(
                 _dig(start, "test_job_created") is False
                 or _dig(start, "dispatch") == "not_dispatched"
             )
-            uncertain = _dig(start, "reason") == "outcome_unknown" or str(err).startswith(
-                "Failed to start test job:"
-            )
-            return (identity if uncertain and not refused else None), start
+            uncertain = (
+                not isinstance(start, dict)
+                or not start
+                or _dig(start, "reason") == "outcome_unknown"
+                or _dig(start, "dispatch") == "dispatched"
+                and _dig(start, "phase") == "result_delivery"
+            ) or str(err).startswith("Failed to start test job:")
+            if identity and uncertain and not refused:
+                return identity, {
+                    **(start if isinstance(start, dict) else {}),
+                    "job_id": identity,
+                    "next_read": {
+                        "tool": "get_test_job",
+                        "job_id": identity,
+                        "unity_instance": instance_id,
+                    },
+                }
+            return None, start
         job_id = _dig(start, "job_id")
         if identity and job_id != identity:
-            return identity, {"error": "test_start_not_confirmed", "job_id": identity}
+            return identity, {
+                "error": "test_start_not_confirmed",
+                "job_id": identity,
+                "next_read": {
+                    "tool": "get_test_job",
+                    "job_id": identity,
+                    "unity_instance": instance_id,
+                },
+            }
         if isinstance(job_id, (str, int)):
             return str(job_id), start
         return None, start

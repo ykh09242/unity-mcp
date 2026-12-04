@@ -298,3 +298,88 @@ async def test_receipted_native_timeout_retains_server_owned_job_and_original_fi
         execution=ReceiptOptions("c" * 32, "a" * 16, "owned-receipt-case"),
     )
     assert result["data"] == recovery and result["execution_receipt"] == receipt
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"success": False},
+        {"success": True, "source_freshness": {"test_job_identity": True, "session_id": ""}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_explicit_source_needs_an_observed_identity_capability(bad):
+    from unittest.mock import AsyncMock
+    from services.test_selectors import TestCapabilityUnavailable, bind_supported_test_start
+
+    dispatch = AsyncMock(return_value=bad)
+    with pytest.raises(TestCapabilityUnavailable):
+        await bind_supported_test_start({"mode": "EditMode", "source_token": "a" * 64}, dispatch)
+    assert dispatch.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {},
+        {"success": True, "data": {}},
+        {
+            "success": False,
+            "data": {
+                "phase": "result_delivery",
+                "dispatch": "dispatched",
+                "outcome": "unknown",
+                "command_id": "cmd",
+            },
+        },
+    ],
+)
+def test_lost_test_start_keeps_its_exact_job_and_project(reply):
+    from services.test_selectors import project_test_start
+
+    data = project_test_start(reply, "1" * 32, "project")["data"]
+    assert (
+        data["job_id"] == data["next_read"]["job_id"] == "1" * 32
+        and data["unity_instance"] == "project"
+    )
+    if reply.get("success") is False:
+        assert data["command_id"] == "cmd" and data["dispatch"] == "dispatched"
+
+
+def test_legacy_test_start_requires_native_job_evidence():
+    from services.test_selectors import project_test_start
+
+    refused = project_test_start({"success": True, "data": {}}, None, "original")
+    assert refused["success"] is False and refused["data"] == {
+        "ownership": "unavailable",
+        "unity_instance": "original",
+    }
+    ack = {"success": True, "data": {"job_id": "native-id"}}
+    assert project_test_start(ack, None, "original") is ack
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matching", [True, False])
+async def test_legacy_compile_ledger_is_bound_to_the_probe(matching):
+    from services.test_selectors import bind_supported_test_start, TestCapabilityUnavailable
+
+    async def dispatch(command, params):
+        assert command == "get_compile_job"
+        return {
+            "success": True,
+            "data": {
+                "schema_version": "unity-mcp/compile_job@1",
+                "compile_id": params["compile_id"] if matching else "other",
+                "state": "finished",
+                "outcome": "unknown",
+                "reason": "result_unavailable",
+            },
+        }
+
+    params = {"mode": "EditMode"}
+    if matching:
+        assert await bind_supported_test_start(params, dispatch) is params
+    else:
+        with pytest.raises(TestCapabilityUnavailable):
+            await bind_supported_test_start(params, dispatch)

@@ -365,6 +365,31 @@ async def send_command(
         payload["unity_instance"] = cfg.unity_instance
         source_admitted = True
 
+    def uncertain_test_start(reason, http_status=None):
+        from services.test_selectors import test_start_recovery
+
+        mode = params.get("mode")
+        recovery = test_start_recovery(
+            mode.get("job_id") if isinstance(mode, dict) else None, cfg.unity_instance
+        )
+        if execution is not None and execution.idempotency_key and "job_id" not in recovery["data"]:
+            from cli.utils.execution_receipts import lookup_parameters
+
+            recovery["data"]["next_read"] = {
+                "tool": "get_execution_receipt",
+                "params": lookup_parameters(
+                    execution.store_id,
+                    execution.project_hash,
+                    None,
+                    execution.idempotency_key,
+                    True,
+                ),
+            }
+        recovery["data"]["transport_failure"] = reason
+        if http_status is not None:
+            recovery["data"]["http_status"] = http_status
+        return UnityCommandError(recovery)
+
     if cfg.verbose:
         visible = {**payload, "expected_project": "<redacted>"} if guarded else payload
         click.echo(f"> POST {url} {json.dumps(visible)}", err=True)
@@ -387,16 +412,29 @@ async def send_command(
             response.raise_for_status()
             raw_result = response.json()
             result = normalize_unity_response(raw_result)
+            if starting_tests and (
+                not isinstance(result, dict) or type(result.get("success")) is not bool
+            ):
+                raise uncertain_test_start("invalid_start_response")
             # The receipt owner negotiates the native ID after admitting the original fingerprint.
-            if starting_tests and (execution is None or has_job_identity):
+            if starting_tests and (execution is None or has_job_identity or result["success"]):
                 from services.test_selectors import project_test_start
 
                 mode = params.get("mode")
-                result = project_test_start(
+                projected = project_test_start(
                     result,
                     mode.get("job_id") if isinstance(mode, dict) else None,
                     cfg.unity_instance,
                 )
+                if (
+                    execution is not None
+                    and not has_job_identity
+                    and result["success"]
+                    and not projected["success"]
+                ):
+                    result = uncertain_test_start("missing_native_job_id").response
+                else:
+                    result = projected
             if execution is not None and isinstance(raw_result, dict) and isinstance(result, dict):
                 if "execution_receipt" in raw_result:
                     result = {**result, "execution_receipt": raw_result["execution_receipt"]}
@@ -412,6 +450,8 @@ async def send_command(
             ):
                 result = {**result, "unity_instance": accepting}
             return result
+    except UnityCommandError:
+        raise
     except httpx.ConnectError as e:
         raise UnityConnectionError(
             f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "
@@ -420,6 +460,18 @@ async def send_command(
         )
     except httpx.HTTPStatusError as e:
         _raise_known_no_editor(e.response)
+        if starting_tests and e.response.status_code in {500, 502, 503, 504}:
+            try:
+                rejected = e.response.json()
+            except ValueError:
+                rejected = None
+            if (
+                isinstance(rejected, dict)
+                and isinstance(rejected.get("data"), dict)
+                and rejected["data"].get("dispatch") == "not_dispatched"
+            ):
+                raise UnityCommandError(rejected) from e
+            raise uncertain_test_start(type(e).__name__, e.response.status_code) from e
         if guarded:
             raise UnityConnectionError(
                 "Project context request refused; verify the selected local server supports guarded commands."
@@ -430,32 +482,15 @@ async def send_command(
         )
     except Exception as error:
         if starting_tests and isinstance(
-            error, (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError)
+            error,
+            (
+                httpx.TimeoutException,
+                httpx.ReadError,
+                httpx.RemoteProtocolError,
+                json.JSONDecodeError,
+            ),
         ):
-            from services.test_selectors import test_start_recovery
-
-            mode = params.get("mode")
-            recovery = test_start_recovery(
-                mode.get("job_id") if isinstance(mode, dict) else None, cfg.unity_instance
-            )
-            if (
-                execution is not None
-                and execution.idempotency_key
-                and "job_id" not in recovery["data"]
-            ):
-                from cli.utils.execution_receipts import lookup_parameters
-
-                recovery["data"]["next_read"] = {
-                    "tool": "get_execution_receipt",
-                    "params": lookup_parameters(
-                        execution.store_id,
-                        execution.project_hash,
-                        None,
-                        execution.idempotency_key,
-                        True,
-                    ),
-                }
-            raise UnityCommandError(recovery) from error
+            raise uncertain_test_start(type(error).__name__) from error
         if isinstance(error, httpx.TimeoutException):
             raise UnityCommandTimeoutError(
                 f"Connection to Unity timed out after {timeout or cfg.timeout}s. "

@@ -47,9 +47,12 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
         )
 
     if "source_token" in params:
-        from services.test_selectors import bind_supported_test_start
+        from services.test_selectors import bind_supported_test_start, TestCapabilityUnavailable
 
-        params = await bind_supported_test_start(params, dispatch)
+        try:
+            params = await bind_supported_test_start(params, dispatch)
+        except TestCapabilityUnavailable as error:
+            raise UnityCommandError(error.refusal()) from error
         return params, selected, max(0, deadline - monotonic())
 
     async def permitted(_command, _arguments):

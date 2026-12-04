@@ -70,11 +70,37 @@ async def test_rest_preserves_valid_native_test_commands(environment, route, sel
     if route == "/api/command":
         body.pop("expected_project")
 
+    async def reply():
+        if a.executes[-1]["name"] == "get_compile_job":
+            a.reply = {"success": True, "data": {}}
+        else:
+            a.reply = {"success": True, "data": {"job_id": "legacy-job"}}
+
+    a.before_reply = reply
     response = await client.post(route, json=body)
 
     assert response.status_code == 200 and response.json()["success"] is True, response.text
-    assert len(a.executes) == 1 and b.executes == []
-    assert a.executes[0]["params"] == selectors
+    cleanup = selectors.get("clear_stuck") == "TrUe"
+    assert [frame["name"] for frame in a.executes] == (
+        ["run_tests"] if cleanup else ["get_compile_job", "run_tests"]
+    )
+    assert b.executes == [] and a.executes[-1]["params"] == selectors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("explicit_source", [False, True])
+async def test_unknown_test_capability_cannot_submit_a_start(environment, route, explicit_source):
+    _, _, a, b, client = environment
+    params = {"source_token": "c" * 64} if explicit_source else {}
+    body = payload(a.root, command="run_tests", params=params)
+    if route == "/api/command":
+        body.pop("expected_project")
+    a.reply = {"success": False, "data": {"reason": "result_capacity"}}
+    response = await client.post(route, json=body)
+    assert not response.json()["success"]
+    assert [command["name"] for command in a.executes] == ["get_compile_job"]
+    assert not b.executes
 
 
 @pytest.mark.asyncio

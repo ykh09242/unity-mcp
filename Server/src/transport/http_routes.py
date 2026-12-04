@@ -464,6 +464,7 @@ def install_http_routes(
             # requests keep the submitted parameters and retain their original fingerprint.
             from services.test_selectors import (
                 bind_supported_test_start,
+                TestCapabilityUnavailable,
                 is_test_cleanup,
                 project_test_start,
             )
@@ -471,12 +472,15 @@ def install_http_routes(
 
             requested_test_id = None
             test_start = command_type.lower() == "run_tests" and not is_test_cleanup(params)
-            if test_start and params.get("source_token"):
+            if test_start:
 
                 async def read_capability(command, arguments):
                     return await PluginHub.send_command(session_id, command, arguments)
 
-                params = await bind_supported_test_start(params, read_capability)
+                try:
+                    params = await bind_supported_test_start(params, read_capability)
+                except TestCapabilityUnavailable as error:
+                    return JSONResponse(bound_response(error.refusal()))
                 mode = params.get("mode")
                 requested_test_id = mode.get("job_id") if isinstance(mode, dict) else None
             # Send command to Unity
@@ -522,7 +526,11 @@ def install_http_routes(
                 headers["X-Unity-MCP-Accepting-Instance"] = session_hash
             if test_start:
                 reply = normalize_unity_response(result)
-                projected = project_test_start(reply, requested_test_id, unity_instance)
+                projected = project_test_start(
+                    reply,
+                    requested_test_id,
+                    (session_details.hash if session_details else None) or unity_instance,
+                )
                 if projected is not reply:
                     result = projected
             return JSONResponse(bound_response(result), headers=headers)
