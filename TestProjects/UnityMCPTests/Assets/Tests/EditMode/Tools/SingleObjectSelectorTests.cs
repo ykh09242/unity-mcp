@@ -306,11 +306,11 @@ namespace MCPForUnityTests.Editor.Tools
 #if UNITY_2022_2_OR_NEWER
                     observe = go => go.GetComponent<Rigidbody>().GetAccumulatedForce().x;
                     edited = 7f;
+                    break;
 #else
                     Assert.Ignore("Reading the actual accumulated force requires Unity 2022.2 or newer.");
                     return;
 #endif
-                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(action));
             }
