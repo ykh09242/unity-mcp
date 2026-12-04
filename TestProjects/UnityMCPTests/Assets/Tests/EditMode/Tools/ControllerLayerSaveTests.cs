@@ -10,6 +10,54 @@ namespace MCPForUnityTests.Editor.Tools
 {
     public class ControllerLayerSaveTests : NativeAssetSaveFixture
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ConflictingAssignmentPreservesSceneAndUndo(bool reversed)
+        {
+            string project = System.Environment.GetEnvironmentVariable("MCP_DEV14_PROJECT_ROOT");
+            if (string.IsNullOrEmpty(project) || Path.GetFullPath(project) != Directory.GetParent(UnityEngine.Application.dataPath).FullName)
+                Assert.Ignore("Undo verification requires the disposable test project.");
+            string path = Folder + "/Assign.controller";
+            AnimatorController.CreateAnimatorControllerAtPath(path);
+            var first = new UnityEngine.GameObject("AssignmentFirst");
+            var second = new UnityEngine.GameObject("AssignmentSecond");
+            var marker = new UnityEngine.GameObject("AssignmentUndoMarker");
+            try
+            {
+                var left = first.AddComponent<UnityEngine.Animator>();
+                var right = second.AddComponent<UnityEngine.Animator>();
+                var bytes = File.ReadAllBytes(path);
+                int firstDirty = EditorUtility.GetDirtyCount(left);
+                int secondDirty = EditorUtility.GetDirtyCount(right);
+                Undo.IncrementCurrentGroup();
+                Undo.RegisterCreatedObjectUndo(marker, "Owned assignment test marker");
+                Undo.IncrementCurrentGroup();
+                var request = new JObject
+                {
+                    ["action"] = "controller_assign",
+                    ["controller_path"] = path,
+                    ["target"] = new JObject { ["find"] = reversed ? second.name : first.name },
+                    ["properties"] = new JObject { ["target"] = new JObject { ["find"] = reversed ? first.name : second.name } },
+                };
+                var response = JObject.FromObject(ManageAnimation.HandleCommand(request));
+                Assert.IsFalse((bool)response["success"], response.ToString());
+                Assert.IsNull(left.runtimeAnimatorController);
+                Assert.IsNull(right.runtimeAnimatorController);
+                Assert.AreEqual(firstDirty, EditorUtility.GetDirtyCount(left));
+                Assert.AreEqual(secondDirty, EditorUtility.GetDirtyCount(right));
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+                Undo.PerformUndo();
+                Assert.IsTrue(marker == null, "The refusal must leave the previous Undo entry on top.");
+            }
+            finally
+            {
+                if (marker != null)
+                    UnityEngine.Object.DestroyImmediate(marker);
+                UnityEngine.Object.DestroyImmediate(first);
+                UnityEngine.Object.DestroyImmediate(second);
+            }
+        }
+
         [TestCase("controller_remove_layer", false)]
         [TestCase("controller_remove_layer", true)]
         [TestCase("controller_set_layer_weight", false)]
