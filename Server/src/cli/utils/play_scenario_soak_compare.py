@@ -192,7 +192,13 @@ def _read_history(directory: Path, side: str) -> SavedSoak:
 
 def compare_soak_metrics(baseline: Path, candidate: Path) -> SoakComparison:
     """Compare finalized successful evidence, never launching or modifying artifacts."""
-    left, right = _read_history(baseline, "baseline"), _read_history(candidate, "candidate")
+    return compare_saved_soaks(
+        _read_history(baseline, "baseline"), _read_history(candidate, "candidate")
+    )
+
+
+def compare_saved_soaks(left: SavedSoak, right: SavedSoak) -> SoakComparison:
+    """Compare the same two observations used to render the metric charts."""
     try:
         unknown = require_compatible(left, right)
     except ValueError as exc:

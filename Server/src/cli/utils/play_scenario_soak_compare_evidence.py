@@ -82,6 +82,8 @@ class SavedSoak:
     request: _Request
     environment: _Environment
     journal: SoakJournal
+    report: dict[str, JsonValue]
+    client: ClientSoakSummary
 
     def provenance(self) -> dict[str, JsonValue]:
         """Keep build differences and unknown environment fields visible."""
@@ -199,7 +201,7 @@ def read_saved_soak(directory: Path) -> SavedSoak:
         raise SoakContractError(
             "Boundary sample warmup flags disagree with the frozen metric options"
         )
-    return SavedSoak(identity, scenario, request, environment, journal)
+    return SavedSoak(identity, scenario, request, environment, journal, raw, client)
 
 
 def require_compatible(baseline: SavedSoak, candidate: SavedSoak) -> list[str]:

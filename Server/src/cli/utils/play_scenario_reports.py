@@ -28,6 +28,7 @@ class ReportEvidence(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="ignore")
     job_id: str = ""
+    scenario: dict[str, JsonValue] = Field(default_factory=dict)
     status: str | None = None
     repeat_count: Annotated[int, Field(strict=True, ge=1, le=MAX_REPEATS)] | None = None
     iteration_results_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
@@ -76,6 +77,25 @@ class SuiteCase(BaseModel):
         """Bind a streamed or embedded summary to the native parent and child."""
         summary = self.report_summary
         if self.report_ref is None and summary is None:
+            if self.report is not None:
+                child = self.report
+                checks = (
+                    (
+                        self.job_id,
+                        child.job_id,
+                        self.job_id is not None and "job_id" in child.model_fields_set,
+                    ),
+                    (self.status, child.status, "status" in child.model_fields_set),
+                    (self.name, child.scenario.get("name"), "name" in child.scenario),
+                    (
+                        self.definition_hash,
+                        child.reproduction.get("definition_hash"),
+                        self.definition_hash is not None
+                        and "definition_hash" in child.reproduction,
+                    ),
+                )
+                if any(parent != value for parent, value, present in checks if present):
+                    raise ValueError("Suite embedded child evidence does not match its entry")
             return
         if (
             self.report is not None

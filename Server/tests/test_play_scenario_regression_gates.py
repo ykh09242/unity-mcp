@@ -9,7 +9,7 @@ import pytest
 
 from cli.utils import play_scenario_regression as regression
 from cli.utils.play_scenario_player import PlayerOutcome
-from cli.utils.play_scenario_soak_reports import ClientSoakSummary, SoakOutcome
+from cli.utils.play_scenario_soak_reports import ClientSoakSummary, SoakOutcome, soak_report_digest
 from cli.utils.play_scenario_soak_baselines import register_baseline, set_baseline_pin
 from cli.utils.play_scenario_soak_compare_evidence import read_saved_soak
 from .play_scenario_soak_budget_fixtures import _known_evidence, _policy
@@ -77,6 +77,45 @@ def test_saved_ui_gate_preserves_changed_and_unavailable_decisions(
     assert int(junit.get("errors")) == int(expected == "unavailable")
 
 
+@pytest.mark.parametrize("directory_swap", [False, True])
+def test_foreign_saved_player_report_cannot_replace_admitted_diagnostics(
+    tmp_path, monkeypatch, directory_swap
+):
+    source = tmp_path / "profile.json"
+    source.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "name": "owned",
+                "execution": {"build_directory": "build"},
+                "analyze": True,
+            }
+        )
+    )
+
+    def player(options):
+        owned = _ordinary_player(options)
+        foreign = {
+            **owned.report,
+            "job_id": "foreign-job",
+            "scenario": {"name": "Foreign scenario"},
+        }
+        if directory_swap:
+            _known_evidence(owned.directory / "run.json", [0, 100, 110, 120])
+        else:
+            (owned.directory / "run.json").write_text(json.dumps(foreign))
+        return PlayerOutcome(owned.report, owned.directory, 1)
+
+    monkeypatch.setattr(regression, "run_player", player)
+    result = regression.run_regression(source, tmp_path / "results")
+    gates = {gate.name: gate for gate in result.gates}
+    assert result.execution_exit_code == 1 and gates["execution"].status == "failed"
+    assert "foreign-job" not in json.dumps(gates["analysis"].detail)
+    assert gates["analysis"].detail["groups"][0]["original_outcomes"][0]["job_id"] == "run-a"
+    html = (tmp_path / "results/execution.html").read_text(encoding="utf-8")
+    assert "run-a" in html and "foreign-job" not in html
+
+
 def _pinned_soak_profile(tmp_path):
     baseline = _known_evidence(tmp_path / "baseline", [0, 100, 110, 120])
     registry = tmp_path / "registry.json"
@@ -125,7 +164,12 @@ def test_pinned_soak_budget_gate_uses_real_comparator_without_repinning(
         summary = ClientSoakSummary.model_validate(
             json.loads((directory / "client-soak.json").read_text())
         )
-        return SoakOutcome(summary, directory, 0)
+        return SoakOutcome(
+            summary,
+            directory,
+            0,
+            soak_report_digest(json.loads((directory / "run.json").read_bytes())),
+        )
 
     monkeypatch.setattr(regression, "run_player_soak", soak_player)
     # When real admission and budget comparison run after the external Player boundary.
@@ -134,10 +178,52 @@ def test_pinned_soak_budget_gate_uses_real_comparator_without_repinning(
     gate = next(gate for gate in result.gates if gate.name == "soak-budget")
     assert result.execution_exit_code == 0
     assert result.exit_code == exit_code and gate.status == expected, result.model_dump(mode="json")
+    html_gate = next(row for row in result.gates if row.name == "native-report")
+    assert html_gate.detail["metric_scope"] == "full soak journal"
+    from cli.utils.play_scenario_html import export_html
+
+    direct = tmp_path / "direct.html"
+    export_html(tmp_path / "results" / "execution" / "child", direct)
+    assert direct.read_bytes() == (tmp_path / "results/execution.html").read_bytes()
     assert gate.detail["baseline_name"] == "stable"
     assert (tmp_path / "results/budget-policy.json").is_file()
     assert registry.read_bytes() == original_registry
     assert {path.name: path.read_bytes() for path in baseline.iterdir()} == original_baseline
+
+
+@pytest.mark.parametrize("same_job", [False, True])
+def test_swapped_complete_soak_rejected_by_all_candidate_gates(tmp_path, monkeypatch, same_job):
+    source, baseline, _ = _pinned_soak_profile(tmp_path)
+    profile = json.loads(source.read_bytes())
+    profile["analyze"] = True
+    source.write_text(json.dumps(profile))
+    original = ClientSoakSummary.model_validate(
+        json.loads((baseline / "client-soak.json").read_bytes())
+    )
+
+    def swapped(options):
+        options.output_directory.mkdir(parents=True)
+        directory = _known_evidence(options.output_directory / "different", [0, 10, 20, 30])
+        if same_job:
+            _change_reproduction(directory, batch_mode=False)
+        raw = json.loads((directory / "run.json").read_bytes())
+        digest = soak_report_digest(raw)
+        if same_job:
+            client = ClientSoakSummary.model_validate(
+                json.loads((directory / "client-soak.json").read_bytes())
+            )
+            _change_reproduction(directory, batch_mode=not raw["reproduction"]["batch_mode"])
+        else:
+            client = original
+        return SoakOutcome(client, directory, 0, digest)
+
+    monkeypatch.setattr(regression, "run_player_soak", swapped)
+    result = regression.run_regression(source, tmp_path / "results")
+    assert result.execution_exit_code == 0 and result.exit_code == 2
+    gates = {gate.name: gate for gate in result.gates}
+    for name in ("soak-budget", "native-report", "analysis"):
+        assert gates[name].status == "unavailable", gates[name]
+    assert not (tmp_path / "results/execution.html").exists()
 
 
 def test_pinned_reference_mutation_during_execution_makes_budget_unavailable(tmp_path, monkeypatch):
@@ -154,7 +240,12 @@ def test_pinned_reference_mutation_during_execution_makes_budget_unavailable(tmp
         summary = ClientSoakSummary.model_validate(
             json.loads((directory / "client-soak.json").read_text())
         )
-        return SoakOutcome(summary, directory, 0)
+        return SoakOutcome(
+            summary,
+            directory,
+            0,
+            soak_report_digest(json.loads((directory / "run.json").read_bytes())),
+        )
 
     monkeypatch.setattr(regression, "run_player_soak", soak_player)
     # When the post-execution gate revalidates the explicitly selected reference.

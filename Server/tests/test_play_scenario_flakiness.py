@@ -102,6 +102,16 @@ def test_intermitten_failure_preserved_with_attempt_denominator(tmp_path):
     assert group.failed_steps[0].code == "TARGET_TIMEOUT"
 
 
+@pytest.mark.parametrize("known,expected", [(True, True), (False, False)])
+def test_mixed_ledger_requires_known_compatibility(tmp_path, known, expected):
+    value = report(states=("passed",) * 99 + ("failed",))
+    if not known:
+        del value["reproduction"]["environment"]
+    group = analyze_flakiness((write_json(tmp_path / "run.json", value),)).groups[0]
+    assert group.counts["passed"] == 99 and group.counts["failed"] == 1
+    assert group.compatible_history is known and group.intermittent is expected
+
+
 def test_incompatible_environments_do_not_establish_intermittency(tmp_path):
     first = write_json(tmp_path / "first.json", report(states=("failed",)))
     second = write_json(

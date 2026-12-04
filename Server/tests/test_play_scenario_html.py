@@ -40,6 +40,27 @@ def report() -> dict:
     }
 
 
+@pytest.mark.parametrize("field", ["job_id", "status", "name", "definition_hash"])
+def test_suite_exports_reject_contradictory_embedded_child(tmp_path, field):
+    from cli.utils.play_scenario_reports import write_suite_artifacts
+
+    child = report()
+    case = {
+        "name": "menu-start",
+        "status": "failed",
+        "job_id": "run-1",
+        "definition_hash": "a" * 64,
+        "report": child,
+    }
+    case[field] = "b" * 64 if field == "definition_hash" else "different"
+    suite = {"suite": {"name": "smoke"}, "scenarios": [case]}
+    with pytest.raises(ValueError, match="embedded child"):
+        write_suite_artifacts(suite, tmp_path)
+    with pytest.raises(HtmlReportError, match="embedded child"):
+        render_html(suite)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_html_preserves_failure_steps_logs_and_measurement_gaps():
     # Given a failed saved execution with a missing measurement.
     raw = report()
@@ -112,7 +133,13 @@ def test_suite_preserves_parent_infrastructure_failure():
         "suite": {"name": "smoke"},
         "status": "failed",
         "client_error": "Export failed",
-        "scenarios": [{"name": "menu", "status": "succeeded", "report": report()}],
+        "scenarios": [
+            {
+                "name": "menu-start",
+                "status": "succeeded",
+                "report": {**report(), "status": "succeeded"},
+            }
+        ],
     }
     # When rendering the suite.
     html = render_html(raw)
@@ -286,7 +313,7 @@ def test_suite_images_follow_matching_job_directories_and_share_the_attachment_b
         image_bytes = image.read_bytes()
         expected.append(base64.b64encode(image_bytes).decode("ascii"))
         detail = report()
-        detail.update(job_id=job, execution_environment="player")
+        detail.update(job_id=job, scenario={"name": color}, execution_environment="player")
         detail["steps"][0]["screenshot"] = {
             "path": image.name,
             "sha256": sha256(image_bytes).hexdigest(),
@@ -309,7 +336,8 @@ def test_suite_images_follow_matching_job_directories_and_share_the_attachment_b
     assert expected[1] not in render_html(raw, artifact_root=tmp_path)
     cases[1]["report_directory"] = cases[1]["job_id"]
     cases[1]["report"]["job_id"] = cases[0]["job_id"]
-    assert expected[1] not in render_html(raw, artifact_root=tmp_path)
+    with pytest.raises(HtmlReportError, match="embedded child"):
+        render_html(raw, artifact_root=tmp_path)
     cases[1]["report"]["job_id"] = cases[1]["job_id"]
     raw["scenarios"] = cases * 9
     html = render_html(raw, artifact_root=tmp_path)
@@ -327,6 +355,7 @@ def test_large_standalone_suite_keeps_all_results_and_junit(tmp_path, legacy_pre
     for index in range(48):
         name = f"large-child-{index:02d}"
         evidence = report()
+        evidence["scenario"] = {"name": name}
         evidence["logs"] = [{"message": "m" * 4096, "stack_trace": "s" * 4096}] * 50
         cases.append({"name": name, "status": "failed", "report": evidence})
     raw = {

@@ -20,10 +20,19 @@ from cli.utils.play_scenario_soak import (
 )
 from cli.utils.play_scenario_soak_compare_evidence import _Request
 from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS, RecordedEnvironment
-from cli.utils.play_scenario_soak_reports import ClientSoakSummary, _ProcessReceipt, admit_soak_run
+from cli.utils.play_scenario_soak_reports import (
+    ClientSoakSummary,
+    _ProcessReceipt,
+    admit_soak_run,
+    soak_report_digest,
+)
 
 
-def read_soak_history(source: Path) -> tuple[HistoryEvidence, ...]:
+def read_soak_history(
+    source: Path,
+    expected_client: ClientSoakSummary | None = None,
+    expected_report_sha256: str | None = None,
+) -> tuple[HistoryEvidence, ...]:
     """Require owned natural process exit and exact native/client journal attribution."""
     directory = source.parent
     request_bytes = read_bytes(directory / "request.json", SUMMARY_LIMIT)
@@ -32,6 +41,8 @@ def read_soak_history(source: Path) -> tuple[HistoryEvidence, ...]:
         _decode(read_bytes(directory / "process.json", SUMMARY_LIMIT))
     )
     raw = _decode(read_bytes(directory / "run.json", REPORT_LIMIT))
+    if expected_report_sha256 is not None and soak_report_digest(raw) != expected_report_sha256:
+        raise AnalysisError("Saved soak final report differs from the launched Player evidence")
     report = PlayerFinalReport.model_validate(raw)
     if (
         receipt.job_id != request.job_id
@@ -94,6 +105,8 @@ def read_soak_history(source: Path) -> tuple[HistoryEvidence, ...]:
     client = ClientSoakSummary.model_validate(
         _decode(read_bytes(directory / "client-soak.json", SUMMARY_LIMIT))
     )
+    if expected_client is not None and client != expected_client:
+        raise AnalysisError("Saved soak does not match the launched Player evidence")
     expected = {
         "evidence_state": "complete",
         "status": summary.status,

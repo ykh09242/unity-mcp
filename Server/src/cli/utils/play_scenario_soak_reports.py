@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 from typing import Annotated, Literal, TYPE_CHECKING
@@ -73,6 +74,13 @@ class SoakOutcome:
     summary: ClientSoakSummary
     directory: Path
     exit_code: int
+    report_sha256: str | None = None
+
+
+def soak_report_digest(raw: dict[str, JsonValue]) -> str:
+    return sha256(
+        json.dumps(raw, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
 
 
 def admit_soak_run(
@@ -306,12 +314,14 @@ def run_player_soak(options: "PlayerRunOptions") -> SoakOutcome:
     if directory.exists() or directory.is_symlink():
         raise FileExistsError("Player soak output directory already exists")
     native = None
+    report_sha256 = None
     error = None
     exit_code = 1
     journal = None
     try:
         outcome = run_player(options)
         native = SoakSummary.model_validate(outcome.report["soak"])
+        report_sha256 = soak_report_digest(outcome.report)
         error = outcome.client_error
         exit_code = outcome.exit_code
         journal = outcome.soak_journal
@@ -339,4 +349,6 @@ def run_player_soak(options: "PlayerRunOptions") -> SoakOutcome:
     )
     _atomic_write(directory / "client-soak.json", summary.model_dump_json().encode("utf-8") + b"\n")
     write_soak_junit(directory, summary, journal)
-    return SoakOutcome(summary, directory, exit_code if not error or exit_code == 130 else 1)
+    return SoakOutcome(
+        summary, directory, exit_code if not error or exit_code == 130 else 1, report_sha256
+    )

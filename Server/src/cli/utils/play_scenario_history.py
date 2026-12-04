@@ -12,6 +12,7 @@ from cli.utils.play_scenario_history_models import (
 )
 from cli.utils.play_scenario_history_session import read_session_history
 from cli.utils.play_scenario_history_soak import read_soak_history
+from cli.utils.play_scenario_soak_reports import ClientSoakSummary
 from cli.utils.play_scenario_player import PlayerLaunchError
 from pydantic import JsonValue
 
@@ -87,7 +88,12 @@ def _statistics(evidence: HistoryEvidence) -> HistoryGroup:
     )
 
 
-def analyze_history(sources: tuple[Path, ...]) -> HistoryAnalysis:
+def analyze_history(
+    sources: tuple[Path, ...],
+    *,
+    expected_client: ClientSoakSummary | None = None,
+    expected_report_sha256: str | None = None,
+) -> HistoryAnalysis:
     """Admit <=16 explicit source files; never discover histories, retry or run a Player."""
     if not 1 <= len(sources) <= 16:
         raise AnalysisError("Select between 1 and 16 explicit history files")
@@ -108,7 +114,11 @@ def analyze_history(sources: tuple[Path, ...]) -> HistoryAnalysis:
                 raise AnalysisError(
                     "Select session.json, soak.json, client-soak.json or a soak run.json"
                 )
-            evidence = reader(source)
+            evidence = (
+                read_soak_history(source, expected_client, expected_report_sha256)
+                if reader is read_soak_history
+                else reader(source)
+            )
             identity = (evidence[0].kind, evidence[0].identity)
             if identity in identities:
                 raise AnalysisError("Duplicate history identity; select a history only once")

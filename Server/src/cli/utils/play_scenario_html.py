@@ -1,7 +1,7 @@
 """Render saved execution evidence as a standalone, script-free HTML report."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from html import escape
 import json
@@ -17,8 +17,8 @@ from cli.utils.play_scenario_reports import ReportEvidence, SuiteCase, SuiteRepo
 from cli.utils.play_scenario_analysis_io import open_artifact
 from cli.utils.play_scenario_suite_json import SUITE_BYTES, read_suite
 from cli.utils.play_scenario_soak import read_soak_json
-from cli.utils.play_scenario_soak_compare import compare_soak_metrics
-from cli.utils.play_scenario_soak_compare_evidence import read_saved_soak
+from cli.utils.play_scenario_soak_compare import compare_saved_soaks
+from cli.utils.play_scenario_soak_compare_evidence import SavedSoak, read_saved_soak
 
 INPUT_LIMIT: Final = 16 * 1024 * 1024
 OUTPUT_LIMIT: Final = 24 * 1024 * 1024
@@ -182,6 +182,7 @@ def _run(raw: dict[str, JsonValue], name: str, attachments: _Attachments) -> str
             f"<p>Soak session outcome above. Retained iteration outcome: {_status(run.status)}</p>"
         )
         result += _details("Soak session counts and failure", soak)
+        result += f"<p>Metric scope: {_text(raw.get('metric_scope', 'selected iteration'))}</p>"
     if "exit_code" in raw:
         result += f"<p>Player exit code: {_text(raw.get('exit_code'))}</p>"
     result += _details("Finalization state", raw.get("finalization_state"))
@@ -423,9 +424,8 @@ def _execution_source(path: Path):
         yield header, cases
 
 
-def _soak_samples(directory: Path) -> list[dict[str, JsonValue]]:
+def _soak_samples(saved: SavedSoak) -> list[dict[str, JsonValue]]:
     """Use the admitted full journal rather than the final one-iteration run report."""
-    saved = read_saved_soak(directory)
     samples: list[dict[str, JsonValue]] = []
     for row in saved.journal.rows:
         if row.metrics:
@@ -445,27 +445,39 @@ def export_html(
     analysis: Path | None = None,
     visual: Path | None = None,
     baseline: Path | None = None,
+    admitted_report: dict[str, JsonValue] | None = None,
+    admitted_soak: SavedSoak | None = None,
 ) -> dict[str, JsonValue]:
     """Write one new self-contained report from explicit inputs, preserving source artifacts."""
     try:
         unlinked(source.absolute())
-        source_is_directory = source.is_dir()
+        source_is_directory = admitted_soak is not None or (
+            admitted_report is None and source.is_dir()
+        )
         if baseline is not None and (not source_is_directory or comparison is not None):
             raise HtmlReportError(
                 "--baseline requires a saved soak directory and cannot combine with --comparison"
             )
-        with _execution_source(source / "run.json" if source_is_directory else source) as (
-            raw,
-            cases,
-        ):
+        saved = (
+            admitted_soak
+            if admitted_soak is not None
+            else (read_saved_soak(source) if source_is_directory else None)
+        )
+        raw_report = saved.report if saved is not None else admitted_report
+        context = (
+            nullcontext((raw_report, None)) if raw_report is not None else _execution_source(source)
+        )
+        with context as (raw, cases):
+            _require_finite(raw)
             baseline_samples = None
             comparison_value = _read(comparison) if comparison is not None else None
-            if source_is_directory:
-                raw = {**raw, "metrics": _soak_samples(source)}
+            if saved is not None:
+                raw = {**raw, "metrics": _soak_samples(saved), "metric_scope": "full soak journal"}
             if baseline is not None:
                 unlinked(baseline.absolute())
-                baseline_samples = _soak_samples(baseline)
-                comparison_value = compare_soak_metrics(baseline, source).to_dict()
+                baseline_soak = read_saved_soak(baseline)
+                baseline_samples = _soak_samples(baseline_soak)
+                comparison_value = compare_saved_soaks(baseline_soak, saved).to_dict()
                 if comparison_value.get("status") != "compared":
                     raise HtmlReportError("Saved soak histories are not comparable")
             html = render_html(

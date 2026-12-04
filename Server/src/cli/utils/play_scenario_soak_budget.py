@@ -119,7 +119,9 @@ def _check_metric(
     )
 
 
-def check_soak_budget(baseline: Path, candidate: Path, policy_path: Path) -> SoakBudgetResult:
+def check_soak_budget(
+    baseline: Path, candidate: Path | SavedSoak, policy_path: Path
+) -> SoakBudgetResult:
     """Gate selected measurements exactly; incomplete/unknown conditions never imply pass."""
     try:
         saved = read_budget_policy(policy_path)
@@ -127,7 +129,8 @@ def check_soak_budget(baseline: Path, candidate: Path, policy_path: Path) -> Soa
         raise SoakComparisonError(
             f"Invalid budget policy: {' '.join(str(exc).split())[:512]}"
         ) from exc
-    left, right = _read_history(baseline, "baseline"), _read_history(candidate, "candidate")
+    left = _read_history(baseline, "baseline")
+    right = candidate if isinstance(candidate, SavedSoak) else _read_history(candidate, "candidate")
     try:
         unknown = require_compatible(left, right)
         for history in (left, right):

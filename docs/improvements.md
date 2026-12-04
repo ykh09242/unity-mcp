@@ -32,6 +32,16 @@ Eight read-only reviewers covered the domains below. The primary review traced s
 
 ## Confirmed defects
 
+### Implementation and verification
+
+The findings below describe the review baseline. The following entries record later changes and the evidence used to assess each family.
+
+| Family | Disposition and covered candidates | Verification and remaining scope |
+| --- | --- | --- |
+| REPORT-01 | Fixed embedded child identity checks in JUnit, ordinary HTML and streamed HTML. Readers compare every identity field present on both sides. Historical embedded rows may omit fields. Retained references still require their canonical path and complete identity. The ordinary Player profile uses the admitted run for analysis and HTML, including when the saved path becomes a different file or a directory. | Offline regression, JUnit and HTML tests exercise the normal exporters, four explicit contradictions, legacy inputs and conflicting saved evidence. Two independent reviews checked all three exporters. |
+| REPORT-02 | Successful complete soak profiles render the full admitted journal. Budget and HTML share the same candidate observation, and direct baseline HTML reuses both chart inputs for its comparison. The launch result binds the client summary, the journal and a digest of the admitted final report. History checks the digest on the bytes it consumes. Failed or incomplete soaks retain their native exit and expose the unavailable full-history HTML gate. | Regression fixtures compare direct and profile HTML byte for byte, replace the whole candidate directory and change capture settings under the same job ID. Review identified both replacements. A further independent review accepted the digest check. Fresh native Player launch on this implementation is pending. |
+| REPORT-03 | Both analysis paths require known compatibility before declaring a mixed history intermittent. Counts, denominator and individual outcomes remain available for an unknown environment. | Tests assert 99 passes and one failure with both known and unknown provenance. The reviewer checked both finalizers and their rendered HTML. |
+
 ### Unity authoring and script editing
 
 #### EDIT-01 · P1 · A narrow asset edit saves unrelated changes in the same file

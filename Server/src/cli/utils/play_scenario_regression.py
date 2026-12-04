@@ -1,6 +1,7 @@
 """Execute one bounded profile and retain independent, fail-closed regression decisions."""
 
 from collections.abc import Callable
+from functools import cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -18,8 +19,9 @@ from cli.utils.play_scenario_regression_profile import load_profile, profile_pat
 from cli.utils.play_scenario_reports import replay_context, write_player_artifacts
 from cli.utils.play_scenario_soak_baselines import read_registry, validate_entry
 from cli.utils.play_scenario_soak_budget import check_soak_budget
+from cli.utils.play_scenario_soak_compare_evidence import SavedSoak, read_saved_soak
 from cli.utils.play_scenario_soak_budget_policy import read_budget_policy
-from cli.utils.play_scenario_soak_reports import run_player_soak
+from cli.utils.play_scenario_soak_reports import run_player_soak, soak_report_digest
 from cli.utils.play_scenario_visual_compare import compare_visual, load_visual_policy
 from cli.utils.play_scenario_visual_reports import pair_visual_reports
 
@@ -75,6 +77,8 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
     directory = None
     native_exit = None
     native_report = None
+    soak_summary = None
+    soak_digest = None
     replay_detail = {}
     selected = None
     visual_policies = []
@@ -126,6 +130,8 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             case "soak":
                 soak = run_player_soak(options)
                 directory, native_exit = soak.directory, soak.exit_code
+                soak_summary = soak.summary
+                soak_digest = soak.report_sha256
             case "session":
                 _, directory, native_exit = run_player_session(
                     PlayerSessionOptions(
@@ -160,11 +166,20 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             )
         )
 
+    @cache
+    def admitted_soak() -> SavedSoak:
+        if directory is None or soak_summary is None or soak_summary.evidence_state != "complete":
+            raise ValueError("Soak evidence is incomplete")
+        saved = read_saved_soak(directory)
+        if saved.client != soak_summary or soak_report_digest(saved.report) != soak_digest:
+            raise ValueError("Saved soak does not match the launched Player evidence")
+        return saved
+
     def budget_check() -> dict[str, JsonValue]:
         if selected is None or directory is None:
             raise ValueError("No admitted pinned baseline and execution evidence")
         result = check_soak_budget(
-            Path(selected.directory), directory, output / "budget-policy.json"
+            Path(selected.directory), admitted_soak(), output / "budget-policy.json"
         )
         validate_entry(selected)
         # Dataclass budget results retain tuples; the gate envelope stores their JSON form.
@@ -243,20 +258,45 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             if directory is None:
                 raise ValueError("No execution evidence available to analyze")
             if execution.kind == "run":
-                return analyze_flakiness((directory / "run.json",)).to_dict()
+                if native_report is None:
+                    raise ValueError("No admitted Player run report")
+                report_path = directory / "run.json"
+                return analyze_flakiness(
+                    (report_path,), admitted={report_path: native_report}
+                ).to_dict()
             from cli.utils.play_scenario_history import analyze_history
 
             filename = "session.json" if execution.kind == "session" else "client-soak.json"
-            return analyze_history((directory / filename,)).to_dict()
+            if execution.kind == "soak" and soak_digest is None:
+                raise ValueError("No admitted Player soak report")
+            return analyze_history(
+                (directory / filename,),
+                expected_client=soak_summary,
+                expected_report_sha256=soak_digest,
+            ).to_dict()
 
         gates.append(_gate("analysis", analysis))
     if directory is not None and execution.kind != "session":
-        gates.append(
-            _gate(
-                "native-report",
-                lambda: export_html(directory / "run.json", output / "execution.html"),
+
+        def native_html() -> dict[str, JsonValue]:
+            if execution.kind == "run":
+                if native_report is None:
+                    raise ValueError("No admitted Player run report")
+                return export_html(
+                    directory / "run.json", output / "execution.html", admitted_report=native_report
+                )
+            if soak_summary is None or soak_summary.evidence_state != "complete":
+                raise ValueError("Soak evidence is incomplete")
+            if soak_summary.status != "succeeded" or native_exit != 0:
+                raise ValueError(
+                    f"Full soak metrics unavailable for {soak_summary.status} execution"
+                )
+            result = export_html(
+                directory, output / "execution.html", admitted_soak=admitted_soak()
             )
-        )
+            return {**result, "metric_scope": "full soak journal"}
+
+        gates.append(_gate("native-report", native_html))
     code = (
         130
         if native_exit == 130

@@ -128,7 +128,9 @@ class FlakinessAnalysis(BaseModel):
         return self.model_dump(mode="json")
 
 
-def analyze_flakiness(sources: tuple[Path, ...]) -> FlakinessAnalysis:
+def analyze_flakiness(
+    sources: tuple[Path, ...], *, admitted: dict[Path, dict] | None = None
+) -> FlakinessAnalysis:
     """Analyze at most 64 explicitly selected reports; never discover or replay histories."""
     if not 1 <= len(sources) <= 64:
         raise AnalysisError("Select between 1 and 64 explicit report files")
@@ -138,7 +140,11 @@ def analyze_flakiness(sources: tuple[Path, ...]) -> FlakinessAnalysis:
     incomplete = False
     for source in sources:
         try:
-            raw = read_json(source)
+            raw = (
+                admitted[source]
+                if admitted is not None and source in admitted
+                else read_json(source)
+            )
             if "soak" in raw:
                 raise AnalysisError(
                     "Soak parent reports are unsupported; a selected iteration does not establish the whole soak outcome"
@@ -308,7 +314,7 @@ def analyze_flakiness(sources: tuple[Path, ...]) -> FlakinessAnalysis:
                 update={
                     "failure_rate_denominator": denominator,
                     "failure_rate": failed / denominator if denominator else None,
-                    "intermittent": passed > 0 and failed > 0,
+                    "intermittent": group.compatible_history and passed > 0 and failed > 0,
                     "failed_steps": failed_steps,
                     "failed_step_groups_total": len(frequencies),
                     "failed_step_groups_omitted": max(0, len(frequencies) - 64),
