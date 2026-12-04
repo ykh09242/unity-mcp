@@ -128,7 +128,13 @@ def successful_job(job: dict, run_id: int, sha: str, required_steps: frozenset[s
 
 
 def latest_execution(
-    jobs: list[dict], run_id: int, attempt: int, sha: str, required_steps: frozenset[str]
+    jobs: list[dict],
+    run_id: int,
+    attempt: int,
+    sha: str,
+    required_steps: frozenset[str],
+    *,
+    completed_by: datetime | None = None,
 ) -> dict | None:
     by_attempt: dict[int, list[dict]] = {}
     for job in jobs:
@@ -150,6 +156,10 @@ def latest_execution(
             latest = actual
         if actual is not None and latest is actual:
             earlier_successes.append(actual)
+    if latest and completed_by is not None:
+        finished = utc_timestamp(latest.get("completed_at"))
+        if finished is None or finished > completed_by:
+            return None
     return latest
 
 
@@ -229,23 +239,27 @@ def qualification_run(
             number = -negative_number
             by_gate = [job for job in jobs if job["run_attempt"] <= number]
 
-            def dependency(rows, steps):
-                row = latest_execution(rows, run_id, number, sha, steps)
-                if row and completed_by is not None:
-                    finished = utc_timestamp(row.get("completed_at"))
-                    if finished is None or finished > completed_at:
-                        return None
-                return row
-
-            windows = dependency(
+            cutoff = completed_at if completed_by is not None else None
+            windows = latest_execution(
                 [job for job in by_gate if job["name"].rsplit(" / ", 1)[-1] == WINDOWS_JOB],
+                run_id,
+                number,
+                sha,
                 WINDOWS_STEPS,
+                completed_by=cutoff,
             )
             if not windows:
                 continue
             compiled = {}
             for name, steps in expected.items():
-                row = dependency([job for job in by_gate if job["name"] == name], steps)
+                row = latest_execution(
+                    [job for job in by_gate if job["name"] == name],
+                    run_id,
+                    number,
+                    sha,
+                    steps,
+                    completed_by=cutoff,
+                )
                 if row:
                     compiled[name] = {"job_id": row["id"], "attempt": row["run_attempt"]}
             if len(compiled) == len(expected):
