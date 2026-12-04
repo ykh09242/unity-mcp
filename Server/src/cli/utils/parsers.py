@@ -7,6 +7,11 @@ from typing import Any, BinaryIO, Final, NoReturn
 
 import click
 
+from services.animator_actions import (
+    _batch_json_object,
+    validate_batch_animation_json,
+    validate_animation_envelope,
+)
 from cli.utils.input_errors import CLIInputError
 
 
@@ -255,41 +260,20 @@ def native_json_params(command, source):
     if command.lower() in {"batch_execute", "batch_validate", "batch_apply_preview"}:
         value = load_finite_json(source, object_pairs_hook=_batch_json_object)
         if isinstance(value, dict):
-            validate_batch_animation_json(value.get("commands"))
+            try:
+                validate_animation_envelope(command, value)
+            except ValueError as error:
+                _json_input_error(str(error))
         return value
     return load_finite_json(source)
 
 
-class _RepeatedBatchObject(dict):
-    """Preserve duplicate-key evidence until the batch member's tool is known."""
-
-
-def _batch_json_object(pairs):
-    value = dict(pairs)
-    return _RepeatedBatchObject(value) if len(value) != len(pairs) else value
-
-
-def validate_batch_animation_json(commands):
-    if not isinstance(commands, list):
-        return
-    pending = [
-        member
-        for member in commands
-        if isinstance(member, dict) and str(member.get("tool", "")).lower() == "manage_animation"
-    ]
-    while pending:
-        obj = pending.pop()
-        if isinstance(obj, _RepeatedBatchObject):
-            _json_input_error("Duplicate animation property in a batch member.")
-        if isinstance(obj, dict):
-            pending.extend(obj.values())
-        elif isinstance(obj, list):
-            pending.extend(obj)
-
-
 def parse_batch_commands(value):
     commands = parse_json_list_or_exit(value, "commands", object_pairs_hook=_batch_json_object)
-    validate_batch_animation_json(commands)
+    try:
+        validate_batch_animation_json(commands)
+    except ValueError as error:
+        _json_input_error(str(error))
     return commands
 
 

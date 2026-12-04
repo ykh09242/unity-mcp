@@ -14,7 +14,11 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("controller_remove_layer", true)]
         [TestCase("controller_set_layer_weight", false)]
         [TestCase("controller_set_layer_weight", true)]
-        public void BothLayerSelectorsMustAgree(string action, bool conflict)
+        [TestCase("controller_remove_layer", true, true)]
+        [TestCase("controller_remove_layer", false, true)]
+        [TestCase("controller_set_layer_weight", true, true)]
+        [TestCase("controller_set_layer_weight", false, true)]
+        public void BothLayerSelectorsMustAgree(string action, bool conflict, bool split = false)
         {
             string path = Folder + "/Selectors.controller";
             var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
@@ -34,6 +38,11 @@ namespace MCPForUnityTests.Editor.Tools
                     ["weight"] = 0.75,
                 },
             };
+            if (split)
+            {
+                ((JObject)request["properties"]).Remove("layer_name");
+                request["layerIndex"] = conflict ? 2 : 1;
+            }
             var result = JObject.FromObject(ManageAnimation.HandleCommand(request));
             Assert.AreEqual(!conflict, result.Value<bool>("success"), result.ToString());
             if (conflict)

@@ -239,7 +239,13 @@ async def manage_animation(
             properties or {},
             {
                 key: value
-                for key, value in (("clipPath", clip_path), ("controllerPath", controller_path))
+                for key, value in (
+                    ("action", action_normalized),
+                    ("target", target),
+                    ("searchMethod", search_method),
+                    ("clipPath", clip_path),
+                    ("controllerPath", controller_path),
+                )
                 if value is not None
             },
         )

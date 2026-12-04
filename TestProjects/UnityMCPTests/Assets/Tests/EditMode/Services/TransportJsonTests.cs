@@ -32,6 +32,20 @@ namespace MCPForUnityTests.Editor.Services
             AssertLiteral((JObject)TransportJson.ParseObject(response.ToJson())["result"], literal);
         }
 
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        [TestCase(false, false)]
+        public void CompetingBatchListsPreserveAnimationEvidence(bool first, bool second)
+        {
+            string List(bool animation) => animation ? "[{\"params\":{},\"tool\":\"manage_animation\"}]" : "[{\"tool\":\"probe\"}]";
+            string raw = "{\"type\":\"batch_execute\",\"params\":{\"commands\":" + List(first) + ",\"commands\":" + List(second) + "}}";
+            if (first || second)
+                Assert.Throws<JsonException>(() => TransportJson.DeserializeCommand(raw));
+            else
+                Assert.AreEqual("probe", (string)TransportJson.DeserializeCommand(raw).@params["commands"][0]["tool"]);
+        }
+
         private static void AssertLiteral(JObject value, string expected)
         {
             foreach (JToken token in new[] { value["text"], value["nested"]["items"][0], value["nested"]["items"][1]["text"] })

@@ -981,7 +981,7 @@ def controller_remove_layer(
     }
     if layer_index is not None:
         params["layerIndex"] = layer_index
-    if layer_name:
+    if layer_name is not None:
         params["layerName"] = layer_name
 
     result = run_command("manage_animation", _normalize_params(params), config)
@@ -1014,7 +1014,7 @@ def controller_set_layer_weight(
     }
     if layer_index is not None:
         params["layerIndex"] = layer_index
-    if layer_name:
+    if layer_name is not None:
         params["layerName"] = layer_name
 
     result = run_command("manage_animation", _normalize_params(params), config)
@@ -1194,11 +1194,11 @@ def animation_raw(
     )
 
     request_params: dict[str, Any] = {"action": action}
-    if target:
+    if target is not None:
         request_params["target"] = target
-    if clip_path:
+    if clip_path is not None:
         request_params["clipPath"] = clip_path
-    if search_method:
+    if search_method is not None:
         request_params["searchMethod"] = search_method
 
     try:

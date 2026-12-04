@@ -137,6 +137,22 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         private static void CheckGuardOverlap(string key, JToken previous, JToken value)
         {
+            if (
+                key.EndsWith("Id", StringComparison.Ordinal)
+                || key.EndsWith("Revision", StringComparison.Ordinal)
+                || key == "guid"
+                || key == "clipPath"
+                || key == "controllerPath"
+                || key == "action"
+                || key == "target"
+                || key == "searchMethod"
+                || key == "layerIndex"
+                || key == "layerName"
+            )
+            {
+                RequireEqual(key, previous, value);
+                return;
+            }
             if (previous is JObject earlier && value is JObject later)
             {
                 foreach (var item in later.Properties())
@@ -150,14 +166,6 @@ namespace MCPForUnity.Editor.Tools.Animation
                     CheckGuardOverlap(key, left[i], right[i]);
                 return;
             }
-            if (
-                key.EndsWith("Id", StringComparison.Ordinal)
-                || key.EndsWith("Revision", StringComparison.Ordinal)
-                || key == "guid"
-                || key == "clipPath"
-                || key == "controllerPath"
-            )
-                RequireEqual(key, previous, value);
         }
 
         private static void AddNormalized(JObject normalized, JProperty property, bool allowAliases)
@@ -173,7 +181,14 @@ namespace MCPForUnity.Editor.Tools.Animation
         {
             if (!JToken.DeepEquals(previous, value))
             {
-                bool fileId = key == "clipFileId" || key == "fileId";
+                if (
+                    key == "action"
+                    && previous.Type == JTokenType.String
+                    && value.Type == JTokenType.String
+                    && string.Equals((string)previous, (string)value, StringComparison.OrdinalIgnoreCase)
+                )
+                    return;
+                bool fileId = key == "clipFileId" || key == "fileId" || key == "layerIndex";
                 bool equivalentId =
                     fileId
                     && (previous.Type == JTokenType.String || previous.Type == JTokenType.Integer)

@@ -34,8 +34,14 @@ def unique_animation_fields(pairs):
 
 
 def _equal_animation_value(key, left, right):
-    if key in {"clipFileId", "fileId"} and type(left) in (int, str) and type(right) in (int, str):
+    if (
+        key in {"clipFileId", "fileId", "layerIndex"}
+        and type(left) in (int, str)
+        and type(right) in (int, str)
+    ):
         return str(left) == str(right)
+    if key == "action" and isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
     return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
@@ -98,16 +104,24 @@ def _normalized(value, *, allow_aliases=True):
 
 
 def _check_animation_overlap(key, left, right):
-    if isinstance(left, dict) and isinstance(right, dict):
+    if key.endswith(("Id", "Revision")) or key in {
+        "guid",
+        "clipPath",
+        "controllerPath",
+        "action",
+        "target",
+        "searchMethod",
+        "layerIndex",
+        "layerName",
+    }:
+        if not _equal_animation_value(key, left, right):
+            raise ValueError(f"Conflicting aliases for {key}.")
+    elif isinstance(left, dict) and isinstance(right, dict):
         for name in left.keys() & right.keys():
             _check_animation_overlap(name, left[name], right[name])
     elif isinstance(left, list) and isinstance(right, list):
         for a, b in zip(left, right):
             _check_animation_overlap(key, a, b)
-    elif (
-        key.endswith(("Id", "Revision")) or key in {"guid", "clipPath", "controllerPath"}
-    ) and not _equal_animation_value(key, left, right):
-        raise ValueError(f"Conflicting aliases for {key}.")
 
 
 def validate_animation_layers(*layers):
@@ -147,7 +161,13 @@ def guarded_animator_parameters(params: dict[str, JsonValue]) -> dict[str, JsonV
     if animator_runtime_opt_in(params):
         action = params["action"]
         if isinstance(action, str) and (guarded := RUNTIME_ANIMATOR_ACTIONS.get(action.lower())):
-            return {**params, "action": guarded}
+            rewritten = {**params, "action": guarded}
+            if isinstance(props, dict) and any(key.lower() == "action" for key in props):
+                container = next(key for key in params if key.lower() == "properties")
+                rewritten[container] = {
+                    key: value for key, value in props.items() if key.lower() != "action"
+                }
+            return rewritten
     return params
 
 
@@ -159,3 +179,62 @@ def guarded_animator_batch_member(member: dict[str, JsonValue]) -> dict[str, Jso
         if guarded is not params:
             return {**member, "params": guarded}
     return member
+
+
+class _RepeatedBatchObject(dict):
+    """Preserve duplicate-key evidence until the batch member's tool is known."""
+
+    def __init__(self, pairs):
+        super().__init__(pairs)
+        self.pairs = pairs
+
+    def candidates(self, name):
+        return [value for key, value in self.pairs if key == name]
+
+
+def _animation_member(member):
+    if not isinstance(member, dict):
+        return False
+    tools = (
+        member.candidates("tool")
+        if isinstance(member, _RepeatedBatchObject)
+        else [member.get("tool")]
+    )
+    return any(isinstance(tool, str) and tool.lower() == "manage_animation" for tool in tools)
+
+
+def _batch_json_object(pairs):
+    value = dict(pairs)
+    return _RepeatedBatchObject(pairs) if len(value) != len(pairs) else value
+
+
+def validate_batch_animation_json(commands):
+    if not isinstance(commands, list):
+        return
+    pending = [member for member in commands if _animation_member(member)]
+    while pending:
+        obj = pending.pop()
+        if isinstance(obj, _RepeatedBatchObject):
+            raise ValueError("Duplicate animation property in a batch member.")
+        if isinstance(obj, dict):
+            pending.extend(obj.values())
+        elif isinstance(obj, list):
+            pending.extend(obj)
+
+
+def validate_animation_envelope(command, value):
+    if not isinstance(value, dict):
+        return
+    if command.lower() == "manage_animation":
+        validate_batch_animation_json([{"tool": "manage_animation", "params": value}])
+    elif command.lower() in {"batch_execute", "batch_validate", "batch_apply_preview"}:
+        lists = (
+            value.candidates("commands")
+            if isinstance(value, _RepeatedBatchObject)
+            else [value.get("commands")]
+        )
+        if len(lists) > 1 and any(
+            isinstance(rows, list) and any(_animation_member(row) for row in rows) for rows in lists
+        ):
+            raise ValueError("Duplicate commands arrays in an animation batch.")
+        validate_batch_animation_json(value.get("commands"))

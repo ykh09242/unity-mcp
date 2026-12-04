@@ -211,3 +211,31 @@ def test_batch_duplicate_policy_applies_to_animation_members_only():
     assert (
         native_json_params("batch_execute", '{"commands":' + members + "}")["commands"] == expected
     )
+
+
+@pytest.mark.parametrize(
+    "arguments,payload",
+    [
+        (["controller_remove_layer"], {"layer_index": 1, "properties": {"layerIndex": 2}}),
+        (["controller_get_info"], {"action": "controller_remove_layer"}),
+        (["controller_assign", "ActorA"], {"target": "ActorB"}),
+    ],
+)
+def test_disagreeing_operation_selectors_never_dispatch(dispatch, arguments, payload):
+    cli, calls, _ = dispatch
+    result = CliRunner().invoke(
+        cli, ["animation", "raw", *arguments, "--params", json.dumps(payload)]
+    )
+    assert result.exit_code != 0 and calls == []
+
+
+@pytest.mark.parametrize("other", ['[{"tool":"manage_asset"}]', '[{"tool":"manage_animation"}]'])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_animation_in_either_duplicate_command_list_is_refused(other, reverse):
+    from cli.utils.parsers import CLIInputError, native_json_params
+
+    first, second = ('[{"tool":"manage_animation"}]', other)
+    if reverse:
+        first, second = second, first
+    with pytest.raises(CLIInputError):
+        native_json_params("batch_execute", '{"commands":' + first + ',"commands":' + second + "}")

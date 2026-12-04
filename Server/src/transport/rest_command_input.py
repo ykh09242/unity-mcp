@@ -14,6 +14,11 @@ from starlette.responses import JSONResponse
 
 from models.response_limits import MAX_RESPONSE_RETAINED_BYTES, bounded_json_profile
 from core.config import positive_http_limit
+from services.animator_actions import (
+    _RepeatedBatchObject,
+    _batch_json_object,
+    validate_animation_envelope,
+)
 from services.tools.response_work import response_work
 from services.execution_receipt_identity import ReceiptOptions
 from transport.execution_receipts import rest_receipt_options
@@ -92,7 +97,7 @@ def _scan_source(
 
 def _decode_envelope(text: str, guarded: bool) -> RestEnvelope | InputFailure:
     try:
-        body = loads(text, parse_constant=_invalid_constant)
+        body = loads(text, parse_constant=_invalid_constant, object_pairs_hook=_batch_json_object)
         if not isinstance(body, dict):
             return InputFailure.INVALID
         name = body.get("type")
@@ -107,6 +112,17 @@ def _decode_envelope(text: str, guarded: bool) -> RestEnvelope | InputFailure:
             and (not isinstance(target, str) or not 0 < len(target) <= 256)
         ):
             return InputFailure.INVALID
+        if isinstance(body, _RepeatedBatchObject):
+            names = body.candidates("type")
+            parameters = body.candidates("params")
+            if any(
+                isinstance(candidate, str)
+                and candidate.lower()
+                in {"manage_animation", "batch_execute", "batch_validate", "batch_apply_preview"}
+                for candidate in names
+            ) and (len(names) > 1 or len(parameters) > 1):
+                return InputFailure.INVALID
+        validate_animation_envelope(name, params)
         if name == "execute_custom_tool":
             tool_name = params.get("tool_name") or params.get("name")
             if not isinstance(tool_name, str) or not tool_name.strip():

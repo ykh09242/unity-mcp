@@ -1204,6 +1204,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             try
             {
                 payload = TransportJson.ParseObject(message);
+                if ((string)payload["type"] == "execute")
+                    TransportJson.ValidateAnimationParameters(message, (string)payload["name"]);
             }
             catch (Exception ex)
             {
