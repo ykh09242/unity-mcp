@@ -45,6 +45,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                         TransitionChange(graph, (AnimatorTransitionBase)node.Asset, change, changes);
                 }
             }
+            if (AssetPathUtility.PendingAssetEdits(graph.Controller) is string pending)
+                throw new ArgumentException(pending);
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             string name = delete ? "Delete Animator Graph Object" : "Modify Animator Graph Object";

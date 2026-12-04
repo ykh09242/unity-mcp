@@ -242,6 +242,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             AssetPathUtility.GetContainedAssetPath(controllerPath);
             if (!AssetDatabase.IsOpenForEdit(controllerPath) || new System.IO.FileInfo(AssetPathUtility.GetFullAssetPath(controllerPath)).IsReadOnly)
                 return new { success = false, message = "AnimatorController is not writable." };
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new { success = false, message = pending };
 
             Undo.RecordObject(controller, $"Set Parameter Default {paramName}");
             string valueDescription;
