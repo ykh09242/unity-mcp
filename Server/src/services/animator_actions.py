@@ -39,16 +39,58 @@ def _equal_animation_value(key, left, right):
     return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
-def _normalized(value):
+# ManageAnimation.ParamAliases permits case-insensitive spellings at the request
+# and properties boundaries. Nested authored objects use ordinary snake-to-camel conversion.
+_NATIVE_PARAMETER_ALIASES: Final = frozenset(
+    {
+        "clip_path",
+        "controller_path",
+        "state_name",
+        "from_state",
+        "to_state",
+        "parameter_name",
+        "parameter_type",
+        "property_path",
+        "default_value",
+        "has_exit_time",
+        "exit_time",
+        "layer_index",
+        "is_default",
+        "relative_path",
+        "function_name",
+        "string_parameter",
+        "float_parameter",
+        "int_parameter",
+        "event_index",
+        "layer_name",
+        "blending_mode",
+        "blend_parameter",
+        "blend_parameter_x",
+        "blend_parameter_y",
+        "blend_type",
+    }
+)
+
+
+def animation_property_key(name: str, *, allow_aliases: bool = True) -> str:
+    lowered = name.lower()
+    if lowered == "action":
+        return "action"
+    if allow_aliases and lowered in _NATIVE_PARAMETER_ALIASES:
+        name = lowered
+    first, *rest = name.split("_")
+    return first + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
+def _normalized(value, *, allow_aliases=True):
     if isinstance(value, list):
-        return [_normalized(child) for child in value]
+        return [_normalized(child, allow_aliases=False) for child in value]
     if not isinstance(value, dict):
         return value
     result = {}
     for name, val in value.items():
-        first, *rest = name.split("_")
-        key = first + "".join(part[:1].upper() + part[1:] for part in rest)
-        child = _normalized(val)
+        key = animation_property_key(name, allow_aliases=allow_aliases)
+        child = _normalized(val, allow_aliases=False)
         if key in result and not _equal_animation_value(key, result[key], child):
             raise ValueError(f"Conflicting aliases for {name}.")
         result[key] = child
@@ -97,14 +139,11 @@ def guarded_animator_parameters(params: dict[str, JsonValue]) -> dict[str, JsonV
     containers = [value for key, value in params.items() if key.lower() == "properties"]
     if len(containers) > 1:
         raise ValueError("Conflicting animation properties containers.")
-    if containers:
-        props = containers[0]
-        if isinstance(props, str):
-            props = json.loads(props, object_pairs_hook=unique_animation_fields)
-        if isinstance(props, dict):
-            validate_animation_layers(
-                {k: v for k, v in params.items() if k.lower() != "properties"}, props
-            )
+    top = {key: value for key, value in params.items() if key.lower() != "properties"}
+    props = containers[0] if containers else None
+    if isinstance(props, str):
+        props = json.loads(props, object_pairs_hook=unique_animation_fields)
+    validate_animation_layers(top, props if isinstance(props, dict) else {})
     if animator_runtime_opt_in(params):
         action = params["action"]
         if isinstance(action, str) and (guarded := RUNTIME_ANIMATOR_ACTIONS.get(action.lower())):

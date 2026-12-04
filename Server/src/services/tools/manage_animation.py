@@ -226,12 +226,9 @@ async def manage_animation(
                 ),
             }
 
-    try:
-        if isinstance(properties, str):
-            properties = json.loads(properties, object_pairs_hook=unique_animation_fields)
-    except (ValueError, RecursionError) as err:
-        return {"success": False, "message": f"Invalid animation properties: {err}"}
-    properties, properties_error = normalize_properties(properties)
+    properties, properties_error = normalize_properties(
+        properties, object_pairs_hook=unique_animation_fields
+    )
     if properties_error:
         return {"success": False, "message": properties_error}
     if properties and conflicting_clip_file_ids(properties):

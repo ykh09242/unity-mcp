@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Callable
 from typing import Any
 
 _INTEGER = re.compile(r"[+-]?[0-9]+\Z")
@@ -87,7 +88,11 @@ def coerce_float(value: Any, default: float | None = None) -> float | None:
         raise ValueError("Expected a finite number or numeric string.") from None
 
 
-def normalize_properties(value: Any) -> tuple[dict[str, Any] | None, str | None]:
+def normalize_properties(
+    value: Any,
+    *,
+    object_pairs_hook: Callable[[list[tuple[str, Any]]], dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
     """
     Robustly normalize a properties parameter to a dict.
 
@@ -116,7 +121,14 @@ def normalize_properties(value: Any) -> tuple[dict[str, Any] | None, str | None]
                 f"properties received invalid value: '{value}'. Expected a JSON object like {{\"key\": value}}",
             )
 
-        parsed = parse_json_payload(value)
+        try:
+            parsed = (
+                parse_json_payload(value)
+                if object_pairs_hook is None
+                else json.loads(value, object_pairs_hook=object_pairs_hook)
+            )
+        except (ValueError, RecursionError) as error:
+            return None, f"Invalid properties: {error}"
         if isinstance(parsed, dict):
             return parsed, None
 

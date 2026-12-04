@@ -99,7 +99,7 @@ def test_animator_control_read_actual_cli_transport(tmp_path):
             extra = {"stateName":"Flat","layer":-1,"properties":properties}
             result = runner.invoke(cli,["--format","json","animation","raw","animator_play","Fixture","--params",json.dumps(extra)])
             check(result.exit_code == 0,"previous string merge success")
-            check(requests[-1]["params"] == {"action":"animator_play","target":"Fixture","properties":{"stateName":"Flat","state_name":"Nested","layer":0}},"existing literal-key merge precedence/aliases")
+            check(requests[-1]["params"] == {"action":"animator_play","target":"Fixture","properties":{"state_name":"Nested","layer":0}},"nested state selector overrides the flat fallback using either spelling")
         for target in (0,-10,{"name":"Fixture"},{"instanceID":0},{"path":"Root/Fixture"}):
             extra = {"target":target,"search_method":"by_name","parameter_name":"Enabled","value":False}
             runner.invoke(cli,["--format","json","animation","raw","animator_set_parameter","Ignored","--params",json.dumps(extra)])

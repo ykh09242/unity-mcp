@@ -1,5 +1,6 @@
 import asyncio
 import importlib
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -11,7 +12,9 @@ from cli.commands.vfx import vfx
 @pytest.mark.parametrize(
     "domain,action", [("animation", "clip_create"), ("vfx", "particle_create")]
 )
-@pytest.mark.parametrize("properties", ["[]", "null", "1", '{"broken":'])
+@pytest.mark.parametrize(
+    "properties", ["[]", "null", "1", '{"broken":', json.dumps('{"value": 42}')]
+)
 def test_invalid_domain_properties_rejected_before_transport(
     monkeypatch, domain, action, properties
 ):

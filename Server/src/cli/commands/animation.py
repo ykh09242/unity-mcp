@@ -11,6 +11,7 @@ from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit, parse_json_dict_or_exit, parse_value_safe
 from cli.utils.constants import SEARCH_METHOD_CHOICE_BASIC
 from services.animator_actions import (
+    animation_property_key,
     conflicting_clip_file_ids,
     unique_animation_fields,
     validate_animation_layers,
@@ -35,8 +36,11 @@ _clip_file_id_option = click.option(
 
 def _normalize_params(params: dict[str, Any]) -> dict[str, Any]:
     params = dict(params)
-    if sum(name.lower() == "properties" for name in params) > 1:
+    containers = [name for name in params if name.lower() == "properties"]
+    if len(containers) > 1:
         raise click.UsageError("Conflicting animation properties containers.")
+    if containers and containers[0] != "properties":
+        params["properties"] = params.pop(containers[0])
     properties: dict[str, Any] = {}
     for key in list(params.keys()):
         # Keep operation controls at the wire boundary, where ambiguous spellings
@@ -69,7 +73,13 @@ def _normalize_params(params: dict[str, Any]) -> dict[str, Any]:
         raise click.UsageError(str(exc)) from exc
     if properties:
         if isinstance(existing, dict):
-            params["properties"] = {**properties, **existing}
+            nested_keys = {animation_property_key(key) for key in existing}
+            defaults = {
+                key: value
+                for key, value in properties.items()
+                if animation_property_key(key) not in nested_keys
+            }
+            params["properties"] = {**defaults, **existing}
         else:
             params["properties"] = properties
 

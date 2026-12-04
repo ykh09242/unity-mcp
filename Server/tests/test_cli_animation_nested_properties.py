@@ -3,6 +3,8 @@
 import copy
 import importlib
 import json
+from pathlib import Path
+import re
 import socket
 
 import httpx
@@ -114,6 +116,11 @@ def test_valid_representation_merge_and_native_response_preserved(dispatch, prop
         '{"expected_revision":"new","properties":{"expectedRevision":"old"}}',
         '{"properties":{"expected_revision":"new","expected_revision":"old"}}',
         '{"properties":{"motion":{"file_id":1,"fileId":2}}}',
+        '{"clipPath":"Assets/A.anim","Properties":{"clip_path":"Assets/B.anim"}}',
+        '{"expectedRevision":"new","pRoPeRties":{"expected_revision":"old"}}',
+        '{"Properties":{},"properties":{}}',
+        '{"CLIP_PATH":"Assets/A.anim","Properties":{"clipPath":"Assets/B.anim"}}',
+        '{"properties":{"state_name":"Idle","stateName":"Walk"}}',
     ],
 )
 def test_raw_conflicting_edit_guards_never_reach_transport(dispatch, payload):
@@ -122,6 +129,60 @@ def test_raw_conflicting_edit_guards_never_reach_transport(dispatch, payload):
         cli, ["--no-project-context", "animation", "raw", "clip_delete_curve", "--params", payload]
     )
     assert result.exit_code != 0 and not calls
+
+
+def test_raw_case_variant_properties_preserves_agreeing_asset_and_authoring_options(dispatch):
+    cli, calls, raw = dispatch
+    path = "Assets/A.anim"
+    props = {"clip_path": path, "loop": False}
+    payload = {"clipPath": path, "Properties": props}
+    result = CliRunner().invoke(
+        cli,
+        ["--format", "json", "animation", "raw", "clip_create", "--params", json.dumps(payload)],
+    )
+    assert result.exit_code == 1 and json.loads(result.stdout) == raw
+    assert calls == [
+        ("manage_animation", {"action": "clip_create", "clipPath": path, "properties": props})
+    ]
+
+
+def test_native_animation_aliases_match_the_public_parameter_boundary():
+    from services.animator_actions import _NATIVE_PARAMETER_ALIASES, animation_property_key
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "MCPForUnity/Editor/Tools/Animation/ManageAnimation.cs"
+    )
+    source = path.read_text(encoding="utf-8-sig")
+    table = source.split("Dictionary<string, string> ParamAliases =", 1)[1].split("};", 1)[0]
+    pairs = dict(re.findall(r'\{\s*"(\w+)",\s*"(\w+)"\s*\}', table))
+    assert pairs.keys() == _NATIVE_PARAMETER_ALIASES
+    for alias, canonical in pairs.items():
+        assert animation_property_key(alias.upper()) == animation_property_key(alias) == canonical
+    assert animation_property_key("STATE_NAME", allow_aliases=False) != "stateName"
+
+
+def test_raw_nested_alias_overrides_the_flat_native_spelling(dispatch):
+    cli, calls, raw = dispatch
+    payload = {"STATE_NAME": "Flat", "Properties": {"stateName": "Nested"}}
+    result = CliRunner().invoke(
+        cli,
+        ["--format", "json", "animation", "raw", "animator_play", "--params", json.dumps(payload)],
+    )
+    assert result.exit_code == 1 and json.loads(result.stdout) == raw
+    assert calls == [
+        ("manage_animation", {"action": "animator_play", "properties": {"stateName": "Nested"}})
+    ]
+
+
+def test_flat_alias_conflict_is_rejected_by_direct_and_batch_animation_adapters():
+    from services.animator_actions import guarded_animator_batch_member, guarded_animator_parameters
+
+    params = {"action": "clip_create", "clipPath": "Assets/A.anim", "CLIP_PATH": "Assets/B.anim"}
+    with pytest.raises(ValueError, match="Conflicting aliases"):
+        guarded_animator_parameters(params)
+    with pytest.raises(ValueError, match="Conflicting aliases"):
+        guarded_animator_batch_member({"tool": "manage_animation", "params": params})
 
 
 @pytest.mark.parametrize("surface", ["raw", "batch"])

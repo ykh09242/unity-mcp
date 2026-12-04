@@ -115,8 +115,11 @@ def test_animation_assets_cli_values_merging_and_results(tmp_path):
         standalone = json.dumps(nested)
         runner.invoke(cli,["--format","json","animation","raw","controller_add_state","--params",json.dumps({"controllerPath":controller,"properties":standalone})])
         check(requests[-1]["params"]["properties"] == standalone,"standalone string representation unchanged")
-        runner.invoke(cli,["--format","json","animation","raw","clip_create","--clip-path","Assets/Flag.anim","--params",json.dumps({"clipPath":"Assets/Canonical.anim","clip_path":"Assets/Alias.anim","properties":{"clip_path":"Assets/Nested.anim","loop":False}})])
-        check(requests[-1]["params"] == {"action":"clip_create","clipPath":"Assets/Canonical.anim","properties":{"clip_path":"Assets/Nested.anim","loop":False}},"canonical flags/raw and nested alias precedence unchanged")
+        before = len(requests)
+        result = runner.invoke(cli,["--format","json","animation","raw","clip_create","--clip-path","Assets/Flag.anim","--params",json.dumps({"clipPath":"Assets/Canonical.anim","clip_path":"Assets/Alias.anim","properties":{"clip_path":"Assets/Nested.anim","loop":False}})])
+        check(result.exit_code != 0 and "Conflicting" in result.output and len(requests) == before,"contradictory asset identities rejected before dispatch")
+        result = runner.invoke(cli,["--format","json","animation","raw","clip_create","--clip-path",path,"--params",json.dumps({"clipPath":path,"clip_path":path,"properties":{"clip_path":path,"loop":False}})])
+        check(result.exit_code == 0 and len(requests) == before+1 and requests[-1]["params"] == {"action":"clip_create","clipPath":path,"properties":{"clip_path":path,"loop":False}},"agreeing asset identities preserve the wire target")
         for args in (["clip","set-curve",path,"--property","x","--keys","{}"],["controller","add-transition",controller,"Idle","Walk","--conditions","{}"],["raw","clip_create","--params","[]"]):
             before = len(requests)
             result = runner.invoke(cli,["animation",*args])
