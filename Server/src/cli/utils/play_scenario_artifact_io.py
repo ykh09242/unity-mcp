@@ -8,13 +8,26 @@ import stat
 import tempfile
 from uuid import uuid4
 
-from cli.utils.play_scenario_analysis_io import safe_local_path
+from cli.utils.play_scenario_analysis_io import read_bytes, safe_local_path
+from models.play_scenario_limits import DEFINITION_BYTES
 from core.file_lock import file_lock
 
 COMPLETION_MANIFEST = "report.complete.json"
 REPORT_EXPORT_GUARD = ".mcp-report-export.guard"
 _EXPORT_MARKER = ".mcp-report-export.lock"
 _RESERVED_NAMES = {COMPLETION_MANIFEST, REPORT_EXPORT_GUARD, _EXPORT_MARKER}
+
+
+def read_player_definition(path: Path, reader=read_bytes) -> bytes:
+    # The launcher hashes the UTF-8 bytes before appending its one platform newline.
+    data = reader(path, DEFINITION_BYTES + 2)
+    if data.endswith(b"\r\n"):
+        data = data[:-2]
+    elif data.endswith(b"\n"):
+        data = data[:-1]
+    if len(data) > DEFINITION_BYTES:
+        raise ValueError("Frozen scenario definition exceeds its byte bound")
+    return data
 
 
 def _valid_report_name(name: str) -> bool:

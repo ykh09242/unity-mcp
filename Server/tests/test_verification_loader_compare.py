@@ -165,3 +165,17 @@ def test_partial_coverage_and_foreign_jobs(load_runs, change):
         assert report["newly_observed_loads"] is None
         assert report["before"]["unobserved_predictions"] is None
         assert report["after"]["unobserved_predictions"] is not None
+
+
+def test_loader_compare_admits_exact_size_definition_before_validating_capture_hash(load_runs):
+    from models.play_scenario_limits import DEFINITION_BYTES
+
+    project, registration, before, after = load_runs
+    definition = after / "definition.json"
+    changed = definition.read_bytes().rstrip(b"\r\n").ljust(DEFINITION_BYTES, b" ")
+    definition.write_bytes(changed + b"\r\n")
+    result = invoke(project, registration, before, after)
+    assert result.exit_code != 0 and "registered candidate disagree" in result.output
+    definition.write_bytes(changed + b" " + b"\n")
+    result = invoke(project, registration, before, after)
+    assert result.exit_code != 0 and "definition exceeds its byte bound" in result.output

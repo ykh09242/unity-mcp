@@ -5,6 +5,7 @@ from pathlib import Path
 
 from models.play_scenarios import PlayScenario, normalize_native_definition
 
+from cli.utils.play_scenario_artifact_io import read_player_definition
 from cli.utils.play_scenario_analysis_io import AnalysisError, read_bytes
 from cli.utils.play_scenario_history_models import HistoryEvidence, HistoryOutcome
 from cli.utils.play_scenario_history_session import _decode
@@ -64,8 +65,7 @@ def read_soak_history(
             for key in IDENTITY_FIELDS
         }
     )
-    definition = read_bytes(directory / "definition.json", SUMMARY_LIMIT)
-    definition = definition.removesuffix(b"\r\n").removesuffix(b"\n")
+    definition = read_player_definition(directory / "definition.json")
     scenario = PlayScenario.model_validate(normalize_native_definition(_decode(definition)))
     if (
         sha256(definition).hexdigest() != identity.definition_hash

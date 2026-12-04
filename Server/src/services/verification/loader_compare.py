@@ -4,6 +4,7 @@ from collections import defaultdict
 from hashlib import sha256
 
 from cli.utils.play_scenario_analysis_io import read_bytes, read_json, safe_local_path
+from cli.utils.play_scenario_artifact_io import read_player_definition
 from cli.utils.play_scenario_player import PlayerFinalReport
 from cli.utils.play_scenario_soak_reports import _ProcessReceipt
 from models.play_scenarios import PlayScenario, normalize_native_definition
@@ -25,11 +26,7 @@ def _capture(directory, candidate):
     request = decode_object(request_raw)
     raw = read_json(directory / "run.json")
     report = PlayerFinalReport.model_validate(raw)
-    definition = (
-        read_bytes(directory / "definition.json", 1024 * 1024)
-        .removesuffix(b"\n")
-        .removesuffix(b"\r")
-    )
+    definition = read_player_definition(directory / "definition.json")
     scenario = PlayScenario.model_validate(normalize_native_definition(decode_object(definition)))
     process = _ProcessReceipt.model_validate(read_json(directory / "process.json"))
     diagnostics = read_json(directory / "diagnostics.json")

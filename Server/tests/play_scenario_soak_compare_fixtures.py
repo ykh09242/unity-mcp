@@ -13,6 +13,7 @@ def _evidence(
     values: list[int | None],
     *,
     revision: str = "baseline-build",
+    definition_padding: int = 0,
     warmup: int = 1,
     environment: dict[str, str] | None = None,
 ) -> Path:
@@ -25,7 +26,9 @@ def _evidence(
             "metrics": {"enabled": True, "warmup_iterations": warmup},
         }
     ).model_dump(mode="json", exclude_none=True)
-    canonical = json.dumps(scenario, sort_keys=True, separators=(",", ":"))
+    canonical = (
+        json.dumps(scenario, sort_keys=True, separators=(",", ":")) + " " * definition_padding
+    )
     job_id, build_id = uuid4().hex, uuid4().hex
     identity = {
         "job_id": job_id,

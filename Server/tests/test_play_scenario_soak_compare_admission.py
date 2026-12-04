@@ -109,7 +109,7 @@ def test_torn_or_corrupt_journal_is_never_compared(tmp_path, damage):
 
 
 @pytest.mark.parametrize(
-    "filename", ["request.json", "definition.json", "client-soak.json", "process.json", "soak.json"]
+    "filename", ["request.json", "client-soak.json", "process.json", "soak.json"]
 )
 def test_oversized_artifact_is_rejected_before_json_parsing(tmp_path, filename):
     # Given: an artifact outside its 64 KiB admission limit.
@@ -146,3 +146,25 @@ def test_bounded_deep_json_is_an_evidence_admission_error(tmp_path):
     # When/Then: the public comparison boundary classifies parser depth failure.
     with pytest.raises(SoakComparisonError):
         compare_soak_metrics(baseline, candidate)
+
+
+def test_completed_soak_readers_use_the_scenario_definition_byte_limit(tmp_path):
+    from cli.utils.play_scenario_history_soak import read_soak_history
+    from cli.utils.play_scenario_soak import SUMMARY_LIMIT
+    from cli.utils.play_scenario_artifact_io import read_player_definition
+    from cli.utils.play_scenario_soak_compare_evidence import read_saved_soak
+    from models.play_scenario_limits import DEFINITION_BYTES
+
+    directory = _evidence(
+        tmp_path / "large-definition", [1, 2, 3], definition_padding=SUMMARY_LIMIT + 1
+    )
+    assert read_saved_soak(directory).client.evidence_state == "complete"
+    assert read_soak_history(directory / "run.json")
+    definition = directory / "definition.json"
+    exact = b" " * DEFINITION_BYTES
+    for ending in (b"", b"\n", b"\r\n"):
+        definition.write_bytes(exact + ending)
+        assert read_player_definition(definition) == exact
+    definition.write_bytes(exact + b"x\n")
+    with pytest.raises(ValueError, match="bound"):
+        read_player_definition(definition)

@@ -14,6 +14,7 @@ from models.play_scenarios import (
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
+from cli.utils.play_scenario_artifact_io import read_player_definition
 from cli.utils.play_scenario_player import PlayerFinalReport, REPORT_LIMIT
 from cli.utils.play_scenario_soak_environment import (
     RecordedEnvironment,
@@ -127,12 +128,7 @@ def read_saved_soak(directory: Path) -> SavedSoak:
             "process_id": receipt.process_id,
         }
     )
-    definition_bytes = read_soak_bytes(directory / "definition.json")
-    # The launcher adds exactly one platform newline outside the frozen hash input.
-    if definition_bytes.endswith(b"\r\n"):
-        definition_bytes = definition_bytes[:-2]
-    elif definition_bytes.endswith(b"\n"):
-        definition_bytes = definition_bytes[:-1]
+    definition_bytes = read_player_definition(directory / "definition.json", read_soak_bytes)
     if sha256(definition_bytes).hexdigest() != identity.definition_hash:
         raise SoakContractError("Frozen scenario definition bytes disagree with their hash")
     scenario = PlayScenario.model_validate(
