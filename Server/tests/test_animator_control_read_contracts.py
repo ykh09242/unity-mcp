@@ -100,11 +100,15 @@ def test_animator_control_read_actual_cli_transport(tmp_path):
             result = runner.invoke(cli,["--format","json","animation","raw","animator_play","Fixture","--params",json.dumps(extra)])
             check(result.exit_code == 0,"previous string merge success")
             check(requests[-1]["params"] == {"action":"animator_play","target":"Fixture","properties":{"state_name":"Nested","layer":0}},"nested state selector overrides the flat fallback using either spelling")
-        for target in (0,-10,{"name":"Fixture"},{"instanceID":0},{"path":"Root/Fixture"}):
+        for target in (0,-10,{"name":"Fixture"},{"instanceID":0},{"path":"Root/Fixture"},{"find":"Root/Fixture","method":"by_path"}):
             extra = {"target":target,"search_method":"by_name","parameter_name":"Enabled","value":False}
-            runner.invoke(cli,["--format","json","animation","raw","animator_set_parameter","Ignored","--params",json.dumps(extra)])
+            before = len(requests)
+            result = runner.invoke(cli,["--format","json","animation","raw","animator_set_parameter","--params",json.dumps(extra)])
+            check(result.exit_code == 0 and len(requests) == before + 1, "unopposed JSON target is dispatched")
             check(requests[-1]["params"] == {"action":"animator_set_parameter","target":target,"properties":{"search_method":"by_name","parameter_name":"Enabled","value":False}},"raw scalar/structured target not reinterpreted "+repr(target))
             print("DOMAIN_WIRE",json.dumps({"surface":"cli-raw","input":extra,"wire":requests[-1]["params"]},sort_keys=True))
+            result = runner.invoke(cli,["animation","raw","animator_set_parameter","Ignored","--params",json.dumps(extra)])
+            check(result.exit_code == 2 and len(requests) == before + 1, "conflicting positional target is refused before dispatch")
         before = len(requests)
         result = runner.invoke(cli,["animation","animator","set-parameter","Fixture","Speed","0","--type","bad"])
         check(result.exit_code == 2 and len(requests) == before,"invalid CLI type before transport")

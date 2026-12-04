@@ -57,7 +57,16 @@ async def test_runtime_setter_preview_and_apply_use_identical_guarded_children(
     action = "animator_set_enabled"
     params = {"action": action, flag: True, "properties": {"runtimeOnly": False, "action": action}}
     commands = [{"tool": "manage_animation", "params": params}]
-    guarded = [{"tool": "manage_animation", "params": {**params, "action": action + "_runtime"}}]
+    guarded = [
+        {
+            "tool": "manage_animation",
+            "params": {
+                **params,
+                "action": action + "_runtime",
+                "properties": {"runtimeOnly": False},
+            },
+        }
+    ]
 
     def commands_hash(children):
         raw = json.dumps(children, sort_keys=True, separators=(",", ":")).encode()
@@ -98,7 +107,9 @@ async def test_runtime_setter_preview_and_apply_use_identical_guarded_children(
     ]
     assert all(c.args[3]["commands"] == guarded for c in send.await_args_list)
     assert send.await_args_list[2].args[3]["preview"] == legacy_guard
-    assert commands[0]["params"]["action"] == action
+    assert (
+        commands[0]["params"]["action"] == commands[0]["params"]["properties"]["action"] == action
+    )
 
 
 @pytest.mark.asyncio
