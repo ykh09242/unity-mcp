@@ -866,3 +866,24 @@ def test_cli_refuses_bad_catalog_selections(arguments):
 
     result = CliRunner().invoke(cli, ["tool", "catalog", *arguments])
     assert result.exit_code == 2, result.output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_hidden_scene_actions_keep_their_registered_input_variants(server, mode):
+    async with Client(server, mode=mode, cache=False) as client:
+        assert "manage_scene" not in {tool.name for tool in await client.list_tools()}
+        for operation, count in (("load", 6), ("close_scene", 3), ("set_active_scene", 3)):
+            query = {"tool": "manage_scene", "operation": operation}
+            catalog = (
+                await client.call_tool("manage_tools", {"action": "catalog", **query})
+            ).structured_content
+            detail = (
+                await client.call_tool("manage_tools", {"action": "describe", **query})
+            ).structured_content
+            variants = next(
+                row["input_variants"] for row in catalog["actions"] if row["action"] == operation
+            )
+            assert len(variants) == count
+            assert detail["operation"]["input_variants"] == variants
+        assert "manage_scene" not in {tool.name for tool in await client.list_tools()}

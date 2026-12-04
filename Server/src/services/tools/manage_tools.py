@@ -1074,7 +1074,10 @@ async def manage_tools(
                 else {}
             )
             for card in page.get("actions", ()):
-                _bind_tool_project(ctx, project, entries[card["tool"]], card["invoke"]["arguments"])
+                if card["tool"] in visible:
+                    _bind_tool_project(
+                        ctx, project, entries[card["tool"]], card["invoke"]["arguments"]
+                    )
             if request.includes_resources:
                 for group_name in ("resources", "resource_templates", "skills"):
                     branch = page.get(group_name)
@@ -1588,6 +1591,9 @@ def _catalog_entries(declarations, discovery, visible):
     """Retain selectable built-ins and add wire descriptors visible to this request only."""
     registered = discovery.definitions if discovery is not None else visible
     entries = {entry["name"]: entry for entry in declarations if entry["name"] in registered}
+    for name in entries.keys() - visible.keys():
+        descriptor = registered[name].to_mcp_tool()
+        entries[name] = {**entries[name], "input_schema": descriptor.input_schema}
     for name, item in visible.items():
         original = discovery.definitions.get(name) if discovery is not None else None
         entries[name] = _advertised_catalog_entry(

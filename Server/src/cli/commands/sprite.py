@@ -72,6 +72,20 @@ def _geometry_command(action: str, path: str, **values: Any) -> None:
     config = get_config()
     result = run_command("manage_sprite", params, config)
     click.echo(format_output(result, config.format))
+    reply = result.get("data", result.get("result", result))
+    if (
+        action == "get_geometry"
+        and config.format == "table"
+        and isinstance(reply, dict)
+        and isinstance(reply.get("sprites"), list)
+    ):
+        if reply.get("next_cursor") is None and reply.get("revision") is not None:
+            click.echo(f"revision: {reply['revision']}")
+        for row in reply["sprites"]:
+            if isinstance(row, dict):
+                click.echo(
+                    f"{row.get('name', '')}  sprite_id={row.get('sprite_id')}  file_id={row.get('file_id')}"
+                )
 
 
 @sprite.command("get-geometry")
@@ -157,6 +171,20 @@ def info(path: str, page_size: Optional[int], cursor: Optional[int]):
         reply["image_omitted_reason"] = (
             f"The CLI does not print the image; it is the file at {reply.get('path', path)}."
         )
+    slices = reply.get("slices")
+    if config.format != "json" and isinstance(slices, list):
+        display = {key: value for key, value in reply.items() if key != "slices"}
+        click.echo(format_output(display, config.format))
+        for frame in slices[:64]:
+            if isinstance(frame, dict):
+                index = frame.get("frame_index")
+                file_id = frame.get("file_id")
+                click.echo(
+                    f"[{index if index is not None else 'unavailable'}] {frame.get('name', '')}  file_id={file_id if file_id is not None else 'unavailable'}  rect=({frame.get('x')}, {frame.get('y')}, {frame.get('width')}, {frame.get('height')})"
+                )
+        if len(slices) > 64:
+            click.echo(f"Showing 64 of {len(slices)} frames in this page.")
+        return
     click.echo(format_output(result, config.format))
 
 

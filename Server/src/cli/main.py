@@ -225,6 +225,9 @@ def status(ctx: Context, ready: bool):
             print_success("Ready: authenticated discovery found a unique Unity target.")
         else:
             print_error(f"Readiness failed: {readiness['error']}")
+        if config.format == "text":
+            for instance in readiness.get("instances", []):
+                click.echo(format_instance_line(instance))
         if not readiness["success"]:
             sys.exit(1)
         return
@@ -288,7 +291,13 @@ def list_instances(ctx: Context):
 
     try:
         instances = run_list_instances(config)
-        click.echo(format_output(instances, config.format))
+        if config.format == "text":
+            for row in instances["instances"]:
+                click.echo(format_instance_line(row))
+            if not instances["instances"]:
+                print_info("No Unity instances currently connected")
+        else:
+            click.echo(format_output(instances, config.format))
     except UnityConnectionError as e:
         print_connection_error(e, config.format)
         sys.exit(1)

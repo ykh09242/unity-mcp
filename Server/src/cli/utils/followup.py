@@ -8,6 +8,9 @@ from collections.abc import Sequence
 from cli.utils.config import CLIConfig
 
 
+_POWERSHELL_QUOTES = str.maketrans({char: char * 2 for char in "\u0027\u2018\u2019\u201a\u201b"})
+
+
 def followup_command(config: CLIConfig, arguments: Sequence[str]) -> str:
     """Freeze resolved context settings; quote for PowerShell on Windows or POSIX shells."""
     command = [
@@ -34,7 +37,7 @@ def followup_command(config: CLIConfig, arguments: Sequence[str]) -> str:
         return " ".join(
             value
             if re.fullmatch(r"[A-Za-z0-9_./:-]+", value)
-            else "'" + value.replace("'", "''") + "'"
+            else "'" + value.translate(_POWERSHELL_QUOTES) + "'"
             for value in command
         )
     return shlex.join(command)

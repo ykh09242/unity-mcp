@@ -1080,6 +1080,22 @@ async def unity_docs(
             "message": f"Unknown action '{action}'. Valid actions: {', '.join(ALL_ACTIONS)}",
         }
 
+    query_list = []
+    if action_lower == "lookup":
+        query_list = [
+            item.strip()
+            for item in (queries.split(",") if queries else [query or ""])
+            if item.strip()
+        ]
+        if not query_list:
+            return {"success": False, "message": "lookup requires query or queries."}
+        if len(query_list) > MAX_QUERIES or any(
+            len(item) > MAX_QUERY_LENGTH for item in query_list
+        ):
+            return {
+                "success": False,
+                "message": "Documentation query count or length exceeds the limit.",
+            }
     version_info = None
     if action_lower != "get_package_doc":
         if version and not _valid_version(version):
@@ -1120,12 +1136,6 @@ async def unity_docs(
 
     if action_lower == "lookup":
         # Accept single query or comma-separated queries string
-        if queries:
-            query_list = [q.strip() for q in queries.split(",") if q.strip()]
-        elif query:
-            query_list = [query]
-        else:
-            return {"success": False, "message": "lookup requires query or queries."}
         return await _lookup(query_list, version, package, pkg_version, ctx, version_info)
 
     return {"success": False, "message": "Unreachable"}

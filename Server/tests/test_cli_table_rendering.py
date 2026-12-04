@@ -234,3 +234,61 @@ def test_asset_search_prints_full_snapshot_for_the_next_page(monkeypatch, output
     assert calls[-1][0] == "manage_asset"
     assert calls[-1][1]["searchSnapshot"] == token
     assert calls[-1][1]["pageNumber"] == 2
+
+
+@pytest.mark.parametrize("output", ["text", "table", "json"])
+def test_sprite_info_and_inventory_retain_copyable_ids(monkeypatch, output):
+    import importlib
+
+    main = importlib.import_module("cli.main")
+    sprite = importlib.import_module("cli.commands.sprite")
+    project = "Studio" * 18
+    rows = [{"project": project, "hash": "abcdef012345678" + suffix} for suffix in ("a", "b")]
+    monkeypatch.setattr(
+        main, "run_list_instances", lambda cfg: {"success": True, "instances": rows}
+    )
+    runner = CliRunner()
+    args = ["--no-project-context", "--format", output]
+    inventory = runner.invoke(cli, [*args, "instances"])
+    assert inventory.exit_code == 0, inventory.output
+    for row in rows:
+        assert (
+            row["hash"] if output == "json" else project + "@" + row["hash"]
+        ) in inventory.output
+    frames = [
+        {
+            "name": "Twin",
+            "frame_index": i + 14,
+            "file_id": str(-9007199254741050 - i),
+            "x": i,
+            "y": 0,
+            "width": 16,
+            "height": 16,
+        }
+        for i in range(2)
+    ]
+    monkeypatch.setattr(sprite, "run_command", lambda *args: {"success": True, "slices": frames})
+    result = runner.invoke(cli, [*args, "sprite", "info", "Assets/Twins.png"])
+    assert result.exit_code == 0, result.output
+    for row in frames:
+        assert row["file_id"] in result.output and str(row["frame_index"]) in result.output
+
+
+def test_terminal_geometry_table_keeps_revision_and_both_write_selectors(monkeypatch):
+    import importlib
+
+    sprite = importlib.import_module("cli.commands.sprite")
+    rev = "80" * 32
+    row = {"name": "Twin", "sprite_id": "af" * 16, "file_id": "-9007199254741017"}
+    monkeypatch.setattr(
+        sprite,
+        "run_command",
+        lambda *args: {"success": True, "revision": rev, "next_cursor": None, "sprites": [row]},
+    )
+    result = CliRunner().invoke(
+        cli,
+        ["--no-project-context", "--format", "table", "sprite", "get-geometry", "Assets/Twins.png"],
+    )
+    assert result.exit_code == 0 and all(
+        value in result.output for value in (rev, row["sprite_id"], row["file_id"])
+    )

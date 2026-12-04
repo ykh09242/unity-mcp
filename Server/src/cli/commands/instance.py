@@ -27,8 +27,13 @@ def list_instances():
     result = run_list_instances(config)
     instances = result["instances"]
 
+    if config.format == "table":
+        click.echo(format_output(instances, "table"))
+        for row in instances:
+            click.echo(format_instance_line(row))
+        return
     if config.format != "text":
-        click.echo(format_output(result if config.format == "json" else instances, config.format))
+        click.echo(format_output(result, config.format))
         return
 
     if not instances:
@@ -89,6 +94,8 @@ def current_instance():
                 {"success": True, "data": data} if config.format == "json" else data, config.format
             )
         )
+        if config.format == "table" and config.unity_instance:
+            click.echo(f"Configured instance: {config.unity_instance}")
         return
 
     # The current instance is typically shown in telemetry or needs to be tracked

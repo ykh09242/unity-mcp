@@ -1029,3 +1029,16 @@ def test_build_asset_search_terms():
     # (This won't be called since _should_search_assets returns False, but test the function)
     terms = _build_asset_search_terms("Physics.Raycast")
     assert len(terms) >= 1  # Still extracts terms, just won't be triggered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [{}, {"query": "   "}, {"queries": " , , "}])
+async def test_empty_lookup_precedes_version_and_network(monkeypatch, arguments):
+    version = AsyncMock(side_effect=AssertionError("unexpected version lookup"))
+    fetch = AsyncMock(side_effect=AssertionError("unexpected HTTP lookup"))
+    monkeypatch.setattr(docs_module, "_resolve_version", version)
+    monkeypatch.setattr(docs_module, "_fetch_url_full", fetch)
+    result = await unity_docs(None, action="lookup", **arguments)
+    assert result["success"] is False
+    version.assert_not_awaited()
+    fetch.assert_not_awaited()

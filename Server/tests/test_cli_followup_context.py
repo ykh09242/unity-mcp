@@ -148,7 +148,7 @@ def test_context_defaults_are_frozen_before_context_file_changes(wire, tmp_path)
 
 
 def test_platform_shell_preserves_apostrophes_metacharacters_and_spaced_arguments(wire, tmp_path):
-    root = project(tmp_path / "Owner's Project $HOME; & safe")
+    root = project(tmp_path / "Owner's Project \u2018\u2019\u201a\u201b $HOME; & safe")
     instance = "Owner's Project $(throw 'injected')@aaaaaaaaaaaaaaaa"
     config = CLIConfig(
         port=18082, timeout=47, unity_instance=instance, expected_project_root=str(root)

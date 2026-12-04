@@ -7,8 +7,36 @@ from unity_mcp_evidence.formatting import (
     format_as_json,
     format_as_table,
     format_as_text,
-    format_output,
+    format_output as _format_output,
 )
+
+
+def format_output(
+    data: Any,
+    format_type: str = "text",
+    *,
+    show_success_message: bool = False,
+    detailed_lists: bool = False,
+) -> str:
+    """Render a bounded summary and keep reusable identifiers outside truncated cells."""
+    summary = _format_output(
+        data, format_type, show_success_message=show_success_message, detailed_lists=detailed_lists
+    )
+    if format_type == "json" or not isinstance(data, dict):
+        return summary
+    lines = []
+    if format_type == "table" and isinstance(data.get("instances"), list):
+        lines.extend(
+            format_instance_line(row) for row in data["instances"] if isinstance(row, dict)
+        )
+    payload = data.get("data", data.get("result", data))
+    if not isinstance(payload, dict) or data.get("success") is False:
+        return "\n".join([summary, *lines])
+    if format_type == "table" and payload.get("next_cursor") is not None:
+        for key in ("next_cursor", "revision"):
+            if payload.get(key) is not None:
+                lines.append(f"{key}: {payload[key]}")
+    return "\n".join([summary, *lines])
 
 
 def format_search_output(
