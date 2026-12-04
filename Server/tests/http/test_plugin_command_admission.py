@@ -891,8 +891,9 @@ async def test_real_asgi_plugin_endpoint_enforces_capacity(admission_hub, monkey
 
 
 @pytest.mark.asyncio
-async def test_real_http_command_route_returns_capacity_without_unity_send(
-    admission_hub, monkeypatch
+@pytest.mark.parametrize("bound", [False, True], ids=["negotiate", "already-bound"])
+async def test_real_http_command_route_refuses_native_start_at_capacity(
+    admission_hub, monkeypatch, bound
 ):
     from main import create_mcp_server
 
@@ -904,6 +905,26 @@ async def test_real_http_command_route_returns_capacity_without_unity_send(
     first = await start_command("a")
     try:
         before = socket.send_json.await_count
+        hub = PluginHub({"type": "websocket"}, AsyncMock(), AsyncMock())
+
+        async def reply_to_probe(frame):
+            assert frame["name"] == "get_compile_job"
+            assert frame["params"]["observe_source"] is False
+            await hub.on_receive(
+                socket,
+                {
+                    "type": "command_result",
+                    "id": frame["id"],
+                    "result": {"success": True, "data": {}},
+                },
+            )
+
+        socket.send_json.side_effect = reply_to_probe
+        params = (
+            {"mode": {"name": "EditMode", "job_id": "b" * 32, "job_session": "fixture"}}
+            if bound
+            else {}
+        )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://owned.invalid"
         ) as client:
@@ -911,13 +932,17 @@ async def test_real_http_command_route_returns_capacity_without_unity_send(
                 client.post(
                     "/api/command",
                     headers={"X-Unity-MCP-Token": "owned-admission-control"},
-                    json={"type": "run_tests", "unity_instance": "a", "params": {}},
+                    json={"type": "run_tests", "unity_instance": "a", "params": params},
                 ),
                 watchdog_timeout(),
             )
         assert response.status_code == 200
-        assert response.json()["data"]["reason"] == "command_capacity"
-        assert socket.send_json.await_count == before
+        result = response.json()
+        assert result["success"] is False and result["hint"] == "retry"
+        assert result["data"] == {"reason": "command_capacity", "retry_after_ms": 250}
+        sent = [call.args[0]["name"] for call in socket.send_json.await_args_list[before:]]
+        assert sent == ([] if bound else ["get_compile_job"])
+        assert len(PluginHub._pending) == 1 and not first.done()
     finally:
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)

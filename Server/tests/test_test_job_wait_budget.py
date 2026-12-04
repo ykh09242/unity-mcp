@@ -98,7 +98,14 @@ async def test_wait_does_not_start_another_fetch_at_deadline(job_transport):
 
 
 @pytest.mark.asyncio
-async def test_slow_first_fetch_is_bounded_by_wait_timeout(job_transport, wait_budgets):
+async def test_slow_first_fetch_is_bounded_by_wait_timeout(
+    job_transport, wait_budgets, monkeypatch
+):
+    from services.tools import test_job_wait
+
+    # Isolate the in-flight timeout from the separately tested pre-dispatch expiry.
+    monkeypatch.setattr(test_job_wait, "_poll_generation", AsyncMock(return_value="session"))
+    monkeypatch.setattr(jobs.asyncio, "get_event_loop", lambda: SimpleNamespace(time=lambda: 100.0))
     # Given: a fetch whose normal transport timeout exceeds the caller's budget.
     entered, cancelled, release_cleanup, cleaned = (asyncio.Event() for _ in range(4))
     fetch_tasks = []
@@ -119,8 +126,12 @@ async def test_slow_first_fetch_is_bounded_by_wait_timeout(job_transport, wait_b
     # When: the tool waits for at most one second.
     task = asyncio.create_task(jobs.get_test_job(AsyncMock(), "job", wait_timeout=1))
     try:
-        await await_signal(entered, "first status fetch", timeout=watchdog_timeout(10))
-        await await_signal(cancelled, "fetch budget cancellation", timeout=watchdog_timeout(10))
+        await await_signal(
+            entered, "first status fetch", producers=[task], timeout=watchdog_timeout(10)
+        )
+        await await_signal(
+            cancelled, "fetch budget cancellation", producers=[task], timeout=watchdog_timeout(10)
+        )
         # Then: expiration cancels the fetch, but delivery still waits for owned cleanup.
         assert not task.done() and not cleaned.is_set()
         release_cleanup.set()
@@ -130,7 +141,7 @@ async def test_slow_first_fetch_is_bounded_by_wait_timeout(job_transport, wait_b
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    assert len(wait_budgets) == 1 and 0 < wait_budgets[0] <= 1
+    assert wait_budgets == [1.0]
     assert response.success is False
     assert "wait_timeout" in response.error
     assert job_transport.await_count == 1

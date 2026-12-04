@@ -138,6 +138,19 @@ def native_status(monkeypatch):
     return send
 
 
+def assert_shared_poll_deadline(calls, command, started_at, timeout):
+    deadlines = set()
+    for call in calls:
+        assert set(call.kwargs) == {"_expected_generation", "_budget"}
+        assert call.kwargs["_expected_generation"] == "one"
+        budget = call.kwargs["_budget"]
+        assert budget.command == command
+        deadlines.add(budget.expires_at)
+    assert len(deadlines) == 1
+    deadline = deadlines.pop()
+    assert started_at + timeout <= deadline <= asyncio.get_running_loop().time() + timeout
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("availability", ["evicted", "missing", "corrupt", "available"])
 async def test_wait_recovers_the_same_test_summary_when_its_failure_page_is_unavailable(
@@ -155,6 +168,7 @@ async def test_wait_recovers_the_same_test_summary_when_its_failure_page_is_unav
         envelope("test", "succeeded", result={"summary": counts}, result_availability=availability),
     ]
 
+    started_at = asyncio.get_running_loop().time()
     result = await wait_module.wait_for_operation(AsyncMock(), "test", JOB_ID, 1)
 
     assert result["data"]["terminal"] is True
@@ -171,9 +185,7 @@ async def test_wait_recovers_the_same_test_summary_when_its_failure_page_is_unav
         ),
         ("session", "get_test_job", {"job_id": JOB_ID}),
     ]
-    assert all(
-        call.kwargs == {"_expected_generation": "one"} for call in native_status.await_args_list
-    )
+    assert_shared_poll_deadline(native_status.await_args_list, "get_test_job", started_at, 1)
 
 
 @pytest.mark.asyncio
@@ -195,6 +207,7 @@ async def test_wait_observes_native_job_when_command_envelope_succeeds(
     # Given: a successful HTTP status command first reports an active native job.
     native_status.side_effect = [envelope(kind, active), envelope(kind, terminal)]
     # When: the caller waits for the existing job.
+    started_at = asyncio.get_running_loop().time()
     result = await wait_module.wait_for_operation(AsyncMock(), kind, JOB_ID, 15)
     # Then: the acknowledgement cannot finish the wait; only the native outcome does.
     assert result["success"] is True
@@ -204,8 +217,10 @@ async def test_wait_observes_native_job_when_command_envelope_succeeds(
     assert all(
         call.args
         == ("session", wait_module._COMMANDS[kind], {"action": "status", "job_id": JOB_ID})
-        and call.kwargs == {"_expected_generation": "one"}
         for call in native_status.await_args_list
+    )
+    assert_shared_poll_deadline(
+        native_status.await_args_list, wait_module._COMMANDS[kind], started_at, 15
     )
 
 
