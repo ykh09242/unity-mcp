@@ -4256,7 +4256,7 @@ Show a sheet's import settings, size and frames in clip order. Use the returned 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | required | nargs=1 | — | — |  |
-| --page-size | integer | optional | nargs=1 | — | — | Slices to list (1-4096, default 512). |
+| --page-size | integer | optional | nargs=1 | — | — | Slices to request (1-4096, default 512 for JSON, up to 64 per human-readable page). |
 | --cursor | integer | optional | nargs=1 | — | — | Frame index to start at; pass back next_cursor. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
