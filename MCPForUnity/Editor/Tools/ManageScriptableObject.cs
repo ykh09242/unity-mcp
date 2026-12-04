@@ -275,6 +275,8 @@ namespace MCPForUnity.Editor.Tools
                     {
                         // Preserve GUID by overwriting existing asset data in-place
                         AssetPathUtility.GetFullAssetPath(finalPath);
+                        if (AssetPathUtility.PendingAssetEdits(existingAsset) is string pending)
+                            throw new InvalidOperationException(pending);
                         EditorUtility.CopySerialized(instance, existingAsset);
 
                         // Fix for "Main Object Name does not match filename" warning:

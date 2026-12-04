@@ -108,7 +108,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
         internal static ErrorResponse ResolveSceneTarget(string selector, out GameObject target) =>
             int.TryParse(selector, out _)
                 ? GameObjectLookup.ResolveMutationTarget(selector, "by_id", includeInactive: true, out target)
-                : GameObjectLookup.ResolveActiveHierarchyTarget(selector, out target);
+                : GameObjectLookup.ResolveMutationTarget(selector, "by_path", includeInactive: false, out target);
 
         internal static Component FindVolume(JObject parameters, out ErrorResponse error, bool requireUnique = true)
         {

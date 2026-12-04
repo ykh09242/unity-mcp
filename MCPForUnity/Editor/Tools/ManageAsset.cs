@@ -577,6 +577,13 @@ namespace MCPForUnity.Editor.Tools
                         var component = ManagePrefabs.SelectPrefabComponent(entry.Name, components);
                         PrepareObjectProperties(component, componentProperties, assignments);
                     }
+                    if (
+                        AssetPathUtility.PendingAssetEdits(gameObject) != null
+                        || gameObject
+                            .GetComponentsInChildren<Component>(true)
+                            .Any(c => c != null && (EditorUtility.IsDirty(c) || EditorUtility.IsDirty(c.gameObject)))
+                    )
+                        return new ErrorResponse("The prefab contains unsaved Editor changes. Save or discard them before modifying it.");
                     modified = ApplyPreparedAssignments(assignments);
                 }
                 else if (asset is Material material)

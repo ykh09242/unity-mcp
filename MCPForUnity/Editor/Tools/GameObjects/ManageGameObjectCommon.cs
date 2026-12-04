@@ -368,25 +368,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
         private static GameObject FindEligibleId(int instanceId, bool includeInactive)
         {
-            var obj = GameObjectLookup.FindById(instanceId);
-            if (obj == null || (!includeInactive && !obj.activeInHierarchy))
-                return null;
-
-            var stage = PrefabStageUtility.GetCurrentPrefabStage();
-            if (stage != null && stage.prefabContentsRoot != null)
-            {
-                var root = stage.prefabContentsRoot.transform;
-                return obj.transform == root || obj.transform.IsChildOf(root) ? obj : null;
-            }
-
-            var scene = obj.scene;
-            if (!scene.IsValid() || !scene.isLoaded)
-                return null;
-            // Only ordinary loaded scenes are eligible; preview scenes and persistent assets are excluded.
-            for (int i = 0; i < SceneManager.sceneCount; i++)
-                if (SceneManager.GetSceneAt(i) == scene)
-                    return obj;
-            return null;
+            return GameObjectLookup.EligibleSceneObject(GameObjectLookup.FindById(instanceId), includeInactive);
         }
 
         private static IEnumerable<GameObject> GetAllSceneObjects(bool includeInactive)

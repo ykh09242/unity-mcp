@@ -32,9 +32,11 @@ namespace MCPForUnity.Editor.Helpers
         /// <summary>
         /// Parses a search method string into the enum value.
         /// </summary>
-        public static SearchMethod ParseSearchMethod(string method)
+        public static SearchMethod ParseSearchMethod(string method) => KnownSearchMethod(method) ?? SearchMethod.ByName;
+
+        internal static SearchMethod? KnownSearchMethod(string method)
         {
-            if (string.IsNullOrEmpty(method))
+            if (method == null)
                 return SearchMethod.ByName;
 
             return method.ToLowerInvariant() switch
@@ -45,7 +47,7 @@ namespace MCPForUnity.Editor.Helpers
                 "by_component" => SearchMethod.ByComponent,
                 "by_path" => SearchMethod.ByPath,
                 "by_id" => SearchMethod.ById,
-                _ => SearchMethod.ByName,
+                _ => null,
             };
         }
 
@@ -75,6 +77,25 @@ namespace MCPForUnity.Editor.Helpers
             return results.Count > 0 ? FindById(results[0]) : null;
         }
 
+        internal static GameObject EligibleSceneObject(GameObject obj, bool includeInactive, bool restrictToCurrentStage = true)
+        {
+            if (obj == null || EditorUtility.IsPersistent(obj) || (!includeInactive && !obj.activeInHierarchy))
+                return null;
+
+            var stage = PrefabStageUtility.GetCurrentPrefabStage();
+            if (stage != null && stage.prefabContentsRoot != null)
+            {
+                var root = stage.prefabContentsRoot.transform;
+                if (obj.transform == root || obj.transform.IsChildOf(root))
+                    return obj;
+                if (restrictToCurrentStage)
+                    return null;
+            }
+
+            var scene = obj.scene;
+            return scene.IsValid() && scene.isLoaded && !EditorSceneManager.IsPreviewScene(scene) ? obj : null;
+        }
+
         internal static ErrorResponse ResolveMutationTarget(
             JToken targetToken,
             string searchMethod,
@@ -84,15 +105,21 @@ namespace MCPForUnity.Editor.Helpers
         )
         {
             string selector = targetToken.ToString();
+            var specified = KnownSearchMethod(searchMethod);
+            if (!specified.HasValue)
+            {
+                target = null;
+                return new ErrorResponse($"Unknown search method '{searchMethod}' for '{parameter}'.");
+            }
             var method =
                 string.IsNullOrEmpty(searchMethod) && (targetToken.Type == JTokenType.Integer || int.TryParse(selector, out _))
                     ? SearchMethod.ById
-                    : ParseSearchMethod(searchMethod);
+                    : specified.Value;
             if (method == SearchMethod.ByPath && !includeInactive && PrefabStageUtility.GetCurrentPrefabStage() == null)
                 return ResolveActiveHierarchyTarget(selector, out target, parameter);
 
             var matches = SearchGameObjects(method, selector, includeInactive, maxResults: 2);
-            target = matches.Count == 1 ? FindById(matches[0]) : null;
+            target = matches.Count == 1 ? EligibleSceneObject(FindById(matches[0]), includeInactive) : null;
             if (matches.Count > 1)
                 return AmbiguousMutationTarget(selector, parameter, matches[0], matches[1]);
             return target != null ? null : new ErrorResponse($"GameObject '{selector}' for '{parameter}' not found.");
@@ -102,7 +129,7 @@ namespace MCPForUnity.Editor.Helpers
         // Keep its eligibility and path rules while looking for a second match before a write.
         internal static ErrorResponse ResolveActiveHierarchyTarget(string selector, out GameObject target, string parameter = "target")
         {
-            target = GameObject.Find(selector);
+            target = EligibleSceneObject(GameObject.Find(selector), false);
             if (target == null)
                 return new ErrorResponse($"GameObject '{selector}' for '{parameter}' not found.");
 
@@ -110,7 +137,7 @@ namespace MCPForUnity.Editor.Helpers
             string[] segments = (rooted ? selector.Substring(1) : selector).Split('/');
             foreach (var candidate in UnityFindObjectsCompat.FindAll<GameObject>())
             {
-                if (candidate == target)
+                if (candidate == target || EligibleSceneObject(candidate, false) == null)
                     continue;
                 Transform current = candidate.transform;
                 int index = segments.Length - 1;

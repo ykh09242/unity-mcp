@@ -10,7 +10,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
     // persistent owner, including subassets, before any property or structural mutation.
     internal static class GraphicsMutationGuard
     {
-        internal static ErrorResponse Validate(object target, bool requirePersistent = false)
+        internal static ErrorResponse Validate(object target, bool requirePersistent = false, bool protectFile = false)
         {
             const string message =
                 "Graphics mutations require an editable asset under Assets with no linked paths. Create a copy under Assets and assign that copy before editing.";
@@ -31,7 +31,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             {
                 AssetPathUtility.GetFullAssetPath(path);
                 AssetPathUtility.GetFullAssetPath(path + ".meta");
-                return null;
+                return protectFile && AssetPathUtility.PendingAssetEdits(owner) is string pending ? new ErrorResponse(pending) : null;
             }
             catch (Exception error)
                 when (error is ArgumentException || error is InvalidOperationException || error is IOException || error is UnauthorizedAccessException)

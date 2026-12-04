@@ -454,6 +454,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (ownershipError != null)
                 return ownershipError;
 
+            if (GameObjectLookup.EligibleSceneObject(volume.gameObject, true, restrictToCurrentStage: false) == null)
+                return new ErrorResponse("Volume properties require a component in a loaded scene.");
+
             // Unpack "properties" dict into top-level params so callers can use either style
             var propsDict = p.GetRaw("properties") as JObject;
             if (propsDict != null)

@@ -86,8 +86,9 @@ namespace MCPForUnity.Editor.Tools
                     return selectionError;
                 if (EditorUtility.IsPersistent(gameObject) || !gameObject.scene.IsValid() || !gameObject.scene.isLoaded)
                     return new ErrorResponse("'target' must be a GameObject in a loaded scene.");
-                if (!gameObject.TryGetComponent(out AudioSource source))
-                    return new ErrorResponse($"GameObject '{gameObject.name}' has no AudioSource.");
+                var sourceError = AudioInspection.SelectSource(gameObject, out var source);
+                if (sourceError != null)
+                    return new ErrorResponse(sourceError);
 
                 if (action == "play")
                 {

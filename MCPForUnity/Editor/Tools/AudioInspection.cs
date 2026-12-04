@@ -76,12 +76,21 @@ namespace MCPForUnity.Editor.Tools
             if (matches.Count != 1)
                 throw new ArgumentException("target must resolve to exactly one GameObject.");
             var gameObject = GameObjectLookup.FindById(matches[0]);
-            if (gameObject == null || EditorUtility.IsPersistent(gameObject) || !gameObject.scene.IsValid() || !gameObject.scene.isLoaded)
+            if (GameObjectLookup.EligibleSceneObject(gameObject, true, restrictToCurrentStage: false) == null)
                 throw new ArgumentException("target must be in a loaded scene.");
+            string error = SelectSource(gameObject, out var source);
+            if (error != null)
+                throw new ArgumentException(error);
+            return source;
+        }
+
+        internal static string SelectSource(GameObject gameObject, out AudioSource source)
+        {
             var sources = gameObject.GetComponents<AudioSource>();
-            if (sources.Length != 1)
-                throw new ArgumentException("target must have exactly one AudioSource.");
-            return sources[0];
+            source = sources.Length == 1 ? sources[0] : null;
+            if (source != null)
+                return null;
+            return sources.Length == 0 ? $"GameObject '{gameObject.name}' has no AudioSource." : "target must have exactly one AudioSource.";
         }
 
         private static string Bound(string value, int limit = 512) => value == null || value.Length <= limit ? value : value.Substring(0, limit);

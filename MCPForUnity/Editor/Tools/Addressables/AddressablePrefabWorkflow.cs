@@ -143,7 +143,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             bool create = action == "create_prefab";
             Object group = (Object)settings.Groups[(string)plan.intent["group_guid"]];
             MethodInfo registration = create ? null : Registration(settings, group);
-            if (!create && EditorUtility.IsDirty(group))
+            if (!create && AssetPathUtility.PendingAssetEdits(group) != null)
                 return Report(
                     key,
                     action,

@@ -152,35 +152,56 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var set = new List<string>();
             var failed = new List<string>();
             var observedProperties = new List<string>();
-
-            foreach (var kvp in (JObject)propsRaw)
+            var requested = new Dictionary<string, JToken>();
+            var preview = new Material(skyMat);
+            try
             {
-                string propName = kvp.Key;
-                if (!skyMat.HasProperty(propName))
+                foreach (var kvp in (JObject)propsRaw)
                 {
-                    string altName = "_" + propName;
-                    if (skyMat.HasProperty(altName))
-                        propName = altName;
-                    else
+                    string propName = kvp.Key;
+                    if (!skyMat.HasProperty(propName))
                     {
-                        failed.Add(kvp.Key);
-                        continue;
+                        string altName = "_" + propName;
+                        if (skyMat.HasProperty(altName))
+                            propName = altName;
+                        else
+                        {
+                            failed.Add(kvp.Key);
+                            continue;
+                        }
                     }
+
+                    if (SetMaterialProperty(preview, propName, kvp.Value))
+                    {
+                        requested[propName] = kvp.Value;
+                        set.Add(kvp.Key);
+                        if (observedProperties.Count < 65)
+                            observedProperties.Add(propName);
+                    }
+                    else
+                        failed.Add(kvp.Key);
                 }
 
-                if (SetMaterialProperty(skyMat, propName, kvp.Value))
+                var changed = new List<string>();
+                foreach (string property in requested.Keys)
+                    if (!SameMaterialProperty(skyMat, preview, property))
+                        changed.Add(property);
+                if (changed.Count != 0)
                 {
-                    set.Add(kvp.Key);
-                    if (observedProperties.Count < 65)
-                        observedProperties.Add(propName);
+                    if (AssetDatabase.Contains(skyMat) && AssetPathUtility.PendingAssetEdits(skyMat) is string pending)
+                        return new ErrorResponse(pending);
+                    foreach (string property in changed)
+                        SetMaterialProperty(skyMat, property, requested[property]);
+                    EditorUtility.SetDirty(skyMat);
+                    if (AssetDatabase.Contains(skyMat))
+                        AssetDatabase.SaveAssetIfDirty(skyMat);
+                    MarkSceneDirty();
                 }
-                else
-                    failed.Add(kvp.Key);
             }
-
-            EditorUtility.SetDirty(skyMat);
-            AssetDatabase.SaveAssetIfDirty(skyMat);
-            MarkSceneDirty();
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(preview);
+            }
 
             return new
             {
@@ -457,6 +478,19 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 default:
                     return null;
             }
+        }
+
+        private static bool SameMaterialProperty(Material original, Material preview, string name)
+        {
+            var type = original.shader.GetPropertyType(original.shader.FindPropertyIndex(name));
+            return type switch
+            {
+                ShaderPropertyType.Texture => original.GetTexture(name) == preview.GetTexture(name),
+                ShaderPropertyType.Color => original.GetColor(name).Equals(preview.GetColor(name)),
+                ShaderPropertyType.Vector => original.GetVector(name).Equals(preview.GetVector(name)),
+                ShaderPropertyType.Int => original.GetInteger(name) == preview.GetInteger(name),
+                _ => original.GetFloat(name).Equals(preview.GetFloat(name)),
+            };
         }
 
         private static bool SetMaterialProperty(Material mat, string propName, JToken value)

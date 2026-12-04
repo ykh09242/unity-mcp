@@ -198,7 +198,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (pipelineAsset == null)
                 return new ErrorResponse("No render pipeline asset found.");
 
-            var ownershipError = GraphicsMutationGuard.Validate(pipelineAsset);
+            var ownershipError = GraphicsMutationGuard.Validate(pipelineAsset, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 

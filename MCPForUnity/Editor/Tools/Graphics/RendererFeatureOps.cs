@@ -98,7 +98,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (selectionError != null)
                 return selectionError;
             var rendererData = selection.Renderer;
-            var ownershipError = GraphicsMutationGuard.Validate(rendererData, requirePersistent: true);
+            var ownershipError = GraphicsMutationGuard.Validate(rendererData, requirePersistent: true, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -306,7 +306,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (selectionError != null)
                 return selectionError;
             var rendererData = selection.Renderer;
-            var ownershipError = GraphicsMutationGuard.Validate(rendererData);
+            var ownershipError = GraphicsMutationGuard.Validate(rendererData, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -433,7 +433,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (selectionError != null)
                 return selectionError;
             var rendererData = selection.Renderer;
-            var ownershipError = GraphicsMutationGuard.Validate(rendererData);
+            var ownershipError = GraphicsMutationGuard.Validate(rendererData, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -449,7 +449,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var feature = featuresList[targetIndex] as ScriptableObject;
             if (feature == null)
                 return new ErrorResponse($"Feature at index {targetIndex} is null.");
-            ownershipError = GraphicsMutationGuard.Validate(feature);
+            ownershipError = GraphicsMutationGuard.Validate(feature, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -489,7 +489,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (selectionError != null)
                 return selectionError;
             var rendererData = selection.Renderer;
-            var ownershipError = GraphicsMutationGuard.Validate(rendererData);
+            var ownershipError = GraphicsMutationGuard.Validate(rendererData, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -505,7 +505,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var feature = featuresList[targetIndex] as ScriptableObject;
             if (feature == null)
                 return new ErrorResponse($"Feature at index {targetIndex} is null.");
-            ownershipError = GraphicsMutationGuard.Validate(feature);
+            ownershipError = GraphicsMutationGuard.Validate(feature, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -545,7 +545,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (selectionError != null)
                 return selectionError;
             var rendererData = selection.Renderer;
-            var ownershipError = GraphicsMutationGuard.Validate(rendererData);
+            var ownershipError = GraphicsMutationGuard.Validate(rendererData, protectFile: true);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -677,8 +677,24 @@ namespace MCPForUnity.Editor.Tools.Graphics
 
         private static int ResolveFeatureIndex(System.Collections.IList featuresList, int? index, string name)
         {
-            if (index.HasValue && index.Value >= 0 && index.Value < featuresList.Count)
+            if (index.HasValue)
+            {
+                if (index.Value < 0 || index.Value >= featuresList.Count)
+                    return -1;
+                var selected = featuresList[index.Value] as ScriptableObject;
+                if (
+                    name != null
+                    && (
+                        selected == null
+                        || (
+                            !string.Equals(selected.name, name, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(selected.GetType().Name, name, StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                )
+                    return -1;
                 return index.Value;
+            }
 
             if (!string.IsNullOrEmpty(name))
             {

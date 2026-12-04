@@ -23,6 +23,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             float stepSize = requestedStepSize ?? Time.fixedDeltaTime;
             string targetStr = p.Get("target");
             string searchMethod = p.Get("search_method");
+            if (!GameObjectLookup.KnownSearchMethod(searchMethod).HasValue)
+                return new ErrorResponse($"Unknown search method '{searchMethod}'.");
 
             if (dimension != "3d" && dimension != "2d")
                 return new ErrorResponse($"Invalid dimension: '{dimension}'. Use '3d' or '2d'.");

@@ -681,13 +681,29 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("'settings' dict is required with at least one property to update.");
 
             var changes = new List<string>();
-            ApplyPanelSettingsProperties(ps, settingsObj, changes);
+            var configure = PreparePanelSettingsProperties(settingsObj, changes);
 
             if (changes.Count == 0)
                 return new ErrorResponse("No recognised properties were applied. Check the key names.");
 
-            EditorUtility.SetDirty(ps);
-            AssetDatabase.SaveAssetIfDirty(ps);
+            var preview = UnityEngine.Object.Instantiate(ps);
+            try
+            {
+                string before = EditorJsonUtility.ToJson(preview);
+                configure(preview);
+                if (EditorJsonUtility.ToJson(preview) != before)
+                {
+                    if (AssetPathUtility.PendingAssetEdits(ps) is string pending)
+                        return new ErrorResponse(pending);
+                    configure(ps);
+                    EditorUtility.SetDirty(ps);
+                    AssetDatabase.SaveAssetIfDirty(ps);
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(preview);
+            }
 
             return new SuccessResponse(
                 $"Updated PanelSettings at {path}",
@@ -754,11 +770,6 @@ namespace MCPForUnity.Editor.Tools
         ///   clearColor, colorClearValue, clearDepthStencil,
         ///   themeStyleSheet, dynamicAtlasSettings.
         /// </summary>
-        private static void ApplyPanelSettingsProperties(PanelSettings ps, JObject settings, List<string> changes)
-        {
-            PreparePanelSettingsProperties(settings, changes)(ps);
-        }
-
         private static Action<PanelSettings> PreparePanelSettingsProperties(JObject settings, List<string> changes)
         {
             Action<PanelSettings> apply = null;
