@@ -81,9 +81,9 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 // Include inactive objects so stop can address sources that were disabled after playback.
-                GameObject gameObject = GameObjectLookup.FindByTarget(target, searchMethod, includeInactive: true);
-                if (gameObject == null)
-                    return new ErrorResponse($"Target GameObject '{target}' was not found.");
+                var selectionError = GameObjectLookup.ResolveMutationTarget(target.ToString(), searchMethod, includeInactive: true, out var gameObject);
+                if (selectionError != null)
+                    return selectionError;
                 if (EditorUtility.IsPersistent(gameObject) || !gameObject.scene.IsValid() || !gameObject.scene.isLoaded)
                     return new ErrorResponse("'target' must be a GameObject in a loaded scene.");
                 if (!gameObject.TryGetComponent(out AudioSource source))
