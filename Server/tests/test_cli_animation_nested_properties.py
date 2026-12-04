@@ -106,3 +106,47 @@ def test_valid_representation_merge_and_native_response_preserved(dispatch, prop
     elif properties is not None:
         wire["properties"] = properties
     assert calls == [("manage_animation", wire)]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"expected_revision":"new","properties":{"expectedRevision":"old"}}',
+        '{"properties":{"expected_revision":"new","expected_revision":"old"}}',
+        '{"properties":{"motion":{"file_id":1,"fileId":2}}}',
+    ],
+)
+def test_raw_conflicting_edit_guards_never_reach_transport(dispatch, payload):
+    cli, calls, _ = dispatch
+    result = CliRunner().invoke(
+        cli, ["--no-project-context", "animation", "raw", "clip_delete_curve", "--params", payload]
+    )
+    assert result.exit_code != 0 and not calls
+
+
+@pytest.mark.parametrize("surface", ["raw", "batch"])
+def test_native_cli_duplicate_json_guard_is_refused_before_dispatch(dispatch, surface):
+    cli, calls, _ = dispatch
+    body = '{"action":"clip_delete_curve","properties":{"expected_revision":"stale","expected_revision":"fresh"}}'
+    args = (
+        ["raw", "manage_animation", body]
+        if surface == "raw"
+        else ["batch", "inline", '[{"tool":"manage_animation","params":' + body + "}]"]
+    )
+    result = CliRunner().invoke(cli, ["--no-project-context", *args])
+    assert result.exit_code != 0 and not calls
+    assert "duplicate" in result.output.lower() or "invalid json" in result.output.lower()
+
+
+def test_batch_duplicate_policy_applies_to_animation_members_only():
+    from cli.utils.parsers import native_json_params, parse_batch_commands
+
+    members = '[{"tool":"manage_animation","params":{"action":"ping"}},{"tool":"other","params":{"label":1,"label":2}}]'
+    expected = [
+        {"tool": "manage_animation", "params": {"action": "ping"}},
+        {"tool": "other", "params": {"label": 2}},
+    ]
+    assert parse_batch_commands(members) == expected
+    assert (
+        native_json_params("batch_execute", '{"commands":' + members + "}")["commands"] == expected
+    )

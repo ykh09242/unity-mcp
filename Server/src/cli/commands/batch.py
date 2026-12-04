@@ -9,7 +9,7 @@ from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
 from cli.utils.connection import run_command, handle_unity_errors
-from cli.utils.parsers import admit_json_inputs, parse_json_dict_or_exit, parse_json_list_or_exit
+from cli.utils.parsers import admit_json_inputs, parse_json_dict_or_exit, parse_batch_commands
 from cli.utils.input_errors import CLIInputError
 
 
@@ -20,7 +20,7 @@ def batch():
 
 
 def _batch_commands(value: str) -> list[Any]:
-    commands = parse_json_list_or_exit(value, "commands")
+    commands = parse_batch_commands(value)
     if len(commands) > ABSOLUTE_MAX_COMMANDS_PER_BATCH:
         raise CLIInputError(
             "invalid_batch_size",

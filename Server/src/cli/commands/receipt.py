@@ -7,7 +7,7 @@ from cli.utils.connection import handle_unity_errors, run_command
 from cli.utils.execution_receipts import execution_options, lookup_parameters, run_receipted_command
 from cli.utils.input_errors import CLIInputError
 from cli.utils.output import format_output
-from cli.utils.parsers import admit_raw_json_args, load_finite_json
+from cli.utils.parsers import admit_raw_json_args, native_json_params
 from services.execution_receipt_identity import JsonValue
 
 
@@ -76,7 +76,7 @@ def execute(
     config = get_config()
     options = execution_options(config, store_id, idempotency_key, retain_result)
     try:
-        parsed = load_finite_json(admit_raw_json_args(params))
+        parsed = native_json_params(command, admit_raw_json_args(params))
     except (ValueError, RecursionError):
         raise CLIInputError(
             "invalid_json_params", "Receipt command params must be finite JSON."

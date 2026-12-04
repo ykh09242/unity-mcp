@@ -194,6 +194,39 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreNotEqual("passed", verification.Value<string>("status"), verification.ToString());
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DuplicatePropertiesContainersPreserveCurve(bool canonicalFirst)
+        {
+            var guarded = new JObject { ["binding_id"] = Binding(x.propertyName)["binding_id"], ["expectedRevision"] = Curves()["revision"] };
+            var stale = new JObject { ["expected_revision"] = "older" };
+            var request = new JObject { ["action"] = "clip_delete_curve", ["clip_path"] = clipPath };
+            request[canonicalFirst ? "properties" : "Properties"] = canonicalFirst ? guarded : stale;
+            request[canonicalFirst ? "Properties" : "properties"] = canonicalFirst ? stale : guarded;
+            byte[] before = File.ReadAllBytes(clipPath);
+            var result = JObject.FromObject(ManageAnimation.HandleCommand(request));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.IsNotNull(AnimationUtility.GetEditorCurve(clip, x));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(clipPath));
+            Assert.IsFalse(EditorUtility.IsDirty(clip));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ConflictingRevisionAliasesPreserveCurveInEitherOrder(bool freshLast)
+        {
+            string revision = Curves().Value<string>("revision");
+            var properties = new JObject { ["binding_id"] = Binding(x.propertyName)["binding_id"] };
+            properties[freshLast ? "expected_revision" : "expectedRevision"] = freshLast ? "older" : revision;
+            properties[freshLast ? "expectedRevision" : "expected_revision"] = freshLast ? revision : "older";
+            byte[] before = File.ReadAllBytes(clipPath);
+            var response = Send("clip_delete_curve", properties, clipPath);
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.IsNotNull(AnimationUtility.GetEditorCurve(clip, x));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(clipPath));
+            Assert.IsFalse(EditorUtility.IsDirty(clip));
+        }
+
         private JObject Binding(string property) => (JObject)((JArray)Curves()["curves"]).Single(row => row.Value<string>("property") == property);
 
         private JObject Read(string id, int offset = 0, int pageSize = 100) =>
@@ -857,6 +890,47 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(2, first.transitions.Length);
             foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(controller)))
                 Undo.ClearUndo(asset);
+        }
+
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(false, false)]
+        public void RejectedGraphRevisionAndNestedMotionAliasesLeaveControllerUntouched(bool revisionConflict, bool freshFirst)
+        {
+            var controller = Controller(out var state, out _, out _, out _, out _);
+            string path = AssetDatabase.GetAssetPath(controller);
+            string revision = (string)Graph(controller)["revision"];
+            string clipId = Id(clip);
+            var motion = new JObject { ["guid"] = AssetDatabase.AssetPathToGUID(clipPath) };
+            var props = new JObject
+            {
+                ["state_id"] = Id(state),
+                ["changes"] = new JObject { ["motion"] = motion },
+            };
+            if (revisionConflict)
+            {
+                motion["file_id"] = clipId;
+                props["expected_revision"] = freshFirst ? revision : "stale";
+                props["expectedRevision"] = freshFirst ? "stale" : revision;
+            }
+            else
+            {
+                props["expected_revision"] = revision;
+                motion["file_id"] = freshFirst ? clipId : "999";
+                motion["fileId"] = freshFirst ? "999" : clipId;
+            }
+            var bytes = File.ReadAllBytes(path);
+            var originalMotion = state.motion;
+            bool dirty = EditorUtility.IsDirty(controller);
+            int undoGroup = Undo.GetCurrentGroup();
+            var reply = Send("controller_modify_state", props, controllerPath: path);
+            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+            StringAssert.Contains("onflicting", reply.ToString());
+            Assert.AreSame(originalMotion, state.motion);
+            Assert.AreEqual(dirty, EditorUtility.IsDirty(controller));
+            Assert.AreEqual(undoGroup, Undo.GetCurrentGroup());
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
         }
 
         [Test]

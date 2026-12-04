@@ -96,8 +96,9 @@ namespace MCPForUnityTests.EditMode.Tools
 
         [TestCase("remove_layer")]
         [TestCase("set_layer_weight")]
-        public void ExplicitIndexIgnoresMalformedUnusedName(string action)
+        public void ExplicitIndexRequiresValidSuppliedName(string action)
         {
+            var before = System.IO.File.ReadAllBytes(_path);
             JObject response = Send(
                 action,
                 new JObject
@@ -107,12 +108,9 @@ namespace MCPForUnityTests.EditMode.Tools
                     ["weight"] = -2f,
                 }
             );
-            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
-            Assert.AreEqual("False", response["data"].Value<string>("layerName"));
-            if (action == "set_layer_weight")
-                Assert.AreEqual(-2f, _controller.layers[1].defaultWeight);
-            else
-                Assert.AreEqual(2, _controller.layers.Length);
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            CollectionAssert.AreEqual(before, System.IO.File.ReadAllBytes(_path));
+            Assert.AreEqual(3, _controller.layers.Length);
         }
 
         [TestCase("null", AnimatorLayerBlendingMode.Override)]

@@ -10,6 +10,45 @@ namespace MCPForUnityTests.Editor.Tools
 {
     public class ControllerLayerSaveTests : NativeAssetSaveFixture
     {
+        [TestCase("controller_remove_layer", false)]
+        [TestCase("controller_remove_layer", true)]
+        [TestCase("controller_set_layer_weight", false)]
+        [TestCase("controller_set_layer_weight", true)]
+        public void BothLayerSelectorsMustAgree(string action, bool conflict)
+        {
+            string path = Folder + "/Selectors.controller";
+            var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
+            controller.AddLayer("Target");
+            controller.AddLayer("Other");
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssetIfDirty(controller);
+            var before = File.ReadAllBytes(path);
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["controller_path"] = path,
+                ["properties"] = new JObject
+                {
+                    ["layer_index"] = 1,
+                    ["layer_name"] = conflict ? "Other" : "Target",
+                    ["weight"] = 0.75,
+                },
+            };
+            var result = JObject.FromObject(ManageAnimation.HandleCommand(request));
+            Assert.AreEqual(!conflict, result.Value<bool>("success"), result.ToString());
+            if (conflict)
+            {
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+                Assert.IsFalse(EditorUtility.IsDirty(controller));
+            }
+            var saved = AssetDatabase.LoadAssetAtPath<AnimatorController>(ReadDiskCopy(path));
+            Assert.IsTrue(saved.layers.Any(layer => layer.name == "Other"));
+            if (action == "controller_remove_layer")
+                Assert.AreEqual(conflict, saved.layers.Any(layer => layer.name == "Target"));
+            else if (!conflict)
+                Assert.AreEqual(0.75f, saved.layers[1].defaultWeight);
+        }
+
         [TestCase("controller_add_layer", "sibling")]
         [TestCase("controller_add_layer", "clean")]
         [TestCase("controller_remove_layer", "sibling")]

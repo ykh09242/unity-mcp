@@ -61,11 +61,14 @@ def _finite_json_float(value: str) -> float:
     return number
 
 
-def load_finite_json(value: str) -> Any:
+def load_finite_json(value: str, *, object_pairs_hook=None) -> Any:
     """Parse JSON while rejecting non-finite numbers at every nesting level."""
     try:
         return json.loads(
-            value, parse_constant=_reject_json_constant, parse_float=_finite_json_float
+            value,
+            parse_constant=_reject_json_constant,
+            parse_float=_finite_json_float,
+            object_pairs_hook=object_pairs_hook,
         )
     except NonFiniteJsonError as error:
         # Only failed input needs a second pass to locate the field for domain diagnostics.
@@ -196,7 +199,7 @@ def parse_value_safe(value: str) -> Any:
 
 
 def parse_json_or_exit(
-    value: str, context: str = "parameter", *, raise_nonfinite: bool = False
+    value: str, context: str = "parameter", *, raise_nonfinite: bool = False, object_pairs_hook=None
 ) -> Any:
     """Parse JSON string, trying to fix common issues, or exit with error.
 
@@ -216,12 +219,12 @@ def parse_json_or_exit(
         CLIInputError: JSON is invalid after attempting fixes.
     """
     try:
-        return load_finite_json(value)
+        return load_finite_json(value, object_pairs_hook=object_pairs_hook)
     except json.JSONDecodeError:
         # Try to fix common shell quoting issues (single quotes, Python bools)
         try:
             fixed = _JSON_COMPAT_TOKENS.sub(_repair_json_token, value)
-            return load_finite_json(fixed)
+            return load_finite_json(fixed, object_pairs_hook=object_pairs_hook)
         except json.JSONDecodeError as e:
             raise CLIInputError(
                 "invalid_json_input",
@@ -243,7 +246,56 @@ def parse_json_or_exit(
         _json_input_error(f"Invalid JSON for {context}: non-finite number or excessive nesting.")
 
 
-def parse_json_dict_or_exit(value: str, context: str = "parameter") -> dict[str, Any]:
+def native_json_params(command, source):
+    """Check guarded native fields before a JSON decoder can collapse duplicate keys."""
+    from services.animator_actions import unique_animation_fields
+
+    if command.lower() == "manage_animation":
+        return load_finite_json(source, object_pairs_hook=unique_animation_fields)
+    if command.lower() in {"batch_execute", "batch_validate", "batch_apply_preview"}:
+        value = load_finite_json(source, object_pairs_hook=_batch_json_object)
+        if isinstance(value, dict):
+            validate_batch_animation_json(value.get("commands"))
+        return value
+    return load_finite_json(source)
+
+
+class _RepeatedBatchObject(dict):
+    """Preserve duplicate-key evidence until the batch member's tool is known."""
+
+
+def _batch_json_object(pairs):
+    value = dict(pairs)
+    return _RepeatedBatchObject(value) if len(value) != len(pairs) else value
+
+
+def validate_batch_animation_json(commands):
+    if not isinstance(commands, list):
+        return
+    pending = [
+        member
+        for member in commands
+        if isinstance(member, dict) and str(member.get("tool", "")).lower() == "manage_animation"
+    ]
+    while pending:
+        obj = pending.pop()
+        if isinstance(obj, _RepeatedBatchObject):
+            _json_input_error("Duplicate animation property in a batch member.")
+        if isinstance(obj, dict):
+            pending.extend(obj.values())
+        elif isinstance(obj, list):
+            pending.extend(obj)
+
+
+def parse_batch_commands(value):
+    commands = parse_json_list_or_exit(value, "commands", object_pairs_hook=_batch_json_object)
+    validate_batch_animation_json(commands)
+    return commands
+
+
+def parse_json_dict_or_exit(
+    value: str, context: str = "parameter", *, object_pairs_hook=None
+) -> dict[str, Any]:
     """Parse JSON object (dict), or exit with error.
 
     Like parse_json_or_exit, but ensures result is a dictionary.
@@ -258,7 +310,7 @@ def parse_json_dict_or_exit(value: str, context: str = "parameter") -> dict[str,
     Raises:
         CLIInputError: JSON is invalid or not an object.
     """
-    result = parse_json_or_exit(value, context)
+    result = parse_json_or_exit(value, context, object_pairs_hook=object_pairs_hook)
     if not isinstance(result, dict):
         _json_input_error(
             f"Invalid JSON for {context}: expected an object, got {type(result).__name__}"
@@ -266,7 +318,9 @@ def parse_json_dict_or_exit(value: str, context: str = "parameter") -> dict[str,
     return result
 
 
-def parse_json_list_or_exit(value: str, context: str = "parameter") -> list[Any]:
+def parse_json_list_or_exit(
+    value: str, context: str = "parameter", *, object_pairs_hook=None
+) -> list[Any]:
     """Parse JSON array (list), or exit with error.
 
     Like parse_json_or_exit, but ensures result is a list.
@@ -281,7 +335,7 @@ def parse_json_list_or_exit(value: str, context: str = "parameter") -> list[Any]
     Raises:
         CLIInputError: JSON is invalid or not an array.
     """
-    result = parse_json_or_exit(value, context)
+    result = parse_json_or_exit(value, context, object_pairs_hook=object_pairs_hook)
     if not isinstance(result, list):
         _json_input_error(
             f"Invalid JSON for {context}: expected an array, got {type(result).__name__}"

@@ -98,6 +98,12 @@ namespace MCPForUnity.Editor.Tools.Animation
                 if (layerIndex.Value == 0)
                     return new { success = false, message = "Cannot remove base layer (index 0)" };
 
+                if (@params["layerName"] != null)
+                {
+                    ValidateStringToken(@params["layerName"], "layerName");
+                    if (layerName != layers[layerIndex.Value].name)
+                        return new ErrorResponse("The supplied layerIndex and layerName identify different layers.");
+                }
                 layerName = layers[layerIndex.Value].name;
             }
             else
@@ -171,6 +177,12 @@ namespace MCPForUnity.Editor.Tools.Animation
                 if (layerIndex.Value < 0 || layerIndex.Value >= layers.Length)
                     return new { success = false, message = $"Layer index {layerIndex.Value} out of range (0-{layers.Length - 1})" };
 
+                if (@params["layerName"] != null)
+                {
+                    ValidateStringToken(@params["layerName"], "layerName");
+                    if (layerName != layers[layerIndex.Value].name)
+                        return new ErrorResponse("The supplied layerIndex and layerName identify different layers.");
+                }
                 layerName = layers[layerIndex.Value].name;
             }
             else

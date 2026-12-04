@@ -6,7 +6,12 @@ from pydantic import JsonValue
 from fastmcp import Context
 from mcp.types import ToolAnnotations
 
-from services.animator_actions import conflicting_clip_file_ids, guarded_animator_parameters
+from services.animator_actions import (
+    conflicting_clip_file_ids,
+    guarded_animator_parameters,
+    validate_animation_layers,
+    unique_animation_fields,
+)
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.utils import normalize_properties
@@ -87,6 +92,10 @@ def _round_trip_error(action: str, properties: dict[str, JsonValue] | None) -> s
             return "Animation round-trip request exceeds 1 MiB."
     except (ValueError, TypeError):
         return "Animation round trips require finite JSON-compatible values."
+    try:
+        validate_animation_layers(values)
+    except (ValueError, RecursionError) as exc:
+        return str(exc)
     offset = values.get("offset", 0)
     size = values.get("page_size", values.get("pageSize", 50))
     if type(offset) is not int or not 0 <= offset <= 16384:
@@ -217,11 +226,28 @@ async def manage_animation(
                 ),
             }
 
+    try:
+        if isinstance(properties, str):
+            properties = json.loads(properties, object_pairs_hook=unique_animation_fields)
+    except (ValueError, RecursionError) as err:
+        return {"success": False, "message": f"Invalid animation properties: {err}"}
     properties, properties_error = normalize_properties(properties)
     if properties_error:
         return {"success": False, "message": properties_error}
     if properties and conflicting_clip_file_ids(properties):
         return {"success": False, "message": "Conflicting aliases for clip_file_id."}
+
+    try:
+        validate_animation_layers(
+            properties or {},
+            {
+                key: value
+                for key, value in (("clipPath", clip_path), ("controllerPath", controller_path))
+                if value is not None
+            },
+        )
+    except (ValueError, RecursionError) as err:
+        return {"success": False, "message": str(err)}
 
     round_trip_error = _round_trip_error(action_normalized, properties)
     if round_trip_error:

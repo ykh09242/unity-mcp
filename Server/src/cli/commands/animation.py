@@ -10,7 +10,11 @@ from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit, parse_json_dict_or_exit, parse_value_safe
 from cli.utils.constants import SEARCH_METHOD_CHOICE_BASIC
-from services.animator_actions import conflicting_clip_file_ids
+from services.animator_actions import (
+    conflicting_clip_file_ids,
+    unique_animation_fields,
+    validate_animation_layers,
+)
 
 
 _TOP_LEVEL_KEYS = {
@@ -31,6 +35,8 @@ _clip_file_id_option = click.option(
 
 def _normalize_params(params: dict[str, Any]) -> dict[str, Any]:
     params = dict(params)
+    if sum(name.lower() == "properties" for name in params) > 1:
+        raise click.UsageError("Conflicting animation properties containers.")
     properties: dict[str, Any] = {}
     for key in list(params.keys()):
         # Keep operation controls at the wire boundary, where ambiguous spellings
@@ -41,7 +47,9 @@ def _normalize_params(params: dict[str, Any]) -> dict[str, Any]:
 
     existing = params.get("properties")
     if isinstance(existing, str):
-        existing = parse_json_dict_or_exit(existing, "properties")
+        existing = parse_json_dict_or_exit(
+            existing, "properties", object_pairs_hook=unique_animation_fields
+        )
     if existing is not None and not isinstance(existing, dict):
         print_error(
             f"Invalid JSON for properties: expected an object, got {type(existing).__name__}"
@@ -51,6 +59,14 @@ def _normalize_params(params: dict[str, Any]) -> dict[str, Any]:
     if conflicting_clip_file_ids(properties, existing or {}):
         print_error("Conflicting aliases for clip_file_id.")
         sys.exit(1)
+    try:
+        validate_animation_layers(
+            {k: v for k, v in params.items() if k != "properties" and v is not None},
+            properties,
+            existing or {},
+        )
+    except (ValueError, RecursionError) as exc:
+        raise click.UsageError(str(exc)) from exc
     if properties:
         if isinstance(existing, dict):
             params["properties"] = {**properties, **existing}
@@ -395,7 +411,7 @@ def clip_add_curve(
     keys = admit_json_inputs(keys=keys)["keys"]
 
     config = get_config()
-    keys_parsed = parse_json_list_or_exit(keys, "keys")
+    keys_parsed = parse_json_list_or_exit(keys, "keys", object_pairs_hook=unique_animation_fields)
 
     params: dict[str, Any] = {
         "action": "clip_add_curve",
@@ -443,7 +459,7 @@ def clip_set_curve(
     keys = admit_json_inputs(keys=keys)["keys"]
 
     config = get_config()
-    keys_parsed = parse_json_list_or_exit(keys, "keys")
+    keys_parsed = parse_json_list_or_exit(keys, "keys", object_pairs_hook=unique_animation_fields)
 
     params: dict[str, Any] = {
         "action": "clip_set_curve",
@@ -491,7 +507,7 @@ def clip_set_vector_curve(
     keys = admit_json_inputs(keys=keys)["keys"]
 
     config = get_config()
-    keys_parsed = parse_json_list_or_exit(keys, "keys")
+    keys_parsed = parse_json_list_or_exit(keys, "keys", object_pairs_hook=unique_animation_fields)
 
     params: dict[str, Any] = {
         "action": "clip_set_vector_curve",
@@ -805,7 +821,9 @@ def controller_add_transition(
         "layerIndex": layer_index,
     }
     if conditions is not None:
-        params["conditions"] = parse_json_list_or_exit(conditions, "conditions")
+        params["conditions"] = parse_json_list_or_exit(
+            conditions, "conditions", object_pairs_hook=unique_animation_fields
+        )
 
     result = run_command("manage_animation", _normalize_params(params), config)
     click.echo(format_output(result, config.format))
@@ -1161,7 +1179,9 @@ def animation_raw(
     extra_params = admit_json_inputs(extra_params=extra_params)["extra_params"]
 
     config = get_config()
-    parsed = parse_json_dict_or_exit(extra_params, "params")
+    parsed = parse_json_dict_or_exit(
+        extra_params, "params", object_pairs_hook=unique_animation_fields
+    )
 
     request_params: dict[str, Any] = {"action": action}
     if target:
@@ -1171,6 +1191,10 @@ def animation_raw(
     if search_method:
         request_params["searchMethod"] = search_method
 
+    try:
+        validate_animation_layers(request_params, parsed)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
     request_params.update(parsed)
     result = run_command("manage_animation", _normalize_params(request_params), config)
     click.echo(format_output(result, config.format))

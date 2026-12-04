@@ -31,7 +31,7 @@ from cli.utils.output import (
     print_info,
     print_success,
 )
-from cli.utils.parsers import admit_raw_json_args, load_finite_json
+from cli.utils.parsers import admit_raw_json_args, native_json_params
 from cli.utils.suggestions import format_suggestions, suggest_matches
 
 
@@ -329,7 +329,7 @@ def raw_command(ctx: Context, command_type: str, params: tuple):
     params_str = admit_raw_json_args(params)
 
     try:
-        params_dict = load_finite_json(params_str)
+        params_dict = native_json_params(command_type, params_str)
     except (ValueError, RecursionError) as e:
         raise CLIInputError("invalid_json_params", f"Invalid JSON params: {e}") from None
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -47,31 +48,30 @@ namespace MCPForUnity.Editor.Tools.Animation
             }
 
             var normalized = new JObject();
-            void AddParameter(JProperty prop)
-            {
-                string key = NormalizeKey(prop.Name, true);
-                if (key == "clipFileId" && normalized.TryGetValue(key, out var previous) && previous.ToString() != prop.Value.ToString())
-                    throw new ArgumentException("Conflicting aliases for clip_file_id.");
-                normalized[key] = NormalizeToken(prop.Value);
-            }
             var properties = ExtractProperties(source);
             if (properties != null)
             {
                 foreach (var prop in properties.Properties())
                 {
-                    AddParameter(prop);
+                    AddNormalized(normalized, prop, true);
                 }
             }
 
+            var top = new JObject();
             foreach (var prop in source.Properties())
             {
                 if (string.Equals(prop.Name, "properties", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
-                AddParameter(prop);
+                AddNormalized(top, prop, true);
             }
-
+            foreach (var prop in top.Properties())
+            {
+                if (normalized.TryGetValue(prop.Name, out var previous))
+                    CheckGuardOverlap(prop.Name, previous, prop.Value);
+                normalized[prop.Name] = prop.Value;
+            }
             return normalized;
         }
 
@@ -82,6 +82,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                 return null;
             }
 
+            if (source.Properties().Count(p => string.Equals(p.Name, "properties", StringComparison.OrdinalIgnoreCase)) > 1)
+                throw new JsonException("Conflicting animation properties containers.");
             if (!source.TryGetValue("properties", StringComparison.OrdinalIgnoreCase, out var token))
             {
                 return null;
@@ -101,7 +103,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 try
                 {
-                    return JObject.Parse(token.ToString());
+                    return JObject.Parse(token.ToString(), new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
                 }
                 catch (JsonException ex)
                 {
@@ -133,6 +135,55 @@ namespace MCPForUnity.Editor.Tools.Animation
             return key;
         }
 
+        private static void CheckGuardOverlap(string key, JToken previous, JToken value)
+        {
+            if (previous is JObject earlier && value is JObject later)
+            {
+                foreach (var item in later.Properties())
+                    if (earlier.TryGetValue(item.Name, out var prior))
+                        CheckGuardOverlap(item.Name, prior, item.Value);
+                return;
+            }
+            if (previous is JArray left && value is JArray right)
+            {
+                for (int i = 0; i < Math.Min(left.Count, right.Count); i++)
+                    CheckGuardOverlap(key, left[i], right[i]);
+                return;
+            }
+            if (
+                key.EndsWith("Id", StringComparison.Ordinal)
+                || key.EndsWith("Revision", StringComparison.Ordinal)
+                || key == "guid"
+                || key == "clipPath"
+                || key == "controllerPath"
+            )
+                RequireEqual(key, previous, value);
+        }
+
+        private static void AddNormalized(JObject normalized, JProperty property, bool allowAliases)
+        {
+            string key = NormalizeKey(property.Name, allowAliases);
+            JToken value = NormalizeToken(property.Value);
+            if (normalized.TryGetValue(key, out JToken previous))
+                RequireEqual(key, previous, value);
+            normalized[key] = value;
+        }
+
+        private static void RequireEqual(string key, JToken previous, JToken value)
+        {
+            if (!JToken.DeepEquals(previous, value))
+            {
+                bool fileId = key == "clipFileId" || key == "fileId";
+                bool equivalentId =
+                    fileId
+                    && (previous.Type == JTokenType.String || previous.Type == JTokenType.Integer)
+                    && (value.Type == JTokenType.String || value.Type == JTokenType.Integer)
+                    && previous.ToString() == value.ToString();
+                if (!equivalentId)
+                    throw new ArgumentException("Conflicting aliases for " + (key == "clipFileId" ? "clip_file_id" : key) + ".");
+            }
+        }
+
         private static JToken NormalizeToken(JToken token)
         {
             if (token == null)
@@ -145,7 +196,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 var normalized = new JObject();
                 foreach (var prop in obj.Properties())
                 {
-                    normalized[NormalizeKey(prop.Name, false)] = NormalizeToken(prop.Value);
+                    AddNormalized(normalized, prop, false);
                 }
                 return normalized;
             }
