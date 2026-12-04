@@ -765,6 +765,13 @@ def _poll_test_job(
         data = result.get("data", {})
         if not isinstance(data, dict):
             return
+        result_page = data.get("result_page")
+        if (
+            config.format == "table"
+            and isinstance(result_page, dict)
+            and result_page.get("next_cursor") is not None
+        ):
+            click.echo(f"next_cursor: {result_page['next_cursor']}")
         status = data.get("status", "unknown")
         if status == "succeeded":
             print_success("Tests completed successfully")

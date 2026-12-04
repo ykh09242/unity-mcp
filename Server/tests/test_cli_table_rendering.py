@@ -274,7 +274,8 @@ def test_sprite_info_and_inventory_retain_copyable_ids(monkeypatch, output):
         assert row["file_id"] in result.output and str(row["frame_index"]) in result.output
 
 
-def test_terminal_geometry_table_keeps_revision_and_both_write_selectors(monkeypatch):
+@pytest.mark.parametrize("output", ["text", "table", "json"])
+def test_terminal_geometry_keeps_revision_and_both_write_selectors(monkeypatch, output):
     import importlib
 
     sprite = importlib.import_module("cli.commands.sprite")
@@ -287,8 +288,51 @@ def test_terminal_geometry_table_keeps_revision_and_both_write_selectors(monkeyp
     )
     result = CliRunner().invoke(
         cli,
-        ["--no-project-context", "--format", "table", "sprite", "get-geometry", "Assets/Twins.png"],
+        ["--no-project-context", "--format", output, "sprite", "get-geometry", "Assets/Twins.png"],
     )
     assert result.exit_code == 0 and all(
         value in result.output for value in (rev, row["sprite_id"], row["file_id"])
     )
+
+
+@pytest.mark.parametrize("output,expected", [("text", 64), ("table", 64), ("json", 65)])
+def test_following_oversized_sprite_page_does_not_skip_frames(monkeypatch, output, expected):
+    import importlib
+
+    sprite = importlib.import_module("cli.commands.sprite")
+    requests = []
+
+    def page(cmd, params, config):
+        cursor = params["cursor"]
+        size = params["page_size"]
+        requests.append((cursor, size))
+        end = min(81, cursor + size)
+        return {
+            "success": True,
+            "slices": [
+                {"name": "Twin", "frame_index": i, "file_id": str(-9007199254741100 - i)}
+                for i in range(cursor, end)
+            ],
+            "next_cursor": end if end < 81 else None,
+        }
+
+    monkeypatch.setattr(sprite, "run_command", page)
+    args = [
+        "--no-project-context",
+        "--format",
+        output,
+        "sprite",
+        "info",
+        "Assets/Twins.png",
+        "--page-size",
+        "65",
+        "--cursor",
+    ]
+    runner = CliRunner()
+    first = runner.invoke(cli, [*args, "14"])
+    assert first.exit_code == 0, first.output
+    assert all(str(-9007199254741100 - i) in first.output for i in range(14, 14 + expected))
+    following = runner.invoke(cli, [*args, str(14 + expected)])
+    assert following.exit_code == 0, following.output
+    assert all(str(-9007199254741100 - i) in following.output for i in range(14 + expected, 81))
+    assert requests == [(14, expected), (14 + expected, expected)]

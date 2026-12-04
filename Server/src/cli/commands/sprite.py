@@ -74,12 +74,24 @@ def _geometry_command(action: str, path: str, **values: Any) -> None:
     click.echo(format_output(result, config.format))
     reply = result.get("data", result.get("result", result))
     if (
+        config.format == "table"
+        and action == "set_geometry"
+        and isinstance(reply, dict)
+        and reply.get("revision") is not None
+        and result.get("success") is not False
+    ):
+        click.echo(f"revision: {reply['revision']}")
+    if (
         action == "get_geometry"
-        and config.format == "table"
+        and config.format != "json"
         and isinstance(reply, dict)
         and isinstance(reply.get("sprites"), list)
     ):
-        if reply.get("next_cursor") is None and reply.get("revision") is not None:
+        if (
+            config.format == "table"
+            and reply.get("next_cursor") is None
+            and reply.get("revision") is not None
+        ):
             click.echo(f"revision: {reply['revision']}")
         for row in reply["sprites"]:
             if isinstance(row, dict):
@@ -143,7 +155,12 @@ def set_geometry(
 
 @sprite.command("info")
 @click.argument("path")
-@click.option("--page-size", type=int, default=None, help="Slices to list (1-4096, default 512).")
+@click.option(
+    "--page-size",
+    type=int,
+    default=None,
+    help="Slices to request (1-4096, default 512 for JSON, up to 64 per human-readable page).",
+)
 @click.option(
     "--cursor", type=int, default=None, help="Frame index to start at; pass back next_cursor."
 )
@@ -161,6 +178,8 @@ def info(path: str, page_size: Optional[int], cursor: Optional[int]):
         unity-mcp sprite info Assets/Sprites/atlas.png --cursor 512
     """
     config = get_config()
+    if config.format != "json" and (page_size is None or 1 <= page_size <= 4096):
+        page_size = min(64, page_size or 64)
     result = run_command(
         "manage_sprite", _params("get_info", path=path, page_size=page_size, cursor=cursor), config
     )
@@ -175,15 +194,13 @@ def info(path: str, page_size: Optional[int], cursor: Optional[int]):
     if config.format != "json" and isinstance(slices, list):
         display = {key: value for key, value in reply.items() if key != "slices"}
         click.echo(format_output(display, config.format))
-        for frame in slices[:64]:
+        for frame in slices:
             if isinstance(frame, dict):
                 index = frame.get("frame_index")
                 file_id = frame.get("file_id")
                 click.echo(
                     f"[{index if index is not None else 'unavailable'}] {frame.get('name', '')}  file_id={file_id if file_id is not None else 'unavailable'}  rect=({frame.get('x')}, {frame.get('y')}, {frame.get('width')}, {frame.get('height')})"
                 )
-        if len(slices) > 64:
-            click.echo(f"Showing 64 of {len(slices)} frames in this page.")
         return
     click.echo(format_output(result, config.format))
 
