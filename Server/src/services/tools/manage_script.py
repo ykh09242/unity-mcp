@@ -118,14 +118,14 @@ def _normalize_edit_coordinates(edit: dict[str, Any]) -> dict[str, Any]:
     if isinstance(rng, dict):
         rng = dict(rng)
         for end in ("start", "end"):
-            position = rng.get(end, {})
+            position = rng.get(end)
             if not isinstance(position, dict):
                 raise _EditCoordinateError(
                     end, "LSP position must contain line and character offsets"
                 )
             position = dict(position)
             for field in ("line", "character"):
-                position[field] = _edit_integer(position.get(field, 0), field)
+                position[field] = _edit_integer(position.get(field), field)
                 if position[field] < 0:
                     raise _EditCoordinateError(field, "LSP offsets must be nonnegative")
             rng[end] = position
@@ -157,8 +157,8 @@ def _lsp_position_to_line_col(lines: list[str], position: dict[str, int]) -> tup
     """Convert default LSP UTF-16 offsets to Unity's 1-based codepoint columns."""
     if not isinstance(position, dict):
         raise ValueError("LSP position must contain line and character offsets")
-    line = _edit_integer(position.get("line", 0), "line")
-    character = _edit_integer(position.get("character", 0), "character")
+    line = _edit_integer(position.get("line"), "line")
+    character = _edit_integer(position.get("character"), "character")
     if line < 0 or line >= len(lines) or character < 0:
         raise ValueError("LSP position is outside the document")
     text = lines[line].removesuffix("\r")
@@ -376,8 +376,8 @@ async def apply_text_edits(
             rng = e2.get("range")
             if isinstance(rng, dict):
                 # LSP defaults to UTF-16 offsets; explicit coordinates use codepoints.
-                s = rng.get("start", {})
-                t = rng.get("end", {})
+                s = rng.get("start")
+                t = rng.get("end")
                 try:
                     e2["startLine"], e2["startCol"] = _lsp_position_to_line_col(source_lines, s)
                     e2["endLine"], e2["endCol"] = _lsp_position_to_line_col(source_lines, t)

@@ -1697,10 +1697,10 @@ async def _apply_script_edits(
             for edit in lsp_edits:
                 rng = edit.pop("range")
                 edit["startLine"], edit["startCol"] = _lsp_position_to_line_col(
-                    source_lines, rng.get("start", {})
+                    source_lines, rng.get("start")
                 )
                 edit["endLine"], edit["endCol"] = _lsp_position_to_line_col(
-                    source_lines, rng.get("end", {})
+                    source_lines, rng.get("end")
                 )
         except (ValueError, TypeError, OverflowError) as exc:
             return _err("invalid_range", str(exc))

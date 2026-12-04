@@ -268,6 +268,54 @@ async def test_invalid_lsp_positions_do_not_write(monkeypatch, entrypoint, line,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ["apply_text_edits", "script_apply_edits", "ordered"])
+@pytest.mark.parametrize(
+    "endpoint,field",
+    [
+        ("start", None),
+        ("end", None),
+        ("start", "line"),
+        ("start", "character"),
+        ("end", "line"),
+        ("end", "character"),
+    ],
+)
+async def test_incomplete_lsp_range_is_rejected_before_document_access(
+    monkeypatch, entrypoint, endpoint, field
+):
+    module = (
+        importlib.import_module("services.tools.manage_script")
+        if entrypoint == "apply_text_edits"
+        else script_edits
+    )
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    reader, writer = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(module, "send_with_unity_instance", reader)
+    monkeypatch.setattr(module, "send_mutation", writer)
+    rng = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+    if field is None:
+        del rng[endpoint]
+    else:
+        del rng[endpoint][field]
+    edits = [{"range": rng, "newText": "Z"}]
+    if entrypoint == "apply_text_edits":
+        result = await module.apply_text_edits(AsyncMock(), "Assets/Scripts/Foo.cs", edits)
+    else:
+        if entrypoint == "ordered":
+            edits.insert(0, {"op": "anchor_insert", "anchor": "Foo", "text": "prefix"})
+        result = await module.script_apply_edits(
+            AsyncMock(),
+            "Foo",
+            "Assets/Scripts",
+            edits,
+            options={"mixed_order": "request"} if entrypoint == "ordered" else None,
+        )
+    assert result["success"] is False
+    reader.assert_not_awaited()
+    writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_text_regex_timeout_does_not_block_event_loop(script_transport, monkeypatch):
     # Given: actual bounded work with its own admission and an observed worker lifetime.
     reader, writer = script_transport
