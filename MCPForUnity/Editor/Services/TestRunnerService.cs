@@ -821,7 +821,7 @@ namespace MCPForUnity.Editor.Services
             var rows = new JArray(
                 dirty.Select(scene => new JObject
                 {
-                    ["handle"] = scene.handle,
+                    ["handle"] = UnityJsonSerializer.SceneHandle(scene),
                     ["path"] = scene.path,
                     ["name"] = scene.name,
                     ["outcome"] = "untouched",

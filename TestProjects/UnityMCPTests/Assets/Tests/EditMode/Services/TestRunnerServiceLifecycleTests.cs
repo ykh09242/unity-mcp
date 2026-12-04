@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
@@ -532,7 +533,9 @@ namespace MCPForUnityTests.Editor.Services
                 {
                     var job = Jobs[(string)reply["data"]["job_id"]];
                     var preparation = JObject.FromObject(TestJobManager.ToSerializable(job, false, false))["scene_preparation"];
-                    var row = preparation["scenes"].Single(item => (int)item["handle"] == owned.handle);
+                    var handle = UnityJsonSerializer.SceneHandle(owned);
+                    var row = preparation["scenes"].Single(item => JToken.DeepEquals(item["handle"], handle));
+                    Assert.AreEqual(JTokenType.Integer, row["handle"].Type);
                     Assert.AreEqual(owned.path, (string)row["path"]);
                     string outcome = scenario switch
                     {
