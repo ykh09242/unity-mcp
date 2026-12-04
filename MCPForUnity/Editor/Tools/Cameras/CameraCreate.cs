@@ -175,8 +175,14 @@ namespace MCPForUnity.Editor.Tools.Cameras
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
 
             string cameraRef = ParamCoercion.CoerceString(props["camera"], null);
-            var target = cameraRef == null ? null : CameraHelpers.ResolveGameObjectRef(cameraRef);
-            var cam = cameraRef == null ? CameraHelpers.FindMainCamera() : target?.GetComponent<UnityEngine.Camera>();
+            UnityEngine.Camera cam;
+            if (cameraRef == null)
+                cam = CameraHelpers.FindMainCamera();
+            else
+            {
+                var target = CameraHelpers.ResolveGameObjectRef(cameraRef);
+                cam = target != null ? target.GetComponent<UnityEngine.Camera>() : null;
+            }
             if (cam == null)
                 return new ErrorResponse("No Camera found to add CinemachineBrain to.");
 

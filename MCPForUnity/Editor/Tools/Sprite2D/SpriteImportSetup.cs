@@ -47,8 +47,8 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 return diagnostics.Fail("BAD_PARAM", $"'cursor' must be between 0 and {totalSlices}; got {cursor}.");
 
             var texture = AssetDatabase.LoadMainAssetAtPath(path) as Texture2D;
-            int? width = texture?.width;
-            int? height = texture?.height;
+            int? width = texture != null ? texture.width : (int?)null;
+            int? height = texture != null ? texture.height : (int?)null;
             var sourceScale = Vector2.one;
             if (importer != null)
             {
@@ -60,7 +60,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     sourceScale = new Vector2((float)sourceWidth / texture.width, (float)sourceHeight / texture.height);
             }
 
-            var sourceRects = importer?.spritesheet.ToLookup(slice => slice.name, slice => slice.rect, StringComparer.Ordinal);
+            var sourceRects = importer != null ? importer.spritesheet.ToLookup(slice => slice.name, slice => slice.rect, StringComparer.Ordinal) : null;
             var existingSlices = frames
                 .Skip(cursor)
                 .Take(pageSize)
@@ -190,9 +190,9 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 path,
                 width,
                 height,
-                sprite_mode = importer?.spriteImportMode.ToString(),
-                pixels_per_unit = importer?.spritePixelsPerUnit,
-                filter_mode = importer?.filterMode.ToString(),
+                sprite_mode = importer != null ? importer.spriteImportMode.ToString() : null,
+                pixels_per_unit = importer != null ? importer.spritePixelsPerUnit : (float?)null,
+                filter_mode = importer != null ? importer.filterMode.ToString() : null,
                 slice_count = totalSlices,
                 slices = existingSlices,
                 next_cursor = nextCursor,

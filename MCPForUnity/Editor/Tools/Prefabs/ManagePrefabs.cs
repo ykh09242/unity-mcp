@@ -2183,7 +2183,10 @@ namespace MCPForUnity.Editor.Tools.Prefabs
         {
             if (indices == null || indices.Length > 64)
                 return null;
-            Transform selected = AssetDatabase.LoadAssetAtPath<GameObject>(path)?.transform;
+            var root = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (root == null)
+                return null;
+            Transform selected = root.transform;
             foreach (int index in indices)
             {
                 if (selected == null || index < 0 || index >= selected.childCount)
