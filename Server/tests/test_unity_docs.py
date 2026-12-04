@@ -1014,16 +1014,18 @@ def test_build_asset_search_terms():
     """Extract meaningful search terms from query, infer filter types."""
     from services.tools.unity_docs import _build_asset_search_terms
 
-    # "Mesh2D shader" → search for *mesh2d* with filter_type=Shader
-    terms = _build_asset_search_terms("Mesh2D shader")
-    assert len(terms) >= 1
-    assert any("mesh2d" in t.get("search_pattern", "") for t in terms)
-    assert any(t.get("filter_type") == "Shader" for t in terms)
-
-    # "MeshRenderer 2D lights" → search for *meshrenderer*, *lights* (2d triggers keyword)
+    assert _build_asset_search_terms("material") == [{"filterType": "Material"}]
+    assert _build_asset_search_terms("Mesh2D shader") == [
+        {"searchPattern": "mesh2d", "filterType": "Shader"}
+    ]
     terms = _build_asset_search_terms("MeshRenderer 2D lights")
-    assert len(terms) >= 1
-    assert any("meshrenderer" in t.get("search_pattern", "") for t in terms)
+    assert terms == [{"searchPattern": "meshrenderer lights"}]
+    assert _build_asset_search_terms("Lit material") == [
+        {"filterType": "Material", "searchPattern": "lit"}
+    ]
+    assert _build_asset_search_terms("Frost Axe prefab") == [
+        {"filterType": "Prefab", "searchPattern": "frost axe"}
+    ]
 
     # "Physics.Raycast" → no asset search terms (no asset keywords)
     # (This won't be called since _should_search_assets returns False, but test the function)
@@ -1042,3 +1044,26 @@ async def test_empty_lookup_precedes_version_and_network(monkeypatch, arguments)
     assert result["success"] is False
     version.assert_not_awaited()
     fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_docs_search_requires_every_name_term_and_one_native_type(monkeypatch):
+    from unittest.mock import AsyncMock
+    from services.tools import unity_docs as docs
+    from transport import unity_transport
+
+    monkeypatch.setattr(
+        "services.tools.get_unity_instance_from_context", AsyncMock(return_value="Project")
+    )
+    names = ["Frost Sword", "Bronze Axe", "Frost Axe"]
+    rows = [
+        {"path": "Assets/" + name + ".prefab", "name": name, "assetType": "GameObject"}
+        for name in names
+    ]
+    send = AsyncMock(return_value={"success": True, "data": {"assets": rows}})
+    monkeypatch.setattr(unity_transport, "send_with_unity_instance", send)
+    result = await docs._search_assets(None, "Frost Axe prefab")
+    params = send.await_args.args[-1]
+    assert params["searchPattern"] == "frost axe" and params["filterType"] == "Prefab"
+    assert [row["name"] for row in result["assets"]] == ["Frost Axe"]
+    assert await docs._search_assets(None, "absent prefab") is None

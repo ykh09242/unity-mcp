@@ -46,6 +46,35 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void DocumentationNameAndTypeFilterRetainsTheMatchingAsset()
+        {
+            foreach (string name in new[] { "Frost Axe", "Frost Sword", "Bronze Axe" })
+                File.WriteAllText(_folder + "/" + name + ".txt", name);
+            var material = new UnityEngine.Material(UnityEngine.Shader.Find("Hidden/InternalErrorShader"));
+            string wrongType = _folder + "/Frost Axe.mat";
+            AssetDatabase.CreateAsset(material, wrongType);
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            JObject Lookup(string terms) =>
+                JObject.FromObject(
+                    ManageAsset.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "search",
+                            ["path"] = _folder,
+                            ["filterType"] = "TextAsset",
+                            ["searchPattern"] = terms,
+                        }
+                    )
+                );
+            var both = Lookup("frost axe");
+            Assert.IsTrue((bool)both["success"]);
+            var paths = both["data"]["assets"].Select(a => (string)a["path"]).ToArray();
+            CollectionAssert.Contains(paths, _folder + "/Frost Axe.txt");
+            CollectionAssert.DoesNotContain(paths, wrongType);
+            Assert.IsEmpty((JArray)Lookup("MissingReviewAsset")["data"]["assets"]);
+        }
+
+        [Test]
         public void HugePageNumber_ReturnsEmptyPageWithoutWrapping()
         {
             var response = Search(50, int.MaxValue);

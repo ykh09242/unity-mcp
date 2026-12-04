@@ -6,6 +6,7 @@ import inspect
 import logging
 import re
 import threading
+
 import time
 from html.parser import HTMLParser
 from typing import Annotated, Any, Optional, Literal
@@ -20,6 +21,7 @@ from pydantic import Field
 from core.config import config
 from services.tools import get_unity_instance_from_context
 from services.registry import mcp_for_unity_tool
+from services.declared_action_contracts import ASSET_SEARCH_WIRE
 from transport.legacy.unity_connection import get_unity_connection_pool, run_discovery
 from transport.plugin_hub import PluginHub
 
@@ -777,28 +779,24 @@ def _build_asset_search_terms(query: str) -> list[dict[str, str]]:
         :MAX_QUERIES
     ]
 
-    # Infer filter_type from keywords
-    filter_type = None
-    for w in words:
-        if w in _KEYWORD_TO_FILTER_TYPE:
-            filter_type = _KEYWORD_TO_FILTER_TYPE[w]
-            break
-
-    # Build search patterns: each non-stopword term as a separate search
-    searches = []
-    for term in terms:
-        if term in _ASSET_KEYWORDS:
-            continue  # Skip generic keywords like "shader" — they're too broad
-        params: dict[str, str] = {"search_pattern": f"*{term}*"}
-        if filter_type:
-            params["filter_type"] = filter_type
-        searches.append(params)
-
-    # If only keywords remain (e.g., "2D shader"), search by filter type alone
-    if not searches and filter_type:
-        searches.append({"filter_type": filter_type})
-
-    return searches
+    types = [
+        word for word in words if word in _KEYWORD_TO_FILTER_TYPE and word not in {"lit", "unlit"}
+    ]
+    filter_type = (
+        _KEYWORD_TO_FILTER_TYPE[types[0]]
+        if types
+        else next(
+            (_KEYWORD_TO_FILTER_TYPE[word] for word in words if word in _KEYWORD_TO_FILTER_TYPE),
+            None,
+        )
+    )
+    names = [word for word in terms if word not in _ASSET_KEYWORDS or word in {"lit", "unlit"}]
+    params = {}
+    if names:
+        params[ASSET_SEARCH_WIRE["search_pattern"]] = " ".join(names)
+    if filter_type:
+        params[ASSET_SEARCH_WIRE["filter_type"]] = filter_type
+    return [params] if params else []
 
 
 async def _search_assets(ctx: Any, query: str) -> dict[str, Any] | None:
@@ -814,7 +812,6 @@ async def _search_assets(ctx: Any, query: str) -> dict[str, Any] | None:
         if not search_terms:
             return None
 
-        # Run all search terms in parallel
         all_assets = []
         seen_paths: set[str] = set()
 
@@ -828,7 +825,20 @@ async def _search_assets(ctx: Any, query: str) -> dict[str, Any] | None:
                 search_params,
             )
             if isinstance(result, dict) and result.get("success"):
-                return result.get("data", {}).get("assets", [])
+                assets = result.get("data", {}).get("assets", [])
+                words = params.get(ASSET_SEARCH_WIRE["search_pattern"], "").casefold().split()
+                return [
+                    asset
+                    for asset in assets
+                    if isinstance(asset, dict)
+                    and all(
+                        word
+                        in str(
+                            asset.get("name") or asset.get("path", "").rsplit("/", 1)[-1]
+                        ).casefold()
+                        for word in words
+                    )
+                ]
             return []
 
         results = []

@@ -14,7 +14,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
-from services.declared_action_contracts import ASSET_REFERENCE_WIRE
+from services.declared_action_contracts import ASSET_REFERENCE_WIRE, ASSET_SEARCH_WIRE
 from services.registry.capability_adapter import capability_command
 from services.registry.action_contracts import used_by_actions
 from services.registry import mcp_for_unity_tool
@@ -610,8 +610,8 @@ async def manage_asset(
         "properties": properties,
         ASSET_REFERENCE_WIRE["destination"]: destination,
         "generatePreview": generate_preview,
-        "searchPattern": search_pattern,
-        "filterType": filter_type,
+        ASSET_SEARCH_WIRE["search_pattern"]: search_pattern,
+        ASSET_SEARCH_WIRE["filter_type"]: filter_type,
         "filterDateAfter": filter_date_after,
         ASSET_REFERENCE_WIRE["page_size"]: page_size,
         ASSET_REFERENCE_WIRE["page_number"]: page_number,

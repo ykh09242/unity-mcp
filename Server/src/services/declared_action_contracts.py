@@ -36,6 +36,7 @@ ASSET_REFERENCE_FIELDS: Final = (
     ("reference_cursor", "referenceCursor"),
 )
 ASSET_REFERENCE_WIRE: Final = dict(ASSET_REFERENCE_FIELDS)
+ASSET_SEARCH_WIRE: Final = {"search_pattern": "searchPattern", "filter_type": "filterType"}
 _MOVE_FIELDS: Final = ("path", "destination")
 _MOVE_RESULT: Final = (("path", "string"), ("verification", "object"))
 ASSET_MOVE_CONTRACTS: Final = {
