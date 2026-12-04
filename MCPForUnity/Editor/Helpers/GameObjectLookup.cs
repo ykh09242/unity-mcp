@@ -75,6 +75,66 @@ namespace MCPForUnity.Editor.Helpers
             return results.Count > 0 ? FindById(results[0]) : null;
         }
 
+        internal static ErrorResponse ResolveMutationTarget(
+            JToken targetToken,
+            string searchMethod,
+            bool includeInactive,
+            out GameObject target,
+            string parameter = "target"
+        )
+        {
+            string selector = targetToken.ToString();
+            var method =
+                string.IsNullOrEmpty(searchMethod) && (targetToken.Type == JTokenType.Integer || int.TryParse(selector, out _))
+                    ? SearchMethod.ById
+                    : ParseSearchMethod(searchMethod);
+            if (method == SearchMethod.ByPath && !includeInactive && PrefabStageUtility.GetCurrentPrefabStage() == null)
+                return ResolveActiveHierarchyTarget(selector, out target, parameter);
+
+            var matches = SearchGameObjects(method, selector, includeInactive, maxResults: 2);
+            target = matches.Count == 1 ? FindById(matches[0]) : null;
+            if (matches.Count > 1)
+                return AmbiguousMutationTarget(selector, parameter, matches[0], matches[1]);
+            return target != null ? null : new ErrorResponse($"GameObject '{selector}' for '{parameter}' not found.");
+        }
+
+        // GameObject.Find accepts active objects in all loaded scenes and treats '/' as a hierarchy separator.
+        // Keep its eligibility and path rules while looking for a second match before a write.
+        internal static ErrorResponse ResolveActiveHierarchyTarget(string selector, out GameObject target, string parameter = "target")
+        {
+            target = GameObject.Find(selector);
+            if (target == null)
+                return new ErrorResponse($"GameObject '{selector}' for '{parameter}' not found.");
+
+            bool rooted = selector.StartsWith("/", StringComparison.Ordinal);
+            string[] segments = (rooted ? selector.Substring(1) : selector).Split('/');
+            foreach (var candidate in UnityFindObjectsCompat.FindAll<GameObject>())
+            {
+                if (candidate == target)
+                    continue;
+                Transform current = candidate.transform;
+                int index = segments.Length - 1;
+                while (index >= 0 && current != null && current.name == segments[index])
+                {
+                    current = current.parent;
+                    index--;
+                }
+                if (index < 0 && (!rooted || current == null))
+                {
+                    var error = AmbiguousMutationTarget(selector, parameter, target.GetInstanceIDCompat(), candidate.GetInstanceIDCompat());
+                    target = null;
+                    return error;
+                }
+            }
+            return null;
+        }
+
+        private static ErrorResponse AmbiguousMutationTarget(string selector, string parameter, int first, int second) =>
+            new ErrorResponse(
+                $"GameObject '{selector}' for '{parameter}' is ambiguous. Specify the intended GameObject instance ID.",
+                new { parameter, instanceIDs = new[] { first, second } }
+            );
+
         /// <summary>
         /// Resolves an instance ID to a UnityEngine.Object.
         /// </summary>

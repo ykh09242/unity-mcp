@@ -39,7 +39,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             var p = new ToolParams(@params);
 
             var targetResult = p.GetRequired("target");
-            var errorObj = targetResult.GetOrError(out string targetStr);
+            var errorObj = targetResult.GetOrError(out _);
             if (errorObj != null)
                 return errorObj;
 
@@ -50,9 +50,9 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             string searchMethod = p.Get("search_method");
 
-            GameObject go = FindTarget(@params["target"], searchMethod);
-            if (go == null)
-                return new ErrorResponse($"Target GameObject '{targetStr}' not found.");
+            var selectionError = GameObjectLookup.ResolveMutationTarget(@params["target"], searchMethod, includeInactive: true, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             string dimensionParam = p.Get("dimension")?.ToLowerInvariant();
             bool is3D = go.GetComponent<Rigidbody>() != null;
@@ -99,9 +99,15 @@ namespace MCPForUnity.Editor.Tools.Physics
             GameObject connectedGo = null;
             if (!string.IsNullOrEmpty(connectedBodyTarget))
             {
-                connectedGo = FindTarget(new JValue(connectedBodyTarget), searchMethod);
-                if (connectedGo == null)
-                    return new ErrorResponse($"Connected body GameObject '{connectedBodyTarget}' not found.");
+                var connectedError = GameObjectLookup.ResolveMutationTarget(
+                    connectedBodyTarget,
+                    searchMethod,
+                    includeInactive: true,
+                    out connectedGo,
+                    "connected_body"
+                );
+                if (connectedError != null)
+                    return connectedError;
 
                 if (is2D)
                 {
@@ -156,15 +162,15 @@ namespace MCPForUnity.Editor.Tools.Physics
             var p = new ToolParams(@params);
 
             var targetResult = p.GetRequired("target");
-            var errorObj = targetResult.GetOrError(out string targetStr);
+            var errorObj = targetResult.GetOrError(out _);
             if (errorObj != null)
                 return errorObj;
 
             string searchMethod = p.Get("search_method");
 
-            GameObject go = FindTarget(@params["target"], searchMethod);
-            if (go == null)
-                return new ErrorResponse($"Target GameObject '{targetStr}' not found.");
+            var selectionError = GameObjectLookup.ResolveMutationTarget(@params["target"], searchMethod, includeInactive: true, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             string jointTypeStr = p.Get("joint_type");
             int? componentIndex = ParamCoercion.CoerceIntNullable(@params["componentIndex"] ?? @params["component_index"]);
@@ -344,15 +350,15 @@ namespace MCPForUnity.Editor.Tools.Physics
             var p = new ToolParams(@params);
 
             var targetResult = p.GetRequired("target");
-            var errorObj = targetResult.GetOrError(out string targetStr);
+            var errorObj = targetResult.GetOrError(out _);
             if (errorObj != null)
                 return errorObj;
 
             string searchMethod = p.Get("search_method");
 
-            GameObject go = FindTarget(@params["target"], searchMethod);
-            if (go == null)
-                return new ErrorResponse($"Target GameObject '{targetStr}' not found.");
+            var selectionError = GameObjectLookup.ResolveMutationTarget(@params["target"], searchMethod, includeInactive: true, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             string jointTypeStr = p.Get("joint_type");
             int? componentIndex = ParamCoercion.CoerceIntNullable(@params["componentIndex"] ?? @params["component_index"]);
@@ -420,32 +426,6 @@ namespace MCPForUnity.Editor.Tools.Physics
                     verification = verification.Observe(),
                 },
             };
-        }
-
-        private static GameObject FindTarget(JToken targetToken, string searchMethod)
-        {
-            if (targetToken == null)
-                return null;
-
-            if (!string.IsNullOrEmpty(searchMethod))
-                return GameObjectLookup.FindByTarget(targetToken, searchMethod, true);
-
-            if (targetToken.Type == JTokenType.Integer)
-            {
-                int instanceId = targetToken.ReadScalar<int>();
-                return GameObjectLookup.FindById(instanceId);
-            }
-
-            string targetStr = targetToken.ToString();
-
-            if (int.TryParse(targetStr, out int parsedId))
-            {
-                var byId = GameObjectLookup.FindById(parsedId);
-                if (byId != null)
-                    return byId;
-            }
-
-            return GameObjectLookup.FindByTarget(targetToken, searchMethod ?? "by_name", true);
         }
 
         private static Component ResolveJoint(GameObject go, string jointTypeStr, int? index, out int foundCount)

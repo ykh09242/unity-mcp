@@ -383,13 +383,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(target))
                 return new ErrorResponse("'target' (light GameObject name or instance ID) is required.");
 
-            GameObject go = null;
-            if (int.TryParse(target, out int instanceId))
-                go = GameObjectLookup.ResolveInstanceID(instanceId) as GameObject;
-            if (go == null)
-                go = GameObject.Find(target);
-            if (go == null)
-                return new ErrorResponse($"GameObject '{target}' not found.");
+            var selectionError = GraphicsHelpers.ResolveSceneTarget(target, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             if (!go.TryGetComponent(out Light light))
                 return new ErrorResponse($"'{go.name}' does not have a Light component.");

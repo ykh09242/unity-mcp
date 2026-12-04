@@ -113,9 +113,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(target))
                 return new ErrorResponse("'target' parameter is required (name or instanceID of a GameObject with ReflectionProbe).");
 
-            var go = FindGameObject(target);
-            if (go == null)
-                return new ErrorResponse($"GameObject '{target}' not found.");
+            var selectionError = GraphicsHelpers.ResolveSceneTarget(target, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             if (!go.TryGetComponent(out ReflectionProbe probe))
                 return new ErrorResponse($"GameObject '{go.name}' does not have a ReflectionProbe component.");
@@ -456,9 +456,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(target))
                 return new ErrorResponse("'target' parameter is required (name or instanceID of a GameObject with LightProbeGroup).");
 
-            var go = FindGameObject(target);
-            if (go == null)
-                return new ErrorResponse($"GameObject '{target}' not found.");
+            var selectionError = GraphicsHelpers.ResolveSceneTarget(target, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             if (!go.TryGetComponent(out LightProbeGroup probeGroup))
                 return new ErrorResponse($"GameObject '{go.name}' does not have a LightProbeGroup component.");
@@ -655,22 +655,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 if (created != null && (!Lightmapping.TryGetLightingSettings(out var assigned) || assigned != created))
                     UnityEngine.Object.DestroyImmediate(created);
             }
-        }
-
-        // --- Helper: Find a GameObject by name or instanceID ---
-        private static GameObject FindGameObject(string target)
-        {
-            if (string.IsNullOrEmpty(target))
-                return null;
-
-            if (int.TryParse(target, out int instanceId))
-            {
-                var byId = GameObjectLookup.ResolveInstanceID(instanceId) as GameObject;
-                if (byId != null)
-                    return byId;
-            }
-
-            return GameObject.Find(target);
         }
 
         // --- Helper: Read bounceCount with version fallback ---

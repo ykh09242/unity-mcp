@@ -189,9 +189,9 @@ namespace MCPForUnity.Editor.Tools.Physics
             string searchMethod = p.Get("search_method");
             string dimensionParam = p.Get("dimension")?.ToLowerInvariant();
 
-            var go = FindTarget(targetToken, searchMethod);
-            if (go == null)
-                return new ErrorResponse($"GameObject not found: '{targetToken}'.");
+            var selectionError = GameObjectLookup.ResolveMutationTarget(targetToken.ToString(), searchMethod, includeInactive: false, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             bool has3D = go.GetComponent<Rigidbody>() != null;
             bool has2D = go.GetComponent<Rigidbody2D>() != null;

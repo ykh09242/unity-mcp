@@ -105,6 +105,11 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return derivedTypes.Where(t => !t.IsAbstract && !t.IsGenericType).OrderBy(t => t.Name).ToList();
         }
 
+        internal static ErrorResponse ResolveSceneTarget(string selector, out GameObject target) =>
+            int.TryParse(selector, out _)
+                ? GameObjectLookup.ResolveMutationTarget(selector, "by_id", includeInactive: true, out target)
+                : GameObjectLookup.ResolveActiveHierarchyTarget(selector, out target);
+
         internal static Component FindVolume(JObject parameters, out ErrorResponse error, bool requireUnique = true)
         {
             error = null;

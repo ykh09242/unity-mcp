@@ -14,15 +14,15 @@ namespace MCPForUnity.Editor.Tools.Physics
             var p = new ToolParams(@params);
 
             var targetResult = p.GetRequired("target");
-            var errorObj = targetResult.GetOrError(out string targetStr);
+            var errorObj = targetResult.GetOrError(out _);
             if (errorObj != null)
                 return errorObj;
 
             string searchMethod = p.Get("search_method");
 
-            GameObject go = FindTarget(@params["target"], searchMethod);
-            if (go == null)
-                return new ErrorResponse($"Target GameObject '{targetStr}' not found.");
+            var selectionError = GameObjectLookup.ResolveMutationTarget(@params["target"], searchMethod, includeInactive: true, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             // Detect dimension
             string dimensionParam = p.Get("dimension")?.ToLowerInvariant();
@@ -287,32 +287,6 @@ namespace MCPForUnity.Editor.Tools.Physics
                     upwards_modifier = upwardsModifier,
                 },
             };
-        }
-
-        private static GameObject FindTarget(JToken targetToken, string searchMethod)
-        {
-            if (targetToken == null)
-                return null;
-
-            if (!string.IsNullOrEmpty(searchMethod))
-                return GameObjectLookup.FindByTarget(targetToken, searchMethod, true);
-
-            if (targetToken.Type == JTokenType.Integer)
-            {
-                int instanceId = targetToken.ReadScalar<int>();
-                return GameObjectLookup.FindById(instanceId);
-            }
-
-            string targetStr = targetToken.ToString();
-
-            if (int.TryParse(targetStr, out int parsedId))
-            {
-                var byId = GameObjectLookup.FindById(parsedId);
-                if (byId != null)
-                    return byId;
-            }
-
-            return GameObjectLookup.FindByTarget(targetToken, searchMethod ?? "by_name", true);
         }
     }
 }

@@ -85,9 +85,9 @@ namespace MCPForUnity.Editor.Tools.Physics
             string colliderType = p.Get("collider_type");
             int? componentIndex = ParamCoercion.CoerceIntNullable(p.GetRaw("componentIndex") ?? p.GetRaw("component_index"));
 
-            var go = FindTarget(targetToken, searchMethod);
-            if (go == null)
-                return new ErrorResponse($"GameObject not found: '{targetToken}'.");
+            var selectionError = GameObjectLookup.ResolveMutationTarget(targetToken.ToString(), searchMethod, includeInactive: false, out var go);
+            if (selectionError != null)
+                return selectionError;
 
             // Try to load as 3D physics material first
 #if UNITY_6000_0_OR_NEWER
@@ -509,21 +509,6 @@ namespace MCPForUnity.Editor.Tools.Physics
         // =====================================================================
         // Assign helpers
         // =====================================================================
-
-        private static GameObject FindTarget(JToken target, string searchMethod)
-        {
-            if (!string.IsNullOrEmpty(searchMethod))
-                return GameObjectLookup.FindByTarget(target, searchMethod);
-
-            if (int.TryParse(target.ToString(), out int id))
-            {
-                var byId = GameObjectLookup.FindById(id);
-                if (byId != null)
-                    return byId.activeInHierarchy ? byId : null;
-            }
-
-            return GameObjectLookup.FindByTarget(target, "by_name");
-        }
 
         private static Collider FindCollider3D(GameObject go, string colliderType, int? index = null)
         {

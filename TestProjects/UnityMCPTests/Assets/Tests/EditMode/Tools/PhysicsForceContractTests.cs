@@ -1,9 +1,11 @@
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Tools.Physics;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace MCPForUnityTests.Editor.Tools
 {
@@ -273,6 +275,55 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(removeResult.Value<bool>("success"), removeResult.ToString());
             Assert.IsTrue(selected == idBody ? idJoint == null : namedJoint == null);
             Assert.IsTrue(selected == idBody ? namedJoint != null : idJoint != null);
+        }
+
+        [TestCase("apply_force")]
+        [TestCase("add_joint")]
+        public void OutOfRangeIntegerDoesNotSelectNumericName(string action)
+        {
+            const string numericName = "2147483648";
+            foreach (var go in UnityEngine.Resources.FindObjectsOfTypeAll<GameObject>())
+                if (go != null && go.scene.IsValid() && go.name == numericName)
+                    Assert.Ignore("An existing numeric-name GameObject must be preserved.");
+            var other = Body("PhysicsContract_OtherNumericControl");
+            var named = Body(numericName);
+            var request = new JObject { ["action"] = action, ["target"] = JToken.Parse(numericName) };
+            if (action == "apply_force")
+                request["force"] = new JArray(7, 0, 0);
+            else
+                request["joint_type"] = "fixed";
+            Assert.AreEqual(JTokenType.Integer, request["target"].Type);
+            JArray State(GameObject go)
+            {
+                var state = new JArray(go.GetComponents<Joint>().Length);
+#if UNITY_2022_2_OR_NEWER
+                Vector3 force = go.GetComponent<Rigidbody>().GetAccumulatedForce();
+                state.Add(new JArray(force.x, force.y, force.z));
+#endif
+                return state;
+            }
+            var before = new JArray(State(other), State(named));
+            var response = JObject.FromObject(ManagePhysics.HandleCommand(request));
+            // Older packages report the rejected integer through ManagePhysics's exception logger.
+            if (response.Value<string>("error")?.Contains("Invalid parameter 'target': expected Int32, got Integer.") == true)
+                LogAssert.Expect(
+                    LogType.Error,
+                    new Regex(
+                        $@"\[ManagePhysics\] Action '{action}' failed: System\.ArgumentException: Invalid parameter 'target': expected Int32, got Integer\."
+                    )
+                );
+            var after = new JArray(State(other), State(named));
+            TestContext.Out.WriteLine(
+                new JObject
+                {
+                    ["request"] = request,
+                    ["response"] = response,
+                    ["before"] = before,
+                    ["after"] = after,
+                }.ToString(Newtonsoft.Json.Formatting.None)
+            );
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.IsTrue(JToken.DeepEquals(before, after), after.ToString());
         }
     }
 }
