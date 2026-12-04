@@ -1,0 +1,143 @@
+using System.IO;
+using System.Linq;
+using MCPForUnity.Editor.Tools.Animation;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.Animations;
+
+namespace MCPForUnityTests.Editor.Tools
+{
+    public class ControllerLayerSaveTests : NativeAssetSaveFixture
+    {
+        [TestCase("controller_add_layer", "sibling")]
+        [TestCase("controller_add_layer", "clean")]
+        [TestCase("controller_remove_layer", "sibling")]
+        [TestCase("controller_remove_layer", "clean")]
+        [TestCase("controller_set_layer_weight", "sibling")]
+        [TestCase("controller_set_layer_weight", "clean")]
+        [TestCase("controller_add_layer", "raw")]
+        public void LayerEditPreservesPendingChanges(string action, string edit)
+        {
+            string path = Folder + "/Target.controller";
+            bool raw = edit == "raw";
+            var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
+            var baseMachine = controller.layers[0].stateMachine;
+            AnimatorState sibling = null;
+            if (!raw)
+            {
+                sibling = baseMachine.AddState("Unrelated");
+                controller.AddLayer("Existing");
+                var layers = controller.layers;
+                layers[1].defaultWeight = 0.25f;
+                controller.layers = layers;
+                EditorUtility.SetDirty(controller);
+                AssetDatabase.SaveAssetIfDirty(controller);
+                Assert.IsTrue(AssetDatabase.LoadAllAssetsAtPath(path).All(obj => !EditorUtility.IsDirty(obj)));
+            }
+            byte[] before = File.ReadAllBytes(path);
+            var initial = Graph(controller);
+            string mainId = Identity(controller);
+            string baseId = Identity(baseMachine);
+            string siblingId = raw ? null : Identity(sibling);
+            string selectedId = raw ? null : Identity(controller.layers[1].stateMachine);
+            var originalIds = AssetDatabase.LoadAllAssetsAtPath(path).Select(Identity).ToArray();
+            if (edit == "sibling")
+            {
+                sibling.speed = 3.5f;
+                EditorUtility.SetDirty(sibling);
+            }
+            Assert.AreEqual(raw, EditorUtility.IsDirty(controller));
+            Assert.AreEqual(raw, EditorUtility.IsDirty(baseMachine));
+            if (!raw)
+                Assert.AreEqual(edit == "sibling", EditorUtility.IsDirty(sibling));
+            EditExternalFile();
+            var request = new JObject { ["action"] = action, ["controllerPath"] = path };
+            if (raw)
+            {
+                request["clipPath"] = null;
+                request["stateName"] = "OwnedState";
+                request["parameterName"] = "OwnedParameter";
+                request["layerName"] = "OwnedLayer";
+            }
+            else
+            {
+                var properties = new JObject { ["layerName"] = action == "controller_add_layer" ? "Requested" : "Existing" };
+                if (action != "controller_remove_layer")
+                    properties["weight"] = 0.75f;
+                request["properties"] = properties;
+            }
+            TestContext.WriteLine("request=" + request.ToString(Newtonsoft.Json.Formatting.None));
+            var response = JObject.FromObject(ManageAnimation.HandleCommand(request));
+            bool success = response.Value<bool>("success");
+            bool changed = !before.SequenceEqual(File.ReadAllBytes(path));
+            bool dirtyMain = EditorUtility.IsDirty(controller);
+            bool dirtyBase = EditorUtility.IsDirty(baseMachine);
+            bool dirtySibling = sibling != null && EditorUtility.IsDirty(sibling);
+            var live = Graph(controller);
+            var retainedIds = AssetDatabase.LoadAllAssetsAtPath(path).Select(Identity).ToArray();
+            Assert.AreEqual(mainId, Identity(controller));
+            Assert.AreEqual(baseId, Identity(controller.layers[0].stateMachine));
+            if (!raw)
+            {
+                Assert.AreEqual(siblingId, Identity(baseMachine.states.Single().state));
+                if (!success || action != "controller_remove_layer")
+                    Assert.AreEqual(selectedId, Identity(controller.layers[1].stateMachine));
+            }
+            AssertExternalFilePreserved();
+            var disk = Graph(AssetDatabase.LoadAssetAtPath<AnimatorController>(ReadDiskCopy(path)));
+            string observed =
+                $"response={response} changed={changed} dirtyMain={dirtyMain} dirtyBase={dirtyBase} dirtySibling={dirtySibling} live={live} disk={disk}";
+            TestContext.WriteLine(observed);
+            if (raw)
+                Assert.IsFalse(success, observed);
+            if (edit == "clean")
+                Assert.IsTrue(success, observed);
+            if (!success)
+            {
+                StringAssert.IsMatch("(?i)dirty|unsaved|pending", response.ToString(), observed);
+                CollectionAssert.AreEquivalent(originalIds, retainedIds, observed);
+            }
+            var expectedDisk = (JObject)initial.DeepClone();
+            var expectedLayers = (JArray)expectedDisk["layers"];
+            if (success && action == "controller_add_layer")
+                expectedLayers.Add(
+                    new JObject
+                    {
+                        ["name"] = "Requested",
+                        ["machine"] = "Requested",
+                        ["weight"] = 0.75f,
+                    }
+                );
+            else if (success && action == "controller_remove_layer")
+                expectedLayers.RemoveAt(1);
+            else if (success)
+                expectedLayers[1]["weight"] = 0.75f;
+            var expectedLive = (JObject)expectedDisk.DeepClone();
+            if (edit == "sibling")
+                expectedLive["speeds"][0] = 3.5f;
+            if (raw)
+                expectedLayers.Clear();
+            Assert.IsTrue(JToken.DeepEquals(expectedLive, live), observed);
+            Assert.IsTrue(JToken.DeepEquals(expectedDisk, disk), observed);
+            Assert.AreEqual(success, changed, observed);
+            Assert.AreEqual(raw, dirtyMain, observed);
+            Assert.AreEqual(raw, dirtyBase, observed);
+            Assert.AreEqual(edit == "sibling", dirtySibling, observed);
+        }
+
+        private static JObject Graph(AnimatorController controller) =>
+            new JObject
+            {
+                ["layers"] = new JArray(
+                    controller.layers.Select(l => new JObject
+                    {
+                        ["name"] = l.name,
+                        ["machine"] = l.stateMachine.name,
+                        ["weight"] = l.defaultWeight,
+                    })
+                ),
+                ["speeds"] = new JArray(controller.layers.SelectMany(l => l.stateMachine.states).Select(s => s.state.speed)),
+            };
+    }
+}

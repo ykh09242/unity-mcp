@@ -564,7 +564,7 @@ namespace MCPForUnityTests.Editor.Tools
         {
             string controllerPath = folder + "/Target.controller";
             string materialPath = folder + "/Target.mat";
-            if (action == "controller_add_state" || action == "controller_add_parameter")
+            if (action.StartsWith("controller_add_", StringComparison.Ordinal))
             {
                 var created = JObject.FromObject(
                     ManageAnimation.HandleCommand(new JObject { ["action"] = "controller_create", ["controllerPath"] = controllerPath })
@@ -572,8 +572,6 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsTrue(created.Value<bool>("success"), created.ToString());
                 Assert.IsFalse(EditorUtility.IsDirty(AssetDatabase.LoadMainAssetAtPath(controllerPath)));
             }
-            else if (action == "controller_add_layer")
-                AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
             if (action == "asset_modify")
                 AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), materialPath);
             unrelated.frameRate = 17;

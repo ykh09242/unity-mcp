@@ -37,7 +37,8 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             AnimatorLayerBlendingMode blendingMode = blendingModeStr == "additive" ? AnimatorLayerBlendingMode.Additive : AnimatorLayerBlendingMode.Override;
 
-            AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new ErrorResponse(pending);
             Undo.RecordObject(controller, "Add Layer");
             controller.AddLayer(layerName);
 
@@ -119,7 +120,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                     return new { success = false, message = $"Cannot remove base layer '{layerName}'" };
             }
 
-            AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new ErrorResponse(pending);
             Undo.RecordObject(controller, "Remove Layer");
             controller.RemoveLayer(layerIndex.Value);
 
@@ -188,7 +190,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                     return new { success = false, message = $"Layer '{layerName}' not found" };
             }
 
-            AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new ErrorResponse(pending);
             Undo.RecordObject(controller, "Set Layer Weight");
             var layer = layers[layerIndex.Value];
             layer.defaultWeight = weight;
