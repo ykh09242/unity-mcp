@@ -1012,6 +1012,7 @@ Read or write player settings. Properties: product_name, company_name, version, 
 | property_name | text | required | nargs=1 | — | — |  |
 | --value / -v | text | optional | nargs=1 | — | — | Value to set. Omit to read. |
 | --target / -t | text | optional | nargs=1 | — | — | Build target for platform-specific settings |
+| --subtarget | choice: player, server | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp build status`
