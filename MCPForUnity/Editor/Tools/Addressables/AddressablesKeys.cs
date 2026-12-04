@@ -6,6 +6,7 @@ using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Addressables
 {
@@ -136,8 +137,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 .EnumerateFiles(path, "*.*", SearchOption.AllDirectories)
                 .Select(file => file.Replace('\\', '/'))
                 .Where(file =>
-                    (bool)valid.Invoke(null, new object[] { file })
-                    && !(bool)scenes.Invoke(null, new object[] { new GUID(AssetDatabase.AssetPathToGUID(file)) })
+                    (bool)valid.Invoke(null, new object[] { file }) && !(bool)scenes.Invoke(null, new object[] { AssetDatabase.GUIDFromAssetPath(file) })
                 );
         }
 
