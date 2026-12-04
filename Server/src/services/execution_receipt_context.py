@@ -75,14 +75,18 @@ def submit_owned_executor(loop, executor, function: Callable[..., T], *args) -> 
     """
     from services.registry.operation_context import capture_operation_worker, current_operation
     from transport.command_resume import queued_origin
+    from transport.command_budget import status_observation
 
     owner = execution_owner.get()
     origin = queued_origin.get()
-    if owner is None and current_operation.get() is None and origin is None:
+    observation = status_observation.get()
+    if owner is None and current_operation.get() is None and origin is None and observation is None:
         return loop.run_in_executor(executor, function, *args)
     # Existing executor callers had no request Context. Restore only the opaque
     # ownership handle; never copy HTTP request/header or SDK session material.
     context = Context()
+    if observation is not None:
+        context.run(status_observation.set, observation)
     if origin is not None:
         context.run(queued_origin.set, origin)
     operation_pin = capture_operation_worker(context)

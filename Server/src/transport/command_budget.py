@@ -18,6 +18,15 @@ if TYPE_CHECKING:
     from transport.editor_state_store import EditorStateClock
 
 
+status_observation: ContextVar[dict | None] = ContextVar("status_observation", default=None)
+
+
+def record_status_dispatch(command, **details):
+    observation = status_observation.get()
+    if observation is not None and observation["command"] == command:
+        observation.update(status_frame_dispatched=True, **details)
+
+
 def command_outcome_unknown(command: str, detail: str, **context: Any) -> dict[str, Any]:
     """A lost transport reply is not evidence that Unity did not execute."""
     return MCPResponse(
@@ -72,6 +81,7 @@ class _CommandBudget:
     wire_timed_out: bool = False
     test_job_id: str | None = None
     test_target: str | None = None
+    status_read: dict | None = None
 
     def execution_evidence(self) -> _CommandBudget:
         current = self.active.execution_evidence() if self.active is not None else self
@@ -81,6 +91,10 @@ class _CommandBudget:
         return max(0.0, self.expires_at - asyncio.get_running_loop().time())
 
     def timeout_response(self, command: str) -> dict[str, Any]:
+        if command == "wait_for_operation" and self.status_read is not None:
+            from services.tools.wait_for_operation import expired_status
+
+            return expired_status(self.status_read)
         evidence = self.execution_evidence()
         if evidence is not self:
             return evidence.timeout_response(command)

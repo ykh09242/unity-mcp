@@ -117,7 +117,15 @@ async def set_active_instance(
         try:
             async with asyncio.timeout_at(deadline):
                 target = await capture_observation_target(
-                    resolved, sessions_by_instance.get(resolved), user_id, deadline=deadline
+                    resolved,
+                    sessions_by_instance.get(resolved),
+                    user_id,
+                    deadline=deadline,
+                    **(
+                        {"original": next((row for row in instances if row.id == resolved), None)}
+                        if transport != "http"
+                        else {}
+                    ),
                 )
         except Exception:
             pass  # Unavailable optional observation must not prevent selection.

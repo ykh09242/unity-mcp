@@ -326,6 +326,13 @@ class UnityInstanceMiddleware(Middleware):
             )
             return candidate
 
+    @staticmethod
+    async def _remember_endpoint(ctx, resolved, rows):
+        selected = next((row for row in rows if row.id == resolved), None)
+        if selected is not None and hasattr(ctx, "set_state"):
+            await ctx.set_state("unity_discovered_endpoint", selected, serializable=False)
+        return resolved
+
     async def _discover_instances(self, ctx) -> list:
         """
         Return running Unity instances across both HTTP (PluginHub) and stdio transports.
@@ -337,7 +344,7 @@ class UnityInstanceMiddleware(Middleware):
         transport = (config.transport_mode or "stdio").lower()
         results: list = []
 
-        if PluginHub.is_configured():
+        if transport == "http" and PluginHub.is_configured():
             try:
                 user_id = None
                 get_state_fn = getattr(ctx, "get_state", None)
@@ -345,7 +352,7 @@ class UnityInstanceMiddleware(Middleware):
                     user_id = await get_state_fn("user_id")
                 sessions_data = await PluginHub.get_sessions(user_id=user_id)
                 sessions = sessions_data.sessions or {}
-                for session_info in sessions.values():
+                for session_id, session_info in sessions.items():
                     project = getattr(session_info, "project", None) or "Unknown"
                     hash_value = getattr(session_info, "hash", None)
                     if hash_value:
@@ -354,6 +361,7 @@ class UnityInstanceMiddleware(Middleware):
                                 id=f"{project}@{hash_value}",
                                 hash=hash_value,
                                 name=project,
+                                session_id=session_id,
                             )
                         )
             except Exception as exc:
@@ -398,7 +406,9 @@ class UnityInstanceMiddleware(Middleware):
         if type(value) is int:
             # Refuse HTTP integers before discovery or any reconnect work.
             instances = [] if transport == "http" else await self._discover_instances(ctx)
-            return resolve_discovered_instance(value, instances, transport)
+            return await self._remember_endpoint(
+                ctx, resolve_discovered_instance(value, instances, transport), instances
+            )
         if not isinstance(value, str):
             raise ValueError("unity_instance must be a string identifier or an integer port")
         value = value.strip()
@@ -418,7 +428,9 @@ class UnityInstanceMiddleware(Middleware):
                 pool = get_unity_connection_pool()
                 instances = await pool.discover_exact_instance(value)
                 try:
-                    return resolve_discovered_instance(value, instances, transport)
+                    return await self._remember_endpoint(
+                        ctx, resolve_discovered_instance(value, instances, transport), instances
+                    )
                 except ValueError as error:
                     raise _MissingLocalEditor(str(error)) from error
 
@@ -443,7 +455,9 @@ class UnityInstanceMiddleware(Middleware):
                 pass  # Preserve the current inventory's selection error below.
             # Recheck the full Name@hash and tenant-visible catalog after waiting.
             instances = await self._discover_instances(ctx)
-        return resolve_discovered_instance(value, instances, transport)
+        return await self._remember_endpoint(
+            ctx, resolve_discovered_instance(value, instances, transport), instances
+        )
 
     async def _maybe_autoselect_instance(self, ctx) -> str | None:
         """
@@ -466,15 +480,25 @@ class UnityInstanceMiddleware(Middleware):
                     # A missing default leaves discovery and session controls available;
                     # unbound commands still pass through the same pool default.
                     target = await pool.resolve_fresh_instance(pool.default_instance_id)
-                    return await self.get_active_instance(ctx) or target.id
-            if PluginHub.is_configured():
+                    return await self.get_active_instance(ctx) or await self._remember_endpoint(
+                        ctx, target.id, [target]
+                    )
+            if transport == "http" and PluginHub.is_configured():
                 try:
                     sessions_data = await PluginHub.get_sessions()
                     if transport == "http" and (default := configured_default()):
-                        _, selected = select_local_session(sessions_data, None, default=default)
+                        session_id, selected = select_local_session(
+                            sessions_data, None, default=default
+                        )
                         # Keep defaults request-local so explicit session selection wins.
-                        return await self.get_active_instance(ctx) or (
-                            f"{selected.project}@{selected.hash}" if selected else None
+                        from types import SimpleNamespace
+
+                        active = await self.get_active_instance(ctx)
+                        if active or selected is None:
+                            return active
+                        name = f"{selected.project}@{selected.hash}"
+                        return await self._remember_endpoint(
+                            ctx, name, [SimpleNamespace(id=name, session_id=session_id)]
                         )
                     sessions = sessions_data.sessions or {}
                     ids: list[str] = []
@@ -489,7 +513,17 @@ class UnityInstanceMiddleware(Middleware):
                             "Auto-selected sole Unity instance via PluginHub: %s",
                             chosen,
                         )
-                        return chosen
+                        from types import SimpleNamespace
+
+                        return await self._remember_endpoint(
+                            ctx,
+                            chosen,
+                            [
+                                SimpleNamespace(id=ids[0], session_id=key)
+                                for key, row in sessions.items()
+                                if getattr(row, "hash", None)
+                            ],
+                        )
                     if len(ids) > 1:
                         logger.info(
                             "Multiple Unity instances found (%d). Pass unity_instance on any tool call "
@@ -529,7 +563,7 @@ class UnityInstanceMiddleware(Middleware):
                             "Auto-selected sole Unity instance via stdio discovery: %s",
                             chosen,
                         )
-                        return chosen
+                        return await self._remember_endpoint(ctx, chosen, instances)
                     if len(ids) > 1:
                         logger.info(
                             "Multiple Unity instances found (%d). Pass unity_instance on any tool call "
@@ -609,6 +643,7 @@ class UnityInstanceMiddleware(Middleware):
     ) -> None:
         """Inject active Unity instance and user_id into context if available."""
         ctx = context.fastmcp_context
+        await ctx.set_state("unity_discovered_endpoint", None, serializable=False)
         user_id = await self._inject_request_identity(ctx, authenticated_user_id)
 
         # Tools supply the selector in arguments; resource requests use _meta.

@@ -193,6 +193,11 @@ class CommandDispatch:
         self.budget.session_id = self.session_id
         self.budget.command_id = self.command_id
         self.budget.dispatched = True
+        from transport.command_budget import record_status_dispatch
+
+        record_status_dispatch(
+            self.payload["name"], command_id=self.command_id, session_id=self.session_id
+        )
         if self.payload.get("editor_clock_request") == self.command_id:
             self.budget.editor_state_clock_sent = time.monotonic()
 

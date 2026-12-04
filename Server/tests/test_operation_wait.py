@@ -422,11 +422,19 @@ async def test_wait_stops_at_identified_failed_package_query_without_replaying(m
 
 
 @pytest.mark.asyncio
-async def test_http_target_uses_canonical_project_hash_and_rejects_foreign_identity(monkeypatch):
+@pytest.mark.parametrize("discovered", [False, True])
+async def test_http_target_uses_canonical_project_hash_and_rejects_foreign_identity(
+    monkeypatch, discovered
+):
     monkeypatch.setattr(wait_module.config, "transport_mode", "http")
     monkeypatch.setattr(wait_module.config, "http_remote_hosted", False)
     ctx = AsyncMock()
     state = {"unity_session_id": "session", "operation_wait_generation": None}
+    if discovered:
+        state["unity_session_id"] = "replacement"
+        state["unity_discovered_endpoint"] = SimpleNamespace(
+            id="Main@owned-hash", session_id="session"
+        )
     ctx.get_state.side_effect = lambda key: state.get(key)
     monkeypatch.setattr(
         wait_module, "get_unity_instance_from_context", AsyncMock(return_value="Main@owned-hash")
@@ -442,6 +450,7 @@ async def test_http_target_uses_canonical_project_hash_and_rejects_foreign_ident
     monkeypatch.setattr(wait_module.PluginHub, "_registry", registry)
     target = await wait_module.capture_target(ctx)
     assert target == wait_module.ObservationTarget("Main@owned-hash", "session", "one", None)
+    registry.get_session.assert_awaited_once_with("session")
     registry.get_session.return_value = SimpleNamespace(project_hash="foreign-hash")
     assert await wait_module.capture_target(ctx) is None
     registry.get_session.return_value = SimpleNamespace(project_hash="owned-hash")
@@ -460,3 +469,22 @@ def test_generation_change_guides_fresh_observation_without_replaying_mutation()
     assert result["data"] is original["data"]
     assert "same job_id" in result["hint"]
     assert "do not restart or replay" in result["hint"]
+
+
+@pytest.mark.parametrize("kind", ["build", "package", "test", "scenario", "recording", "auditor"])
+@pytest.mark.parametrize("sent", [False, True])
+def test_status_timeout_preserves_job_dispatch_and_safe_next_read(kind, sent):
+    marker = {
+        "kind": kind,
+        "job_id": "owned",
+        "status_frame_dispatched": sent,
+        "last_observation": {"job_status": "running"},
+    }
+    result = wait_module.expired_status(marker)
+    data = result["data"]
+    assert not result["success"] and data["status_frame_dispatched"] is sent
+    assert data["last_observation"] == {"job_status": "running"}
+    assert data["next_read"] == {
+        "tool": "wait_for_operation",
+        "arguments": {"kind": kind, "job_id": "owned", "wait_timeout": 0},
+    }

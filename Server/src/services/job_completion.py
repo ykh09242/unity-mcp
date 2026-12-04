@@ -2,6 +2,8 @@
 
 import asyncio
 from contextvars import ContextVar
+from dataclasses import dataclass
+from services.tools.test_job_wait import test_job_wait_deadline
 
 from models.models import MCPResponse
 from models.response_lifetime import ResponsePollLifetime
@@ -17,6 +19,12 @@ from services.tools.wait_for_operation import (
 recording_observations = ContextVar("recording_observations", default=None)
 
 
+@dataclass(frozen=True)
+class PreparedObservation:
+    target: object
+    deadline: float
+
+
 async def prepare_wait(ctx, wait_timeout):
     """Capture the observation connection before issuing the original operation."""
     if type(wait_timeout) is not int or not 0 <= wait_timeout <= 60:
@@ -24,9 +32,14 @@ async def prepare_wait(ctx, wait_timeout):
     if not wait_timeout:
         return None
     try:
-        deadline = asyncio.get_running_loop().time() + min(wait_timeout, 3)
-        async with asyncio.timeout_at(deadline):
-            return await capture_target(ctx, deadline=deadline)
+        started = asyncio.get_running_loop().time()
+        deadline = started + wait_timeout
+        if (parent := test_job_wait_deadline.get()) is not None:
+            deadline = min(deadline, parent)
+        capture_deadline = min(deadline, started + 3)
+        async with asyncio.timeout_at(capture_deadline):
+            target = await capture_target(ctx, deadline=capture_deadline)
+            return PreparedObservation(target, deadline) if target is not None else None
     except Exception:
         return None
 
@@ -46,12 +59,23 @@ async def complete_job(ctx, target, kind, response, wait_timeout):
     if target is None:
         completion["reason"] = "original_observation_connection_unavailable"
     else:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_timeout
+        if isinstance(target, PreparedObservation):
+            target, deadline = target.target, min(deadline, target.deadline)
+        if (parent := test_job_wait_deadline.get()) is not None:
+            deadline = min(deadline, parent)
         token = operation_wait_target.set(target)
+        deadline_token = test_job_wait_deadline.set(deadline)
         try:
-            deadline = asyncio.get_running_loop().time() + wait_timeout
-            await authorize_remote_operation(
-                "wait_for_operation", {"kind": kind, "job_id": job_id}, ctx=ctx
-            )
+            if loop.time() >= deadline:
+                raise TimeoutError("Initial observation budget exhausted")
+            async with asyncio.timeout_at(deadline):
+                await authorize_remote_operation(
+                    "wait_for_operation", {"kind": kind, "job_id": job_id}, ctx=ctx
+                )
+                if loop.time() >= deadline:
+                    raise TimeoutError("Initial observation budget exhausted")
             observation = await wait_for_operation(ctx, kind, job_id, wait_timeout)
             observed = observation.get("data")
             if observation.get("success") is True and isinstance(observed, dict):
@@ -66,7 +90,8 @@ async def complete_job(ctx, target, kind, response, wait_timeout):
                     completion["source_state"] = {"status": "unavailable"}
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining > 0:
-                        await authorize_remote_operation("get_editor_state", {}, ctx=ctx)
+                        async with asyncio.timeout_at(deadline):
+                            await authorize_remote_operation("get_editor_state", {}, ctx=ctx)
                         remaining = deadline - asyncio.get_running_loop().time()
                         if remaining <= 0:
                             raise TimeoutError("Initial observation budget exhausted")
@@ -99,12 +124,28 @@ async def complete_job(ctx, target, kind, response, wait_timeout):
                                     }
                             completion["source_state"] = projection
             else:
+                if isinstance(observed, dict):
+                    completion.update(
+                        {
+                            key: observed[key]
+                            for key in (
+                                "kind",
+                                "command_id",
+                                "session_id",
+                                "status_frame_dispatched",
+                                "last_observation",
+                                "next_read",
+                            )
+                            if key in observed
+                        }
+                    )
                 completion["reason"] = str(observation.get("error", "observation_unavailable"))[
                     :256
                 ]
         except Exception as error:
             completion["reason"] = type(error).__name__
         finally:
+            test_job_wait_deadline.reset(deadline_token)
             operation_wait_target.reset(token)
     result = {**value, "data": {**data, "completion": completion}}
     return type(response).model_validate(result) if isinstance(response, MCPResponse) else result

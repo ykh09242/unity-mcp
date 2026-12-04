@@ -24,6 +24,7 @@ from transport.legacy.unity_connection import (
 )
 from transport.plugin_hub import PluginHub, http_request_budget
 from transport.command_dispatch import CommandNotDispatchedError
+from transport.command_budget import status_observation, _CommandBudget
 
 JobKind = Literal["build", "package", "scenario", "recording", "auditor", "test"]
 POLL_INTERVAL = 2.0
@@ -94,7 +95,16 @@ async def capture_target(
     session = (
         await ctx.get_state("unity_session_id") if config.transport_mode.lower() == "http" else None
     )
-    target = await capture_observation_target(instance, session, user_id, deadline=deadline)
+    original = await ctx.get_state("unity_discovered_endpoint")
+    options = {}
+    if original is not None and getattr(original, "id", None) == instance:
+        if config.transport_mode.lower() == "http":
+            session = getattr(original, "session_id", session)
+        else:
+            options["original"] = original
+    target = await capture_observation_target(
+        instance, session, user_id, deadline=deadline, **options
+    )
     if target is None or expected is not None and expected != target.generation:
         return None
     captured = operation_wait_target.get()
@@ -102,7 +112,12 @@ async def capture_target(
 
 
 async def capture_observation_target(
-    instance: str, session: str | None, user_id: str | None, *, deadline: float | None = None
+    instance: str,
+    session: str | None,
+    user_id: str | None,
+    *,
+    deadline: float | None = None,
+    original=None,
 ) -> ObservationTarget | None:
     """Pin the authenticated generation for an already resolved instance and route."""
     if config.transport_mode.lower() == "http":
@@ -119,7 +134,9 @@ async def capture_observation_target(
         generation = identity.generation
     else:
         session = None
-        generation = await get_authenticated_stdio_generation(instance, deadline=deadline)
+        generation = await get_authenticated_stdio_generation(
+            instance, deadline=deadline, **({"original": original} if original is not None else {})
+        )
     if not isinstance(generation, str) or not generation:
         return None
     return ObservationTarget(instance, session, generation, user_id)
@@ -145,7 +162,30 @@ def _lost_status(
     return response
 
 
+def expired_status(observation):
+    dispatched = observation["status_frame_dispatched"]
+    result = _lost_status(
+        observation["kind"],
+        observation["job_id"],
+        dispatched,
+        reason="observation_status_response_timeout"
+        if dispatched
+        else "observation_wait_expired_before_status",
+        **{
+            key: observation[key]
+            for key in ("command_id", "session_id", "last_observation")
+            if key in observation
+        },
+    )
+    return result
+
+
 async def _job_read(kind: JobKind, job_id: str, read) -> dict:
+    marker = status_observation.get()
+    if marker is not None:
+        marker.update(status_frame_dispatched=False)
+        marker.pop("command_id", None)
+        marker.pop("session_id", None)
     try:
         native = await read
     except CommandNotDispatchedError:
@@ -166,20 +206,33 @@ async def _job_read(kind: JobKind, job_id: str, read) -> dict:
             )
         ):
             return _lost_status(kind, job_id, False, reason="observation_generation_changed")
-        if not (
-            isinstance(data, dict)
-            and payload.get("success") is False
-            and data.get("reason") == "outcome_unknown"
-            and (
-                data.get("cause") == "disconnected"
-                or config.transport_mode.lower() == "stdio"
-                and "cause" not in data
-            )
-            and data.get("command") == _COMMANDS[kind]
+        if (
+            not isinstance(data, dict)
+            or payload.get("success") is not False
+            or data.get("command") != _COMMANDS[kind]
         ):
+            return project_observation(kind, job_id, native)
+        phase = data.get("reason")
+        if (
+            phase in {"command_deadline_exceeded", "command_not_dispatched"}
+            or data.get("dispatch") == "not_dispatched"
+        ):
+            facts = {key: data[key] for key in ("command_id", "session_id", "phase") if key in data}
+            if marker is not None and "last_observation" in marker:
+                facts["last_observation"] = marker["last_observation"]
+            return _lost_status(
+                kind, job_id, False, reason=phase or "command_not_dispatched", **facts
+            )
+        if phase != "outcome_unknown":
             return project_observation(kind, job_id, native)
         sent = True
         details = {key: data[key] for key in ("command_id", "session_id", "phase") if key in data}
+    if marker is not None and "last_observation" in marker:
+        details["last_observation"] = marker["last_observation"]
+    if sent and data.get("cause") == "timeout":
+        return _lost_status(
+            kind, job_id, sent, reason="observation_status_response_timeout", **details
+        )
     return _lost_status(kind, job_id, sent, **details)
 
 
@@ -215,15 +268,14 @@ async def fetch_observation(
         ):
             return unavailable("observation_generation_changed")
         request = http_request_budget.get()
-        options = (
-            {
-                "_budget": request.command_budget(
-                    command, PluginHub._command_timeouts(command, params)[1]
-                )
-            }
-            if request
-            else {}
-        )
+        timeout = PluginHub._command_timeouts(command, params)[1]
+        budget = request.command_budget(command, timeout) if request else None
+        if deadline is not None:
+            budget = budget or _CommandBudget(deadline, command=command)
+            budget.expires_at = min(budget.expires_at, deadline)
+            if budget.remaining() <= 0:
+                raise CommandNotDispatchedError("Status observation expired before dispatch")
+        options = {"_budget": budget} if budget is not None else {}
         return await PluginHub.send_command(
             target.session_id, command, params, _expected_generation=target.generation, **options
         )
@@ -462,14 +514,23 @@ async def wait_for_operation(
         return unavailable("invalid_scenario_job_id" if kind == "scenario" else "invalid_job_id")
     loop = asyncio.get_running_loop()
     deadline = test_job_wait_deadline.get()
-    if deadline is None:
-        deadline = loop.time() + wait_timeout
+    own_deadline = loop.time() + wait_timeout
+    if deadline is None or wait_timeout and own_deadline < deadline:
+        deadline = own_deadline
+    marker = {
+        "command": _COMMANDS[kind],
+        "kind": kind,
+        "job_id": job_id,
+        "status_frame_dispatched": False,
+    }
+    if (request := http_request_budget.get()) is not None:
+        request.budget.status_read = marker
     try:
         capture_deadline = deadline if wait_timeout else None
         async with asyncio.timeout_at(capture_deadline):
             target = await capture_target(ctx, deadline=capture_deadline)
     except TimeoutError:
-        return unavailable("observation_wait_expired_before_status")
+        return expired_status(marker)
     if target is None:
         return _lost_status(kind, job_id, False)
     response = None
@@ -479,13 +540,15 @@ async def wait_for_operation(
             if wait_timeout > 0 and remaining <= 0:
                 break
             token = _status_read_deadline.set(deadline if wait_timeout else None)
+            dispatch_token = status_observation.set(marker)
             try:
                 response = await lifetime.fetch(
                     observe_status(target, kind, job_id), remaining if wait_timeout else None
                 )
             except TimeoutError:
-                break
+                return expired_status(marker)
             finally:
+                status_observation.reset(dispatch_token)
                 _status_read_deadline.reset(token)
             if (
                 not response.get("success")
@@ -493,10 +556,11 @@ async def wait_for_operation(
                 or response["data"]["phase"] in {"terminal", "unknown", "recovery_required"}
             ):
                 return response
+            marker["last_observation"] = response["data"].copy()
             remaining = deadline - loop.time()
             if remaining > 0:
                 await asyncio.sleep(min(POLL_INTERVAL, remaining))
         if response is None:
-            return unavailable("observation_wait_expired_before_status")
+            return expired_status(marker)
         response["data"]["wait_status"] = "expired"
         return response

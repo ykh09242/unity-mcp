@@ -69,7 +69,13 @@ async def test_package_completion_returns_bounded_observed_source_flags(monkeypa
     target = object()
     clock = Mock()
     clock.time.return_value = 10.0
-    monkeypatch.setattr(module, "asyncio", SimpleNamespace(get_running_loop=lambda: clock))
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        module,
+        "asyncio",
+        SimpleNamespace(get_running_loop=lambda: clock, timeout_at=lambda _: nullcontext()),
+    )
 
     def authorize(*args, **kwargs):
         clock.time.return_value = 12.0
@@ -177,3 +183,51 @@ async def test_compact_auditor_recovery_preserves_ownership(
     assert completion["phase"] == phase
     assert completion["summary"].get("recovery_required", False) is bool(action)
     assert completion["summary"].get("recovery_action") == action
+
+
+@pytest.mark.asyncio
+async def test_expired_optional_authorization_preserves_receipt_and_never_reads(monkeypatch):
+    import asyncio
+
+    target = module.PreparedObservation(object(), asyncio.get_running_loop().time() + 0.03)
+
+    async def blocked(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    observe = AsyncMock()
+    monkeypatch.setattr(module, "authorize_remote_operation", blocked)
+    monkeypatch.setattr(module, "wait_for_operation", observe)
+    reply = await asyncio.wait_for(
+        module.complete_job(
+            None, target, "build", {"success": True, "data": {"job_id": "owned"}}, 1
+        ),
+        0.5,
+    )
+    assert reply["data"]["job_id"] == "owned" and reply["data"]["completion"]["complete"] is False
+    observe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_optional_wait_preserves_original_status_recovery_diagnostics(monkeypatch):
+    from services.tools import wait_for_operation as waiting
+
+    target = waiting.ObservationTarget("Project@audit", None, "generation", None)
+    lost = waiting._lost_status(
+        "build",
+        "original",
+        True,
+        "observation_status_response_timeout",
+        last_observation={"job_status": "building"},
+    )
+    monkeypatch.setattr(module, "authorize_remote_operation", AsyncMock())
+    monkeypatch.setattr(module, "wait_for_operation", AsyncMock(return_value=lost))
+    reply = await module.complete_job(
+        None, target, "build", {"success": True, "data": {"job_id": "original"}}, 1
+    )
+    completion = reply["data"]["completion"]
+    assert completion["status_frame_dispatched"] and completion["last_observation"] == {
+        "job_status": "building"
+    }
+    assert (
+        completion["next_read"]["arguments"]["job_id"] == "original" and not completion["complete"]
+    )

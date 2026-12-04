@@ -40,7 +40,12 @@ async def gameobject_read_scope(ctx, uri: str):
         from transport.legacy.unity_connection import capture_stdio_resource
 
         instance = await ctx.get_state("unity_instance")
-        borrowed = await capture_stdio_resource(instance)
+        selected = await ctx.get_state("unity_discovered_endpoint")
+        borrowed = (
+            await capture_stdio_resource(instance, selected)
+            if getattr(selected, "id", None) == instance and selected is not None
+            else await capture_stdio_resource(instance)
+        )
         token = _gameobject_read.set(borrowed or False)
         try:
             yield
@@ -51,6 +56,11 @@ async def gameobject_read_scope(ctx, uri: str):
         yield
         return
     session = await ctx.get_state("unity_session_id")
+    selected = await ctx.get_state("unity_discovered_endpoint")
+    if selected is not None and getattr(selected, "id", None) == await ctx.get_state(
+        "unity_instance"
+    ):
+        session = getattr(selected, "session_id", session)
     user = await ctx.get_state("user_id") if config.http_remote_hosted else None
     identity = await ctx.get_state("mcpforunity.tool_permission_identity")
     if identity is None and isinstance(session, str):

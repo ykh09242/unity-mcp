@@ -1279,6 +1279,9 @@ class UnityConnection:
                         self._set_socket_deadline(self.sock, deadline)
                         check_cancelled()
                         command_sent = True
+                        from transport.command_budget import record_status_dispatch
+
+                        record_status_dispatch(command_type)
                         if _resume is not None:
                             _resume.dispatch()
                         self.sock.sendall(payload)
@@ -2378,7 +2381,7 @@ class StdioResourceConnection:
         )
 
 
-async def capture_stdio_resource(instance):
+async def capture_stdio_resource(instance, original=None):
     """Borrow the selected socket, authenticating a cold connection once before the resource read."""
     import asyncio
 
@@ -2406,6 +2409,22 @@ async def capture_stdio_resource(instance):
                 selected, borrowed = await asyncio.to_thread(snapshot)
             except ConnectionError:
                 selected, borrowed = None, None
+            if original is not None and (
+                selected is None
+                or (
+                    selected.id,
+                    selected.port,
+                    selected.path,
+                    getattr(selected, "listener_generation", None),
+                )
+                != (
+                    original.id,
+                    original.port,
+                    original.path,
+                    getattr(original, "listener_generation", None),
+                )
+            ):
+                return None
             if borrowed is None:
                 conn = await _select_connection(instance, deadline, pool)
                 borrowed = StdioResourceConnection(pool, conn, conn.sock, conn.session_generation)
@@ -2428,7 +2447,7 @@ async def capture_stdio_resource(instance):
 
 
 async def get_authenticated_stdio_generation(
-    instance_id: str | None, *, deadline: float | None = None
+    instance_id: str | None, *, deadline: float | None = None, original=None
 ) -> str | None:
     """Verify the selected socket before permitting an authenticated cache hit.
 
@@ -2451,8 +2470,8 @@ async def get_authenticated_stdio_generation(
     def inspect() -> str | None | Literal[False]:
         nonlocal pinned
         if pinned is None:
-            if not pool._pool_lock.acquire(timeout=0.1):
-                return None
+            if not pool._pool_lock.acquire(timeout=0.1 if deadline is None else 0):
+                return False
             try:
                 target = pool._resolve_instance_id(
                     instance_id, list(pool._known_instances.values())
@@ -2460,6 +2479,18 @@ async def get_authenticated_stdio_generation(
                 conn = pool._connections.get(target.id)
                 if conn is None or conn.sock is None or conn.session_generation is None:
                     return None
+                if original is not None:
+                    captured = StdioResourceConnection(
+                        pool, conn, conn.sock, conn.session_generation
+                    )
+                    if (
+                        original.id != target.id
+                        or not captured.matches_endpoint(original)
+                        or not captured.matches_endpoint(target)
+                        or getattr(original, "listener_generation", None)
+                        != getattr(conn.authenticated_session, "server_generation", None)
+                    ):
+                        return None
                 pinned = (target.id, conn, conn.sock, conn.session_generation)
             except ConnectionError:
                 return None
