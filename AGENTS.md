@@ -19,6 +19,12 @@ Read the ancestor workspace guidance and any guide on the target file's ancestor
 
 Use the existing Python environment and relevant checks. `tools/lint_python.py` runs correctness lint; formatting does not replace it. Compilation is distinct from native Unity execution. Do not launch Unity, install optional packages, or mutate sibling projects merely to verify formatting or documentation.
 
+## Improvement reviews
+
+- Start project improvement reviews with [the improvement record](docs/improvements.md). Compare its baseline and open items with subsequent commits and implementation evidence. Prioritize unfinished work, untested branches and callers affected by those changes.
+- Update the record after a review or a fix to a listed item. Keep stable item IDs, the reviewed revision, actual coverage and exclusions. Record the trigger, observed behavior, affected paths, proposed fix and acceptance check. Keep optional proposals and unverified paths identifiable. When revisiting a closed item, identify the earlier passing case and the new evidence that changes its scope or status.
+- Close an item after tracing the same cause through related callers, readers, writers and recovery paths. Record which variants share the fix, which have a justified different contract and which still need evidence. Verify the triggering case and a valid neighboring case at the relevant public boundary, including persisted or reloaded state when applicable. Record the fixing revision and results, and keep any unverified affected variant open.
+
 ## Tool guidance
 
 - Put reusable decision rules in shared server instructions: scope, ownership/lifetime, state preservation, bounded observation and recovery after uncertain results. Keep tool descriptions focused on their capabilities and actual contracts.
