@@ -280,7 +280,7 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private static string ExecutableIdentity(string path)
+        internal static string ExecutableIdentity(string path)
         {
             try
             {

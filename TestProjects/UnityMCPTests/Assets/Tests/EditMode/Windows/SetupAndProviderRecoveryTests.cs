@@ -180,6 +180,111 @@ namespace MCPForUnityTests.EditMode.Windows
             );
         }
 
+        [TestCase("OnFocus", false)]
+        [TestCase("OnFocus", true)]
+        [TestCase("OnDoneClicked", false)]
+        [TestCase("OnDoneClicked", true)]
+        public void ReplacementOrRemovalRechecksVerifiedDependency(string callback, bool remove)
+        {
+            var executable = System.IO.Path.GetTempFileName();
+            try
+            {
+                System.IO.File.WriteAllText(executable, "checked");
+                WithReadySetup(
+                    (window, probe) =>
+                    {
+                        var ready = ReadyDependencies();
+                        ready.Dependencies.Find(d => d.Name == "uv Package Manager").Path = executable;
+                        var uv = ready.Dependencies.Find(d => d.Name == "uv Package Manager");
+                        var file = new System.IO.FileInfo(executable);
+                        typeof(DependencyStatus)
+                            .GetProperty("CheckedExecutableIdentity", BindingFlags.Instance | BindingFlags.NonPublic)
+                            .SetValue(uv, executable + "|" + file.Length + ":" + file.LastWriteTimeUtc.Ticks);
+                        Invoke(window, "SetDependencyResult", ready);
+                        int reads = 0;
+                        var pending = new TaskCompletionSource<DependencyCheckResult>();
+                        probe.SetValue(
+                            null,
+                            (Func<bool, Task<DependencyCheckResult>>)(
+                                force =>
+                                {
+                                    Assert.IsTrue(force);
+                                    reads++;
+                                    return pending.Task;
+                                }
+                            )
+                        );
+                        Invoke(window, "OnFocus");
+                        Assert.AreEqual(0, reads);
+                        if (remove)
+                            System.IO.File.Delete(executable);
+                        else
+                            System.IO.File.WriteAllText(executable, "replaced executable");
+                        Invoke(window, callback);
+                        Invoke(window, "OnDoneClicked");
+                        Assert.AreEqual(1, reads);
+                        Assert.IsTrue(window.rootVisualElement.Q("step-clients").ClassListContains("hidden"));
+                        ready.Dependencies.Find(d => d.Name == "uv Package Manager").IsAvailable = false;
+                        ready.GenerateSummary();
+                        pending.SetResult(ready);
+                        Invoke(window, "PollDependencies");
+                        Assert.IsTrue(window.rootVisualElement.Q("step-clients").ClassListContains("hidden"));
+                    }
+                );
+            }
+            finally
+            {
+                System.IO.File.Delete(executable);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void HandedOffReadinessRequiresCurrentVerifiedFile(bool checkedBeforeReplacement)
+        {
+            string path = System.IO.Path.GetTempFileName();
+            try
+            {
+                WithReadySetup(
+                    (window, probe) =>
+                    {
+                        var ready = ReadyDependencies();
+                        var uv = ready.Dependencies.Find(d => d.Name == "uv Package Manager");
+                        uv.Path = path;
+                        if (checkedBeforeReplacement)
+                        {
+                            var file = new System.IO.FileInfo(path);
+                            typeof(DependencyStatus)
+                                .GetProperty("CheckedExecutableIdentity", BindingFlags.Instance | BindingFlags.NonPublic)
+                                .SetValue(uv, path + "|" + file.Length + ":" + file.LastWriteTimeUtc.Ticks);
+                            System.IO.File.WriteAllText(path, "replacement");
+                        }
+                        int calls = 0;
+                        var pending = new TaskCompletionSource<DependencyCheckResult>();
+                        probe.SetValue(
+                            null,
+                            (Func<bool, Task<DependencyCheckResult>>)(
+                                force =>
+                                {
+                                    Assert.IsTrue(force);
+                                    calls++;
+                                    return pending.Task;
+                                }
+                            )
+                        );
+                        Invoke(window, "SetDependencyResult", ready);
+                        Invoke(window, "OnDoneClicked");
+                        Assert.AreEqual(1, calls);
+                        Assert.IsTrue(window.rootVisualElement.Q("step-clients").ClassListContains("hidden"));
+                    }
+                );
+            }
+            finally
+            {
+                System.IO.File.Delete(path);
+            }
+        }
+
         private static void WithReadySetup(Action<MCPSetupWindow, FieldInfo> assertion)
         {
             var probe = typeof(MCPSetupWindow).GetField("dependencyCheck", Static);

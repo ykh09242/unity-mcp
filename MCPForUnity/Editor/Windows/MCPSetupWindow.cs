@@ -104,6 +104,12 @@ namespace MCPForUnity.Editor.Windows
             EditorApplication.update -= PollDependencies;
             _dependencyCheckError = DependencyFailure(dependencyResult);
             _dependencyResult = _dependencyCheckError == null ? dependencyResult : null;
+            var uv = _dependencyResult?.Dependencies.Find(d => d?.Name == "uv Package Manager");
+            if (uv?.IsAvailable == true && !string.IsNullOrEmpty(uv.Path) && !ExecutableStillCurrent(uv))
+            {
+                BeginDependencyCheck(true);
+                return;
+            }
             if (statusMessage != null && installationSection != null && doneButton != null)
                 UpdateUI();
         }
@@ -254,7 +260,15 @@ namespace MCPForUnity.Editor.Windows
             }
             if (task.Status == TaskStatus.RanToCompletion)
             {
-                SetDependencyResult(task.Result);
+                var result = task.Result;
+                var uv = result?.Dependencies?.Find(d => d?.Name == "uv Package Manager");
+                if (result?.IsSystemReady == true && !string.IsNullOrEmpty(uv?.Path) && uv.CheckedExecutableIdentity == null)
+                {
+                    _dependencyCheckError = "The dependency check did not confirm the selected executable identity.";
+                    UpdateUI();
+                    return;
+                }
+                SetDependencyResult(result);
                 return;
             }
             else if (task.IsFaulted)
@@ -283,8 +297,28 @@ namespace MCPForUnity.Editor.Windows
             return null;
         }
 
+        private static bool ExecutableStillCurrent(DependencyStatus uv) =>
+            uv.CheckedExecutableIdentity != null
+            && uv.CheckedExecutableIdentity == PathResolverService.ExecutableIdentity(uv.Path)
+            && (uv.UvxSearchKey == null || (MCPServiceLocator.Paths is PathResolverService paths && uv.UvxSearchKey == paths.UvxSearchKey));
+
+        private bool RefreshChangedExecutable()
+        {
+            if (_dependencyResult?.IsSystemReady != true)
+                return false;
+            var uv = _dependencyResult.Dependencies.Find(d => d?.Name == "uv Package Manager");
+            if (string.IsNullOrEmpty(uv?.Path))
+                return false;
+            if (ExecutableStillCurrent(uv))
+                return false;
+            BeginDependencyCheck(true);
+            return true;
+        }
+
         private void OnDoneClicked()
         {
+            if (_dependencyTask != null || RefreshChangedExecutable())
+                return;
             if (_dependencyResult != null && _dependencyResult.IsSystemReady)
             {
                 ShowClientsStep();
@@ -308,6 +342,8 @@ namespace MCPForUnity.Editor.Windows
         {
             if (!configurationInProgress && stepClients != null && !stepClients.ClassListContains("hidden"))
                 PopulateClientsList();
+            else if (stepDeps != null && !stepDeps.ClassListContains("hidden"))
+                RefreshChangedExecutable();
         }
 
         private void PopulateClientsList()

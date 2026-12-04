@@ -27,6 +27,8 @@ namespace MCPForUnity.Editor.Dependencies.Models
         /// Path to the dependency executable/installation
         /// </summary>
         public string Path { get; set; }
+        internal string CheckedExecutableIdentity { get; set; }
+        internal string UvxSearchKey { get; set; }
 
         /// <summary>
         /// Additional details about the dependency status

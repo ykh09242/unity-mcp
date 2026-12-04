@@ -47,6 +47,11 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
 
         internal void RecordUvxSelection(DependencyStatus status)
         {
+            if (status.IsAvailable && !string.IsNullOrEmpty(status.Path))
+            {
+                status.CheckedExecutableIdentity = PathResolverService.ExecutableIdentity(status.Path);
+                status.UvxSearchKey = capturedSearchKey;
+            }
             if (capturedResolver == null || capturedResolver.RecordUvxSelection(capturedSearchKey, status.IsAvailable ? status.Path : null, capturedFallback))
                 return;
             status.IsAvailable = false;
