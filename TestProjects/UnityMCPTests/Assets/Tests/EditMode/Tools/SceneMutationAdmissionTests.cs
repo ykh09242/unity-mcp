@@ -144,38 +144,152 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("2d")]
+        [TestCase("3d")]
+        public void InvalidSimulationSelectorIsRejectedBeforeThePhysicsStep(string dimension)
+        {
+            var host = new GameObject("PhysicsSimulationSelector");
+            try
+            {
+                if (dimension == "2d")
+                {
+                    var body = host.AddComponent<Rigidbody2D>();
+                    body.gravityScale = 0f;
+                    body.AddForce(Vector2.right, ForceMode2D.Impulse);
+                }
+                else
+                {
+                    var body = host.AddComponent<Rigidbody>();
+                    body.useGravity = false;
+                    body.AddForce(Vector3.right, ForceMode.Impulse);
+                }
+                Vector3 Position() => dimension == "2d" ? (Vector3)host.GetComponent<Rigidbody2D>().position : host.GetComponent<Rigidbody>().position;
+                var original = Position();
+                var mode = UnityPhysicsCompat.GetPhysicsSimulationMode();
+                var mode2D = Physics2D.simulationMode;
+                var result = JObject.FromObject(
+                    ManagePhysics.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "simulate_step",
+                            ["target"] = host.name,
+                            ["search_method"] = "by_tga",
+                            ["dimension"] = dimension,
+                            ["steps"] = 3,
+                            ["step_size"] = 0.1f,
+                        }
+                    )
+                );
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("Unknown search method", result.ToString());
+                Assert.AreEqual(original, Position());
+                Assert.AreEqual(mode, UnityPhysicsCompat.GetPhysicsSimulationMode());
+                Assert.AreEqual(mode2D, Physics2D.simulationMode);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
         [TestCase("by_tga", false)]
         [TestCase("by_id", true)]
         [TestCase("by_path", true)]
         [TestCase("by_tag", true)]
         [TestCase("by_name", true)]
+        [TestCase("by_layer", true)]
+        [TestCase("by_component", true)]
         [TestCase(null, true)]
         public void PhysicsValidatesTheExplicitMethodBeforeApplyingChanges(string method, bool succeeds)
         {
             var host = new GameObject("PhysicsMutationSelector");
-            host.tag = "Player";
-            var body = host.AddComponent<Rigidbody>();
-            body.mass = 2;
+            var control = new GameObject("PhysicsMutationControl");
             try
             {
-                var request = new JObject
+                host.tag = "Player";
+                host.layer = 31;
+                var body = host.AddComponent<Rigidbody>();
+                host.AddComponent<ConstantForce>();
+                var otherBody = control.AddComponent<Rigidbody>();
+                otherBody.position = Vector3.right * 100f;
+                body.mass = otherBody.mass = 2f;
+                var joint = host.AddComponent<FixedJoint>();
+                var otherJoint = control.AddComponent<FixedJoint>();
+                joint.breakForce = otherJoint.breakForce = 100f;
+                string target = method switch
                 {
-                    ["action"] = "configure_rigidbody",
-                    ["target"] =
-                        method == "by_id" ? host.GetInstanceIDCompat().ToString()
-                        : method == "by_tag" ? host.tag
-                        : host.name,
-                    ["properties"] = new JObject { ["mass"] = 7 },
+                    "by_id" => host.GetInstanceIDCompat().ToString(),
+                    "by_path" => "/" + host.name,
+                    "by_tag" => host.tag,
+                    "by_layer" => host.layer.ToString(),
+                    "by_component" => typeof(ConstantForce).FullName,
+                    _ => host.name,
                 };
-                if (method != null)
-                    request["search_method"] = method;
-                var result = JObject.FromObject(ManageRigidbody.HandleCommand(request));
-                Assert.AreEqual(succeeds, result.Value<bool>("success"), result.ToString());
+
+                void Invoke(string action, JObject request)
+                {
+                    request["action"] = action;
+                    request["target"] = target;
+                    if (method != null)
+                        request["search_method"] = method;
+                    var response = JObject.FromObject(
+                        action == "configure_rigidbody" ? ManageRigidbody.HandleCommand(request) : ManagePhysics.HandleCommand(request)
+                    );
+                    Assert.AreEqual(succeeds, response.Value<bool>("success"), response.ToString());
+                    if (!succeeds)
+                        StringAssert.Contains("Unknown search method", response.ToString());
+                }
+
+                Invoke("configure_rigidbody", new JObject { ["properties"] = new JObject { ["mass"] = 7 } });
                 Assert.AreEqual(succeeds ? 7 : 2, body.mass);
+                Assert.AreEqual(2, otherBody.mass);
+                var collider = host.AddComponent<BoxCollider>();
+                var otherCollider = control.AddComponent<BoxCollider>();
+                var originalMaterial = collider.sharedMaterial;
+                var controlMaterial = otherCollider.sharedMaterial;
+                var created = JObject.FromObject(
+                    ManagePhysics.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "create_physics_material",
+                            ["name"] = "SelectorMaterial",
+                            ["path"] = Folder,
+                        }
+                    )
+                );
+                Assert.IsTrue(created.Value<bool>("success"), created.ToString());
+                string materialPath = Folder + "/SelectorMaterial.physicMaterial";
+                var selectedMaterial = AssetDatabase.LoadMainAssetAtPath(materialPath);
+                Assert.IsNotNull(selectedMaterial);
+                Invoke("assign_physics_material", new JObject { ["material_path"] = materialPath });
+                Assert.AreSame(succeeds ? selectedMaterial : originalMaterial, collider.sharedMaterial);
+                Assert.AreSame(controlMaterial, otherCollider.sharedMaterial);
+                Invoke("apply_force", new JObject { ["force"] = new JArray(1, 0, 0) });
+#if UNITY_2022_2_OR_NEWER
+                Assert.AreEqual(succeeds, body.GetAccumulatedForce() != Vector3.zero);
+                Assert.AreEqual(Vector3.zero, otherBody.GetAccumulatedForce());
+#endif
+                Invoke("add_joint", new JObject { ["joint_type"] = "spring" });
+                Assert.AreEqual(succeeds, host.GetComponent<SpringJoint>() != null);
+                Assert.IsNull(control.GetComponent<SpringJoint>());
+                Invoke(
+                    "configure_joint",
+                    new JObject
+                    {
+                        ["joint_type"] = "fixed",
+                        ["properties"] = new JObject { ["breakForce"] = 42f },
+                    }
+                );
+                Assert.AreEqual(succeeds ? 42f : 100f, joint.breakForce);
+                Assert.AreEqual(100f, otherJoint.breakForce);
+                Invoke("remove_joint", new JObject { ["joint_type"] = "fixed" });
+                Assert.AreEqual(succeeds, joint == null);
+                Assert.IsTrue(otherJoint != null);
             }
             finally
             {
                 Object.DestroyImmediate(host);
+                Object.DestroyImmediate(control);
             }
         }
     }
