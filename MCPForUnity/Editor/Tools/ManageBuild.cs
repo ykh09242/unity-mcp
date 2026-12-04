@@ -176,6 +176,14 @@ namespace MCPForUnity.Editor.Tools
             return BuildRunner.SchedulePreparedBuild(job, options, scriptingImplementation);
         }
 
+        internal static Func<BuildJob, BuildPlayerOptions, ScriptingImplementation?, JObject, BuildPlan, object> SchedulePlan = (
+            job,
+            options,
+            backend,
+            request,
+            plan
+        ) => BuildRunner.SchedulePreparedBuild(job, options, backend, request, plan);
+
         private static object HandleBuildPlan(JObject request, bool apply, string buildId = null, string requestHash = null)
         {
             var p = new ToolParams(request);
@@ -202,7 +210,7 @@ namespace MCPForUnity.Editor.Tools
                     );
                 BuildPlayerOptions options = plan.CopyOptions();
                 var job = new BuildJob(buildId ?? BuildJobStore.CreateJobId(), options.target, options.locationPathName) { RequestHash = requestHash };
-                return BuildRunner.SchedulePreparedBuild(job, options, plan.RequestedBackend, detached, plan);
+                return SchedulePlan(job, options, plan.RequestedBackend, detached, plan);
             }
             catch (BuildPlanException error)
             {
@@ -466,9 +474,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         target = active.ToString(),
                         target_group = activeGroup.ToString(),
-                        subtarget = activeGroup == BuildTargetGroup.Standalone
-                            ? EditorUserBuildSettings.standaloneBuildSubtarget.ToString()
-                            : StandaloneBuildSubtarget.Player.ToString(),
+                        subtarget = BuildTargetMapping.ActiveSubtarget.ToString(),
                     }
                 );
             }

@@ -95,6 +95,55 @@ namespace MCPForUnityTests.EditMode.Tools
             Debug.Log("DEV14_READONLY_PLAN " + first.ToString(Newtonsoft.Json.Formatting.None));
         }
 
+        [Test]
+        public void AndroidPlanIgnoresInactiveStandaloneSubtarget()
+        {
+            if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.Android)
+                Assert.Ignore("Run this fixture with Android active.");
+            string scene = AssetDatabase.FindAssets("t:Scene", new[] { "Assets" }).Select(AssetDatabase.GUIDToAssetPath).FirstOrDefault();
+            Assert.IsNotEmpty(scene, "A saved test scene is required.");
+            var request = new JObject
+            {
+                ["action"] = "plan",
+                ["target"] = "android",
+                ["scenes"] = new JArray(scene),
+                ["output_path"] = "Builds/Guarded.apk",
+            };
+            var saved = EditorUserBuildSettings.standaloneBuildSubtarget;
+            var scheduler = ManageBuild.SchedulePlan;
+            int scheduled = 0;
+            try
+            {
+                ManageBuild.SchedulePlan = (job, options, backend, source, plan) =>
+                {
+                    scheduled++;
+                    return new { success = true };
+                };
+                string first = null;
+                foreach (var subtarget in new[] { StandaloneBuildSubtarget.Player, StandaloneBuildSubtarget.Server })
+                {
+                    EditorUserBuildSettings.standaloneBuildSubtarget = subtarget;
+                    var result = JObject.FromObject(ManageBuild.HandleCommand(request));
+                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                    var hash = result.SelectToken("data.plan_sha256").Value<string>();
+                    Assert.AreEqual("Player", result.SelectToken("data.observed.active_subtarget_name").Value<string>());
+                    Assert.AreEqual(first ?? hash, hash);
+                    first = hash;
+                }
+                request["action"] = "build_from_plan";
+                request["expected_plan_sha256"] = first;
+                Assert.IsTrue(JObject.FromObject(ManageBuild.HandleCommand(request)).Value<bool>("success"));
+                request["output_path"] = "Builds/Changed.apk";
+                Assert.AreEqual("build_plan_stale", JObject.FromObject(ManageBuild.HandleCommand(request)).Value<string>("code"));
+                Assert.AreEqual(1, scheduled);
+            }
+            finally
+            {
+                ManageBuild.SchedulePlan = scheduler;
+                EditorUserBuildSettings.standaloneBuildSubtarget = saved;
+            }
+        }
+
         private static string Snapshot()
         {
             var target = BuildTargetMapping.GetNamedBuildTarget(EditorUserBuildSettings.activeBuildTarget, EditorUserBuildSettings.standaloneBuildSubtarget);

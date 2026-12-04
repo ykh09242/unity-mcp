@@ -8,6 +8,11 @@ namespace MCPForUnity.Editor.Tools.Build
     {
         private const string VisionOSName = "VisionOS";
 
+        internal static StandaloneBuildSubtarget ActiveSubtarget =>
+            GetTargetGroup(EditorUserBuildSettings.activeBuildTarget) == BuildTargetGroup.Standalone
+                ? EditorUserBuildSettings.standaloneBuildSubtarget
+                : StandaloneBuildSubtarget.Player;
+
         public static bool TryResolveBuildTarget(string name, out BuildTarget target)
         {
             if (string.IsNullOrEmpty(name))

@@ -213,8 +213,8 @@ namespace MCPForUnity.Editor.Tools.Build
                 {
                     ["active_target"] = (int)EditorUserBuildSettings.activeBuildTarget,
                     ["active_target_name"] = EditorUserBuildSettings.activeBuildTarget.ToString(),
-                    ["active_subtarget"] = (int)EditorUserBuildSettings.standaloneBuildSubtarget,
-                    ["active_subtarget_name"] = EditorUserBuildSettings.standaloneBuildSubtarget.ToString(),
+                    ["active_subtarget"] = (int)BuildTargetMapping.ActiveSubtarget,
+                    ["active_subtarget_name"] = BuildTargetMapping.ActiveSubtarget.ToString(),
                     ["product_name"] = PlayerSettings.productName,
                     ["company_name"] = PlayerSettings.companyName,
                     ["bundle_version"] = PlayerSettings.bundleVersion,
