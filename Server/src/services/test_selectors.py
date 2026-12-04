@@ -48,14 +48,47 @@ class TestCapabilityUnavailable(ValueError):
         return {
             "success": False,
             "error": "test_job_capability_unavailable",
-            "data": {"command": "run_tests", "dispatch": "not_dispatched"},
+            "data": {
+                "command": "run_tests",
+                "dispatch": "not_dispatched",
+                "test_job_created": False,
+            },
         }
+
+
+def _capability_envelope_ok(reply):
+    """Both the transport and the native handler must permit interpreting a probe."""
+    return (
+        isinstance(reply, dict)
+        and reply.get("success", True) is True
+        and reply.get("status") in (None, "success")
+        and reply.get("_mcp_status") in (None, "complete")
+        and not reply.get("error")
+    )
+
+
+def normalize_capability_probe(reply):
+    """Keep a rejected outer or inner envelope from becoming a successful legacy observation."""
+    from models.unity_response import normalize_unity_response
+
+    normalized = normalize_unity_response(reply)
+    if isinstance(normalized, dict) and normalized.get("success") is False:
+        return normalized
+    nested = reply.get("result") if isinstance(reply, dict) else None
+    if (
+        _capability_envelope_ok(reply)
+        and (not isinstance(nested, dict) or _capability_envelope_ok(nested))
+        and _capability_envelope_ok(normalized)
+        and normalized.get("success") is True
+    ):
+        return normalized
+    return {"success": False, "error": "invalid_test_capability_response"}
 
 
 def legacy_test_capability(data, compile_id):
     if not isinstance(data, dict) or data.get("error"):
         return False
-    if not data.get("reason"):
+    if not data:
         return True
     # A legacy Editor returns the normal terminal ledger for the new, unowned probe ID.
     return (
@@ -70,31 +103,32 @@ def legacy_test_capability(data, compile_id):
 async def bind_supported_test_start(params, dispatch):
     """Negotiate ownership without refreshing source or changing a submitted source token."""
     import uuid
-    from models.unity_response import normalize_unity_response
 
     mode = params.get("mode")
     if isinstance(mode, dict) and ("job_id" in mode or "job_session" in mode):
         return params
     compile_id = uuid.uuid4().hex
-    reply = await dispatch("get_compile_job", {"compile_id": compile_id, "observe_source": False})
-    metadata = normalize_unity_response(reply)
-    if (
-        not isinstance(metadata, dict)
-        or metadata.get("success") is not True
-        or metadata.get("_mcp_status") in {"pending", "error"}
-    ):
+    try:
+        reply = await dispatch(
+            "get_compile_job", {"compile_id": compile_id, "observe_source": False}
+        )
+    except Exception as error:
+        # Only an observation was attempted. Cancellation still propagates to the request owner.
+        raise TestCapabilityUnavailable() from error
+    metadata = normalize_capability_probe(reply)
+    if metadata.get("success") is not True:
         raise TestCapabilityUnavailable()
     evidence = metadata.get("source_freshness")
     if evidence is None:
         if legacy_test_capability(metadata.get("data"), compile_id):
             return params
         raise TestCapabilityUnavailable()
-    if not isinstance(evidence, dict) or evidence.get("status") not in {
+    if not isinstance(evidence, dict) or evidence.get("status") not in (
         None,
         "observed_current",
         "stale",
         "unsupported",
-    }:
+    ):
         raise TestCapabilityUnavailable()
     supported = evidence.get("test_job_identity")
     if (
@@ -106,7 +140,7 @@ async def bind_supported_test_start(params, dispatch):
     if (
         supported is False
         or supported is None
-        and evidence.get("status") in {"observed_current", "unsupported"}
+        and evidence.get("status") in ("observed_current", "unsupported")
     ):
         return params
     raise TestCapabilityUnavailable()

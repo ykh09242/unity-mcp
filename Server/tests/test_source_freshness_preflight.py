@@ -169,6 +169,56 @@ async def test_old_peer_is_unsupported_without_refresh(transport):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data",
+    [{"status": "pending"}, {"schema_version": "unity-mcp/compile_job@1", "state": "running"}],
+)
+async def test_unrecognized_legacy_evidence_cannot_grant_optional_start(
+    transport, monkeypatch, data
+):
+    from services.tools import run_tests as starts
+
+    transport.return_value = {"success": True, "data": data}
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
+    result = await starts.run_tests(
+        object(), refresh_if_dirty=False, require_source_freshness=False
+    )
+    assert result.error == "source_freshness_required"
+    assert result.data["source_freshness"]["reason"] == "observation_unavailable"
+    assert [call.args[2] for call in transport.await_args_list] == ["get_compile_job"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "probe",
+    [
+        {"status": "error", "result": {"success": True, "data": {}}},
+        {"status": "success", "result": {"error": "probe refused", "data": {}}},
+        {"status": "success", "result": {"success": False, "status": "success", "data": {}}},
+    ],
+)
+async def test_optional_mcp_start_checks_both_wire_envelopes(monkeypatch, probe):
+    from services.tools import run_tests as starts
+    from transport import unity_transport
+    from transport.plugin_hub import PluginHub
+
+    monkeypatch.setattr(unity_transport, "_is_http_transport", lambda: True)
+    monkeypatch.setattr(unity_transport.config, "http_remote_hosted", False)
+    wire = AsyncMock(return_value=probe)
+    monkeypatch.setattr(PluginHub, "send_command_for_instance", wire)
+    monkeypatch.setattr(service, "remote_operation_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
+    result = await starts.run_tests(
+        object(), refresh_if_dirty=False, require_source_freshness=False
+    )
+    assert result.error == "source_freshness_required"
+    assert result.data["source_freshness"]["reason"] == "observation_unavailable"
+    assert [call.args[1] for call in wire.await_args_list] == ["get_compile_job"]
+
+
+@pytest.mark.asyncio
 async def test_one_deadline_bounds_observation(transport):
     async def slow(*_a, **_kw):
         await asyncio.sleep(60)

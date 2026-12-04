@@ -1261,6 +1261,26 @@ def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wra
     "reply",
     [
         {"success": True, "data": {"reason": "busy"}},
+        {"success": True, "data": {"status": "pending"}},
+        {
+            "success": True,
+            "data": {"schema_version": "unity-mcp/compile_job@1", "state": "running"},
+        },
+        {"success": True, "source_freshness": "invalid", "data": {}},
+        {"status": "error", "result": {"success": True, "data": {}}},
+        {"status": "success", "result": {"error": "probe refused", "data": {}}},
+        {"status": "success", "result": {"success": False, "status": "success", "data": {}}},
+        {"success": True, "_mcp_status": [], "data": {}},
+        {"success": True, "source_freshness": {"status": ["bad"]}},
+        {
+            "success": True,
+            "source_freshness": {
+                "status": "observed_current",
+                "source_token": "t",
+                "test_job_identity": True,
+                "session_id": [],
+            },
+        },
         {"status": "success", "result": {"success": False, "data": {}}},
         {"success": True, "_mcp_status": "pending", "data": {}},
         {"status": "success", "result": {"_mcp_status": "pending"}},

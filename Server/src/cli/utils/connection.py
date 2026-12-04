@@ -258,6 +258,7 @@ async def send_command(
     timeout: Optional[int] = None,
     *,
     execution: ReceiptOptions | None = None,
+    _test_source_admission: bool = False,
 ) -> Dict[str, Any]:
     """Send a command to Unity via the MCP HTTP server.
 
@@ -355,7 +356,7 @@ async def send_command(
             params,
             cfg,
             deadline=monotonic() + min(timeout or cfg.timeout, 300),
-            send=send_command,
+            send=functools.partial(send_command, _test_source_admission=True),
             inventory=list_unity_instances,
         )
         if remaining <= 0:
@@ -411,7 +412,12 @@ async def send_command(
                 )
             response.raise_for_status()
             raw_result = response.json()
-            result = normalize_unity_response(raw_result)
+            if _test_source_admission and native_command == "get_compile_job":
+                from services.test_selectors import normalize_capability_probe
+
+                result = normalize_capability_probe(raw_result)
+            else:
+                result = normalize_unity_response(raw_result)
             if starting_tests and (
                 not isinstance(result, dict) or type(result.get("success")) is not bool
             ):

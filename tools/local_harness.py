@@ -1590,6 +1590,16 @@ def prepare_ci_scene(args: argparse.Namespace, instance_id: str, *, send=None) -
     return False
 
 
+def _completed_probe_envelope(reply):
+    return (
+        isinstance(reply, dict)
+        and reply.get("success", True) is True
+        and reply.get("status") in (None, "success")
+        and reply.get("_mcp_status") in (None, "complete")
+        and not reply.get("error")
+    )
+
+
 def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
     """Observe one Editor and, when necessary, request one import and one identified compile."""
     compile_id = uuid.uuid4().hex
@@ -1605,23 +1615,25 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
         reply = send("get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts)
         if hasattr(reply, "model_dump"):
             reply = reply.model_dump()
+        nested = reply.get("result") if isinstance(reply, dict) else None
         if (
-            isinstance(reply, dict)
-            and reply.get("status") == "success"
-            and isinstance(reply.get("result"), dict)
-            and "success" in reply["result"]
+            not _ok(reply)
+            or not _completed_probe_envelope(reply)
+            or isinstance(nested, dict)
+            and not _completed_probe_envelope(nested)
         ):
-            reply = reply["result"]
-        evidence = _dig(reply, "source_freshness")
-        if not _ok(reply) or _dig(reply, "_mcp_status") in {"pending", "error"}:
             return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
+        if isinstance(nested, dict) and reply.get("status") == "success":
+            reply = nested
+        evidence = reply.get("source_freshness")
         if not isinstance(evidence, dict):
-            legacy = reply.get("data", reply.get("result"))
+            legacy = reply.get("data", nested)
             if (
-                isinstance(legacy, dict)
+                evidence is None
+                and isinstance(legacy, dict)
                 and not legacy.get("error")
                 and (
-                    not legacy.get("reason")
+                    not legacy
                     or (
                         legacy.get("schema_version") == "unity-mcp/compile_job@1"
                         and legacy.get("compile_id") == compile_id
@@ -1639,10 +1651,17 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
         identity = pair
         status = evidence.get("status")
         if status in ("observed_current", "compile_failed", "unavailable"):
+            supported = evidence.get("test_job_identity", False)
+            if type(supported) is not bool or (
+                supported and not (isinstance(pair[1], str) and pair[1].strip())
+            ):
+                return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
             return evidence
         if status == "pending":
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
             continue
+        if status not in ("changed", "incomplete"):
+            return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
         coverage = evidence.get("coverage") or {}
         if (
             imports >= 2

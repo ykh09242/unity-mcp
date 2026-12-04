@@ -21,7 +21,14 @@ from core.server_runtime import ServerRuntime
 from services.addressable_prefab import prefab_parameters
 from services.execution_receipt_context import owned_to_thread
 from services.execution_receipt_identity import ReceiptConflict, ReceiptInvalid
-from services.test_selectors import validate_test_selectors
+from services.test_selectors import (
+    TestCapabilityUnavailable,
+    bind_supported_test_start,
+    is_test_cleanup,
+    project_test_start,
+    test_start_recovery,
+    validate_test_selectors,
+)
 from transport.execution_receipts import rest_receipt_control
 from transport.local_http_target import (
     configured_default,
@@ -340,6 +347,12 @@ def install_http_routes(
                         identifiers = (
                             {"job_id": context.job_id} if context.job_id is not None else {}
                         )
+                        if evidence.test_start:
+                            identifiers.update(
+                                test_start_recovery(evidence.test_job_id, evidence.test_target)[
+                                    "data"
+                                ]
+                            )
                         return JSONResponse(
                             bound_response(
                                 command_outcome_unknown(
@@ -352,7 +365,10 @@ def install_http_routes(
                                 )
                             )
                         )
-                    return JSONResponse(context.refuse(context.refusal))
+                    refusal = context.refuse(context.refusal)
+                    if evidence.test_start:
+                        refusal["data"]["test_job_created"] = False
+                    return JSONResponse(refusal)
                 return result
             except TimeoutError:
                 if not scope.expired():
@@ -462,37 +478,48 @@ def install_http_routes(
 
             # Runs only for a real dispatch owner. Receipt lookups and duplicate-key
             # requests keep the submitted parameters and retain their original fingerprint.
-            from services.test_selectors import (
-                bind_supported_test_start,
-                TestCapabilityUnavailable,
-                is_test_cleanup,
-                project_test_start,
-            )
             from models.unity_response import normalize_unity_response
 
-            requested_test_id = None
-            test_start = command_type.lower() == "run_tests" and not is_test_cleanup(params)
-            if test_start:
-
-                async def read_capability(command, arguments):
-                    return await PluginHub.send_command(session_id, command, arguments)
-
-                try:
-                    params = await bind_supported_test_start(params, read_capability)
-                except TestCapabilityUnavailable as error:
-                    return JSONResponse(bound_response(error.refusal()))
-                mode = params.get("mode")
-                requested_test_id = mode.get("job_id") if isinstance(mode, dict) else None
-            # Send command to Unity
             request_budget = http_request_budget.get()
             budget = request_budget.command_budget(
                 command_type, PluginHub._command_timeouts(command_type, params)[1]
             )
-            if requested_test_id:
-                budget.test_job_id = requested_test_id
+            requested_test_id = None
+            test_start = command_type.lower() == "run_tests" and not is_test_cleanup(params)
+            if test_start:
+                budget.test_start = True
+                budget.phase = "test_job_capability"
                 budget.test_target = (
                     session_details.hash if session_details else None
                 ) or unity_instance
+
+                async def read_capability(command, arguments):
+                    reply = await PluginHub.send_command(session_id, command, arguments)
+                    data = reply.get("data") if isinstance(reply, dict) else None
+                    if (
+                        isinstance(data, dict)
+                        and reply.get("success") is False
+                        and data.get("reason") == "outcome_unknown"
+                        and data.get("cause") == "disconnected"
+                    ):
+                        context = local_project_context.get()
+                        if context is not None and context.selection is not None:
+                            current = await PluginHub.capture_tool_identity(session_id)
+                            if not current or current.socket_id != id(context.selection.websocket):
+                                context.refuse("project_context_changed")
+                        raise ConnectionError("Editor disconnected during the test capability read")
+                    return reply
+
+                try:
+                    params = await bind_supported_test_start(params, read_capability)
+                except TestCapabilityUnavailable as error:
+                    return JSONResponse(
+                        bound_response(error.refusal()), status_code=503 if error.__cause__ else 200
+                    )
+                mode = params.get("mode")
+                requested_test_id = mode.get("job_id") if isinstance(mode, dict) else None
+                budget.test_job_id = requested_test_id
+            # Send command to Unity
             try:
                 result = await PluginHub.send_command(
                     session_id, command_type, params, _budget=budget

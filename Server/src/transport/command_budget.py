@@ -79,6 +79,7 @@ class _CommandBudget:
     editor_state_clock: EditorStateClock | None = None
     editor_state_clock_sent: float | None = None
     wire_timed_out: bool = False
+    test_start: bool = False
     test_job_id: str | None = None
     test_target: str | None = None
     status_read: dict | None = None
@@ -102,13 +103,17 @@ class _CommandBudget:
         detail = f"total command deadline exceeded during {self.phase}"
         context = {"phase": self.phase, "session_id": self.session_id}
         if self.dispatched:
-            if command == "run_tests" and self.test_job_id:
+            if self.test_start:
                 from services.test_selectors import test_start_recovery
 
                 context.update(test_start_recovery(self.test_job_id, self.test_target)["data"])
             return command_outcome_unknown(
                 command, detail, **context, command_id=self.command_id, cause="timeout"
             )
+        if self.test_start:
+            context.update(dispatch="not_dispatched", test_job_created=False)
+            if self.test_target:
+                context["unity_instance"] = self.test_target
         if self.phase == "readiness" and command in {"read_console", "tail_console"}:
             return console_readiness_refusal(
                 command,

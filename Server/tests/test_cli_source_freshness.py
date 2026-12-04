@@ -222,6 +222,57 @@ async def test_native_cli_observes_source_only_for_test_start(monkeypatch, selec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "probe",
+    [
+        {"status": "error", "result": {"success": True, "data": {}}},
+        {"status": "success", "result": {"error": "probe refused", "data": {}}},
+        {"status": "success", "result": {"success": False, "status": "success", "data": {}}},
+    ],
+)
+async def test_http_client_refuses_contradictory_native_probe_before_start(monkeypatch, probe):
+    commands = []
+
+    def handler(request):
+        commands.append(json.loads(request.content)["type"])
+        return httpx.Response(200, json=probe)
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _cfg: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(UnityCommandError) as error:
+        await connection.send_command(
+            "run_tests", {"source_token": "b" * 64}, CLIConfig(unity_instance="a" * 16)
+        )
+    assert error.value.response["data"]["test_job_created"] is False
+    assert commands == ["get_compile_job"]
+
+
+@pytest.mark.asyncio
+async def test_ordinary_compile_read_preserves_native_pending(monkeypatch):
+    pending = {"success": True, "_mcp_status": "pending", "data": {"state": "running"}}
+
+    def handler(_request):
+        return httpx.Response(200, json={"status": "success", "result": pending})
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _cfg: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    assert (
+        await connection.send_command(
+            "get_compile_job", {"observe_source": True}, CLIConfig(unity_instance="a" * 16)
+        )
+        == pending
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("guarded", [False, True])
 async def test_explicit_source_token_survives_lost_http_response(monkeypatch, guarded):
     sent = []
@@ -305,6 +356,9 @@ async def test_receipted_native_timeout_retains_server_owned_job_and_original_fi
     [
         {},
         {"success": False},
+        {"status": "error", "result": {"success": True, "data": {}}},
+        {"success": True, "_mcp_status": [], "data": {}},
+        {"success": True, "source_freshness": {"status": ["bad"]}},
         {"success": True, "source_freshness": {"test_job_identity": True, "session_id": ""}},
     ],
 )

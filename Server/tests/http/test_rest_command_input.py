@@ -90,17 +90,173 @@ async def test_rest_preserves_valid_native_test_commands(environment, route, sel
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 @pytest.mark.parametrize("explicit_source", [False, True])
-async def test_unknown_test_capability_cannot_submit_a_start(environment, route, explicit_source):
+@pytest.mark.parametrize(
+    "probe",
+    [
+        {"success": False, "data": {"reason": "result_capacity"}},
+        {"success": True, "data": {"status": "pending"}},
+        {"status": "error", "result": {"success": True, "data": {}}},
+        {"status": "success", "result": {"error": "probe refused", "data": {}}},
+        {"status": "success", "result": {"success": False, "status": "success", "data": {}}},
+        {"success": True, "_mcp_status": [], "data": {}},
+        {"success": True, "source_freshness": {"status": ["bad"]}},
+        {
+            "success": True,
+            "data": {
+                "schema_version": "unity-mcp/compile_job@1",
+                "compile_id": "other",
+                "state": "running",
+            },
+        },
+    ],
+)
+async def test_unknown_test_capability_cannot_submit_a_start(
+    environment, route, explicit_source, probe
+):
     _, _, a, b, client = environment
     params = {"source_token": "c" * 64} if explicit_source else {}
     body = payload(a.root, command="run_tests", params=params)
     if route == "/api/command":
         body.pop("expected_project")
-    a.reply = {"success": False, "data": {"reason": "result_capacity"}}
+    a.reply = probe
     response = await client.post(route, json=body)
-    assert not response.json()["success"]
+    result = response.json()
+    assert not result["success"] and result["data"]["dispatch"] == "not_dispatched"
     assert [command["name"] for command in a.executes] == ["get_compile_job"]
     assert not b.executes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("loss", ["raised", "before_probe_frame", "after_probe_frame"])
+async def test_test_capability_disconnect_refuses_before_native_start(
+    environment, monkeypatch, route, loss
+):
+    from transport.command_dispatch import CommandNotDispatchedError
+
+    hub, _, a, b, client = environment
+    body = payload(a.root, command="run_tests", params={})
+    if route == "/api/command":
+        body.pop("expected_project")
+    original = hub.send_command
+
+    async def disconnect(target, command, params, **options):
+        assert command == "get_compile_job"
+        if loss == "raised":
+            raise CommandNotDispatchedError("session disconnected before dispatch")
+        if loss == "before_probe_frame":
+            await a.endpoint.on_disconnect(a.websocket, 1001)
+        else:
+
+            async def after_frame():
+                await a.endpoint.on_disconnect(a.websocket, 1001)
+
+            a.before_reply = after_frame
+        return await original(target, command, params, **options)
+
+    monkeypatch.setattr(hub, "send_command", disconnect)
+    response = await client.post(route, json=body)
+    result = response.json()
+    assert not result["success"] and result["data"]["dispatch"] == "not_dispatched"
+    assert result["data"]["test_job_created"] is False
+    if route == "/api/context-command" and loss != "raised":
+        assert response.status_code == 200 and result["data"]["reason"] == "project_context_changed"
+    else:
+        assert response.status_code == 503
+    assert [frame["name"] for frame in a.executes] == (
+        ["get_compile_job"] if loss == "after_probe_frame" else []
+    )
+    assert not b.executes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owned", [False, True])
+async def test_changed_context_after_test_dispatch_retains_the_original_target(environment, owned):
+    from transport.local_project_context import local_project_context
+
+    _, _, a, b, client = environment
+
+    async def reply():
+        if a.executes[-1]["name"] == "get_compile_job":
+            a.reply = (
+                {
+                    "success": True,
+                    "source_freshness": {"session_id": "editor-a", "test_job_identity": True},
+                }
+                if owned
+                else {"success": True, "data": {}}
+            )
+        else:
+            local_project_context.get().refuse("project_context_changed")
+            a.reply = {"success": True, "data": {}}
+
+    a.before_reply = reply
+    result = (
+        await client.post("/api/context-command", json=payload(a.root, command="run_tests"))
+    ).json()
+    assert not result["success"] and [frame["name"] for frame in a.executes] == [
+        "get_compile_job",
+        "run_tests",
+    ]
+    assert not b.executes
+    data = result["data"]
+    assert data["command_id"] == a.executes[-1]["id"] and data["unity_instance"] == a.project_hash
+    assert data["reason"] == "outcome_unknown" and data["cause"] == "project_context_changed"
+    if owned:
+        assert data["next_read"]["job_id"] == a.executes[-1]["params"]["mode"]["job_id"]
+    else:
+        assert data["ownership"] == "unavailable" and "next_read" not in data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("phase", ["probe", "legacy_start", "bound_start", "cleanup"])
+async def test_rest_test_deadline_reports_only_the_start_that_reached_the_editor(
+    environment, route, phase
+):
+    from transport.command_budget import http_request_budget
+
+    hub, _, a, b, client = environment
+    body = payload(
+        a.root, command="run_tests", params={"clear_stuck": True} if phase == "cleanup" else {}
+    )
+    if route == "/api/command":
+        body.pop("expected_project")
+
+    async def expire_after_wire_frame():
+        if a.executes[-1]["name"] == "get_compile_job" and phase != "probe":
+            a.reply = (
+                {
+                    "success": True,
+                    "source_freshness": {"test_job_identity": True, "session_id": "editor-a"},
+                }
+                if phase == "bound_start"
+                else {"success": True, "data": {}}
+            )
+            return
+        http_request_budget.get().scope.reschedule(asyncio.get_running_loop().time())
+        await asyncio.Event().wait()
+
+    a.before_reply = expire_after_wire_frame
+    response = await asyncio.wait_for(client.post(route, json=body), timeout=watchdog_timeout())
+    assert response.status_code == 200 and not response.json()["success"], response.text
+    data = response.json()["data"]
+    frames = [frame["name"] for frame in a.executes]
+    assert not b.executes and not hub._pending
+    if phase == "probe":
+        assert frames == ["get_compile_job"]
+        assert data["dispatch"] == "not_dispatched" and data["test_job_created"] is False
+    elif phase == "cleanup":
+        assert frames == ["run_tests"] and "ownership" not in data
+    else:
+        assert frames == ["get_compile_job", "run_tests"]
+        assert data["reason"] == "outcome_unknown" and data["unity_instance"] == a.project_hash
+        assert data["command_id"] == a.executes[-1]["id"]
+        if phase == "legacy_start":
+            assert data["ownership"] == "unavailable" and "next_read" not in data
+        else:
+            job = a.executes[-1]["params"]["mode"]["job_id"]
+            assert data["next_read"] == {"tool": "get_test_job", "job_id": job}
 
 
 @pytest.mark.asyncio
