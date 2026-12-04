@@ -849,15 +849,7 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(.75f, selected.duration);
             Assert.AreEqual(.2f, sibling.duration);
             Assert.AreEqual(.3f, other.transitions[0].duration);
-            Undo.PerformUndo();
-            Assert.AreEqual(.1f, selected.duration);
-            Data(
-                Send(
-                    "controller_delete_transition",
-                    new JObject { ["transition_id"] = selectedId, ["expected_revision"] = Graph(controller)["revision"] },
-                    controllerPath: AssetDatabase.GetAssetPath(controller)
-                )
-            );
+            UndoModificationThenDelete(controller, selected, .75f, .1f, t => t.duration);
             CollectionAssert.AreEqual(new[] { siblingId }, first.transitions.Select(Id).ToArray());
             Assert.AreEqual(1, other.transitions.Length);
             Undo.PerformUndo();
@@ -889,21 +881,48 @@ namespace MCPForUnityTests.Editor.Tools
             );
             Assert.AreEqual(2, state.speed);
             Assert.AreEqual(1, first.speed);
-            Undo.PerformUndo();
-            Assert.AreEqual(1, state.speed);
-            Data(
-                Send(
-                    "controller_delete_state",
-                    new JObject { ["state_id"] = id, ["expected_revision"] = Graph(controller)["revision"] },
-                    controllerPath: AssetDatabase.GetAssetPath(controller)
-                )
-            );
+            UndoModificationThenDelete(controller, state, 2f, 1f, s => s.speed);
             Assert.IsFalse(machine.states.Any(s => Id(s.state) == id));
             Assert.AreEqual(2, first.transitions.Length);
             Undo.PerformUndo();
             Assert.IsTrue(machine.states.Any(s => Id(s.state) == id));
             foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(controller)))
                 Undo.ClearUndo(asset);
+        }
+
+        private void UndoModificationThenDelete<T>(AnimatorController controller, T selected, float originalOnDisk, float afterUndo, Func<T, float> value)
+            where T : UnityEngine.Object
+        {
+            string path = AssetDatabase.GetAssetPath(controller);
+            string id = Id(selected);
+            string kind = selected is AnimatorState ? "state" : "transition";
+            var bytes = File.ReadAllBytes(path);
+            Undo.PerformUndo();
+            Assert.AreEqual(afterUndo, value(selected));
+
+            JObject Delete() =>
+                Send(
+                    "controller_delete_" + kind,
+                    new JObject { [kind + "_id"] = id, ["expected_revision"] = Graph(controller)["revision"] },
+                    controllerPath: path
+                );
+            var response = Delete();
+            bool changed = !bytes.SequenceEqual(File.ReadAllBytes(path));
+            bool dirty = AssetDatabase.LoadAllAssetsAtPath(path).Any(EditorUtility.IsDirty);
+            string copy = folder + "/AfterGraphUndo.controller";
+            File.Copy(path, copy);
+            AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+            var disk = AssetDatabase.LoadAllAssetsAtPath(copy).OfType<T>().SingleOrDefault(asset => Id(asset) == id);
+            float? saved = disk != null ? value(disk) : (float?)null;
+            TestContext.WriteLine($"deleteAfterUndo={response} changed={changed} dirty={dirty} saved={saved}");
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("unsaved edits", response.ToString());
+            Assert.IsFalse(changed);
+            Assert.IsTrue(dirty);
+            Assert.AreEqual(originalOnDisk, saved);
+            Assert.AreEqual(afterUndo, value(selected));
+            AssetDatabase.SaveAssetIfDirty(selected);
+            Data(Delete());
         }
 
         [Test]
