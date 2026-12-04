@@ -114,7 +114,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             float speed = @params["speed"]?.ReadScalar<float?>() ?? 1f;
             bool isDefault = @params["isDefault"]?.ReadScalar<bool?>() ?? false;
 
-            AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(controller));
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new ErrorResponse(pending);
             var state = rootStateMachine.AddState(stateName);
             if (clip != null)
                 state.motion = clip;
@@ -242,7 +243,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             }
 
             AnimatorStateTransition transition;
-            AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(controller));
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new ErrorResponse(pending);
             if (isAnyState)
             {
                 transition = rootStateMachine.AddAnyStateTransition(toState);
@@ -348,7 +350,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                         break;
                 }
             }
-            AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(controller));
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new ErrorResponse(pending);
             controller.AddParameter(paramName, paramType);
             if (defaultValue != null)
             {
