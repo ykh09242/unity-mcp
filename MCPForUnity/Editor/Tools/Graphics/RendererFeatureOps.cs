@@ -169,7 +169,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 stage = "properties";
                 if (initialProperties is JObject propertiesToken)
                 {
-                    var result = ApplyFeatureProperties(feature, propertiesToken);
+                    using var serialized = new SerializedObject(feature);
+                    var result = StageFeatureProperties(serialized, propertiesToken);
+                    serialized.ApplyModifiedProperties();
                     changed.AddRange(result.changed);
                     failed.AddRange(result.failed);
                 }
@@ -433,7 +435,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (selectionError != null)
                 return selectionError;
             var rendererData = selection.Renderer;
-            var ownershipError = GraphicsMutationGuard.Validate(rendererData, protectFile: true);
+            var ownershipError = GraphicsMutationGuard.Validate(rendererData);
             if (ownershipError != null)
                 return ownershipError;
 
@@ -449,17 +451,21 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var feature = featuresList[targetIndex] as ScriptableObject;
             if (feature == null)
                 return new ErrorResponse($"Feature at index {targetIndex} is null.");
-            ownershipError = GraphicsMutationGuard.Validate(feature, protectFile: true);
+            ownershipError = GraphicsMutationGuard.Validate(feature);
             if (ownershipError != null)
                 return ownershipError;
 
-            Undo.RecordObject(feature, "Configure Renderer Feature");
-            var result = ApplyFeatureProperties(feature, propertiesToken);
+            using var serialized = new SerializedObject(feature);
+            var result = StageFeatureProperties(serialized, propertiesToken);
             if (result.changed.Count > 0)
             {
+                ownershipError = GraphicsMutationGuard.Validate(rendererData, protectFile: true) ?? GraphicsMutationGuard.Validate(feature, protectFile: true);
+                if (ownershipError != null)
+                    return ownershipError;
+                Undo.RecordObject(feature, "Configure Renderer Feature");
+                serialized.ApplyModifiedProperties();
                 EditorUtility.SetDirty(feature);
-                EditorUtility.SetDirty(rendererData as UnityEngine.Object);
-                AssetDatabase.SaveAssetIfDirty(rendererData as UnityEngine.Object);
+                AssetDatabase.SaveAssetIfDirty(feature);
             }
 
             return new
@@ -518,8 +524,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             Undo.RecordObject(feature, "Toggle Renderer Feature");
             setActiveMethod.Invoke(feature, new object[] { newState });
             EditorUtility.SetDirty(feature);
-            EditorUtility.SetDirty(rendererData as UnityEngine.Object);
-            AssetDatabase.SaveAssetIfDirty(rendererData as UnityEngine.Object);
+            AssetDatabase.SaveAssetIfDirty(feature);
 
             return new
             {
@@ -677,41 +682,27 @@ namespace MCPForUnity.Editor.Tools.Graphics
 
         private static int ResolveFeatureIndex(System.Collections.IList featuresList, int? index, string name)
         {
-            if (index.HasValue)
-            {
-                if (index.Value < 0 || index.Value >= featuresList.Count)
-                    return -1;
-                var selected = featuresList[index.Value] as ScriptableObject;
-                if (
-                    name != null
-                    && (
-                        selected == null
-                        || (
-                            !string.Equals(selected.name, name, StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(selected.GetType().Name, name, StringComparison.OrdinalIgnoreCase)
-                        )
-                    )
-                )
-                    return -1;
-                return index.Value;
-            }
+            if (index.HasValue && (index.Value < 0 || index.Value >= featuresList.Count))
+                return -1;
+            if (name == null)
+                return index ?? -1;
+            if (name.Length == 0)
+                return -1;
 
-            if (!string.IsNullOrEmpty(name))
-            {
-                for (int i = 0; i < featuresList.Count; i++)
-                {
-                    var feature = featuresList[i] as ScriptableObject;
-                    if (feature == null)
-                        continue;
-                    if (
-                        string.Equals(feature.name, name, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(feature.GetType().Name, name, StringComparison.OrdinalIgnoreCase)
+            int[] Match(bool displayName) =>
+                Enumerable
+                    .Range(0, featuresList.Count)
+                    .Where(i =>
+                        featuresList[i] is ScriptableObject feature
+                        && feature != null
+                        && string.Equals(displayName ? feature.name : feature.GetType().Name, name, StringComparison.OrdinalIgnoreCase)
                     )
-                        return i;
-                }
-            }
-
-            return -1;
+                    .Take(2)
+                    .ToArray();
+            var matches = Match(true);
+            if (matches.Length == 0)
+                matches = Match(false);
+            return matches.Length == 1 && (!index.HasValue || index.Value == matches[0]) ? matches[0] : -1;
         }
 
         private static Dictionary<string, object> GetFeatureProperties(ScriptableObject feature)
@@ -735,35 +726,31 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return props;
         }
 
-        private static (List<string> changed, List<string> failed) ApplyFeatureProperties(ScriptableObject feature, JObject propertiesToken)
+        private static (List<string> changed, List<string> failed) StageFeatureProperties(SerializedObject so, JObject propertiesToken)
         {
             var changed = new List<string>();
             var failed = new List<string>();
 
-            using (var so = new SerializedObject(feature))
+            foreach (var prop in propertiesToken.Properties())
             {
-                foreach (var prop in propertiesToken.Properties())
+                using var sProp = so.FindProperty(prop.Name);
+                if (sProp != null)
                 {
-                    using var sProp = so.FindProperty(prop.Name);
-                    if (sProp != null)
-                    {
-                        if (GraphicsHelpers.SetSerializedValue(sProp, prop.Value))
-                            changed.Add(prop.Name);
-                        else
-                            failed.Add(prop.Name);
-                    }
+                    if (GraphicsHelpers.SetSerializedValue(sProp, prop.Value))
+                        changed.Add(prop.Name);
                     else
-                    {
-                        // Try nested: "settings.fieldName"
-                        string nested = $"settings.{prop.Name}";
-                        using var nestedProp = so.FindProperty(nested);
-                        if (nestedProp != null && GraphicsHelpers.SetSerializedValue(nestedProp, prop.Value))
-                            changed.Add(prop.Name);
-                        else
-                            failed.Add(prop.Name);
-                    }
+                        failed.Add(prop.Name);
                 }
-                so.ApplyModifiedProperties();
+                else
+                {
+                    // Try nested: "settings.fieldName"
+                    string nested = $"settings.{prop.Name}";
+                    using var nestedProp = so.FindProperty(nested);
+                    if (nestedProp != null && GraphicsHelpers.SetSerializedValue(nestedProp, prop.Value))
+                        changed.Add(prop.Name);
+                    else
+                        failed.Add(prop.Name);
+                }
             }
 
             return (changed, failed);

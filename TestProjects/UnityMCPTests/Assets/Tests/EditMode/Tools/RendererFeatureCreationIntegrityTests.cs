@@ -236,6 +236,115 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.AreEqual(materialPath, AssetDatabase.GetAssetPath(materialProperty.objectReferenceValue));
         }
 
+        [TestCase("feature_remove", false)]
+        [TestCase("feature_remove", true)]
+        [TestCase("feature_toggle", false)]
+        [TestCase("feature_toggle", true)]
+        [TestCase("feature_configure", false)]
+        [TestCase("feature_configure", true)]
+        public void ExactFeatureNamePrecedesTypeFallback(string action, bool reverse)
+        {
+            foreach (string name in reverse ? new[] { featureType, "Custom" } : new[] { "Custom", featureType })
+                Assert.IsTrue(
+                    JObject
+                        .FromObject(
+                            ManageGraphics.HandleCommand(
+                                new JObject
+                                {
+                                    ["action"] = "feature_add",
+                                    ["type"] = featureType,
+                                    ["name"] = name,
+                                }
+                            )
+                        )
+                        .Value<bool>("success")
+                );
+            var request = new JObject { ["action"] = action, ["name"] = featureType };
+            if (action == "feature_configure")
+                request["properties"] = new JObject { ["m_Active"] = false };
+            if (action == "feature_toggle")
+                request["active"] = false;
+            var result = JObject.FromObject(ManageGraphics.HandleCommand(request));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            string copy = assetRoot + "/Saved.asset";
+            File.Copy(FullPath(rendererPath), FullPath(copy));
+            AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+            var saved = AssetDatabase.LoadAllAssetsAtPath(copy).Where(obj => obj != null && obj.GetType().Name == featureType).ToDictionary(obj => obj.name);
+            using var other = new SerializedObject(saved["Custom"]);
+            Assert.IsTrue(other.FindProperty("m_Active").boolValue);
+            if (action == "feature_remove")
+                Assert.IsFalse(saved.ContainsKey(featureType));
+            else
+            {
+                using var selected = new SerializedObject(saved[featureType]);
+                Assert.IsFalse(selected.FindProperty("m_Active").boolValue);
+            }
+        }
+
+        [TestCase("feature_toggle")]
+        [TestCase("feature_configure")]
+        public void UpdatingForeignFeatureSavesItsOwnFile(string action)
+        {
+            string foreignPath = assetRoot + "/Foreign.asset";
+            var owner = ScriptableObject.CreateInstance(renderer.GetType());
+            AssetDatabase.CreateAsset(owner, foreignPath);
+            var type = Type.GetType("UnityEngine.Rendering.Universal.FullScreenPassRendererFeature, Unity.RenderPipelines.Universal.Runtime");
+            var feature = ScriptableObject.CreateInstance(type);
+            feature.name = "Shared";
+            AssetDatabase.AddObjectToAsset(feature, owner);
+            AssetDatabase.SaveAssetIfDirty(owner);
+            using (var serialized = new SerializedObject(renderer))
+            {
+                var slots = serialized.FindProperty("m_RendererFeatures");
+                var map = serialized.FindProperty("m_RendererFeatureMap");
+                slots.arraySize = map.arraySize = 1;
+                slots.GetArrayElementAtIndex(0).objectReferenceValue = feature;
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(feature, out string _, out long id));
+                map.GetArrayElementAtIndex(0).longValue = id;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+            AssetDatabase.SaveAssetIfDirty(renderer);
+            byte[] originalRenderer = File.ReadAllBytes(FullPath(rendererPath));
+            var request = new JObject { ["action"] = action, ["name"] = "Shared" };
+            if (action == "feature_toggle")
+                request["active"] = false;
+            else
+                request["properties"] = new JObject { ["m_Active"] = false };
+            var reply = JObject.FromObject(ManageGraphics.HandleCommand(request));
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            CollectionAssert.AreEqual(originalRenderer, File.ReadAllBytes(FullPath(rendererPath)));
+            string copy = assetRoot + "/ForeignCopy.asset";
+            File.Copy(FullPath(foreignPath), FullPath(copy));
+            AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+            using var properties = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath(copy).Single(obj => obj.name == "Shared"));
+            Assert.IsFalse(properties.FindProperty("m_Active").boolValue);
+        }
+
+        [TestCase("Duplicate", "Duplicate", "Duplicate")]
+        [TestCase("First", "Second", "FullScreenPassRendererFeature")]
+        public void AmbiguousFeatureNameOrTypePreservesFile(string first, string second, string selector)
+        {
+            foreach (var name in new[] { first, second })
+                Assert.IsTrue(
+                    JObject
+                        .FromObject(
+                            ManageGraphics.HandleCommand(
+                                new JObject
+                                {
+                                    ["action"] = "feature_add",
+                                    ["type"] = featureType,
+                                    ["name"] = name,
+                                }
+                            )
+                        )
+                        .Value<bool>("success")
+                );
+            var before = File.ReadAllBytes(FullPath(rendererPath));
+            var result = JObject.FromObject(ManageGraphics.HandleCommand(new JObject { ["action"] = "feature_remove", ["name"] = selector }));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(FullPath(rendererPath)));
+        }
+
         [Test]
         public void ConfigurePreservesChangedAndFailedFieldContract()
         {
