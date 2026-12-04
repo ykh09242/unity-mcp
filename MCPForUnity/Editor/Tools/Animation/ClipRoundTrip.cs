@@ -32,14 +32,11 @@ namespace MCPForUnity.Editor.Tools.Animation
                 throw new ArgumentException("Animation round-trip request exceeds 1 MiB.");
             string path = AnimationAssetAccess.Path(request, "clipPath");
             // The binding and expected revision must come from a read of the same clip.
-            AnimationClip clip = AnimationAssetAccess.LoadClip(
-                request,
-                path,
-                forWrite: action == "replace_curve" || action == "delete_curve",
-                defaultToMainClip: true
-            );
+            AnimationClip clip = AnimationAssetAccess.LoadClip(request, path, forWrite: false, defaultToMainClip: true);
             if (clip == null)
                 throw new ArgumentException($"AnimationClip not found at '{path}'.");
+            if (action == "replace_curve" || action == "delete_curve")
+                AnimationAssetAccess.RequireWritableClipPath(path);
             var bindings = AnimationUtility
                 .GetCurveBindings(clip)
                 .Select(binding => new Binding { Value = binding })
@@ -108,13 +105,11 @@ namespace MCPForUnity.Editor.Tools.Animation
             }
             string fullPath = AssetPathUtility.GetFullAssetPath(path);
             string originalDigest = AtomicAssetFile.Digest(source);
-            bool wasDirty = EditorUtility.IsDirty(clip);
-            if (ValidateCandidate(clip, path, source, selected, objects, curve))
-            {
-                // Import callbacks can run while checking the staged file.
-                AnimationAssetAccess.RequireWritableClip(path, clip);
+            bool staged = ValidateCandidate(clip, path, source, selected, objects, curve);
+            // A staged import can run Editor callbacks. Check the whole file after validation, before touching the live clip.
+            AnimationAssetAccess.RequireWritableClip(path, clip);
+            if (staged)
                 AnimationAssetAccess.Expected(request, AnimationAssetAccess.Revision(path, assets));
-            }
             string savedDigest = null;
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
@@ -161,13 +156,10 @@ namespace MCPForUnity.Editor.Tools.Animation
                 try
                 {
                     Undo.RevertAllDownToGroup(group);
-                    if (wasDirty)
-                        EditorUtility.SetDirty(clip);
-                    else
-                        EditorUtility.ClearDirty(clip);
+                    EditorUtility.ClearDirty(clip);
                     if (savedDigest != null && savedDigest != originalDigest)
                         AtomicAssetFile.Replace(fullPath, source, savedDigest);
-                    if (AnimationAssetAccess.Revision(path, assets) != revision || EditorUtility.IsDirty(clip) != wasDirty)
+                    if (AnimationAssetAccess.Revision(path, assets) != revision || EditorUtility.IsDirty(clip))
                         throw new InvalidOperationException("The file or live clip differs from its pre-edit revision.");
                 }
                 catch (Exception recovery)

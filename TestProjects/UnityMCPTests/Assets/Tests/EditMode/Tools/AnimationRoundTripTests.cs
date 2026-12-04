@@ -65,6 +65,69 @@ namespace MCPForUnityTests.Editor.Tools
 
         private JObject Curves() => Data(Send("clip_get_curves", new JObject { ["page_size"] = 100 }, clipPath));
 
+        [TestCase("clip_set_curve")]
+        [TestCase("clip_set_vector_curve")]
+        [TestCase("clip_remove_event")]
+        [TestCase("clip_assign")]
+        [TestCase("clip_replace_curve")]
+        [TestCase("clip_delete_curve")]
+        public void FileWideWritesProtectTheSelectedClipsPendingEdit(string action)
+        {
+            AnimationUtility.SetAnimationEvents(clip, new[] { new AnimationEvent { functionName = "Existing" } });
+            AssetDatabase.SaveAssetIfDirty(clip);
+            var before = File.ReadAllBytes(clipPath);
+            string identity = Id(clip);
+            clip.frameRate = 47;
+            EditorUtility.SetDirty(clip);
+            string live = EditorJsonUtility.ToJson(clip);
+            var target = action == "clip_assign" ? new GameObject("ClipAssignment_" + folderGuid) : null;
+            try
+            {
+                var properties = new JObject { ["clip_file_id"] = identity };
+                switch (action)
+                {
+                    case "clip_set_curve":
+                        properties["property_path"] = x.propertyName;
+                        properties["keys"] = new JArray { new JArray(0, 7) };
+                        break;
+                    case "clip_set_vector_curve":
+                        properties["property"] = "localPosition";
+                        properties["keys"] = new JArray(new JObject { ["time"] = 0, ["value"] = new JArray(7, 8, 9) });
+                        break;
+                    case "clip_remove_event":
+                        properties["function_name"] = "Existing";
+                        break;
+                    case "clip_assign":
+                        properties["target"] = target.name;
+                        break;
+                    case "clip_replace_curve":
+                    case "clip_delete_curve":
+                        properties["binding_id"] = Binding(x.propertyName)["binding_id"];
+                        properties["expected_revision"] = Curves()["revision"];
+                        if (action == "clip_replace_curve")
+                            properties["keys"] = new JArray(new JObject { ["time"] = 0, ["value"] = 7 });
+                        break;
+                }
+                var result = Send(action, properties, clipPath);
+                bool bytesChanged = !before.SequenceEqual(File.ReadAllBytes(clipPath));
+                bool dirty = EditorUtility.IsDirty(clip);
+                TestContext.WriteLine($"response={result} fileChanged={bytesChanged} dirty={dirty} sampleRate={clip.frameRate}");
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("unsaved edits", result.ToString());
+                Assert.IsFalse(bytesChanged);
+                Assert.IsTrue(dirty);
+                Assert.AreEqual(live, EditorJsonUtility.ToJson(clip));
+                Assert.AreEqual(identity, Id(clip));
+                if (target != null)
+                    Assert.IsNull(target.GetComponent<UnityEngine.Animation>());
+            }
+            finally
+            {
+                if (target != null)
+                    UnityEngine.Object.DestroyImmediate(target);
+            }
+        }
+
         [Test]
         public void NativeClipObservation_ReturnsCompleteRetainedFrameRate()
         {
