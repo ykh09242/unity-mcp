@@ -6,6 +6,13 @@ using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
+#if UNITY_6000_0_OR_NEWER
+using Material3D = UnityEngine.PhysicsMaterial;
+using Combine3D = UnityEngine.PhysicsMaterialCombine;
+#else
+using Material3D = UnityEngine.PhysicMaterial;
+using Combine3D = UnityEngine.PhysicMaterialCombine;
+#endif
 
 namespace MCPForUnity.Editor.Tools.Physics
 {
@@ -195,13 +202,44 @@ namespace MCPForUnity.Editor.Tools.Physics
         // Create helpers
         // =====================================================================
 
+        private static bool TryCombine(JToken token, out Combine3D value)
+        {
+            value = default;
+            if (token?.Type != JTokenType.String && token?.Type != JTokenType.Integer && token?.Type != JTokenType.Float)
+                return false;
+            var text = token.ToString();
+            return !text.Contains(",") && Enum.TryParse(text, true, out value) && Enum.IsDefined(typeof(Combine3D), value);
+        }
+
+        private static bool OptionalCombine(ToolParams parameters, string field, out Combine3D? value)
+        {
+            value = null;
+            var token = parameters.GetRaw(field);
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            if (!TryCombine(token, out var mode))
+                return false;
+            value = mode;
+            return true;
+        }
+
+        private static ErrorResponse InvalidCombine(string field) =>
+            new ErrorResponse($"Invalid {field} value. Valid values: Average, Minimum, Maximum, Multiply.");
+
+        private static ErrorResponse InvalidFloat(string field) => new ErrorResponse($"'{field}' must be a finite float.");
+
         private static object Create3D(string name, string folder, ToolParams p)
         {
-            float dynamicFriction = p.GetFloat("dynamic_friction") ?? 0.6f;
-            float staticFriction = p.GetFloat("static_friction") ?? 0.6f;
-            float bounciness = p.GetFloat("bounciness") ?? 0f;
-            string frictionCombine = p.Get("friction_combine");
-            string bounceCombine = p.Get("bounce_combine");
+            if (!PhysicsValidationOps.OptionalFloat(p, "dynamic_friction", 0.6f, out float dynamicFriction))
+                return InvalidFloat("dynamic_friction");
+            if (!PhysicsValidationOps.OptionalFloat(p, "static_friction", 0.6f, out float staticFriction))
+                return InvalidFloat("static_friction");
+            if (!PhysicsValidationOps.OptionalFloat(p, "bounciness", 0f, out float bounciness))
+                return InvalidFloat("bounciness");
+            if (!OptionalCombine(p, "friction_combine", out var frictionCombine))
+                return InvalidCombine("friction_combine");
+            if (!OptionalCombine(p, "bounce_combine", out var bounceCombine))
+                return InvalidCombine("bounce_combine");
 
             string assetPath = AssetPathUtility.GetContainedAssetPath($"{folder}/{name}.physicMaterial");
 
@@ -218,33 +256,16 @@ namespace MCPForUnity.Editor.Tools.Physics
                 return new ErrorResponse(ex.Message);
             }
 
-#if UNITY_6000_0_OR_NEWER
-            var mat = new PhysicsMaterial(name)
+            var mat = new Material3D(name)
             {
                 dynamicFriction = dynamicFriction,
                 staticFriction = staticFriction,
                 bounciness = bounciness,
             };
-
-            if (!string.IsNullOrEmpty(frictionCombine) && Enum.TryParse<PhysicsMaterialCombine>(frictionCombine, true, out var fc))
-                mat.frictionCombine = fc;
-
-            if (!string.IsNullOrEmpty(bounceCombine) && Enum.TryParse<PhysicsMaterialCombine>(bounceCombine, true, out var bc))
-                mat.bounceCombine = bc;
-#else
-            var mat = new PhysicMaterial(name)
-            {
-                dynamicFriction = dynamicFriction,
-                staticFriction = staticFriction,
-                bounciness = bounciness,
-            };
-
-            if (!string.IsNullOrEmpty(frictionCombine) && Enum.TryParse<PhysicMaterialCombine>(frictionCombine, true, out var fc))
-                mat.frictionCombine = fc;
-
-            if (!string.IsNullOrEmpty(bounceCombine) && Enum.TryParse<PhysicMaterialCombine>(bounceCombine, true, out var bc))
-                mat.bounceCombine = bc;
-#endif
+            if (frictionCombine.HasValue)
+                mat.frictionCombine = frictionCombine.Value;
+            if (bounceCombine.HasValue)
+                mat.bounceCombine = bounceCombine.Value;
 
             try
             {
@@ -284,8 +305,10 @@ namespace MCPForUnity.Editor.Tools.Physics
 
         private static object Create2D(string name, string folder, ToolParams p)
         {
-            float friction = p.GetFloat("friction") ?? 0.4f;
-            float bounciness = p.GetFloat("bounciness") ?? 0f;
+            if (!PhysicsValidationOps.OptionalFloat(p, "friction", 0.4f, out float friction))
+                return InvalidFloat("friction");
+            if (!PhysicsValidationOps.OptionalFloat(p, "bounciness", 0f, out float bounciness))
+                return InvalidFloat("bounciness");
 
             string assetPath = AssetPathUtility.GetContainedAssetPath($"{folder}/{name}.physicsMaterial2D");
 
@@ -372,54 +395,41 @@ namespace MCPForUnity.Editor.Tools.Physics
             var setters = new List<Action>();
             foreach (var prop in properties.Properties())
             {
-                if (prop.Value.Type == JTokenType.Null)
-                    throw new ArgumentException("Physics material values must be non-null scalars.");
                 string key = prop.Name.ToLowerInvariant().Replace("_", "");
                 switch (key)
                 {
                     case "dynamicfriction":
-                        float dynamicFriction = prop.Value.ReadScalar<float>();
+                        if (!PhysicsValidationOps.TryReadFloat(prop.Value, out float dynamicFriction))
+                            return InvalidFloat(prop.Name);
                         setters.Add(() => mat.dynamicFriction = dynamicFriction);
                         changed.Add("dynamicFriction");
                         break;
                     case "staticfriction":
-                        float staticFriction = prop.Value.ReadScalar<float>();
+                        if (!PhysicsValidationOps.TryReadFloat(prop.Value, out float staticFriction))
+                            return InvalidFloat(prop.Name);
                         setters.Add(() => mat.staticFriction = staticFriction);
                         changed.Add("staticFriction");
                         break;
                     case "bounciness":
-                        float bounciness = prop.Value.ReadScalar<float>();
+                        if (!PhysicsValidationOps.TryReadFloat(prop.Value, out float bounciness))
+                            return InvalidFloat(prop.Name);
                         setters.Add(() => mat.bounciness = bounciness);
                         changed.Add("bounciness");
                         break;
                     case "frictioncombine":
                     {
-#if UNITY_6000_0_OR_NEWER
-                        if (!Enum.TryParse<PhysicsMaterialCombine>(prop.Value.ToString(), true, out var fc))
-                            return new ErrorResponse($"Invalid friction_combine value: '{prop.Value}'. Valid values: Average, Minimum, Maximum, Multiply.");
+                        if (!TryCombine(prop.Value, out var fc))
+                            return InvalidCombine("friction_combine");
                         setters.Add(() => mat.frictionCombine = fc);
                         changed.Add("frictionCombine");
-#else
-                        if (!Enum.TryParse<PhysicMaterialCombine>(prop.Value.ToString(), true, out var fc))
-                            return new ErrorResponse($"Invalid friction_combine value: '{prop.Value}'. Valid values: Average, Minimum, Maximum, Multiply.");
-                        setters.Add(() => mat.frictionCombine = fc);
-                        changed.Add("frictionCombine");
-#endif
                         break;
                     }
                     case "bouncecombine":
                     {
-#if UNITY_6000_0_OR_NEWER
-                        if (!Enum.TryParse<PhysicsMaterialCombine>(prop.Value.ToString(), true, out var bc))
-                            return new ErrorResponse($"Invalid bounce_combine value: '{prop.Value}'. Valid values: Average, Minimum, Maximum, Multiply.");
+                        if (!TryCombine(prop.Value, out var bc))
+                            return InvalidCombine("bounce_combine");
                         setters.Add(() => mat.bounceCombine = bc);
                         changed.Add("bounceCombine");
-#else
-                        if (!Enum.TryParse<PhysicMaterialCombine>(prop.Value.ToString(), true, out var bc))
-                            return new ErrorResponse($"Invalid bounce_combine value: '{prop.Value}'. Valid values: Average, Minimum, Maximum, Multiply.");
-                        setters.Add(() => mat.bounceCombine = bc);
-                        changed.Add("bounceCombine");
-#endif
                         break;
                     }
                 }
@@ -469,18 +479,18 @@ namespace MCPForUnity.Editor.Tools.Physics
             var setters = new List<Action>();
             foreach (var prop in properties.Properties())
             {
-                if (prop.Value.Type == JTokenType.Null)
-                    throw new ArgumentException("Physics material values must be non-null scalars.");
                 string key = prop.Name.ToLowerInvariant().Replace("_", "");
                 switch (key)
                 {
                     case "friction":
-                        float friction = prop.Value.ReadScalar<float>();
+                        if (!PhysicsValidationOps.TryReadFloat(prop.Value, out float friction))
+                            return InvalidFloat(prop.Name);
                         setters.Add(() => mat.friction = friction);
                         changed.Add("friction");
                         break;
                     case "bounciness":
-                        float bounciness = prop.Value.ReadScalar<float>();
+                        if (!PhysicsValidationOps.TryReadFloat(prop.Value, out float bounciness))
+                            return InvalidFloat(prop.Name);
                         setters.Add(() => mat.bounciness = bounciness);
                         changed.Add("bounciness");
                         break;

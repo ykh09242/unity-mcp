@@ -125,7 +125,11 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("3d", "'bad'")]
         [TestCase("3d", "''")]
         [TestCase("3d", "[1]")]
-        public void InvalidSimulationStepSize_DoesNotMoveBodiesOrChangeModes(string dimension, string value)
+        [TestCase("2d", "'bad'", "steps")]
+        [TestCase("3d", "'bad'", "steps")]
+        [TestCase("2d", "1.5", "steps")]
+        [TestCase("3d", "[1]", "steps")]
+        public void InvalidSimulationStepSize_DoesNotMoveBodiesOrChangeModes(string dimension, string value, string field = "step_size")
         {
             var go = new GameObject("PhysicsInvalidStep_" + Guid.NewGuid().ToString("N"));
             var beforeMode3 = UnityPhysicsCompat.GetPhysicsSimulationMode();
@@ -152,16 +156,9 @@ namespace MCPForUnityTests.Editor.Tools
                 }
                 var beforePosition = go.transform.position;
                 JToken requestedStep = JToken.Parse(value);
-                if (requestedStep.Type == JTokenType.String || requestedStep.Type == JTokenType.Array)
-                    LogAssert.Expect(
-                        LogType.Error,
-                        new Regex(
-                            "\\[ManagePhysics\\] Action 'simulate_step' failed: System.ArgumentException: Invalid parameter 'step_size': expected Single, got (String|Array)\\."
-                        )
-                    );
-                var response = Send("simulate_step", dimension, new JObject { ["step_size"] = requestedStep });
+                var response = Send("simulate_step", dimension, new JObject { [field] = requestedStep });
                 Assert.IsFalse(response.Value<bool>("success"), response.ToString());
-                StringAssert.Contains("step_size", response.Value<string>("error"));
+                StringAssert.Contains(field, response.Value<string>("error"));
                 Assert.AreEqual(beforePosition, go.transform.position);
                 Assert.AreEqual(beforeMode3, UnityPhysicsCompat.GetPhysicsSimulationMode());
                 Assert.AreEqual(beforeMode2, Physics2D.simulationMode);

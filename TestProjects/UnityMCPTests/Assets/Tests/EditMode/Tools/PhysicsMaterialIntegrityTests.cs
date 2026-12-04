@@ -218,23 +218,69 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(AssetDatabase.IsValidFolder(assetRoot + "/Nested"));
         }
 
-        [TestCase("3d", "friction_combine", false)]
-        [TestCase("3d", "bounce_combine", false)]
-        [TestCase("3d", "static_friction", true)]
-        [TestCase("3d", "bounciness", true)]
-        [TestCase("2d", "bounciness", true)]
-        public void LateInvalidPropertyPreservesWholeMaterial(string dimension, string invalidKey, bool throwsConversion)
+        [TestCase("3d", "friction_combine")]
+        [TestCase("3d", "bounce_combine")]
+        [TestCase("3d", "static_friction")]
+        [TestCase("3d", "bounciness")]
+        [TestCase("2d", "bounciness")]
+        public void LateInvalidPropertyPreservesWholeMaterial(string dimension, string invalidKey)
         {
             var material = CreateMaterial(dimension);
             var before = Snapshot(material);
+            string path = AssetDatabase.GetAssetPath(material);
+            byte[] bytes = File.ReadAllBytes(path);
             bool dirty = EditorUtility.IsDirty(material);
             var properties = new JObject { [dimension == "3d" ? "dynamic_friction" : "friction"] = 0.2, [invalidKey] = "bad" };
-            if (throwsConversion)
-                LogAssert.Expect(LogType.Error, new Regex("\\[ManagePhysics\\] Action 'configure_physics_material' failed:"));
             var result = Call(Configure(material, dimension, properties));
             Assert.IsFalse(result.Value<bool>("success"));
+            StringAssert.Contains(invalidKey, result.Value<string>("error"));
             Assert.IsTrue(JToken.DeepEquals(before, Snapshot(material)), "No earlier setter may run before all conversions succeed.");
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
             Assert.AreEqual(dirty, EditorUtility.IsDirty(material));
+        }
+
+        [TestCase("friction_combine", "typo")]
+        [TestCase("bounce_combine", "typo")]
+        [TestCase("friction_combine", "Maximum, Maximum")]
+        [TestCase("friction_combine", 99)]
+        [TestCase("bounce_combine", 99)]
+        public void InvalidCombineCreatesNothingAndPermitsCorrectedRetry(string field, object invalid)
+        {
+            var request = new JObject
+            {
+                ["action"] = "create_physics_material",
+                ["name"] = "Retry",
+                ["path"] = assetRoot + "/Nested",
+                [field] = JToken.FromObject(invalid),
+            };
+            var refused = Call(request);
+            ownsAssetRoot = AssetDatabase.IsValidFolder(assetRoot);
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            StringAssert.Contains(field, refused.Value<string>("error"));
+            Assert.IsFalse(Directory.Exists(assetRoot));
+            Assert.IsFalse(File.Exists(assetRoot + ".meta"));
+            request[field] = "Maximum";
+            var success = Call(request);
+            ownsAssetRoot = AssetDatabase.IsValidFolder(assetRoot);
+            Assert.IsTrue(success.Value<bool>("success"), success.ToString());
+            string path = success["data"].Value<string>("path");
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            var saved = AssetDatabase.LoadAssetAtPath<Material3D>(path);
+            Assert.AreEqual(Combine3D.Maximum, field == "friction_combine" ? saved.frictionCombine : saved.bounceCombine);
+        }
+
+        [TestCase(1.0, true)]
+        [TestCase(99.0, false)]
+        public void ConfigureChecksDefinedNumericCombineWithoutChangingValidCompatibility(double mode, bool accepted)
+        {
+            var material = (Material3D)CreateMaterial("3d");
+            var before = Snapshot(material);
+            var response = Call(Configure(material, "3d", new JObject { ["friction_combine"] = mode }));
+            Assert.AreEqual(accepted, response.Value<bool>("success"), response.ToString());
+            if (accepted)
+                Assert.AreEqual((Combine3D)1, material.frictionCombine);
+            else
+                Assert.IsTrue(JToken.DeepEquals(before, Snapshot(material)));
         }
 
         [Test]
@@ -242,7 +288,6 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var material = CreateMaterial("2d");
             var before = Snapshot(material);
-            LogAssert.Expect(LogType.Error, new Regex("\\[ManagePhysics\\] Action 'configure_physics_material' failed:"));
             var result = Call(Configure(material, "2d", new JObject { ["friction"] = JValue.CreateNull() }));
             Assert.IsFalse(result.Value<bool>("success"));
             Assert.IsTrue(JToken.DeepEquals(before, Snapshot(material)));
@@ -254,7 +299,6 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var material = CreateMaterial(dimension);
             var before = Snapshot(material);
-            LogAssert.Expect(LogType.Error, new Regex("\\[ManagePhysics\\] Action 'configure_physics_material' failed:"));
             var result = Call(Configure(material, dimension, new JObject { [property] = false }));
             Assert.IsFalse(result.Value<bool>("success"));
             Assert.IsTrue(JToken.DeepEquals(before, Snapshot(material)));

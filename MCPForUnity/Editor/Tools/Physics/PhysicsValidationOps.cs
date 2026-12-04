@@ -12,6 +12,29 @@ namespace MCPForUnity.Editor.Tools.Physics
 {
     internal static class PhysicsValidationOps
     {
+        internal static bool TryReadFloat(JToken token, out float value)
+        {
+            value = 0f;
+            if (!(token is JValue) || token.Type == JTokenType.Null)
+                return false;
+            try
+            {
+                value = token.ReadScalar<float>();
+                return !float.IsNaN(value) && !float.IsInfinity(value);
+            }
+            catch (Exception ex) when (ex is FormatException || ex is InvalidCastException || ex is ArgumentException || ex is OverflowException)
+            {
+                return false;
+            }
+        }
+
+        internal static bool OptionalFloat(ToolParams parameters, string name, float fallback, out float value)
+        {
+            var token = parameters.GetRaw(name);
+            value = fallback;
+            return token == null || token.Type == JTokenType.Null || TryReadFloat(token, out value);
+        }
+
         internal static JObject Observe(Component target, JObject requested = null)
         {
             try

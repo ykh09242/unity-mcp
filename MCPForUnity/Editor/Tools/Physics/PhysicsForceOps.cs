@@ -103,7 +103,7 @@ namespace MCPForUnity.Editor.Tools.Physics
                     var torqueArray = torqueToken as JArray;
                     if (torqueArray != null && torqueArray.Count != 1)
                         return new ErrorResponse("2D 'torque' requires [z] or a scalar finite float.");
-                    if (!TryReadFloat(torqueArray != null ? torqueArray[0] : torqueToken, out float value))
+                    if (!PhysicsValidationOps.TryReadFloat(torqueArray != null ? torqueArray[0] : torqueToken, out float value))
                         return new ErrorResponse("2D 'torque' requires [z] or a scalar finite float.");
                     torque = new[] { value };
                 }
@@ -213,26 +213,10 @@ namespace MCPForUnity.Editor.Tools.Physics
                 return false;
             var parsed = new float[dimensions];
             for (int i = 0; i < dimensions; i++)
-                if (!TryReadFloat(array[i], out parsed[i]))
+                if (!PhysicsValidationOps.TryReadFloat(array[i], out parsed[i]))
                     return false;
             values = parsed;
             return true;
-        }
-
-        private static bool TryReadFloat(JToken token, out float value)
-        {
-            value = 0f;
-            if (!(token is JValue) || token.Type == JTokenType.Null)
-                return false;
-            try
-            {
-                value = token.ReadScalar<float>();
-                return !float.IsNaN(value) && !float.IsInfinity(value);
-            }
-            catch (Exception ex) when (ex is FormatException || ex is InvalidCastException || ex is ArgumentException || ex is OverflowException)
-            {
-                return false;
-            }
         }
 
         private static object ApplyExplosionForce(ToolParams p, GameObject go, bool is2D, Rigidbody rb)
@@ -240,23 +224,16 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (is2D)
                 return new ErrorResponse("Explosion force is only available for 3D physics.");
 
-            float? explosionForce = p.GetFloat("explosion_force");
-            if (!explosionForce.HasValue || float.IsNaN(explosionForce.Value) || float.IsInfinity(explosionForce.Value))
+            if (!PhysicsValidationOps.TryReadFloat(p.GetRaw("explosion_force"), out float explosionForce))
                 return new ErrorResponse("'explosion_force' must be a finite float for explosion force type.");
 
             if (!TryReadVector(p.GetRaw("explosion_position"), 3, out float[] explosionPosition))
                 return new ErrorResponse("'explosion_position' must contain at least 3 finite floats for explosion force type.");
 
-            float? explosionRadius = p.GetFloat("explosion_radius");
-            if (!explosionRadius.HasValue || float.IsNaN(explosionRadius.Value) || float.IsInfinity(explosionRadius.Value))
+            if (!PhysicsValidationOps.TryReadFloat(p.GetRaw("explosion_radius"), out float explosionRadius))
                 return new ErrorResponse("'explosion_radius' must be a finite float for explosion force type.");
 
-            float? requestedUpwardsModifier = p.GetFloat("upwards_modifier");
-            var upwardsToken = p.GetRaw("upwards_modifier");
-            if (upwardsToken != null && upwardsToken.Type != JTokenType.Null && !requestedUpwardsModifier.HasValue)
-                return new ErrorResponse("'upwards_modifier' must be a finite float.");
-            float upwardsModifier = requestedUpwardsModifier ?? 0f;
-            if (float.IsNaN(upwardsModifier) || float.IsInfinity(upwardsModifier))
+            if (!PhysicsValidationOps.OptionalFloat(p, "upwards_modifier", 0f, out float upwardsModifier))
                 return new ErrorResponse("'upwards_modifier' must be a finite float.");
 
             string modeStr = p.Get("force_mode");
@@ -269,7 +246,7 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             var explosionPos = new Vector3(explosionPosition[0], explosionPosition[1], explosionPosition[2]);
 
-            rb.AddExplosionForce(explosionForce.Value, explosionPos, explosionRadius.Value, upwardsModifier, mode);
+            rb.AddExplosionForce(explosionForce, explosionPos, explosionRadius, upwardsModifier, mode);
 
             return new
             {
@@ -282,8 +259,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                     force_type = "explosion",
                     force_mode = mode.ToString(),
                     explosion_position = new[] { explosionPos.x, explosionPos.y, explosionPos.z },
-                    explosion_force = explosionForce.Value,
-                    explosion_radius = explosionRadius.Value,
+                    explosion_force = explosionForce,
+                    explosion_radius = explosionRadius,
                     upwards_modifier = upwardsModifier,
                 },
             };

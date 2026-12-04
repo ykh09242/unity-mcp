@@ -15,12 +15,17 @@ namespace MCPForUnity.Editor.Tools.Physics
         {
             var p = new ToolParams(@params);
             string dimension = (p.Get("dimension") ?? "3d").ToLowerInvariant();
-            int steps = Mathf.Clamp(p.GetInt("steps") ?? 1, 1, 100);
-            var stepSizeToken = p.GetRaw("step_size");
-            float? requestedStepSize = p.GetFloat("step_size");
-            if (stepSizeToken != null && stepSizeToken.Type != JTokenType.Null && !requestedStepSize.HasValue)
+            int steps;
+            try
+            {
+                steps = Mathf.Clamp(p.GetInt("steps") ?? 1, 1, 100);
+            }
+            catch (ArgumentException)
+            {
+                return new ErrorResponse("'steps' must be an integer.");
+            }
+            if (!PhysicsValidationOps.OptionalFloat(p, "step_size", Time.fixedDeltaTime, out float stepSize))
                 return new ErrorResponse("'step_size' must be a positive finite float.");
-            float stepSize = requestedStepSize ?? Time.fixedDeltaTime;
             string targetStr = p.Get("target");
             string searchMethod = p.Get("search_method");
             if (!GameObjectLookup.KnownSearchMethod(searchMethod).HasValue)
