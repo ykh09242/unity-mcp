@@ -84,9 +84,13 @@ def test_native_report_admission_and_junit_use_shared_truth(case: NativeCase) ->
     report = case.report
     repeat_count = report["repeat_count"]
     assert type(repeat_count) is int
+    scenario = report["scenario"]
+    assert isinstance(scenario, dict)
+    name = scenario["name"]
+    assert isinstance(name, str)
     suite: dict[str, JsonValue] = {
         "suite": {"name": "shared-contract"},
-        "scenarios": [{"name": case.name, "status": report["status"], "report": report}],
+        "scenarios": [{"name": name, "status": report["status"], "report": report}],
     }
     if not case.accepted:
         with pytest.raises((ValidationError, IterationResultsError, PlayerLaunchError)):
