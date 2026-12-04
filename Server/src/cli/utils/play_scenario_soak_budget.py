@@ -7,7 +7,11 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from cli.utils.play_scenario_soak_budget_policy import MetricBudget, read_budget_policy
+from cli.utils.play_scenario_soak_budget_policy import (
+    MetricBudget,
+    SavedBudgetPolicy,
+    read_budget_policy,
+)
 from cli.utils.play_scenario_soak_compare import (
     MetricStatistics,
     SampleCounts,
@@ -120,16 +124,20 @@ def _check_metric(
 
 
 def check_soak_budget(
-    baseline: Path, candidate: Path | SavedSoak, policy_path: Path
+    baseline: Path | SavedSoak, candidate: Path | SavedSoak, policy_path: Path | SavedBudgetPolicy
 ) -> SoakBudgetResult:
     """Gate selected measurements exactly; incomplete/unknown conditions never imply pass."""
     try:
-        saved = read_budget_policy(policy_path)
+        saved = (
+            policy_path
+            if isinstance(policy_path, SavedBudgetPolicy)
+            else read_budget_policy(policy_path)
+        )
     except (OSError, ValueError, RecursionError) as exc:
         raise SoakComparisonError(
             f"Invalid budget policy: {' '.join(str(exc).split())[:512]}"
         ) from exc
-    left = _read_history(baseline, "baseline")
+    left = baseline if isinstance(baseline, SavedSoak) else _read_history(baseline, "baseline")
     right = candidate if isinstance(candidate, SavedSoak) else _read_history(candidate, "candidate")
     try:
         unknown = require_compatible(left, right)
@@ -139,6 +147,10 @@ def check_soak_budget(
                     "Budget requires a recorded schema-1 environment snapshot"
                 )
             history.environment.environment.require_budget_support()
+        if any(field in unknown for field in ("unity_version", "package_version")):
+            raise SoakComparisonError(
+                "Budget requires known Unity and package versions for both runs"
+            )
         if "batch_mode" in unknown:
             raise SoakComparisonError("Budget requires a known batch_mode for both runs")
     except ValueError as exc:

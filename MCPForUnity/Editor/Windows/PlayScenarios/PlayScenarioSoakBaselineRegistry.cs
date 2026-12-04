@@ -197,7 +197,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         private static string ManifestDigest(Entry entry) =>
             Hash(Encoding.UTF8.GetBytes(string.Concat(entry.Files.Select(file => file.Key + ":" + file.Value + "\n"))));
 
-        private static string Hash(byte[] bytes)
+        internal static string Hash(byte[] bytes)
         {
             using (var hash = SHA256.Create())
                 return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();

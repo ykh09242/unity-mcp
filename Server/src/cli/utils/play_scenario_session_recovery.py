@@ -181,6 +181,23 @@ class _Outcome(BaseModel):
             self.session_id is None or self.sequence is None or self.iteration_counts is None
         ):
             raise PlayerLaunchError("Recovery schema-two outcome lacks identity or counters")
+        if (
+            self.schema_version == 2
+            and self.status == "succeeded"
+            and (
+                (self.exit_code != 0 and not self.client_error)
+                or self.actual_exit_code != 0
+                or not self.process_ended
+                or self.forced_termination
+                or self.process_id is None
+                or self.request_sha256 is None
+                or self.process_started_unix_ms is None
+                or self.process_finished_unix_ms is None
+            )
+        ):
+            raise PlayerLaunchError(
+                "Recovery successful outcome lacks matching natural process exit evidence"
+            )
         if self.iteration_counts is not None and self.iteration_counts.planned != self.repeat_count:
             raise PlayerLaunchError("Recovery outcome counters do not match admitted repeats")
         for start, finish in (

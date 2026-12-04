@@ -10,7 +10,11 @@ from typing import Annotated, Literal
 
 from cli.utils.play_scenario_analysis_io import AnalysisError, read_json
 from cli.utils.play_scenario_iterations import iteration_counts, validate_iteration_results
-from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS, RecordedEnvironment
+from cli.utils.play_scenario_soak_environment import (
+    known_metadata,
+    ENVIRONMENT_FIELDS,
+    RecordedEnvironment,
+)
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 Text = Annotated[str, Field(strict=True, max_length=8192)]
@@ -199,10 +203,8 @@ def analyze_flakiness(
                 )
                 and run.reproduction.definition_hash
                 and run.execution_environment
-                and run.reproduction.unity_version
-                and run.reproduction.unity_version.strip()
-                and run.reproduction.package_version
-                and run.reproduction.package_version.strip()
+                and known_metadata(run.reproduction.unity_version)
+                and known_metadata(run.reproduction.package_version)
                 and run.reproduction.environment
                 and all(
                     getattr(run.reproduction.environment, field) is not None

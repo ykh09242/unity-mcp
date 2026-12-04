@@ -126,11 +126,19 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             );
         }
 
-        internal void ValidateSelected(string source, CancellationToken cancellation)
+        internal void ValidateSelected(string source, CancellationToken cancellation, PlayScenarioSoakEvidence observed = null)
         {
             var entry = selectedEntry;
             if (entry != null && PlayScenarioImportWorker.SourceKey(source) == PlayScenarioImportWorker.SourceKey(entry.Snapshot))
+            {
                 PlayScenarioSoakBaselineRegistry.ValidateSnapshot(entry, cancellation);
+                if (observed != null)
+                {
+                    foreach (string name in new[] { "soak.json", "iterations.jsonl", "run.json" })
+                        if (!observed.FileDigests.TryGetValue(name, out var actual) || !entry.Files.TryGetValue(name, out var expected) || actual != expected)
+                            throw new System.IO.InvalidDataException("Imported baseline differs from its registered files: " + name);
+                }
+            }
         }
 
         public void Dispose()

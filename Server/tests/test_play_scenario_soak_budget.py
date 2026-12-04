@@ -214,3 +214,23 @@ def test_malformed_recorded_environment_is_rejected_before_any_comparison(tmp_pa
     # When/Then: malformed evidence is not silently treated as legacy unknown.
     with pytest.raises(SoakComparisonError):
         compare_soak_metrics(baseline, candidate)
+
+
+@pytest.mark.parametrize("field", ["unity_version", "package_version"])
+@pytest.mark.parametrize("value", [None, " ", " UnKnown ", "UNAVAILABLE"])
+def test_unknown_software_versions_do_not_establish_a_budget_verdict(tmp_path, field, value):
+    left = _known_evidence(tmp_path / "left", [0, 20, 40])
+    right = _known_evidence(tmp_path / "right", [0, 20, 40])
+    _change_reproduction(right, **{field: value})
+    assert field in compare_soak_metrics(left, right).environment_unverified
+    with pytest.raises(SoakComparisonError, match="versions"):
+        check_soak_budget(left, right, _policy(tmp_path / "policy.json"))
+
+
+@pytest.mark.parametrize("field", ["unity_version", "package_version"])
+def test_corrupt_software_version_is_refused(tmp_path, field):
+    left = _known_evidence(tmp_path / "left", [0, 20, 40])
+    right = _known_evidence(tmp_path / "right", [0, 20, 40])
+    _change_reproduction(right, **{field: "version\x00"})
+    with pytest.raises(SoakComparisonError):
+        compare_soak_metrics(left, right)

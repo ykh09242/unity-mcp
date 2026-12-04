@@ -157,7 +157,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             {
                 baselineSelector?.ValidateSelected(file, cancellation);
                 var snapshot = (read ?? PlayScenarioSoakComparisonSnapshot.Read)(file, cancellation);
-                baselineSelector?.ValidateSelected(file, cancellation);
+                baselineSelector?.ValidateSelected(file, cancellation, snapshot.Evidence);
                 return snapshot;
             });
             candidate = new Slot(content, "Candidate", choose, Refresh, read ?? PlayScenarioSoakComparisonSnapshot.Read);

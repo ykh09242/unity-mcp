@@ -35,16 +35,21 @@ class CheckpointArtifact:
 
 
 def admit_checkpoint_artifacts(
-    directory: Path, reports: tuple[Path, ...], selected_report: dict[str, JsonValue] | None = None
+    directory: Path,
+    reports: tuple[Path, ...],
+    selected_report: dict[str, JsonValue] | None = None,
+    *,
+    admitted: tuple[_CaptureReport, ...] | list[_CaptureReport] = (),
 ) -> tuple[CheckpointArtifact, ...]:
     """Verify explicit bare PNG references, fingerprints and dimensions without discovery."""
-    if len(reports) > 65:
+    if len(reports) + len(admitted) > 65:
         raise AnalysisError("Checkpoint report selection exceeds its bound")
     root = safe_local_path(directory)
     captures: dict[str, ScreenshotEvidence] = {}
     projections = (
         [_CaptureReport.model_validate(selected_report)] if selected_report is not None else []
     )
+    projections.extend(admitted)
     for source in reports:
         if safe_local_path(source).parent != root:
             raise AnalysisError("Checkpoint report leaves its owned artifact directory")

@@ -20,8 +20,13 @@ from cli.utils.play_scenario_soak import (
     SoakSummary,
 )
 from cli.utils.play_scenario_soak_compare_evidence import _Request
-from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS, RecordedEnvironment
+from cli.utils.play_scenario_soak_environment import (
+    known_metadata,
+    ENVIRONMENT_FIELDS,
+    RecordedEnvironment,
+)
 from cli.utils.play_scenario_soak_reports import (
+    persisted_client_soak,
     ClientSoakSummary,
     _ProcessReceipt,
     admit_soak_run,
@@ -102,7 +107,7 @@ def read_soak_history(
         raise AnalysisError("Soak evidence changed during bounded history admission")
     if (summary.status == "succeeded") != (report.exit_code == 0):
         raise AnalysisError("Soak parent status disagrees with the observed process exit")
-    client = ClientSoakSummary.model_validate(
+    client = persisted_client_soak(
         _decode(read_bytes(directory / "client-soak.json", SUMMARY_LIMIT))
     )
     if expected_client is not None and client != expected_client:
@@ -137,8 +142,8 @@ def read_soak_history(
             and str(getattr(environment, key)).strip().lower() not in {"", "unknown", "unavailable"}
             for key in ENVIRONMENT_FIELDS
         )
-        and report.reproduction.get("unity_version")
-        and report.reproduction.get("package_version")
+        and known_metadata(report.reproduction.get("unity_version"))
+        and known_metadata(report.reproduction.get("package_version"))
     )
     outcomes = []
     totals = zero_iteration_counts()

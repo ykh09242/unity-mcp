@@ -255,3 +255,43 @@ def test_pinned_reference_mutation_during_execution_makes_budget_unavailable(tmp
     assert result.execution_exit_code == 0 and result.exit_code == 2
     assert gate.status == "unavailable" and "changed" in gate.detail["error"]
     assert registry.read_bytes() == original_registry
+
+
+@pytest.mark.parametrize("policy_net,swap_net", [(0, 10000), (10000, 0)])
+def test_transient_policy_replacement_cannot_change_profile_verdict(
+    tmp_path, monkeypatch, policy_net, swap_net
+):
+    source, _, _ = _pinned_soak_profile(tmp_path)
+    policy_path = _policy(tmp_path / "policy.json", net=policy_net, slope=policy_net)
+    admitted = policy_path.read_bytes()
+    temporary = _policy(tmp_path / "other.json", net=swap_net, slope=swap_net).read_bytes()
+
+    def launch(options):
+        options.output_directory.mkdir(parents=True)
+        directory = _known_evidence(options.output_directory / "child", [0, 100, 150, 200])
+        summary = ClientSoakSummary.model_validate(
+            json.loads((directory / "client-soak.json").read_bytes())
+        )
+        return SoakOutcome(
+            summary,
+            directory,
+            0,
+            soak_report_digest(json.loads((directory / "run.json").read_bytes())),
+        )
+
+    original_check = regression.check_soak_budget
+
+    def replace_during_verdict(left, right, policy):
+        frozen = tmp_path / "results/budget-policy.json"
+        frozen.write_bytes(temporary)
+        try:
+            return original_check(left, right, policy)
+        finally:
+            frozen.write_bytes(admitted)
+
+    monkeypatch.setattr(regression, "run_player_soak", launch)
+    monkeypatch.setattr(regression, "check_soak_budget", replace_during_verdict)
+    result = regression.run_regression(source, tmp_path / "results")
+    budget = next(gate for gate in result.gates if gate.name == "soak-budget")
+    assert budget.status == ("failed" if policy_net == 0 else "passed")
+    assert result.execution_exit_code == 0

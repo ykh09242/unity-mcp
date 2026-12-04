@@ -193,6 +193,20 @@ namespace MCPForUnityTests.EditMode.Windows
             Assert.IsTrue(comparison.AllowDeltas, "Raw native diagnostics do not constitute process proof or budget admission.");
         }
 
+        [TestCase(" ")]
+        [TestCase(" UnKnOwN ")]
+        [TestCase("unavailable")]
+        public void UnknownVersionPreservesObservedSamples(string version)
+        {
+            var right = Snapshot();
+            right.Evidence.VerifiedReproduction["package_version"] = version;
+            right.Initialize();
+            var comparison = PlayScenarioSoakComparison.Create(Snapshot(), right);
+            Assert.IsNotEmpty(comparison.Unknown);
+            Assert.AreEqual(5, right.Series["allocated_bytes"].Length);
+            Assert.AreEqual("measured", right.Series["allocated_bytes"][2].State);
+        }
+
         [Test]
         public void DifferentLengthsKeepUnpairedIterationsOutOfPairedDifferences()
         {

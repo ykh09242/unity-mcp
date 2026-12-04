@@ -20,7 +20,7 @@ from cli.utils.play_scenario_reports import replay_context, write_player_artifac
 from cli.utils.play_scenario_soak_baselines import read_registry, validate_entry
 from cli.utils.play_scenario_soak_budget import check_soak_budget
 from cli.utils.play_scenario_soak_compare_evidence import SavedSoak, read_saved_soak
-from cli.utils.play_scenario_soak_budget_policy import read_budget_policy
+from cli.utils.play_scenario_soak_budget_policy import parse_budget_policy
 from cli.utils.play_scenario_soak_reports import run_player_soak, soak_report_digest
 from cli.utils.play_scenario_visual_compare import compare_visual, load_visual_policy
 from cli.utils.play_scenario_visual_reports import pair_visual_reports
@@ -77,6 +77,9 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
     directory = None
     native_exit = None
     native_report = None
+    session_summary = None
+    admitted_baseline = None
+    admitted_policy = None
     soak_summary = None
     soak_digest = None
     replay_detail = {}
@@ -92,11 +95,12 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             )
             if selected is None or selected.name not in pinned:
                 raise ValueError("The explicitly named regression baseline must be pinned")
-            validate_entry(selected)
+            admitted_baseline = validate_entry(selected)
             policy = profile_path(source, profile.baseline.policy)
             frozen_policy = output / "budget-policy.json"
-            write_new(frozen_policy, read_bytes(policy, 65536))
-            read_budget_policy(frozen_policy)
+            encoded_policy = read_bytes(policy, 65536)
+            admitted_policy = parse_budget_policy(encoded_policy)
+            write_new(frozen_policy, encoded_policy)
         for index, visual in enumerate(profile.visual_checks):
             policy = load_visual_policy(profile_path(source, visual.policy))
             # Admit the reference screenshot before launching, and bind its bytes again at use.
@@ -133,7 +137,7 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
                 soak_summary = soak.summary
                 soak_digest = soak.report_sha256
             case "session":
-                _, directory, native_exit = run_player_session(
+                session_summary, directory, native_exit = run_player_session(
                     PlayerSessionOptions(
                         build_directory=build,
                         output_directory=output / "execution",
@@ -176,12 +180,20 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
         return saved
 
     def budget_check() -> dict[str, JsonValue]:
-        if selected is None or directory is None:
+        if (
+            selected is None
+            or admitted_baseline is None
+            or admitted_policy is None
+            or directory is None
+        ):
             raise ValueError("No admitted pinned baseline and execution evidence")
-        result = check_soak_budget(
-            Path(selected.directory), admitted_soak(), output / "budget-policy.json"
-        )
+        result = check_soak_budget(admitted_baseline, admitted_soak(), admitted_policy)
         validate_entry(selected)
+        if (
+            sha256(read_bytes(output / "budget-policy.json", 65536)).hexdigest()
+            != admitted_policy.digest
+        ):
+            raise ValueError("Frozen budget policy changed during execution")
         # Dataclass budget results retain tuples; the gate envelope stores their JSON form.
         detail = json.loads(json.dumps(result.to_dict(), allow_nan=False))
         return {
@@ -272,6 +284,7 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             return analyze_history(
                 (directory / filename,),
                 expected_client=soak_summary,
+                expected_session=session_summary,
                 expected_report_sha256=soak_digest,
             ).to_dict()
 

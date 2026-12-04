@@ -413,3 +413,69 @@ def test_corrupt_soak_evidence_is_unavailable(tmp_path, damage):
     # Then corruption never turns a retained success report into whole-history success.
     assert result.status == "incomplete" and result.groups == []
     assert len(result.unsupported_inputs) == 1
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("exit_code", 1),
+        ("actual_exit_code", 2),
+        ("forced_termination", True),
+        ("process_id", None),
+        ("request_sha256", None),
+        ("process_started_unix_ms", None),
+    ],
+)
+def test_successful_session_requires_a_clean_process_receipt(tmp_path, field, value):
+    directory = _session(tmp_path / "session")
+    outcomes = directory / "outcomes.jsonl"
+    rows = [json.loads(line) for line in outcomes.read_text().splitlines()]
+    rows[0][field] = value
+    outcomes.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    result = analyze_history((directory / "session.json",))
+    assert result.status == "incomplete" and not result.groups
+
+
+def test_launch_bound_session_checks_the_exact_journal_bytes(tmp_path):
+    directory = _session(tmp_path / "session")
+    path = directory / "session.json"
+    record = json.loads(path.read_text())
+    for name in ("admissions", "outcomes"):
+        record[name + "_sha256"] = sha256((directory / (name + ".jsonl")).read_bytes()).hexdigest()
+    _write(path, record)
+    assert analyze_history((path,), expected_session=record).status == "analyzed"
+    rows = directory / "admissions.jsonl"
+    rows.write_bytes(rows.read_bytes().replace(b"{", b"{ ", 1))
+    assert analyze_history((path,), expected_session=record).status == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["schema_version", "execution_environment", "native_summary_file", "native_report_file"],
+)
+def test_history_requires_explicit_written_client_fields(tmp_path, field):
+    directory = _evidence(tmp_path / "soak", [10, 20, 30])
+    path = directory / "client-soak.json"
+    data = json.loads(path.read_text())
+    del data[field]
+    _write(path, data)
+    assert analyze_history((path,)).status == "incomplete"
+
+
+@pytest.mark.parametrize("journal", ["admissions", "outcomes"])
+def test_launched_session_rejects_journal_replacement_with_identical_rows(tmp_path, journal):
+    directory = _session(tmp_path / "session")
+    path = directory / "session.json"
+    launched = json.loads(path.read_bytes())
+    for name in ("admissions", "outcomes"):
+        launched[name + "_sha256"] = sha256(
+            (directory / (name + ".jsonl")).read_bytes()
+        ).hexdigest()
+    _write(path, launched)
+    assert analyze_history((path,), expected_session=launched).groups
+    target = directory / (journal + ".jsonl")
+    original = target.read_bytes()
+    target.write_bytes(original.replace(b"\n", b" \n", 1))
+    assert not analyze_history((path,), expected_session=launched).groups
+    target.write_bytes(original)
+    assert analyze_history((path,), expected_session=launched).groups

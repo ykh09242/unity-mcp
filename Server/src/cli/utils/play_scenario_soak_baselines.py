@@ -100,29 +100,20 @@ def _known(history: SavedSoak) -> None:
         raise BaselineError("Baseline selection requires all environment fields to be known")
 
 
-def _capture(directory: Path, name: str) -> BaselineEntry:
+def _capture(directory: Path, name: str) -> tuple[BaselineEntry, SavedSoak]:
     _unlinked(directory)
     root = directory.absolute()
-    saved = read_saved_soak(root)
+    captured = {}
+    saved = read_saved_soak(root, file_digests=captured)
     _known(saved)
-    summary = read_soak_json(root / "soak.json")
-    retained = summary["retained_report_files"]
-    if not isinstance(retained, list) or any(not isinstance(item, str) for item in retained):
-        raise BaselineError("Invalid retained evidence filenames")
-    # Admission has already checked the native report links. The model additionally
-    # constrains filenames before opening them, keeping hashing within this root.
-    files = []
-    for filename in sorted((*REQUIRED_FILES, *retained)):
-        item = BaselineFile(name=filename, sha256="0" * 64)
-        encoded = read_soak_bytes(root / item.name, JOURNAL_LIMIT)
-        files.append(BaselineFile(name=item.name, sha256=sha256(encoded).hexdigest()))
+    retained = saved.report["soak"]["retained_report_files"]
+    names = sorted((*REQUIRED_FILES, *retained))
+    if sorted(captured) != names:
+        raise BaselineError("Admitted files do not match the required baseline manifest")
+    files = [BaselineFile(name=filename, sha256=captured[filename]) for filename in names]
     digest = sha256(
         "".join(item.name + ":" + item.sha256 + "\n" for item in files).encode()
     ).hexdigest()
-    # Re-admit after hashing so a concurrent evidence replacement cannot silently
-    # associate a stale parsed identity with freshly hashed files.
-    if read_saved_soak(root).provenance() != saved.provenance():
-        raise BaselineError("Evidence changed during baseline registration")
     return BaselineEntry(
         name=name,
         directory=str(root),
@@ -131,12 +122,12 @@ def _capture(directory: Path, name: str) -> BaselineEntry:
         evidence_sha256=digest,
         files=files,
         provenance=saved.provenance(),
-    )
+    ), saved
 
 
 def validate_entry(entry: BaselineEntry) -> SavedSoak:
     """Re-admit evidence and compare its immutable manifest before every use."""
-    current = _capture(Path(entry.directory), entry.name)
+    current, saved = _capture(Path(entry.directory), entry.name)
     if (
         current.evidence_sha256 != entry.evidence_sha256
         or current.files != entry.files
@@ -144,7 +135,7 @@ def validate_entry(entry: BaselineEntry) -> SavedSoak:
         or current.snapshot_file != entry.snapshot_file
     ):
         raise BaselineError(f"Registered baseline evidence changed: {entry.name}")
-    return read_saved_soak(Path(entry.directory))
+    return saved
 
 
 @contextmanager
@@ -219,7 +210,7 @@ def update_registry(
 
 def register_baseline(selected: Path, name: str, directory: Path) -> BaselineRegistry:
     """Register a unique name without copying, changing or replacing evidence."""
-    entry = _capture(directory, name)
+    entry, _ = _capture(directory, name)
     path = registry_path(selected)
     registry = read_registry(path) if path.exists() else BaselineRegistry()
     pins = [pin.name for pin in registry.pins]
@@ -261,6 +252,12 @@ def set_baseline_pin(selected: Path, name: str, change: tuple[bool, str]) -> Bas
 
 
 def select_baseline(selected: Path, candidate: Path, name: str | None = None) -> BaselineEntry:
+    return select_baseline_evidence(selected, candidate, name)[0]
+
+
+def select_baseline_evidence(
+    selected: Path, candidate: Path, name: str | None = None
+) -> tuple[BaselineEntry, SavedSoak, SavedSoak]:
     """Choose one compatible pinned reference; ambiguous or unknown conditions fail."""
     registry = read_registry(selected)
     right = read_saved_soak(candidate)
@@ -279,7 +276,7 @@ def select_baseline(selected: Path, candidate: Path, name: str | None = None) ->
         except ValueError:
             continue
         if not unknown:
-            compatible.append(entry)
+            compatible.append((entry, left, right))
     if len(compatible) != 1:
         raise BaselineError("Select exactly one compatible pinned baseline by name")
     return compatible[0]

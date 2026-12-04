@@ -400,6 +400,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         internal readonly List<JObject> Rows = new List<JObject>();
         private readonly List<long> rowEndBytes = new List<long>();
         internal string Completeness;
+        internal readonly Dictionary<string, string> FileDigests = new Dictionary<string, string>();
 
         internal static PlayScenarioSoakEvidence Read(string file, CancellationToken cancellation = default)
         {
@@ -411,7 +412,10 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 throw new InvalidDataException("Select soak.json or client-soak.json.");
             PlayScenarioPlayerSessionEditor.CheckPath(root, full);
             PlayScenarioImportFileStamp sourceStamp = PlayScenarioImportFileStamp.Capture(full);
-            JObject source = PlayScenarioPlayerSessionEditor.ReadJson(full, 65536, cancellation);
+            string sourceDigest = null;
+            JObject source = PlayScenarioPlayerSessionEditor.ReadJson(full, 65536, cancellation, bytes =>
+                sourceDigest = PlayScenarioSoakBaselineRegistry.Hash(bytes)
+            );
             if (name == "client-soak.json")
             {
                 ValidateClient(source);
@@ -424,6 +428,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                     };
                 PlayScenarioSoakEvidence imported = Read(native, cancellation);
                 sourceStamp.Verify(full);
+                imported.FileDigests[name] = sourceDigest;
                 imported.ClientSummary = source;
                 if (
                     !JToken.DeepEquals(source["job_id"], imported.Summary["job_id"])
@@ -456,6 +461,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 return imported;
             }
             var result = new PlayScenarioSoakEvidence { Summary = source };
+            result.FileDigests[name] = sourceDigest;
             ValidateSummary(source);
             string journal = PlayScenarioPlayerSessionEditor.CheckPath(root, Path.Combine(root, "iterations.jsonl"));
             if (!File.Exists(journal))
@@ -466,6 +472,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             string hash;
             long bytes;
             bool terminated = result.ReadJournal(journal, out hash, out bytes, cancellation);
+            result.FileDigests["iterations.jsonl"] = hash;
             sourceStamp.Verify(full);
             if (!terminated)
             {
@@ -487,7 +494,9 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 result.Completeness = "Incomplete: verified journal, but final run.json is missing; success is unverified.";
                 return result;
             }
-            JObject report = PlayScenarioPlayerSessionEditor.ReadJson(reportFile, PlayScenarioDefinition.MaximumReportBytes, cancellation);
+            JObject report = PlayScenarioPlayerSessionEditor.ReadJson(reportFile, PlayScenarioDefinition.MaximumReportBytes, cancellation, content =>
+                result.FileDigests["run.json"] = PlayScenarioSoakBaselineRegistry.Hash(content)
+            );
             cancellation.ThrowIfCancellationRequested();
             if (!JToken.DeepEquals(report["soak"], source) || (string)report["job_id"] != (string)source["job_id"])
                 throw new InvalidDataException("Final report soak checkpoint or job identity differs.");

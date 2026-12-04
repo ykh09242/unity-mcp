@@ -1,5 +1,6 @@
 """Admit the immutable environment snapshot captured once per native launch."""
 
+import re
 from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -14,7 +15,15 @@ ENVIRONMENT_FIELDS: Final = (
     "build_mode",
     "runtime_version",
 )
-METADATA_PATTERN: Final = r"^[^\x00-\x1f\x7f-\x9f]+$"
+METADATA_PATTERN: Final = r"^[^\x00-\x1f\x7f-\x9f]*$"
+
+
+def known_metadata(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(re.fullmatch(METADATA_PATTERN, value))
+        and value.strip().casefold() not in {"", "unknown", "unavailable"}
+    )
 
 
 def _metadata(value: str | None, max_units: int) -> str | None:

@@ -1,6 +1,7 @@
 """Reconcile complete session parents with every bounded durable journal outcome."""
 
 import json
+from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 
@@ -23,7 +24,7 @@ from cli.utils.play_scenario_session_recovery import (
     _Outcome,
     _outcome_prefix,
 )
-from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS
+from cli.utils.play_scenario_soak_environment import known_metadata, ENVIRONMENT_FIELDS
 from pydantic import BaseModel, Field, JsonValue
 
 Model = TypeVar("Model", bound=BaseModel)
@@ -56,8 +57,12 @@ def _decode(encoded: bytes) -> dict[str, JsonValue]:
     return value
 
 
-def _read_journal(path: Path, model: type[Model]) -> _Journal[Model]:
+def _read_journal(
+    path: Path, model: type[Model], expected_digest: str | None = None
+) -> _Journal[Model]:
     encoded = read_bytes(path, OUTCOME_FILE_LIMIT)
+    if expected_digest is not None and sha256(encoded).hexdigest() != expected_digest:
+        raise AnalysisError("Session journal differs from the launched Player evidence")
     lines = encoded.splitlines(keepends=True)
     if len(lines) > MAX_RECORDS or any(
         len(line) > OUTCOME_LIMIT or not line.endswith(b"\n") for line in lines
@@ -75,10 +80,20 @@ def _read_journal(path: Path, model: type[Model]) -> _Journal[Model]:
     return _Journal(tuple(rows), None)
 
 
-def read_session_history(source: Path) -> tuple[HistoryEvidence, ...]:
+def read_session_history(
+    source: Path, expected_session: dict[str, JsonValue] | None = None
+) -> tuple[HistoryEvidence, ...]:
     """Read complete journals only; retained child samples never establish the whole plan."""
     directory = source.parent
-    parent = _SessionFinal.model_validate(_decode(read_bytes(source, SUMMARY_LIMIT)))
+    raw = _decode(read_bytes(source, SUMMARY_LIMIT))
+    if expected_session is not None and (
+        raw != expected_session
+        or not all(
+            isinstance(raw.get(key), str) for key in ("admissions_sha256", "outcomes_sha256")
+        )
+    ):
+        raise AnalysisError("Session summary differs from the launched Player evidence")
+    parent = _SessionFinal.model_validate(raw)
     header = _Header.model_validate(
         _decode(read_bytes(directory / "session-start.json", SUMMARY_LIMIT))
     )
@@ -87,12 +102,15 @@ def read_session_history(source: Path) -> tuple[HistoryEvidence, ...]:
     ):
         raise AnalysisError("Session parent disagrees with its immutable schema-two plan")
     admissions, issue = _admission_prefix(
-        header, _read_journal(directory / "admissions.jsonl", _Admission)
+        header,
+        _read_journal(directory / "admissions.jsonl", _Admission, raw.get("admissions_sha256")),
     )
     if issue:
         raise AnalysisError(issue)
     outcomes, issue = _outcome_prefix(
-        header, _read_journal(directory / "outcomes.jsonl", _Outcome), admissions
+        header,
+        _read_journal(directory / "outcomes.jsonl", _Outcome, raw.get("outcomes_sha256")),
+        admissions,
     )
     if issue or len(outcomes) != len(admissions):
         raise AnalysisError(issue or "Session has admitted children without durable outcomes")
@@ -211,8 +229,7 @@ def read_session_history(source: Path) -> tuple[HistoryEvidence, ...]:
                 for field in ENVIRONMENT_FIELDS
             )
             and all(
-                attribution.get(field)
-                and str(attribution[field]).strip().lower() not in {"", "unknown", "unavailable"}
+                known_metadata(attribution.get(field))
                 for field in (
                     "definition_hash",
                     "build_id",

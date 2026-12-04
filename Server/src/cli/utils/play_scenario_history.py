@@ -91,6 +91,7 @@ def _statistics(evidence: HistoryEvidence) -> HistoryGroup:
 def analyze_history(
     sources: tuple[Path, ...],
     *,
+    expected_session: dict[str, JsonValue] | None = None,
     expected_client: ClientSoakSummary | None = None,
     expected_report_sha256: str | None = None,
 ) -> HistoryAnalysis:
@@ -117,7 +118,7 @@ def analyze_history(
             evidence = (
                 read_soak_history(source, expected_client, expected_report_sha256)
                 if reader is read_soak_history
-                else reader(source)
+                else read_session_history(source, expected_session)
             )
             identity = (evidence[0].kind, evidence[0].identity)
             if identity in identities:

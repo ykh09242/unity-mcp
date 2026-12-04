@@ -277,8 +277,12 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             }
         }
 
-        internal static JObject ReadJson(string file, int maximum = JsonLimit, CancellationToken cancellation = default) =>
-            Parse(new UTF8Encoding(false, true).GetString(ReadBytes(file, maximum, cancellation)), cancellation);
+        internal static JObject ReadJson(string file, int maximum = JsonLimit, CancellationToken cancellation = default, Action<byte[]> observe = null)
+        {
+            var bytes = ReadBytes(file, maximum, cancellation);
+            observe?.Invoke(bytes);
+            return Parse(new UTF8Encoding(false, true).GetString(bytes), cancellation);
+        }
 
         private static JObject Parse(string json, CancellationToken cancellation = default)
         {
@@ -437,6 +441,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         private static void ValidateOutcome(JObject value, JObject item, string root)
         {
             long version = Integer(item, "schema_version", 1, 2);
+            if ((long?)value["schema_version"] == 2 && version != 2)
+                throw new InvalidDataException("Schema-two sessions require schema-two outcomes.");
             if (Identity(item, "session_id") != (string)value["session_id"])
                 throw new InvalidDataException("Outcome belongs to another session.");
             Identity(item, "job_id");
@@ -469,7 +475,23 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 if ((long)counts["planned"] != repeats)
                     throw new InvalidDataException("Outcome planned count differs from repeat_count.");
                 if (status == "succeeded")
+                {
                     ValidateSucceeded(counts, repeats);
+                    if (
+                        (
+                            item["exit_code"]?.Type != JTokenType.Integer
+                            || (long?)item["exit_code"] != 0 && string.IsNullOrWhiteSpace((string)item["client_error"])
+                        )
+                        || (long?)item["actual_exit_code"] != 0
+                        || (bool?)item["process_ended"] != true
+                        || (bool?)item["forced_termination"] == true
+                        || item["process_id"]?.Type != JTokenType.Integer
+                        || item["process_started_unix_ms"]?.Type != JTokenType.Integer
+                        || item["process_finished_unix_ms"]?.Type != JTokenType.Integer
+                        || !System.Text.RegularExpressions.Regex.IsMatch(Text(item, "request_sha256", 64, true) ?? "", "^[0-9a-f]{64}$")
+                    )
+                        throw new InvalidDataException("Successful outcome lacks matching natural process exit evidence.");
+                }
                 string source = Text(item, "iteration_results_source", 32);
                 if (!new[] { "native", "legacy_steps", "unavailable" }.Contains(source))
                     throw new InvalidDataException("Unknown iteration_results_source.");
@@ -531,6 +553,13 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             else
             {
                 byte[] bytes = ReadBytes(file, JsonLimit, cancellation);
+                if (value.TryGetValue("outcomes_sha256", out var digest))
+                {
+                    using var hash = SHA256.Create();
+                    string observed = string.Concat(hash.ComputeHash(bytes).Select(b => b.ToString("x2")));
+                    if (digest.Type != JTokenType.String || observed != (string)digest)
+                        throw new InvalidDataException("Outcome journal differs from the session summary.");
+                }
                 int start = 0;
                 for (int index = 0; index < bytes.Length; index++)
                 {

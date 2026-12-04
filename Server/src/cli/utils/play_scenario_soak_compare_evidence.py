@@ -17,12 +17,15 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from cli.utils.play_scenario_artifact_io import read_player_definition
 from cli.utils.play_scenario_player import PlayerFinalReport, REPORT_LIMIT
 from cli.utils.play_scenario_soak_environment import (
+    known_metadata,
+    METADATA_PATTERN,
     RecordedEnvironment,
     ENVIRONMENT_FIELDS as RECORDED_ENVIRONMENT_FIELDS,
 )
 from cli.utils.play_scenario_soak import (
     Digest,
     IDENTITY_FIELDS,
+    SUMMARY_LIMIT,
     SoakIdentity,
     SoakJournal,
     SoakRequest,
@@ -31,7 +34,12 @@ from cli.utils.play_scenario_soak import (
     read_soak_bytes,
     read_soak_json,
 )
-from cli.utils.play_scenario_soak_reports import ClientSoakSummary, _ProcessReceipt, admit_soak_run
+from cli.utils.play_scenario_soak_reports import (
+    ClientSoakSummary,
+    _ProcessReceipt,
+    admit_soak_run,
+    persisted_client_soak,
+)
 
 ENVIRONMENT_FIELDS: Final = (
     "platform",
@@ -65,8 +73,8 @@ class _Request(BaseModel):
 
 class _Environment(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="ignore")
-    unity_version: Label
-    package_version: Label
+    unity_version: Annotated[str, Field(max_length=128, pattern=METADATA_PATTERN)] | None = None
+    package_version: Annotated[str, Field(max_length=128, pattern=METADATA_PATTERN)] | None = None
     platform: Label | None = None
     build_target: Label | None = None
     runtime: Label | None = None
@@ -101,7 +109,7 @@ class SavedSoak:
         }
 
 
-def read_saved_soak(directory: Path) -> SavedSoak:
+def read_saved_soak(directory: Path, *, file_digests: dict[str, str] | None = None) -> SavedSoak:
     """Admit one complete successful history using a single streamed journal pass."""
     metadata = directory.lstat()
     if (
@@ -111,9 +119,19 @@ def read_saved_soak(directory: Path) -> SavedSoak:
         & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     ):
         raise SoakContractError("Soak artifact directory must be a regular unlinked directory")
-    request_bytes = read_soak_bytes(directory / "request.json")
+
+    def read_bytes(path: Path, limit: int = SUMMARY_LIMIT) -> bytes:
+        data = read_soak_bytes(path, limit)
+        if file_digests is not None:
+            file_digests[path.name] = sha256(data).hexdigest()
+        return data
+
+    def read_document(path: Path, limit: int = SUMMARY_LIMIT):
+        return parse_soak_json(read_bytes(path, limit))
+
+    request_bytes = read_bytes(directory / "request.json")
     request = _Request.model_validate(parse_soak_json(request_bytes))
-    receipt = _ProcessReceipt.model_validate(read_soak_json(directory / "process.json"))
+    receipt = _ProcessReceipt.model_validate(read_document(directory / "process.json"))
     if (
         receipt.job_id != request.job_id
         or receipt.request_sha256 != sha256(request_bytes).hexdigest()
@@ -128,13 +146,13 @@ def read_saved_soak(directory: Path) -> SavedSoak:
             "process_id": receipt.process_id,
         }
     )
-    definition_bytes = read_player_definition(directory / "definition.json", read_soak_bytes)
+    definition_bytes = read_player_definition(directory / "definition.json", read_bytes)
     if sha256(definition_bytes).hexdigest() != identity.definition_hash:
         raise SoakContractError("Frozen scenario definition bytes disagree with their hash")
     scenario = PlayScenario.model_validate(
         normalize_native_definition(parse_soak_json(definition_bytes))
     )
-    raw = read_soak_json(directory / "run.json", REPORT_LIMIT)
+    raw = read_document(directory / "run.json", REPORT_LIMIT)
     report = PlayerFinalReport.model_validate(raw)
     if (
         report.player_schema_version != 2
@@ -160,14 +178,15 @@ def read_saved_soak(directory: Path) -> SavedSoak:
     ):
         raise SoakContractError("Final reproduction lacks matching verified launcher provenance")
     environment = _Environment.model_validate(report.reproduction)
-    summary, journal = admit_soak_run(directory, raw, request.soak, identity)
+    summary, journal = admit_soak_run(
+        directory, raw, request.soak, identity, read_document=read_document
+    )
+    if file_digests is not None:
+        file_digests["iterations.jsonl"] = journal.digest
     if summary.status != "succeeded":
         raise SoakContractError("Comparison requires fully observed successful planned iterations")
-    client_raw = read_soak_json(directory / "client-soak.json")
-    # Writing defaults are convenient; persisted admission evidence must be explicit.
-    if not set(ClientSoakSummary.model_fields).issubset(client_raw):
-        raise SoakContractError("Client soak evidence is missing required persisted fields")
-    client = ClientSoakSummary.model_validate(client_raw)
+    client_raw = read_document(directory / "client-soak.json")
+    client = persisted_client_soak(client_raw)
     expected = {
         "evidence_state": "complete",
         "status": "succeeded",
@@ -214,16 +233,19 @@ def require_compatible(baseline: SavedSoak, candidate: SavedSoak) -> list[str]:
             baseline.request.soak.max_runtime_seconds,
             candidate.request.soak.max_runtime_seconds,
         ),
-        "Unity version": (baseline.environment.unity_version, candidate.environment.unity_version),
-        "package version": (
-            baseline.environment.package_version,
-            candidate.environment.package_version,
-        ),
     }
     for label, (left, right) in conditions.items():
         if left != right:
             raise SoakContractError(f"Incompatible {label}")
     unknown = []
+    for field in ("unity_version", "package_version"):
+        left, right = getattr(baseline.environment, field), getattr(candidate.environment, field)
+        if not known_metadata(left) or not known_metadata(right):
+            unknown.append(field)
+        elif left != right:
+            raise SoakContractError(
+                f"Incompatible {'Unity version' if field == 'unity_version' else 'package version'}"
+            )
     if baseline.environment.batch_mode is None or candidate.environment.batch_mode is None:
         unknown.append("batch_mode")
     elif baseline.environment.batch_mode != candidate.environment.batch_mode:

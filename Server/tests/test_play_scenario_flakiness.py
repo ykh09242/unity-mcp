@@ -295,3 +295,14 @@ def test_player_settings_partition_history(tmp_path, difference):
     assert result.status == (
         "incomplete" if difference in ("legacy", "legacy_mode") else "analyzed"
     )
+
+
+@pytest.mark.parametrize("version", ["1.0\x00", "1.0\x85", " UnKnown ", " "])
+def test_malformed_or_missing_software_cannot_establish_intermittence(tmp_path, version):
+    value = report(states=("passed", "failed"))
+    value["reproduction"]["package_version"] = version
+    path = tmp_path / "run.json"
+    result = analyze_flakiness((path,), admitted={path: value})
+    (group,) = result.groups
+    assert not group.compatible_history and not group.intermittent
+    assert group.counts["passed"] == group.counts["failed"] == 1

@@ -205,7 +205,7 @@ def _write_complete(stream: BinaryIO, encoded: bytes) -> None:
         raise OSError("Player session artifact write was incomplete")
 
 
-def _append_record(stream: BinaryIO, record: dict[str, JsonValue]) -> None:
+def _append_record(stream: BinaryIO, record: dict[str, JsonValue]) -> bytes:
     """Flush each bounded admission/outcome before exposing the next process boundary."""
     encoded = json.dumps(record, ensure_ascii=True, separators=(",", ":")).encode("utf-8") + b"\n"
     if len(encoded) > OUTCOME_LIMIT or stream.tell() + len(encoded) > OUTCOME_FILE_LIMIT:
@@ -225,6 +225,7 @@ def _append_record(stream: BinaryIO, record: dict[str, JsonValue]) -> None:
         except OSError as rollback_error:
             exc.add_note("Session journal tail rollback failed: " + type(rollback_error).__name__)
         raise
+    return encoded
 
 
 def _compact_failure_text(value: str) -> str:
@@ -326,12 +327,14 @@ def _write_session_junit(summary: dict[str, JsonValue], directory: Path) -> None
                         properties, "property", name=f"iteration.{mode}.{state}", value=str(count)
                     )
             _write_complete(output, ElementTree.tostring(properties, encoding="utf-8"))
+        outcomes_hash = sha256()
         for _index in range(2000):
             encoded = inputs.readline(OUTCOME_LIMIT + 1)
             if not encoded:
                 break
             if len(encoded) > OUTCOME_LIMIT or not encoded.endswith(b"\n"):
                 raise PlayerLaunchError("Player session outcome journal is truncated or oversized")
+            outcomes_hash.update(encoded)
             entry = json.loads(encoded)
             start, finish = entry.get("started_unix_ms"), entry.get("finished_unix_ms")
             duration = (
@@ -379,6 +382,11 @@ def _write_session_junit(summary: dict[str, JsonValue], directory: Path) -> None
                     str(entry.get("client_error") or entry["status"])
                 )
             _write_complete(output, ElementTree.tostring(case, encoding="utf-8"))
+        if (
+            summary.get("outcomes_sha256") is not None
+            and summary["outcomes_sha256"] != outcomes_hash.hexdigest()
+        ):
+            raise PlayerLaunchError("Player session outcome journal differs from durable writes")
         if inputs.read(1):
             raise PlayerLaunchError("Player session outcome journal exceeds its child bound")
         if incomplete:
@@ -411,6 +419,7 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
     completed = {mode: 0 for mode in modes}
     scheduled = {mode: 0 for mode in modes}
     counts = {"failures": 0, "errors": 0}
+    admissions_hash, outcomes_hash = sha256(), sha256()
     iteration_totals = {mode: zero_iteration_counts() for mode in modes}
     for total in iteration_totals.values():
         total["planned"] = total["pending"] = options.iterations
@@ -478,7 +487,7 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
                         "job_id": job_id,
                         "repeat_count": repeats,
                     }
-                    _append_record(admissions, admission)
+                    admissions_hash.update(_append_record(admissions, admission))
                     scheduled[mode] += repeats
                     iteration_totals[mode]["pending"] -= repeats
                     iteration_totals[mode]["unknown"] += repeats
@@ -660,7 +669,7 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
                         stopped = True
                     if summary["outcomes_recorded"] >= 2000:
                         raise PlayerLaunchError("Player session exceeds its child bound")
-                    _append_record(journal, record)
+                    outcomes_hash.update(_append_record(journal, record))
                     if failed:
                         counts[
                             "failures"
@@ -727,6 +736,8 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
     summary["arms_complete"] = {
         mode: _arm_complete(total) for mode, total in iteration_totals.items()
     }
+    summary["admissions_sha256"] = admissions_hash.hexdigest()
+    summary["outcomes_sha256"] = outcomes_hash.hexdigest()
     summary["finished_unix_ms"] = int(time.time() * 1000)
     summary["active_child"] = None
     try:

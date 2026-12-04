@@ -9,11 +9,12 @@ from cli.utils.play_scenario_soak_baselines import (
     read_registry,
     register_baseline,
     select_baseline,
+    select_baseline_evidence,
     set_baseline_pin,
     validate_entry,
 )
 from cli.utils.play_scenario_soak_budget import check_soak_budget
-from cli.utils.play_scenario_soak_compare import compare_soak_metrics
+from cli.utils.play_scenario_soak_compare import compare_saved_soaks
 from pydantic import JsonValue
 
 
@@ -114,8 +115,8 @@ def history(ctx: click.Context) -> None:
 def compare(ctx: click.Context, candidate: Path, name: str | None) -> None:
     """Compare a candidate against one compatible, revalidated pinned baseline."""
     try:
-        entry = select_baseline(_selected(ctx), candidate, name)
-        result = compare_soak_metrics(Path(entry.directory), candidate)
+        entry, left, right = select_baseline_evidence(_selected(ctx), candidate, name)
+        result = compare_saved_soaks(left, right)
         validate_entry(entry)
     except (OSError, ValueError, RecursionError) as exc:
         _emit({"status": "not_comparable", "error": str(exc)[:512]})
@@ -141,8 +142,8 @@ def compare(ctx: click.Context, candidate: Path, name: str | None) -> None:
 def check(ctx: click.Context, candidate: Path, name: str | None, policy: Path) -> None:
     """Apply the existing exact budget gate to a revalidated named baseline."""
     try:
-        entry = select_baseline(_selected(ctx), candidate, name)
-        result = check_soak_budget(Path(entry.directory), candidate, policy)
+        entry, left, right = select_baseline_evidence(_selected(ctx), candidate, name)
+        result = check_soak_budget(left, right, policy)
         validate_entry(entry)
     except (OSError, ValueError, RecursionError) as exc:
         _emit({"status": "not_comparable", "error": str(exc)[:512]})

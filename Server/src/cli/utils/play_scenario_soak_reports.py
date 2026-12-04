@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from cli.utils.play_scenario_iterations import validate_iteration_results
-from cli.utils.play_scenario_checkpoint_artifacts import admit_checkpoint_artifacts
+from cli.utils.play_scenario_checkpoint_artifacts import _CaptureReport, admit_checkpoint_artifacts
 from cli.utils.play_scenario_reports import _duration, _properties, _xml_text
 from cli.utils.play_scenario_soak import (
     IDENTITY_FIELDS,
@@ -69,6 +69,12 @@ class ClientSoakSummary(BaseModel):
     native_report_file: Literal["run.json"] = "run.json"
 
 
+def persisted_client_soak(raw: dict[str, JsonValue]) -> ClientSoakSummary:
+    if not set(ClientSoakSummary.model_fields).issubset(raw):
+        raise SoakContractError("Client soak evidence is missing required persisted fields")
+    return ClientSoakSummary.model_validate(raw)
+
+
 @dataclass(frozen=True, slots=True)
 class SoakOutcome:
     summary: ClientSoakSummary
@@ -88,11 +94,13 @@ def admit_soak_run(
     raw: dict[str, JsonValue],
     request: SoakRequest,
     identity: SoakIdentity,
+    *,
+    read_document=read_soak_json,
 ) -> tuple[SoakSummary, SoakJournal]:
     """Join one final checkpoint, one journal pass and every bounded retained full report."""
     from cli.utils.play_scenario_player import PlayerFinalReport, REPORT_LIMIT
 
-    checkpoint = read_soak_json(directory / "soak.json")
+    checkpoint = read_document(directory / "soak.json")
     summary = SoakSummary.model_validate(checkpoint)
     if raw.get("soak") != checkpoint:
         raise SoakContractError("Soak run projection disagrees with native final checkpoint")
@@ -113,8 +121,10 @@ def admit_soak_run(
     if selected is None:
         if summary.status == "succeeded":
             raise SoakContractError("Soak success cannot select an unstarted iteration")
+    retained_captures = []
     for filename in summary.retained_report_files:
-        full = read_soak_json(directory / filename, REPORT_LIMIT)
+        full = read_document(directory / filename, REPORT_LIMIT)
+        retained_captures.append(_CaptureReport.model_validate(full))
         report = PlayerFinalReport.model_validate(full)
         row = next(entry for entry in journal.rows if entry.report_file == filename)
         ledger = validate_iteration_results(full, 1, terminal=True)
@@ -142,8 +152,9 @@ def admit_soak_run(
         raise SoakContractError("Soak selected native report was not retained")
     admit_checkpoint_artifacts(
         directory,
-        tuple(directory / filename for filename in summary.retained_report_files),
+        (),
         selected_report=raw,
+        admitted=retained_captures,
     )
     return summary, journal
 

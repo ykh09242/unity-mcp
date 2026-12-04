@@ -60,8 +60,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             MetricsKnown = summary?["metrics_summary"] is JObject;
             Warmup = MetricsKnown ? (int)summary["metrics_summary"]["warmup_iterations"] : 0;
             JObject reproduction = Evidence.VerifiedReproduction;
-            UnityVersion = OptionalText(reproduction?["unity_version"], 64, "unity_version");
-            PackageVersion = OptionalText(reproduction?["package_version"], 64, "package_version");
+            UnityVersion = OptionalText(reproduction?["unity_version"], 64, "unity_version", allowBlank: true);
+            PackageVersion = OptionalText(reproduction?["package_version"], 64, "package_version", allowBlank: true);
             Environment = ValidateEnvironment(reproduction?["environment"]);
             foreach (string metric in Metrics)
             {
@@ -119,13 +119,13 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             return (JObject)value.DeepClone();
         }
 
-        private static string OptionalText(JToken token, int bound, string field)
+        private static string OptionalText(JToken token, int bound, string field, bool allowBlank = false)
         {
             if (token == null || token.Type == JTokenType.Null)
                 return null;
             if (
                 token.Type != JTokenType.String
-                || string.IsNullOrWhiteSpace((string)token)
+                || (!allowBlank && string.IsNullOrWhiteSpace((string)token))
                 || ((string)token).Length > bound
                 || ((string)token).Any(char.IsControl)
                 || !ValidUnicode((string)token)
@@ -179,7 +179,11 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
 
         private void Match(string field, string baseline, string candidate)
         {
-            if (baseline == null || candidate == null)
+            bool Missing(string value) =>
+                string.IsNullOrWhiteSpace(value)
+                || string.Equals(value.Trim(), "unknown", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value.Trim(), "unavailable", StringComparison.OrdinalIgnoreCase);
+            if (Missing(baseline) || Missing(candidate))
                 Unknown.Add(field);
             else if (!string.Equals(baseline, candidate, StringComparison.Ordinal))
                 Differences.Add(field + " differs: " + baseline + " → " + candidate);

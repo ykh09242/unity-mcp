@@ -97,7 +97,12 @@ def _require_shallow(encoded: bytes) -> None:
 
 def read_budget_policy(path: Path) -> SavedBudgetPolicy:
     """Reject ambiguous/nonfinite/deep/linked policy input before any gate decision."""
-    encoded = read_soak_bytes(path, POLICY_LIMIT)
+    return parse_budget_policy(read_soak_bytes(path, POLICY_LIMIT))
+
+
+def parse_budget_policy(encoded: bytes) -> SavedBudgetPolicy:
+    if len(encoded) > POLICY_LIMIT:
+        raise SoakContractError("Budget policy exceeds its byte limit")
     _require_shallow(encoded)
     parsed = json.loads(
         encoded.decode("utf-8"),
