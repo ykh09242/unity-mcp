@@ -21,14 +21,19 @@ class SessionContext:
     def __init__(self):
         self.request_context = SimpleNamespace(protocol_version="2025-11-25")
         self.state = {}
+        self.request_state = {}
         self.thread_ids = []
 
     async def set_state(self, key, value, *, serializable=True):
         self.thread_ids.append(threading.get_ident())
-        self.state[key] = value
+        if serializable:
+            self.request_state.pop(key, None)
+            self.state[key] = value
+        else:
+            self.request_state[key] = value
 
     async def get_state(self, key):
-        return self.state.get(key)
+        return self.request_state.get(key, self.state.get(key))
 
 
 @pytest.fixture
@@ -479,9 +484,10 @@ async def test_local_selection_allows_other_requests_while_discovery_waits(
         result = await request
     assert result == target.id
     assert pool._connections == {}, "Metadata lookup opened a command connection"
+    assert await ctx.get_state("unity_discovered_endpoint") is target
+    assert set(ctx.thread_ids) == {threading.get_ident()}
     if selector is None:
-        assert ctx.state[middleware._ACTIVE_INSTANCE_STATE_KEY] == target.id
-        assert ctx.thread_ids == [threading.get_ident()]
+        assert ctx.state == {middleware._ACTIVE_INSTANCE_STATE_KEY: target.id}
     else:
         assert not ctx.state, "Per-call selection changed session state"
 

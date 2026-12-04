@@ -860,6 +860,11 @@ class TestUnityInstanceMiddlewareInjection:
 class TestAutoSelectInstance:
     """Test auto-selection of sole Unity instance when none is explicitly set."""
 
+    @pytest.fixture(autouse=True)
+    def http_transport(self, monkeypatch):
+        monkeypatch.setattr(config, "transport_mode", "http")
+        monkeypatch.setattr(config, "http_remote_hosted", False)
+
     @pytest.mark.asyncio
     async def test_autoselect_via_plugin_hub_single_instance(self, mock_context):
         """
@@ -1705,27 +1710,22 @@ class TestTransportEdgeCases:
     """Test edge cases and error scenarios."""
 
     @pytest.mark.asyncio
-    async def test_middleware_handles_exception_during_autoselect(self, mock_context):
+    async def test_middleware_handles_exception_during_autoselect(self, mock_context, monkeypatch):
         """
         Current behavior: If autoselect raises an unexpected exception,
         it's caught and logged, allowing the middleware to continue.
         """
+        monkeypatch.setattr(config, "transport_mode", "http")
+        monkeypatch.setattr(config, "http_remote_hosted", False)
         middleware = UnityInstanceMiddleware()
 
-        with patch(
-            "transport.unity_instance_middleware.PluginHub.is_configured", return_value=True
-        ):
-            with patch(
-                "transport.unity_instance_middleware.PluginHub.get_sessions", new_callable=AsyncMock
-            ) as mock_get:
-                with patch(
-                    "transport.legacy.unity_connection.get_unity_connection_pool", return_value=None
-                ):
-                    mock_get.side_effect = RuntimeError("Unexpected error")
+        with patch.object(PluginHub, "is_configured", return_value=True):
+            with patch.object(
+                PluginHub, "get_sessions", side_effect=RuntimeError("Unexpected error")
+            ) as sessions:
+                instance = await middleware._maybe_autoselect_instance(mock_context)
 
-                    # Should not raise, just return None
-                    instance = await middleware._maybe_autoselect_instance(mock_context)
-
+        sessions.assert_awaited_once()
         assert instance is None
 
     def test_plugin_hub_bounds_raw_messages_before_json_decoding(self):

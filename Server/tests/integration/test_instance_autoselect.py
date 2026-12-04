@@ -299,19 +299,18 @@ async def test_auto_select_handles_stdio_errors(monkeypatch):
 
     assert ImportedPluginHub is PluginHub
 
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(config, "http_remote_hosted", False)
     middleware = UnityInstanceMiddleware()
     ctx = DummyContext()
     ctx.client_id = "client-1"
 
-    class PoolStub:
-        default_instance_id = None
-
-        async def discover_fresh_inventory(self):
-            raise ConnectionError("stdio unavailable")
-
-    monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: PoolStub())
+    discover = AsyncMock(side_effect=ConnectionError("stdio unavailable"))
+    pool = SimpleNamespace(default_instance_id=None, discover_fresh_inventory=discover)
+    monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: pool)
 
     selected = await middleware._maybe_autoselect_instance(ctx)
 
+    discover.assert_awaited_once_with()
     assert selected is None
     assert await middleware.get_active_instance(ctx) is None

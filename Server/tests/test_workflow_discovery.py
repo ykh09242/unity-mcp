@@ -460,7 +460,7 @@ async def test_stdio_switch_captures_and_reads_only_selected_connection(monkeypa
     capture_deadline = generation.await_args.kwargs["deadline"]
     read_deadline = send.await_args.kwargs["_deadline"]
     assert 0 < read_deadline <= capture_deadline
-    generation.assert_awaited_once_with(target.id, deadline=capture_deadline)
+    generation.assert_awaited_once_with(target.id, deadline=capture_deadline, original=target)
     send.assert_awaited_once_with(
         "get_editor_state",
         {},
