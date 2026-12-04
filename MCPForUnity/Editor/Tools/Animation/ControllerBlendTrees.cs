@@ -109,8 +109,10 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             int layerIndex = @params["layerIndex"]?.ReadScalar<int?>() ?? 0;
             var blendTypeToken = @params["blendType"];
-            string blendTypeStr =
-                blendTypeToken == null || blendTypeToken.Type == JTokenType.Null ? "simpledirectional2d" : blendTypeToken.ToString().ToLowerInvariant();
+            // A null string in a JObject also serializes as JSON null.
+            bool useDefault =
+                blendTypeToken == null || blendTypeToken.Type == JTokenType.Null || blendTypeToken is JValue { Type: JTokenType.String, Value: null };
+            string blendTypeStr = useDefault ? "simpledirectional2d" : blendTypeToken.ToString().ToLowerInvariant();
 
             BlendTreeType? requestedBlendType = blendTypeStr switch
             {
