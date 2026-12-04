@@ -425,7 +425,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                 }
             }
 
-            AssetPathUtility.GetFullAssetPath(path);
+            if (AssetPathUtility.PendingAssetEdits(mat) is string pending)
+                return new ErrorResponse(pending);
             Undo.RecordObject(mat, "Configure Physics Material");
             foreach (var setter in setters)
                 setter();
@@ -486,7 +487,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                 }
             }
 
-            AssetPathUtility.GetFullAssetPath(path);
+            if (AssetPathUtility.PendingAssetEdits(mat) is string pending)
+                return new ErrorResponse(pending);
             Undo.RecordObject(mat, "Configure Physics Material 2D");
             foreach (var setter in setters)
                 setter();

@@ -73,6 +73,17 @@ namespace MCPForUnity.Editor.Helpers
             return SafePathUtility.ResolveWithinRoot(Application.dataPath, canonical.Length == 6 ? "." : canonical.Substring(7));
         }
 
+        internal static string PendingAssetEdits(UnityEngine.Object target)
+        {
+            string path = AssetDatabase.GetAssetPath(target);
+            GetFullAssetPath(path);
+            // SaveAssetIfDirty serializes the whole file, including hidden subassets.
+            foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
+                if (asset != null && EditorUtility.IsDirty(asset))
+                    return $"Asset '{path}' has unsaved edits. Save or discard them before modifying it.";
+            return null;
+        }
+
         internal static bool IsAssetDestinationOccupied(string path)
         {
             string fullPath = GetFullAssetPath(path);

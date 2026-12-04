@@ -640,7 +640,7 @@ namespace MCPForUnity.Editor.Tools
                     McpLog.Warn(
                         $"[ManageAsset.ModifyAsset] Asset type '{asset.GetType().Name}' at '{fullPath}' is not explicitly handled for component modification. Attempting generic property setting on the asset itself."
                     );
-                    modified |= ApplyObjectPropertiesAtomically(asset, properties);
+                    modified = ApplyObjectPropertiesAtomically(asset, properties);
                 }
                 // --- End Existing Logic ---
 
@@ -665,6 +665,10 @@ namespace MCPForUnity.Editor.Tools
                     );
                     // Previous message: return new SuccessResponse($"No applicable properties found to modify for asset '{fullPath}'.", GetAssetData(fullPath));
                 }
+            }
+            catch (UnsavedAssetEditsException e)
+            {
+                return new ErrorResponse(e.Message);
             }
             catch (Exception e)
             {
@@ -1129,9 +1133,8 @@ namespace MCPForUnity.Editor.Tools
             if (assignments.All(entry => SamePropertyValue(entry.previous, entry.next)))
                 return new SuccessResponse($"Asset '{path}' already has the requested values; no changes were made.", GetAssetData(path));
 
-            // Unity saves the whole file, including dirty sub-assets sharing this path.
-            if (AssetDatabase.LoadAllAssetsAtPath(path).Any(asset => asset != null && EditorUtility.IsDirty(asset)))
-                return new ErrorResponse($"Asset '{path}' has unsaved edits. Save or discard them before modifying it.");
+            if (AssetPathUtility.PendingAssetEdits(target) is string pending)
+                return new ErrorResponse(pending);
 
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
@@ -1174,11 +1177,21 @@ namespace MCPForUnity.Editor.Tools
         private static (string, Rect, int, Vector2, Vector4) SpriteFields(SpriteMetaData sprite) =>
             (sprite.name, sprite.rect, sprite.alignment, sprite.pivot, sprite.border);
 
+        private sealed class UnsavedAssetEditsException : Exception
+        {
+            internal UnsavedAssetEditsException(string message)
+                : base(message) { }
+        }
+
         // Validate and capture every member before making any direct asset assignment.
         private static bool ApplyObjectPropertiesAtomically(UnityEngine.Object target, JObject properties)
         {
             var assignments = new List<(string name, Func<object> get, Action<object> set, object previous, object next)>();
             PrepareObjectProperties(target, properties, assignments);
+            if (assignments.All(entry => SamePropertyValue(entry.previous, entry.next)))
+                return false;
+            if (EditorUtility.IsPersistent(target) && AssetPathUtility.PendingAssetEdits(target) is string pending)
+                throw new UnsavedAssetEditsException(pending);
             return ApplyPreparedAssignments(assignments);
         }
 
