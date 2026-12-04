@@ -70,6 +70,8 @@ class _CommandBudget:
     editor_state_clock: EditorStateClock | None = None
     editor_state_clock_sent: float | None = None
     wire_timed_out: bool = False
+    test_job_id: str | None = None
+    test_target: str | None = None
 
     def execution_evidence(self) -> _CommandBudget:
         current = self.active.execution_evidence() if self.active is not None else self
@@ -86,6 +88,10 @@ class _CommandBudget:
         detail = f"total command deadline exceeded during {self.phase}"
         context = {"phase": self.phase, "session_id": self.session_id}
         if self.dispatched:
+            if command == "run_tests" and self.test_job_id:
+                from services.test_selectors import test_start_recovery
+
+                context.update(test_start_recovery(self.test_job_id, self.test_target)["data"])
             return command_outcome_unknown(
                 command, detail, **context, command_id=self.command_id, cause="timeout"
             )

@@ -52,6 +52,7 @@ class SourceFreshness(BaseModel):
     coverage: Coverage = Field(default_factory=Coverage)
     loaded_assemblies: list[AssemblyIdentity] = Field(default_factory=list, max_length=512)
     process_id: int | None = Field(default=None, ge=1)
+    test_job_identity: bool = False
     observation_in_progress: bool = False
     evidence_diagnostics: EvidenceDiagnostics | None = Field(
         default=None, exclude_if=lambda value: value is None

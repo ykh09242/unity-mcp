@@ -411,7 +411,7 @@ class VerificationRunner:
         )
 
     async def tests(self, source_token):
-        _, admitted = await self.observe(
+        observation, admitted = await self.observe(
             "test_admission", "never", self.until("final"), source_token
         )
         if admitted != "passed":
@@ -421,9 +421,15 @@ class VerificationRunner:
             return
         await self.check()
         async with ConsoleObservation(self.io.native, self.until) as console:
-            await self.run_test_job(source_token, console)
+            await self.run_test_job(
+                source_token,
+                console,
+                observation.get("session_id")
+                if observation.get("test_job_identity") is True
+                else None,
+            )
 
-    async def run_test_job(self, source_token, console):
+    async def run_test_job(self, source_token, console, session_id=None):
         await self.check()
         deadline, started = self.until("tests"), int(time() * 1000)
         parameters = {
@@ -441,14 +447,26 @@ class VerificationRunner:
         ):
             if values := getattr(self.profile, field):
                 parameters[native] = values
-        child = {"kind": "tests", "job_id": None, "settled": False, "dispatch": "unknown"}
+        requested_id = None
+        if session_id:
+            from services.test_selectors import bind_test_start
+
+            parameters = bind_test_start(parameters, session_id)
+            requested_id = parameters["mode"]["job_id"]
+        child = {"kind": "tests", "job_id": requested_id, "settled": False, "dispatch": "unknown"}
         self.report["children"].append(child)
         self.publish()
         response = await self.io.native("run_tests", parameters, deadline)
         data = response.get("data") or {}
         # A negative response may identify someone else's busy job. Never poll or cancel it.
-        child["job_id"] = data.get("job_id") if response.get("success") is True else None
-        if response.get("success") is not True or not child["job_id"]:
+        acknowledged = (
+            response.get("success") is True
+            and data.get("job_id")
+            and (not requested_id or data["job_id"] == requested_id)
+        )
+        if acknowledged:
+            child["job_id"] = data["job_id"]
+        else:
             # Older handlers have one exact error emitted only before StartJob.
             # Their generic busy response could also come from a later exception.
             refused = (
@@ -463,6 +481,7 @@ class VerificationRunner:
                 )
             )
             if refused:
+                child["job_id"] = None
                 child["dispatch"] = "refused"
             child["settled"] = refused
             self.stage(

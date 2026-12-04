@@ -891,3 +891,39 @@ async def test_registered_catalog_native_results_remain_unchanged(
     assert response.json() == unguarded.json()
     assert all(response.json()[key] == value for key, value in receipt.items())
     assert len(a.executes) == 2 and b.executes == [] and hub._pending == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+async def test_outer_test_start_deadline_retains_only_dispatched_job(
+    environment, monkeypatch, guarded
+):
+    from transport.plugin_hub import PluginHub
+
+    _, _, peer, other, client = environment
+    sent = []
+
+    async def stalled(_session, command, params, *, _budget=None):
+        if command == "get_compile_job":
+            return {
+                "success": True,
+                "source_freshness": {"test_job_identity": True, "session_id": "owned"},
+            }
+        assert command == "run_tests"
+        sent.append(params["mode"]["job_id"])
+        _budget.dispatched = True
+        _budget.phase = "result"
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(PluginHub, "send_command", stalled)
+    monkeypatch.setattr(PluginHub, "_command_timeouts", staticmethod(lambda *_: (0.25, 0.25)))
+    body = payload(
+        peer.root, command="run_tests", params={"mode": "EditMode", "source_token": "a" * 64}
+    )
+    if not guarded:
+        body.pop("expected_project")
+    reply = await client.post("/api/context-command" if guarded else "/api/command", json=body)
+    data = reply.json()["data"]
+    assert reply.status_code == 200 and data["reason"] == "outcome_unknown"
+    assert len(sent) == 1 and data["job_id"] == sent[0] == data["next_read"]["job_id"]
+    assert data["unity_instance"] == A_HASH and not other.executes

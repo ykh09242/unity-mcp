@@ -663,6 +663,12 @@ async def run_tests(
     if freshness.status == "observed_current":
         params["source_token"] = freshness.source_token
         params["require_source_freshness"] = True
+    from services.test_selectors import bind_test_start, project_test_start, test_start_recovery
+
+    requested_id = None
+    if freshness.status == "observed_current" and freshness.test_job_identity:
+        params = bind_test_start(params, freshness.session_id)
+        requested_id = params["mode"]["job_id"]
     if include_failed_tests:
         params["includeFailedTests"] = True
     if include_details:
@@ -672,12 +678,20 @@ async def run_tests(
     if run_timeout_ms is not None:
         params["runTimeoutMs"] = run_timeout_ms
 
-    response = await unity_transport.send_with_unity_instance(
-        async_send_command_with_retry,
-        unity_instance,
-        "run_tests",
-        params,
-    )
+    try:
+        response = await unity_transport.send_with_unity_instance(
+            async_send_command_with_retry,
+            unity_instance,
+            "run_tests",
+            params,
+            retry_on_reload=False,
+        )
+    except (TimeoutError, ConnectionError):
+        return MCPResponse(**test_start_recovery(requested_id, unity_instance))
+    reply = response.model_dump() if isinstance(response, MCPResponse) else response
+    projected = project_test_start(reply, requested_id, unity_instance)
+    if projected is not reply:
+        return MCPResponse(**projected)
 
     if isinstance(response, MCPResponse):
         return await complete_job(ctx, observation_target, "test", response, wait_timeout)

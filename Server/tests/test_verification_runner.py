@@ -512,3 +512,33 @@ async def test_authority_observation_cannot_extend_the_overall_deadline():
     runner.deadline = monotonic() + 0.05
     result = await asyncio.wait_for(runner.run(), 1)
     assert result["state"] == "incomplete"
+
+
+@pytest.mark.asyncio
+async def test_supported_lost_test_start_preserves_requested_id_and_skips_foreign_busy():
+    io = IO()
+    original_observe, native = io.freshness, io.native
+    starts = []
+
+    async def observe(*args, **kwargs):
+        return {
+            **await original_observe(*args, **kwargs),
+            "test_job_identity": True,
+            "session_id": "b" * 32,
+        }
+
+    async def lost(command, params, deadline):
+        if command == "run_tests":
+            starts.append(params["mode"]["job_id"])
+            return {
+                "success": False,
+                "error": "lost",
+                "data": {"reason": "outcome_unknown", "command": "run_tests", "job_id": "f" * 32},
+            }
+        return await native(command, params, deadline)
+
+    io.freshness, io.native = observe, lost
+    report = await run(io, test_mode="EditMode")
+    child = next(row for row in report["children"] if row["kind"] == "tests")
+    assert [child["job_id"]] == starts and child["job_id"] != "f" * 32
+    assert child["dispatch"] == "unknown" and not child["settled"]

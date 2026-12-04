@@ -82,6 +82,12 @@ namespace MCPForUnity.Editor.Tools
                 if (options != null)
                 {
                     int expectedFields = 1;
+                    if (options.ContainsKey("job_id") || options.ContainsKey("job_session"))
+                    {
+                        if (options["job_id"]?.Type != JTokenType.String || options["job_session"]?.Type != JTokenType.String)
+                            return StartError("An owned test start requires job_id and job_session.");
+                        expectedFields += 2;
+                    }
                     if (options.ContainsKey("scene_save_policy"))
                     {
                         var policy = (string)options["scene_save_policy"];
@@ -110,7 +116,8 @@ namespace MCPForUnity.Editor.Tools
                             return StartError("test_case_selection_unavailable");
                         filterOptions.CaseId = (string)options["case_id"];
                         filterOptions.DiscoverySnapshot = (string)options["snapshot"];
-                        runner.ResolveCase(parsedMode.Value, filterOptions);
+                        if (options["job_id"] == null || TestJobManager.GetJob((string)options["job_id"]) == null)
+                            runner.ResolveCase(parsedMode.Value, filterOptions);
                         expectedFields += 2;
                     }
                     if (options.Count != expectedFields || expectedFields == 1)
@@ -129,7 +136,9 @@ namespace MCPForUnity.Editor.Tools
                     filterOptions,
                     initTimeoutMs,
                     runTimeoutMs,
-                    (string)@params?["console_window_id"]
+                    (string)@params?["console_window_id"],
+                    (string)options?["job_id"],
+                    (string)options?["job_session"]
                 );
 
                 return Task.FromResult<object>(
@@ -138,7 +147,7 @@ namespace MCPForUnity.Editor.Tools
                         new
                         {
                             job_id = jobId,
-                            status = "running",
+                            status = TestJobManager.GetJob(jobId)?.Status.ToString().ToLowerInvariant() ?? "running",
                             mode = parsedMode.Value.ToString(),
                             include_details = includeDetails,
                             include_failed_tests = includeFailedTests,

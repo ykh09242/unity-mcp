@@ -339,7 +339,15 @@ async def send_command(
         payload["expected_project"] = {"root": cfg.expected_project_root}
 
     source_admitted = False
-    if starting_tests and "source_token" not in params:
+    supplied_mode = params.get("mode")
+    has_job_identity = isinstance(supplied_mode, dict) and (
+        "job_id" in supplied_mode or "job_session" in supplied_mode
+    )
+    if (
+        starting_tests
+        and execution is None
+        and ("source_token" not in params or not has_job_identity)
+    ):
         from time import monotonic
         from cli.utils.source_freshness import prepare_test_start
 
@@ -379,6 +387,16 @@ async def send_command(
             response.raise_for_status()
             raw_result = response.json()
             result = normalize_unity_response(raw_result)
+            # The receipt owner negotiates the native ID after admitting the original fingerprint.
+            if starting_tests and (execution is None or has_job_identity):
+                from services.test_selectors import project_test_start
+
+                mode = params.get("mode")
+                result = project_test_start(
+                    result,
+                    mode.get("job_id") if isinstance(mode, dict) else None,
+                    cfg.unity_instance,
+                )
             if execution is not None and isinstance(raw_result, dict) and isinstance(result, dict):
                 if "execution_receipt" in raw_result:
                     result = {**result, "execution_receipt": raw_result["execution_receipt"]}
@@ -400,7 +418,32 @@ async def send_command(
             f"Make sure the server is running and Unity is connected.\n"
             f"Error: {e}"
         )
-    except httpx.TimeoutException as error:
+    except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as error:
+        if starting_tests:
+            from services.test_selectors import test_start_recovery
+
+            mode = params.get("mode")
+            recovery = test_start_recovery(
+                mode.get("job_id") if isinstance(mode, dict) else None, cfg.unity_instance
+            )
+            if (
+                execution is not None
+                and execution.idempotency_key
+                and "job_id" not in recovery["data"]
+            ):
+                from cli.utils.execution_receipts import lookup_parameters
+
+                recovery["data"]["next_read"] = {
+                    "tool": "get_execution_receipt",
+                    "params": lookup_parameters(
+                        execution.store_id,
+                        execution.project_hash,
+                        None,
+                        execution.idempotency_key,
+                        True,
+                    ),
+                }
+            raise UnityCommandError(recovery) from error
         raise UnityCommandTimeoutError(
             f"Connection to Unity timed out after {timeout or cfg.timeout}s. "
             f"Unity may be busy or unresponsive."

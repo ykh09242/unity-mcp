@@ -780,9 +780,15 @@ class TestStartUtfTestsRunning:
         calls = {"n": 0}
 
         def fake_send(cmd, params, **kw):
+            if cmd == "get_compile_job":
+                return {"success": True}
             calls["n"] += 1
             if calls["n"] == 1:
-                return {"success": False, "error": "tests_running", "data": {"retry_after_ms": 10}}
+                return {
+                    "success": False,
+                    "error": "tests_running",
+                    "data": {"retry_after_ms": 10, "test_job_created": False},
+                }
             return {"success": True, "data": {"job_id": "J42"}}
 
         job_id, _ = lh._start_utf(fake_send, "EditMode", "inst@hash", 120000, 1, 50)
@@ -794,8 +800,14 @@ class TestStartUtfTestsRunning:
         calls = {"n": 0}
 
         def fake_send(cmd, params, **kw):
+            if cmd == "get_compile_job":
+                return {"success": True}
             calls["n"] += 1
-            return {"success": False, "error": "tests_running", "data": {"retry_after_ms": 1}}
+            return {
+                "success": False,
+                "error": "tests_running",
+                "data": {"retry_after_ms": 1, "test_job_created": False},
+            }
 
         job_id, marker = lh._start_utf(fake_send, "EditMode", "inst@hash", None, 1, 50)
         assert job_id is None
@@ -811,6 +823,8 @@ class TestStartUtfTestsRunning:
 
     def test_success_returns_job_id(self):
         def fake_send(cmd, params, **kw):
+            if cmd == "get_compile_job":
+                return {"success": True}
             assert params.get("initTimeout") == 120000
             return {"success": True, "data": {"job_id": 7}}
 
@@ -850,19 +864,29 @@ class TestUtfTransportResilience:
         terminal = lh._poll_utf(fake_send, "J1", "inst@hash", lh.time.monotonic() + 0.3, 8, 50)
         assert isinstance(terminal, dict) and terminal.get("_wedge") is True
 
-    def test_start_tolerates_transport_exception_then_succeeds(self, monkeypatch):
+    def test_start_recovers_bound_id_without_resubmitting_after_transport_exception(
+        self, monkeypatch
+    ):
         monkeypatch.setattr(lh.time, "sleep", lambda *_a, **_k: None)
         calls = {"n": 0}
 
         def fake_send(cmd, params, **kw):
+            if cmd == "get_compile_job":
+                return {
+                    "source_freshness": {
+                        "status": "observed_current",
+                        "source_token": "a" * 64,
+                        "test_job_identity": True,
+                        "session_id": "owned",
+                    }
+                }
             calls["n"] += 1
-            if calls["n"] == 1:
-                raise TimeoutError("transient")
-            return {"success": True, "data": {"job_id": "J9"}}
+            calls["job_id"] = params["mode"]["job_id"]
+            raise TimeoutError("transient")
 
         job_id, _ = lh._start_utf(fake_send, "EditMode", "inst@hash", None, 8, 50)
-        assert job_id == "J9"
-        assert calls["n"] == 2
+        assert job_id == calls["job_id"]
+        assert calls["n"] == 1
 
 
 class TestEditorDiagnostics:
@@ -1151,3 +1175,82 @@ def test_expired_playmode_attempt_never_starts_or_relaunches(monkeypatch):
     monkeypatch.setattr(lh, "time", SimpleNamespace(monotonic=lambda: 60))
     result = lh.run_playmode_with_retry("owned", 60, 1, 50, 120000, True, relaunch=unexpected)
     assert result.status == "fail" and "Deadline exhausted" in result.detail
+
+
+def test_cold_utf_source_imports_and_compiles_once_before_observing_lost_job():
+    from types import SimpleNamespace
+
+    calls = []
+    observed = []
+    states = ["incomplete", "incomplete", "observed_current"]
+
+    def send(command, params, **options):
+        calls.append(command)
+        if command == "get_compile_job":
+            observed.append(params["compile_id"])
+            return {
+                "success": True,
+                "source_freshness": {
+                    "status": states.pop(0),
+                    "coverage": {"complete": True},
+                    "session_id": "editor",
+                    "project_id": "project",
+                    "source_token": "a" * 64,
+                    "test_job_identity": True,
+                },
+            }
+        if command == "refresh_unity":
+            assert options["max_retries"] == 0
+            if params["compile"] == "request":
+                assert params["compile_id"] == observed[0]
+            return {"success": True}
+        assert options["max_retries"] == 0 and params["mode"]["job_session"] == "editor"
+        return SimpleNamespace(
+            model_dump=lambda: {
+                "success": False,
+                "data": {"reason": "outcome_unknown", "command": "run_tests"},
+            }
+        )
+
+    job_id, _ = lh._start_utf(send, "EditMode", "owned", None, 0, 1)
+    assert isinstance(job_id, str) and len(job_id) == 32
+    assert len(set(observed)) == 1
+    assert calls == [
+        "get_compile_job",
+        "refresh_unity",
+        "get_compile_job",
+        "refresh_unity",
+        "get_compile_job",
+        "run_tests",
+    ]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("refused", [False, True])
+def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wrapped, refused):
+    monkeypatch.setattr(
+        lh,
+        "_utf_source",
+        lambda *args: {
+            "status": "observed_current",
+            "source_token": "token",
+            "session_id": "owned",
+            "test_job_identity": True,
+        },
+    )
+    sent = []
+
+    def send(command, params, **kwargs):
+        assert command == "run_tests" and kwargs["max_retries"] == 0
+        sent.append(params["mode"]["job_id"])
+        native = {
+            "success": False,
+            "error": "Failed to start test job: synchronous native error",
+            "data": {"job_id": "foreign"},
+        }
+        if refused:
+            native["data"]["test_job_created"] = False
+        return {"status": "success", "result": native} if wrapped else native
+
+    actual, _ = lh._start_utf(send, "EditMode", "owned", None, 0, 0)
+    assert len(sent) == 1 and actual == (None if refused else sent[0])

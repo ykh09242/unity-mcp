@@ -58,6 +58,71 @@ namespace MCPForUnityTests.Editor.Tools
             SessionState.SetString("MCPForUnity.CurrentTestJobIdV1", originalCurrentSession);
         }
 
+        [Test]
+        public void OwnedStartReplaysAcrossRestoreAndRefusesConflictingForeignAndEvictedIds()
+        {
+            const string floorKey = "MCPForUnity.TestJobRetiredThroughV1";
+            string oldFloor = SessionState.GetString(floorKey, "0");
+            string Allocate(long timestamp) => timestamp.ToString("x12") + "7aaa8" + Guid.NewGuid().ToString("N").Substring(17);
+            JObject Start(JObject request) => JObject.FromObject(MCPForUnity.Editor.Tools.RunTests.HandleCommand(request).GetAwaiter().GetResult());
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string id = Allocate(now);
+            var options = new JObject
+            {
+                ["name"] = "EditMode",
+                ["job_id"] = id,
+                ["job_session"] = CompilationJobTracker.Ledger.SessionId,
+            };
+            var request = new JObject
+            {
+                ["source_token"] = new string('a', 64),
+                ["mode"] = options,
+                ["testNames"] = "First",
+            };
+            try
+            {
+                SessionState.SetString(floorKey, "0");
+                Assert.AreEqual(id, (string)Start(request)["data"]["job_id"]);
+                Assert.AreEqual(id, (string)Start(request)["data"]["job_id"]);
+                request["testNames"] = new JArray("Second");
+                StringAssert.Contains("test_request_conflict", Start(request).ToString());
+                request["testNames"] = new JArray("First");
+                options["job_id"] = Allocate(now + 1);
+                StringAssert.Contains("tests_running", Start(request).ToString());
+                options["job_id"] = id;
+
+                Jobs.Clear();
+                CurrentField.SetValue(null, null);
+                typeof(TestJobManager).GetMethod("TryRestoreFromSessionState", StaticPrivate).Invoke(null, null);
+                Assert.AreEqual(id, (string)Start(request)["data"]["job_id"]);
+                Assert.AreEqual(1, service.Calls);
+
+                Jobs[id].Status = TestJobStatus.Succeeded;
+                Jobs[id].LastUpdateUnixMs = 1;
+                CurrentField.SetValue(null, null);
+                for (int i = 0; i < 10; i++)
+                {
+                    string other = Guid.NewGuid().ToString("N");
+                    Jobs[other] = new TestJob
+                    {
+                        JobId = other,
+                        Mode = "EditMode",
+                        Status = TestJobStatus.Succeeded,
+                        StartedUnixMs = now,
+                        LastUpdateUnixMs = now,
+                    };
+                }
+                Assert.IsTrue(TestJobManager.PersistResultArtifactMetadata());
+                Assert.IsFalse(Jobs.ContainsKey(id));
+                StringAssert.Contains("test_request_expired", Start(request).ToString());
+                Assert.AreEqual(1, service.Calls);
+            }
+            finally
+            {
+                SessionState.SetString(floorKey, oldFloor);
+            }
+        }
+
         private static readonly string[] SelectorKeys =
         {
             "testNames",

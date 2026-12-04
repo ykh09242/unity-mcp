@@ -46,6 +46,12 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
             send(command, arguments, selected, timeout=remaining), remaining
         )
 
+    if "source_token" in params:
+        from services.test_selectors import bind_supported_test_start
+
+        params = await bind_supported_test_start(params, dispatch)
+        return params, selected, max(0, deadline - monotonic())
+
     async def permitted(_command, _arguments):
         # The HTTP server checks the live grants and optional project-root guard
         # independently on every native command; the CLI cannot confer authority.
@@ -64,6 +70,10 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
                 "hint": "Inspect the existing source/compile evidence before retrying; no tests were started.",
             }
         )
+    if evidence.test_job_identity:
+        from services.test_selectors import bind_test_start
+
+        params = bind_test_start(params, evidence.session_id)
     return (
         {**params, "source_token": evidence.source_token, "require_source_freshness": True},
         selected,

@@ -62,6 +62,7 @@ namespace MCPForUnity.Editor.Services
         public int ReloadGeneration { get; set; }
         public string ResultAvailability { get; set; }
         public JObject NativeControl { get; set; }
+        public string RequestDigest { get; set; }
         public JObject RunAdmission { get; set; }
         internal NativeTestRunControl Control;
         internal VerificationConsoleWindow ConsoleWindow;
@@ -85,6 +86,7 @@ namespace MCPForUnity.Editor.Services
         // SessionState survives domain reloads within the same Unity Editor session.
         private const string SessionKeyJobs = "MCPForUnity.TestJobsV1";
         private const string SessionKeyCurrentJobId = "MCPForUnity.CurrentTestJobIdV1";
+        private const string SessionKeyRetiredRequests = "MCPForUnity.TestJobRetiredThroughV1";
         private const string SessionKeyAdmissionWrite = "MCPForUnity.TestAdmissionWriteV1";
 
         private static readonly object LockObj = new();
@@ -274,6 +276,7 @@ namespace MCPForUnity.Editor.Services
             public string result_availability { get; set; }
             public int omitted_failure_previews { get; set; }
             public JObject native_control { get; set; }
+            public string request_digest { get; set; }
             public JObject run_admission { get; set; }
         }
 
@@ -516,6 +519,7 @@ namespace MCPForUnity.Editor.Services
                             ResultAvailability = pj.result_availability ?? "legacy_unavailable",
                             NativeControl = pj.native_control,
                             RunAdmission = pj.run_admission,
+                            RequestDigest = pj.request_digest,
                             Result = null,
                         };
                     }
@@ -608,6 +612,7 @@ namespace MCPForUnity.Editor.Services
                             reload_generation = j.ReloadGeneration,
                             result_availability = j.ResultAvailability,
                             native_control = j.NativeControl,
+                            request_digest = j.RequestDigest,
                             run_admission = j.Status != TestJobStatus.Running ? null : j.RunAdmission,
                         })
                         .ToList();
@@ -638,6 +643,13 @@ namespace MCPForUnity.Editor.Services
                     return true;
                 string current = snapshot.current_job_id ?? string.Empty;
                 SessionState.SetString(SessionKeyCurrentJobId, current);
+                // Record a conservative floor before dropping any owned receipt, including across reload.
+                long retired = RetiredRequestsThrough();
+                foreach (string id in expiredIds)
+                    if (Jobs[id].RequestDigest != null && MutationIdentity.TryGetIssuedUnixMs(id, out long issued))
+                        retired = Math.Max(retired, issued);
+                if (expiredIds.Count > 0)
+                    SessionState.SetString(SessionKeyRetiredRequests, retired.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 WriteHistory(SessionKeyJobs, encoded);
                 if (SessionState.GetString(SessionKeyJobs, "") != encoded || SessionState.GetString(SessionKeyCurrentJobId, "") != current)
                     return false;
@@ -870,6 +882,9 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        private static long RetiredRequestsThrough() =>
+            long.TryParse(SessionState.GetString(SessionKeyRetiredRequests, "0"), out long value) ? value : long.MaxValue;
+
         public static string StartJob(
             TestMode mode,
             TestFilterOptions filterOptions = null,
@@ -884,7 +899,9 @@ namespace MCPForUnity.Editor.Services
             TestFilterOptions filterOptions,
             long initTimeoutMs,
             long runTimeoutMs,
-            string consoleWindowId
+            string consoleWindowId,
+            string requestedId = null,
+            string requestSession = null
         )
         {
             admission = TestJobAdmission.NotCreated;
@@ -892,6 +909,35 @@ namespace MCPForUnity.Editor.Services
                 throw new ArgumentException("runTimeoutMs must be 1..86400000 when supplied.");
             if (runTimeoutMs > 0 && !NativeTestRunControl.Available)
                 throw new NotSupportedException("unsupported_native_test_control");
+            string digest = null;
+            if (requestedId != null)
+            {
+                if (
+                    requestSession != CompilationJobTracker.Ledger.SessionId
+                    || !CompilationLedger.ValidId(requestedId)
+                    || !MutationIdentity.TryGetIssuedUnixMs(requestedId, out long issued)
+                )
+                    throw new ArgumentException("Invalid test request identity or Editor session.");
+                var identity = new JObject
+                {
+                    ["mode"] = mode.ToString(),
+                    ["filters"] = filterOptions == null ? JValue.CreateNull() : JObject.FromObject(filterOptions),
+                    ["init"] = Math.Min(Math.Max(initTimeoutMs, 0), MaxInitializationTimeoutMs),
+                    ["timeout"] = runTimeoutMs,
+                    ["console"] = consoleWindowId,
+                };
+                using var hasher = System.Security.Cryptography.SHA256.Create();
+                digest = Convert.ToBase64String(hasher.ComputeHash(Encoding.UTF8.GetBytes(identity.ToString(Formatting.None))));
+                if (Jobs.TryGetValue(requestedId, out var retained))
+                {
+                    if (retained.RequestDigest != digest)
+                        throw new ArgumentException("test_request_conflict");
+                    return requestedId;
+                }
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (issued <= RetiredRequestsThrough() || now - issued > MaxRunTimeoutMs || issued > now + MutationIdentity.FutureSkewMs)
+                    throw new ArgumentException("test_request_expired");
+            }
             if (NativeAdmissionBlocked)
             {
                 admission = TestJobAdmission.Busy;
@@ -904,13 +950,14 @@ namespace MCPForUnity.Editor.Services
             if (initTimeoutMs > MaxInitializationTimeoutMs)
                 initTimeoutMs = MaxInitializationTimeoutMs;
 
-            string jobId = Guid.NewGuid().ToString("N");
+            string jobId = requestedId ?? Guid.NewGuid().ToString("N");
             long started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             string modeStr = mode.ToString();
 
             var job = new TestJob
             {
                 JobId = jobId,
+                RequestDigest = digest,
                 Status = TestJobStatus.Running,
                 Mode = modeStr,
                 StartedUnixMs = started,

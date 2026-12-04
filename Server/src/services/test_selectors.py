@@ -32,6 +32,76 @@ def native_run_mode(
     return {"name": mode, **options} if options else mode
 
 
+def bind_test_start(params, session_id):
+    """Put the identity in the guarded mode envelope so older Editors refuse it."""
+    from models.mutation_id import new_mutation_token
+
+    mode = params.get("mode", "EditMode")
+    options = dict(mode) if isinstance(mode, dict) else {"name": mode}
+    if "job_id" not in options and "job_session" not in options:
+        options.update(job_id=new_mutation_token(), job_session=session_id)
+    return {**params, "mode": options}
+
+
+async def bind_supported_test_start(params, dispatch):
+    """Negotiate ownership without refreshing source or changing a submitted source token."""
+    import uuid
+    from models.unity_response import normalize_unity_response
+
+    mode = params.get("mode")
+    if isinstance(mode, dict) and ("job_id" in mode or "job_session" in mode):
+        return params
+    reply = await dispatch(
+        "get_compile_job", {"compile_id": uuid.uuid4().hex, "observe_source": False}
+    )
+    metadata = normalize_unity_response(reply)
+    evidence = metadata.get("source_freshness") if isinstance(metadata, dict) else None
+    if (
+        isinstance(evidence, dict)
+        and evidence.get("test_job_identity") is True
+        and evidence.get("session_id")
+    ):
+        return bind_test_start(params, evidence["session_id"])
+    return params
+
+
+def project_test_start(reply, job_id, instance=None):
+    """Keep a bound request observable through an uncertain or contradictory response."""
+    if not isinstance(reply, dict):
+        return test_start_recovery(job_id, instance) if job_id else reply
+    data = reply.get("data")
+    data = data if isinstance(data, dict) else {}
+    if reply.get("success") is True:
+        if job_id and data.get("job_id") != job_id:
+            return test_start_recovery(job_id, instance)
+    elif reply.get("success") is False:
+        refused = (
+            data.get("test_job_created") is False
+            or data.get("dispatch") == "not_dispatched"
+            or data.get("reason") == "command_not_dispatched"
+        )
+        if not refused and (
+            (job_id and str(reply.get("error", "")).startswith("Failed to start test job:"))
+            or data.get("reason") == "outcome_unknown"
+            and data.get("command") == "run_tests"
+        ):
+            return test_start_recovery(job_id, instance)
+    return reply
+
+
+def test_start_recovery(job_id, instance=None):
+    data = {"ownership": "unavailable"}
+    if job_id:
+        data = {
+            "job_id": job_id,
+            "ownership": "requested",
+            "next_read": {"tool": "get_test_job", "job_id": job_id},
+        }
+    if instance:
+        data["unity_instance"] = instance
+    return {"success": False, "error": "test_start_not_confirmed", "data": data}
+
+
 def _classify_legacy_token(match: re.Match[str]) -> str:
     token = match[0]
     if token.startswith("/"):

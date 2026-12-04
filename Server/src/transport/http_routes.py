@@ -460,11 +460,35 @@ def install_http_routes(
                     context.refuse(failure["reason"], failure)
                 return JSONResponse(bound_response(result.model_dump()))
 
+            # Runs only for a real dispatch owner. Receipt lookups and duplicate-key
+            # requests keep the submitted parameters and retain their original fingerprint.
+            from services.test_selectors import (
+                bind_supported_test_start,
+                is_test_cleanup,
+                project_test_start,
+            )
+            from models.unity_response import normalize_unity_response
+
+            requested_test_id = None
+            test_start = command_type.lower() == "run_tests" and not is_test_cleanup(params)
+            if test_start and params.get("source_token"):
+
+                async def read_capability(command, arguments):
+                    return await PluginHub.send_command(session_id, command, arguments)
+
+                params = await bind_supported_test_start(params, read_capability)
+                mode = params.get("mode")
+                requested_test_id = mode.get("job_id") if isinstance(mode, dict) else None
             # Send command to Unity
             request_budget = http_request_budget.get()
             budget = request_budget.command_budget(
                 command_type, PluginHub._command_timeouts(command_type, params)[1]
             )
+            if requested_test_id:
+                budget.test_job_id = requested_test_id
+                budget.test_target = (
+                    session_details.hash if session_details else None
+                ) or unity_instance
             try:
                 result = await PluginHub.send_command(
                     session_id, command_type, params, _budget=budget
@@ -496,6 +520,11 @@ def install_http_routes(
             ):
                 # Capture the accepting Editor from the dispatch selection, not a later inventory.
                 headers["X-Unity-MCP-Accepting-Instance"] = session_hash
+            if test_start:
+                reply = normalize_unity_response(result)
+                projected = project_test_start(reply, requested_test_id, unity_instance)
+                if projected is not reply:
+                    result = projected
             return JSONResponse(bound_response(result), headers=headers)
 
         @mcp.custom_route("/api/instances", methods=["GET", "POST"])

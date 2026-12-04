@@ -1590,13 +1590,96 @@ def prepare_ci_scene(args: argparse.Namespace, instance_id: str, *, send=None) -
     return False
 
 
+def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
+    """Observe one Editor and, when necessary, request one import and one identified compile."""
+    compile_id = uuid.uuid4().hex
+    identity = None
+    imports = 0
+    while time.monotonic() < deadline:
+        opts = dict(
+            instance_id=instance_id,
+            max_retries=max_retries,
+            retry_ms=retry_ms,
+            retry_on_reload=False,
+        )
+        reply = send("get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts)
+        if hasattr(reply, "model_dump"):
+            reply = reply.model_dump()
+        evidence = _dig(reply, "source_freshness")
+        if not isinstance(evidence, dict):
+            return None  # Legacy Editor without freshness observations.
+        pair = (evidence.get("project_id"), evidence.get("session_id"))
+        if identity is not None and identity != pair:
+            return {"status": "unavailable", "reason": "editor_identity_changed"}
+        identity = pair
+        status = evidence.get("status")
+        if status in ("observed_current", "compile_failed", "unavailable"):
+            return evidence
+        if status == "pending":
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+            continue
+        coverage = evidence.get("coverage") or {}
+        if (
+            imports >= 2
+            or imports
+            and not coverage.get("complete")
+            or set(coverage.get("reasons", ()))
+            & {"input_limit", "metadata_limit", "excluded_discovery_path"}
+        ):
+            return evidence
+        params = {
+            "mode": "force",
+            "scope": "scripts" if imports else "all",
+            "compile": "request" if imports else "none",
+            "wait_for_ready": False,
+            "timeout_seconds": max(0.001, deadline - time.monotonic()),
+        }
+        if imports:
+            params.update(force_recompile=True, compile_id=compile_id)
+        answer = send("refresh_unity", params, **{**opts, "max_retries": 0})
+        if hasattr(answer, "model_dump"):
+            answer = answer.model_dump()
+        if not _ok(answer):
+            return {"status": "unavailable", "reason": "refresh_not_confirmed"}
+        imports += 1
+    return {"status": "unavailable", "reason": "source_admission_deadline"}
+
+
 def _start_utf(
-    send, mode: str, instance_id: str, init_timeout_ms: int | None, max_retries: int, retry_ms: int
+    send,
+    mode: str,
+    instance_id: str,
+    init_timeout_ms: int | None,
+    max_retries: int,
+    retry_ms: int,
+    deadline: float | None = None,
 ) -> tuple[str | None, dict[str, Any] | Any]:
     """Issue run_tests; return (job_id, raw_start_response). Gates on result.success."""
     params: dict[str, Any] = {"mode": mode, "includeFailedTests": True}
     if init_timeout_ms is not None:
         params["initTimeout"] = init_timeout_ms
+    identity = None
+    try:
+        freshness = _utf_source(
+            send,
+            instance_id,
+            max_retries,
+            retry_ms,
+            deadline if deadline is not None else time.monotonic() + 300,
+        )
+    except Exception as exc:
+        return None, {"error": f"Test source observation unavailable: {exc}"}
+    if isinstance(freshness, dict):
+        if freshness.get("status") != "observed_current" or not freshness.get("source_token"):
+            return None, {"error": "source_freshness_required", "source_freshness": freshness}
+        params["source_token"] = freshness["source_token"]
+        if freshness.get("test_job_identity") is True and freshness.get("session_id"):
+            identity = f"{time.time_ns() // 1_000_000:012x}7{uuid.uuid4().hex[13:]}"
+            params["mode"] = {
+                "name": mode,
+                "job_id": identity,
+                "job_session": freshness["session_id"],
+            }
     # tests_running back-off: a "tests already running" reply is an ErrorResponse
     # (success:false), so it must be detected BEFORE the _ok() gate, not after.
     for _ in range(5):
@@ -1605,25 +1688,44 @@ def _start_utf(
                 "run_tests",
                 params,
                 instance_id=instance_id,
-                max_retries=max_retries,
+                max_retries=0,
                 retry_ms=retry_ms,
-                retry_on_reload=True,
+                retry_on_reload=False,
             )
-        except Exception:
-            # Transport hiccup starting the job (editor briefly busy / reloading);
-            # back off and retry rather than crashing.
-            time.sleep(min(float(retry_ms) / 1000.0 * 2, 2.0))
-            continue
+        except Exception as exc:
+            return identity, {
+                "error": "test_start_not_confirmed",
+                "job_id": identity,
+                "detail": str(exc),
+            }
+        if hasattr(start, "model_dump"):
+            start = start.model_dump()
+        if (
+            isinstance(start, dict)
+            and start.get("status") == "success"
+            and isinstance(start.get("result"), dict)
+            and "success" in start["result"]
+        ):
+            start = start["result"]
         err = None
         if isinstance(start, dict):
             err = start.get("error") or start.get("code") or _dig(start, "error")
-        if err == "tests_running":
+        if err == "tests_running" and _dig(start, "test_job_created") is False:
             back = _dig(start, "retry_after_ms") or 1000
             time.sleep(min(float(back) / 1000.0, 5.0))
             continue
         if not _ok(start):
-            return None, start
+            refused = (
+                _dig(start, "test_job_created") is False
+                or _dig(start, "dispatch") == "not_dispatched"
+            )
+            uncertain = _dig(start, "reason") == "outcome_unknown" or str(err).startswith(
+                "Failed to start test job:"
+            )
+            return (identity if uncertain and not refused else None), start
         job_id = _dig(start, "job_id")
+        if identity and job_id != identity:
+            return identity, {"error": "test_start_not_confirmed", "job_id": identity}
         if isinstance(job_id, (str, int)):
             return str(job_id), start
         return None, start
@@ -1805,7 +1907,9 @@ def run_utf_leg(
     from transport.legacy.unity_connection import send_command_with_retry as send
 
     name = "editmode" if mode == "EditMode" else "playmode"
-    job_id, start = _start_utf(send, mode, instance_id, init_timeout_ms, max_retries, retry_ms)
+    job_id, start = _start_utf(
+        send, mode, instance_id, init_timeout_ms, max_retries, retry_ms, deadline
+    )
     if job_id is None:
         suite = JUnitSuite(
             name=name,
@@ -1882,7 +1986,9 @@ def run_playmode_with_retry(
                 detail="Deadline exhausted waiting for clean EditMode",
                 exit_code=1,
             )
-        job_id, start = _start_utf(send, "PlayMode", inst, init_timeout_ms, max_retries, retry_ms)
+        job_id, start = _start_utf(
+            send, "PlayMode", inst, init_timeout_ms, max_retries, retry_ms, deadline
+        )
         if job_id is None:
             suite = JUnitSuite(
                 name="playmode",

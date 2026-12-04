@@ -31,6 +31,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         {
             var value = Ledger.Observation.ToJson(Ledger.ProjectId, Ledger.SessionId);
             value["process_id"] = Process.GetCurrentProcess().Id;
+            value["test_job_identity"] = true;
             value["observation_in_progress"] = _capture != null && !_capture.IsCompleted;
             return value;
         }

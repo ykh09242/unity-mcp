@@ -219,3 +219,82 @@ async def test_native_cli_observes_source_only_for_test_start(monkeypatch, selec
     assert result["success"]
     expected = ["get_compile_job", "run_tests"] if starts_job else ["run_tests"]
     assert [command["type"] for command in commands] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+async def test_explicit_source_token_survives_lost_http_response(monkeypatch, guarded):
+    sent = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert request.url.path == ("/api/context-command" if guarded else "/api/command")
+        if payload["type"] == "get_compile_job":
+            assert payload["params"]["observe_source"] is False
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "source_freshness": {"test_job_identity": True, "session_id": "owned"},
+                },
+            )
+        assert payload["type"] == "run_tests" and payload["params"]["source_token"] == "b" * 64
+        mode = payload["params"]["mode"]
+        assert mode["job_session"] == "owned"
+        sent.append(mode["job_id"])
+        raise httpx.ReadError("reply lost")
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(UnityCommandError) as error:
+        await connection.send_command(
+            "run_tests",
+            {"source_token": "b" * 64},
+            CLIConfig(unity_instance="a" * 16, expected_project_root="/Owned" if guarded else None),
+        )
+    assert len(sent) == 1 and error.value.response["data"]["next_read"]["job_id"] == sent[0]
+
+
+@pytest.mark.asyncio
+async def test_receipted_native_timeout_retains_server_owned_job_and_original_fingerprint(
+    monkeypatch,
+):
+    from services.execution_receipt_identity import ReceiptOptions
+
+    request_params = {"source_token": "b" * 64}
+    recovery = {
+        "reason": "outcome_unknown",
+        "command": "run_tests",
+        "job_id": "owned",
+        "ownership": "requested",
+        "next_read": {"tool": "get_test_job", "job_id": "owned"},
+    }
+    receipt = {"receipt_id": "f" * 32}
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert (
+            payload["params"] == request_params
+            and payload["execution"]["idempotency_key"] == "owned-receipt-case"
+        )
+        return httpx.Response(
+            200, json={"success": False, "data": recovery, "execution_receipt": receipt}
+        )
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    result = await connection.send_command(
+        "run_tests",
+        request_params,
+        CLIConfig(unity_instance="a" * 16),
+        execution=ReceiptOptions("c" * 32, "a" * 16, "owned-receipt-case"),
+    )
+    assert result["data"] == recovery and result["execution_receipt"] == receipt
