@@ -105,7 +105,12 @@ def require_fields(document, **expected):
 
 
 def step_outcomes(job):
-    return {step["name"]: step.get("conclusion") or step["status"] for step in job.get("steps", [])}
+    return {
+        step["name"]: (
+            step.get("conclusion") if step.get("status") == "completed" else step.get("status")
+        )
+        for step in job.get("steps", [])
+    }
 
 
 def expected_artifacts(row, job, run):

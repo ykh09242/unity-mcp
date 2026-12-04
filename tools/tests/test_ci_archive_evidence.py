@@ -67,14 +67,19 @@ class Actions:
             "run_attempt": number,
             "run_id": RUN.run_id,
             "conclusion": conclusion,
+            "status": "completed",
+            "runner_id": 42,
+            "started_at": "2026-01-01T12:00:00Z",
+            "completed_at": "2026-01-01T12:04:00Z",
             "steps": [
                 {
                     "name": name,
+                    "number": index,
                     "conclusion": outcome,
                     "status": "completed",
                     "started_at": "2026-01-01T12:01:00Z",
                 }
-                for name, outcome in phases.items()
+                for index, (name, outcome) in enumerate(phases.items(), 1)
             ],
         }
         self.jobs.setdefault(number, []).append(job)
@@ -130,6 +135,12 @@ class Actions:
                 for name, value in self.files[int(match[1])].items():
                     archive.writestr(name, json.dumps(value) if isinstance(value, dict) else value)
             return output.getvalue()
+        if match := re.search(r"/actions/jobs/(\d+)$", endpoint):
+            return json.dumps(
+                next(
+                    job for rows in self.jobs.values() for job in rows if job["id"] == int(match[1])
+                )
+            ).encode()
         path, query = endpoint.split("?")
         if match := re.search(r"/attempts/(\d+)/jobs$", path):
             field, items = "jobs", self.jobs[int(match[1])]
@@ -455,3 +466,89 @@ def test_each_successful_row_requires_matching_report_and_raw_members(
         files[member][field] = value
     report = actions.reconcile()
     assert report["issues"] == [f"{proof['name']}: invalid."]
+
+
+@pytest.mark.parametrize("contradiction", ["completed_step", "duplicate_phase", "post_step"])
+def test_terminal_snapshot_detail_conflict_never_certifies_success(actions, contradiction):
+    job = actions.jobs[1][0]
+    compare = next(step for step in job["steps"] if step["name"] == ev.COMPARE)
+    compare.update(status="in_progress", conclusion=None)
+    job["steps"].append(dict(job["steps"][0], number=99, name="Post Install uv"))
+    detail = deepcopy(job)
+    next(step for step in detail["steps"] if step["name"] == ev.COMPARE).update(
+        status="completed", conclusion="success"
+    )
+    if contradiction == "duplicate_phase":
+        detail["steps"].append(dict(detail["steps"][0], number=100))
+    else:
+        detail["steps"][-1 if contradiction == "post_step" else 0]["conclusion"] = "failure"
+    original_fetch = actions.fetch
+    actions.fetch = lambda path: (
+        json.dumps(detail).encode()
+        if path.endswith("/jobs/" + str(job["id"]))
+        else original_fetch(path)
+    )
+    assert actions.reconcile()["issues"]
+
+
+@pytest.mark.parametrize("case", ["missing_started", "timeout", "offline"])
+def test_historical_job_corroboration_fails_in_report(actions, case, monkeypatch):
+    import subprocess
+
+    report = actions.reconcile()
+    old = report["jobs"][0]
+    if case == "missing_started":
+        old["last_started"] = None
+    else:
+        old["last_started"] = old["last_succeeded"] = ev.CHECKPOINT
+        original = actions.fetch
+
+        def fetch(endpoint):
+            if endpoint.endswith(f"/jobs/{old['job_id']}"):
+                if case == "timeout":
+                    raise subprocess.TimeoutExpired("gh", 30)
+                raise OSError("offline")
+            return original(endpoint)
+
+        monkeypatch.setattr(actions, "fetch", fetch)
+    actions.add_artifact(
+        "archive-history-published-42-attempt-1", {"archive-attempts.json": report}
+    )
+    assert actions.reconcile(history=True)["issues"]
+
+
+@pytest.mark.parametrize(
+    "change", ["duplicate_name", "duplicate_number", "regress", "incomplete_install"]
+)
+def test_settled_and_exhausted_job_views_reject_contradictory_steps(actions, change):
+    job = actions.jobs[1][0]
+    source = job["steps"][0]
+    if change.startswith("duplicate"):
+        job["steps"].append(
+            dict(
+                source,
+                number=101 if change == "duplicate_name" else source["number"],
+                name=source["name"] if change == "duplicate_name" else "Post Install uv",
+                conclusion="skipped",
+            )
+        )
+    elif change == "incomplete_install":
+        next(step for step in job["steps"] if step["name"] == ROWS[0].step_name)["status"] = (
+            "in_progress"
+        )
+    else:
+        compare = next(step for step in job["steps"] if step["name"] == ev.COMPARE)
+        compare.update(status="in_progress", conclusion=None)
+        job["steps"].append(
+            dict(source, number=101, name="Post Install uv", status="in_progress", conclusion=None)
+        )
+        detail = deepcopy(job)
+        next(step for step in detail["steps"] if step["name"] == ev.COMPARE).update(
+            status="completed", conclusion="success"
+        )
+        detail["steps"][-1]["status"] = "queued"
+        fetch = actions.fetch
+        actions.fetch = lambda path: (
+            json.dumps(detail).encode() if path.endswith(f"/jobs/{job['id']}") else fetch(path)
+        )
+    assert actions.reconcile()["issues"]

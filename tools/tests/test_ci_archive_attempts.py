@@ -86,8 +86,14 @@ def example_job(attempt, conclusion, steps):
         "run_attempt": attempt,
         "conclusion": conclusion,
         "steps": [
-            {"name": name, "status": state, "conclusion": outcome, "started_at": started}
-            for name, state, outcome, started in steps
+            {
+                "name": name,
+                "number": n,
+                "status": state,
+                "conclusion": outcome,
+                "started_at": started,
+            }
+            for n, (name, state, outcome, started) in enumerate(steps, 1)
         ],
     }
 

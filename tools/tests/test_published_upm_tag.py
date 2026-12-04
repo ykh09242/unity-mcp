@@ -698,7 +698,15 @@ def actions_job(sha, attempt, job_id, name, steps, skipped_step=None):
 
 
 def provider(
-    sha, *, gate_changes=None, final_attempt=2, windows_jobs=None, compile_jobs=None, legacy=False
+    sha,
+    *,
+    gate_changes=None,
+    final_attempt=2,
+    windows_jobs=None,
+    compile_jobs=None,
+    legacy=False,
+    earlier_gates=(),
+    run_changes=None,
 ):
     run = {
         "id": 123,
@@ -729,7 +737,8 @@ def provider(
             compile_job(sha, version, final_attempt, 600 + index)
             for index, version in enumerate(COMPILE_VERSIONS)
         ]
-    jobs = [gate] if legacy else [gate, *windows, *compile_jobs]
+    run.update(run_changes or {})
+    jobs = [gate] if legacy else [gate, *earlier_gates, *windows, *compile_jobs]
     # Keep the original Windows row on a second page so carry-forward relies on all-job pagination.
     padding = [dict(gate, id=i, name=f"unrelated job {i}") for i in range(900, 910)]
     jobs = [*padding, *jobs]
@@ -759,16 +768,18 @@ def provider(
         f"{base}/workflows/release-qualification.yml/runs?head_sha={sha}&branch=beta&status=success&per_page=100": {
             "workflow_runs": [run]
         },
+        f"{base}/workflows/release-qualification.yml/runs?head_sha={sha}&branch=beta&per_page=100": {
+            "workflow_runs": [run]
+        },
         f"{base}/runs/123/attempts/{final_attempt}/jobs?per_page=100": {
             "jobs": [job for job in jobs if job["run_attempt"] == final_attempt]
         },
-        f"{base}/runs/123/jobs?filter=all&per_page=10&page=1": {
-            "total_count": len(jobs),
-            "jobs": jobs[:10],
-        },
-        f"{base}/runs/123/jobs?filter=all&per_page=10&page=2": {
-            "total_count": len(jobs),
-            "jobs": jobs[10:],
+        **{
+            f"{base}/runs/123/jobs?filter=all&per_page=10&page={start // 10 + 1}": {
+                "total_count": len(jobs),
+                "jobs": jobs[start : start + 10],
+            }
+            for start in range(0, len(jobs), 10)
         },
     }
 
@@ -776,3 +787,30 @@ def provider(
         return json.dumps(responses[endpoint]).encode()
 
     return fetch
+
+
+@pytest.mark.parametrize("latest", ["success", "failure"])
+def test_prepublication_gate_survives_later_rerun(latest):
+    from datetime import datetime, timezone
+
+    sha = "a" * 40
+    earlier = actions_job(
+        sha,
+        2,
+        998,
+        "Require complete release qualification",
+        ["Require every exact-SHA evidence job"],
+    )
+    fetch = provider(
+        sha,
+        final_attempt=4,
+        earlier_gates=[earlier],
+        gate_changes={"conclusion": latest},
+        run_changes={"conclusion": latest},
+        windows_jobs=[windows_job(sha, 2, 501)],
+        compile_jobs=[compile_job(sha, v, 2, 600 + i) for i, v in enumerate(COMPILE_VERSIONS)],
+    )
+    proof = qualification_run(
+        sha, completed_by=datetime(2026, 12, 3, tzinfo=timezone.utc), fetch=fetch
+    )
+    assert proof.completed_at.day == 2

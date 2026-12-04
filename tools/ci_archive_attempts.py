@@ -151,6 +151,84 @@ def attempt_job_inventory(fetch, prefix):
     return inventory(fetch, prefix, "jobs", 10)
 
 
+def _timeline(job):
+    """Return unique recognized phases in the Actions step order."""
+    result = {}
+    numbers = set()
+    for step in job.get("steps", []):
+        number = step.get("number")
+        if type(number) is not int or number <= 0 or number in numbers:
+            raise JobEvidenceConflict("Invalid Actions step identity")
+        numbers.add(number)
+        if phase := phase_name(step["name"]):
+            if phase in result:
+                raise JobEvidenceConflict("Ambiguous Actions phase")
+            result[phase] = step
+    return result
+
+
+class JobEvidenceConflict(ValueError):
+    """Two successful API reads disagree about the same job or completed step."""
+
+
+def _confirmed_job(repository, original, fetch):
+    if not isinstance(original, dict):
+        raise ValueError("Original job evidence unavailable")
+    fresh = json.loads(fetch(f"repos/{repository}/actions/jobs/{original['id']}"))
+    identity = (
+        "id",
+        "run_id",
+        "run_attempt",
+        "head_sha",
+        "name",
+        "runner_id",
+        "started_at",
+        "completed_at",
+        "status",
+        "conclusion",
+    )
+    if original.get("status") != "completed" or any(
+        original.get(key) is None or fresh.get(key) != original[key] for key in identity
+    ):
+        raise JobEvidenceConflict("Actions job identity changed")
+    _timeline(original)
+    _timeline(fresh)
+    after = {step["number"]: step for step in fresh["steps"]}
+    for step in original["steps"]:
+        updated = after.get(step["number"], {})
+        if any(
+            step.get(key) is not None and updated.get(key) != step[key]
+            for key in ("number", "name", "started_at", "completed_at", "conclusion")
+        ):
+            raise JobEvidenceConflict("Actions step evidence changed")
+        state_order = {"queued": 0, "pending": 0, "waiting": 0, "in_progress": 1, "completed": 2}
+        if (
+            step.get("status") not in state_order
+            or state_order.get(updated.get("status"), -1) < state_order[step["status"]]
+        ):
+            raise JobEvidenceConflict("Actions step status regressed")
+    return fresh
+
+
+def _refresh_terminal(repository, job, fetch):
+    _timeline(job)
+    if job.get("status") != "completed" or job.get("conclusion") != "success":
+        return job
+    expected = evidence.BOOTSTRAP if "Server Bootstrap (" in job["name"] else evidence.COMPARE
+    for _ in range(2):
+        if evidence.step_outcomes(job).get(expected) == "success" and all(
+            step.get("status") == "completed" for step in job["steps"] if phase_name(step["name"])
+        ):
+            break
+        try:
+            job = _confirmed_job(repository, job, fetch)
+        except JobEvidenceConflict:
+            raise
+        except API_ERRORS:
+            break
+    return job
+
+
 def collect(repository, run_id, attempt, kind, fetch, head_sha):
     jobs, history, unavailable = [], {}, {}
     for number in range(1, attempt + 1):
@@ -165,7 +243,7 @@ def collect(repository, run_id, attempt, kind, fetch, head_sha):
                 evidence.require_fields(job, run_id=run_id, head_sha=head_sha)
                 name = job["name"].rsplit(" / ", 1)[-1]
                 if JOBS[kind].fullmatch(name):
-                    jobs.append(job)
+                    jobs.append(_refresh_terminal(repository, job, fetch))
                 elif name == f"Installer attempts ({kind})":
                     if number in history:
                         raise ValueError("Ambiguous history job")
@@ -185,7 +263,48 @@ def artifacts(run, fetch):
     return evidence.Artifacts(run, records, fetch)
 
 
-def history_artifact(store, kind, number, jobs, exact=None):
+def _compatible_summary(old, observed, job, kind, store):
+    if set(old) != set(observed) or any(
+        type(old[k]) is not type(observed[k]) or old[k] != observed[k]
+        for k in ("job", "job_id", "attempt", "conclusion")
+    ):
+        return False
+    if old == observed:
+        return True
+    try:
+        detail = _confirmed_job(store.run.repository, job, store.fetch)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Cannot corroborate the retained job against Actions") from exc
+    if summarize(detail, kind, observed["attempt"]) != observed:
+        return False
+    phases = _timeline(detail)
+    for field in ("last_started", "last_succeeded"):
+        prior = old[field]
+        if prior is None:
+            continue
+        latest = phases.get(observed[field], {})
+        step = phases.get(prior, {})
+        if (
+            not step.get("started_at")
+            or step.get("conclusion") == "skipped"
+            or step["number"] > latest.get("number", 0)
+        ):
+            return False
+        if field == "last_succeeded" and step.get("conclusion") != "success":
+            return False
+    started = phases.get(old["last_started"], {})
+    for name in (old["last_succeeded"], old["first_unsuccessful"]):
+        if name is not None and (
+            name not in phases or phases[name]["number"] > started.get("number", 0)
+        ):
+            return False
+    first = old["first_unsuccessful"]
+    if first is not None and first != observed["first_unsuccessful"]:
+        return False
+    return True
+
+
+def history_artifact(store, kind, number, jobs, exact=None, raw_jobs=()):
     run = store.run
     name = f"archive-history-{kind}-{run.run_id}-attempt-{number}"
 
@@ -206,10 +325,19 @@ def history_artifact(store, kind, number, jobs, exact=None):
         if "checked_sha" in data:
             evidence.require_fields(data, checked_sha=run.checked_sha)
         expected = [row for row in jobs if row["attempt"] <= number]
-        if sorted(data["jobs"], key=lambda r: r["job_id"]) != sorted(
-            expected, key=lambda r: r["job_id"]
+        retained = data["jobs"]
+        indexed = {row["job_id"]: row for row in expected}
+        actual = {job["id"]: job for job in raw_jobs}
+        if (
+            not isinstance(retained, list)
+            or len(retained) != len(indexed)
+            or {row["job_id"] for row in retained} != indexed.keys()
         ):
             raise ValueError("Retained installer attempts differ from Actions jobs")
+        for row in retained:
+            current = indexed[row["job_id"]]
+            if not _compatible_summary(row, current, actual.get(row["job_id"]), kind, store):
+                raise ValueError("Retained installer attempts differ from Actions jobs")
 
     return store.inspect(name, "history", True, validate)
 
@@ -320,6 +448,7 @@ def reconcile(run, kind, selected, fetch=github_api, include_history=False):
             row = selected[name]
             install = evidence.BOOTSTRAP if row.kind == "bootstrap" else row.step_name
             if evidence.step_outcomes(job).get(install) != "success":
+                effective[name]["status"] = "install_unverified"
                 issues.append(f"{name}, attempt {number}: successful install step unverified.")
     for check in checks:
         for proof in check["artifacts"].values():
@@ -342,7 +471,7 @@ def reconcile(run, kind, selected, fetch=github_api, include_history=False):
         else:
             required = uploaded or job.get("conclusion") == "success"
         if required:
-            proof = history_artifact(store, kind, number, rows)
+            proof = history_artifact(store, kind, number, rows, raw_jobs=jobs)
             histories.append(proof)
             if proof["status"] != "verified":
                 issues.append(f"{proof['name']}: {proof['status']}.")

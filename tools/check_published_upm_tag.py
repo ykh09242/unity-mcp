@@ -148,7 +148,8 @@ def latest_execution(
             # A rerun can carry a success with a fresh job ID. Such a row does not
             # replace a later execution's failed, skipped or ambiguous result.
             latest = actual
-        earlier_successes.extend(successes)
+        if actual is not None and latest is actual:
+            earlier_successes.append(actual)
     return latest
 
 
@@ -178,10 +179,11 @@ def qualification_run(
 ) -> QualifiedRun:
     base = f"repos/{REPOSITORY}/actions"
     expected = compile_jobs(sha, fetch)
+    status_filter = "" if completed_by is not None else "&status=success"
     runs = json.loads(
         fetch(
             f"{base}/workflows/release-qualification.yml/runs"
-            f"?head_sha={sha}&branch=beta&status=success&per_page=100"
+            f"?head_sha={sha}&branch=beta{status_filter}&per_page=100"
         )
     )["workflow_runs"]
     for run in runs:
@@ -191,47 +193,65 @@ def qualification_run(
             or run["head_repository"]["full_name"] != REPOSITORY
             or run["path"].split("@", 1)[0] != QUALIFICATION
             or run["event"] not in {"push", "workflow_dispatch"}
-            or run["status"] != "completed"
-            or run["conclusion"] != "success"
+            or completed_by is None
+            and (run["status"] != "completed" or run["conclusion"] != "success")
         ):
             continue
         run_id, attempt = run["id"], run["run_attempt"]
         if type(run_id) is not int or type(attempt) is not int or min(run_id, attempt) < 1:
             continue
         jobs = all_run_jobs(f"{base}/runs/{run_id}", fetch)
-        gates = [
-            job
+        grouped_gates = {}
+        if any(
+            type(job.get("run_attempt")) is not int or not 0 < job["run_attempt"] <= attempt
             for job in jobs
-            if job["run_attempt"] == attempt
-            and job["name"].rsplit(" / ", 1)[-1] == QUALIFICATION_GATE
-        ]
-        if len(gates) != 1 or not successful_job(
-            gates[0], run_id, sha, frozenset({"Require every exact-SHA evidence job"})
         ):
             continue
-        completed_at = utc_timestamp(gates[0].get("completed_at"))
-        if completed_at is None or (completed_by is not None and completed_at > completed_by):
-            continue
-        windows = latest_execution(
-            [job for job in jobs if job["name"].rsplit(" / ", 1)[-1] == WINDOWS_JOB],
-            run_id,
-            attempt,
-            sha,
-            WINDOWS_STEPS,
-        )
-        if not windows:
-            continue
-        compiled = {}
-        for name, steps in expected.items():
-            row = latest_execution(
-                [job for job in jobs if job["name"] == name], run_id, attempt, sha, steps
+        for job in jobs:
+            if job["name"].rsplit(" / ", 1)[-1] == QUALIFICATION_GATE:
+                grouped_gates.setdefault(job["run_attempt"], []).append(job)
+        candidates = []
+        for number, gates in grouped_gates.items():
+            if (completed_by is None and number != attempt) or len(gates) != 1:
+                continue
+            gate = gates[0]
+            finished = utc_timestamp(gate.get("completed_at"))
+            if (
+                not successful_job(
+                    gate, run_id, sha, frozenset({"Require every exact-SHA evidence job"})
+                )
+                or finished is None
+            ):
+                continue
+            if completed_by is None or finished <= completed_by:
+                candidates.append((finished, -number))
+        for completed_at, negative_number in sorted(candidates, reverse=True):
+            number = -negative_number
+            by_gate = [job for job in jobs if job["run_attempt"] <= number]
+
+            def dependency(rows, steps):
+                row = latest_execution(rows, run_id, number, sha, steps)
+                if row and completed_by is not None:
+                    finished = utc_timestamp(row.get("completed_at"))
+                    if finished is None or finished > completed_at:
+                        return None
+                return row
+
+            windows = dependency(
+                [job for job in by_gate if job["name"].rsplit(" / ", 1)[-1] == WINDOWS_JOB],
+                WINDOWS_STEPS,
             )
-            if row:
-                compiled[name] = {"job_id": row["id"], "attempt": row["run_attempt"]}
-        if len(compiled) == len(expected):
-            return QualifiedRun(
-                run_id, attempt, windows["run_attempt"], windows["id"], completed_at, compiled
-            )
+            if not windows:
+                continue
+            compiled = {}
+            for name, steps in expected.items():
+                row = dependency([job for job in by_gate if job["name"] == name], steps)
+                if row:
+                    compiled[name] = {"job_id": row["id"], "attempt": row["run_attempt"]}
+            if len(compiled) == len(expected):
+                return QualifiedRun(
+                    run_id, number, windows["run_attempt"], windows["id"], completed_at, compiled
+                )
     deadline = f" completed by publication at {completed_by.isoformat()}" if completed_by else ""
     raise EvidenceError(
         f"No successful exact beta qualification with public Windows UPM and complete compile evidence found for {sha}{deadline}"
