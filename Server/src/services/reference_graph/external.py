@@ -146,6 +146,9 @@ def _excluded(path: str, patterns: list[_Pattern]) -> bool:
 
 
 def validate_mappings(mappings: object) -> list[dict]:
+    from services.reference_graph.configuration import require_fields
+
+    require_fields("source", {"mappings": mappings})
     if not isinstance(mappings, list):
         raise ValueError("Mappings must be a list")
     for mapping in mappings:

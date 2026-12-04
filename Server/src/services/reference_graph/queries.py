@@ -92,6 +92,62 @@ def require_object_endpoints(node, target, node_file_id, target_file_id):
         )
 
 
+def _install_object_indexes(db):
+    """Index canonical, two-ended serialized coordinates while retaining six-column writers."""
+    columns = {row[1] for row in db.execute("PRAGMA table_xinfo(edges)")}
+    for side, asset in (("source", "owner"), ("target", "target")):
+        if f"object_{side}" in columns:
+            continue
+        raw = f"json_extract(payload,'$.{side}_file_id')"
+        digits = f"(CASE WHEN substr({raw},1,1)='-' THEN substr({raw},2) ELSE {raw} END)"
+        normalized = (
+            f"(CASE WHEN substr({raw},1,1)='-' THEN '-' ELSE '' END || ltrim({digits},'0'))"
+        )
+        db.execute(
+            f"ALTER TABLE edges ADD COLUMN object_{side} INTEGER GENERATED ALWAYS AS ("
+            f"CASE WHEN provider='code' AND kind IN ('serialized_local_reference','serialized_object_reference') "
+            f"AND substr({asset},1,6)='asset:' AND length({asset})=38 AND substr({asset},7) NOT GLOB '*[^a-fA-F0-9]*' "
+            f"AND json_valid(payload) THEN CASE WHEN json_type(payload,'$.{side}_file_id')='text' "
+            f"AND length({digits}) BETWEEN 1 AND 19 AND {digits} NOT GLOB '*[^0-9]*' "
+            f"AND CAST({raw} AS INTEGER)<>0 AND CAST(CAST({raw} AS INTEGER) AS TEXT)={normalized} "
+            f"THEN CAST({raw} AS INTEGER) END END) VIRTUAL"
+        )
+    for side, other, asset in (("source", "target", "owner"), ("target", "source", "target")):
+        if f"{side}_bucket" not in columns:
+            db.execute(
+                f"ALTER TABLE edges ADD COLUMN {side}_bucket INTEGER GENERATED ALWAYS AS "
+                f"(CASE WHEN object_{other} IS NOT NULL THEN object_{side} END) VIRTUAL"
+            )
+        db.execute(
+            f"CREATE INDEX IF NOT EXISTS edges_object_{side} ON edges(lower({asset}),{side}_bucket,id)"
+        )
+
+
+def _object_candidates(db, direction, node, last, count, include_coarse):
+    asset, _, number = node.partition("/")
+    column, bucket = (
+        ("owner", "source_bucket") if direction == "outgoing" else ("target", "target_bucket")
+    )
+    # Merge bounded index seeks on identifiers before admitting any payload. An
+    # oversized later row must not invalidate an earlier completed path.
+    seek = f"SELECT id FROM edges WHERE lower({column})=? AND {bucket} IS ? AND id>? ORDER BY id LIMIT ?"
+    selects = [f"SELECT id FROM ({seek})"]
+    params = [asset, int(number), last, count]
+    if include_coarse:
+        selects.append(f"SELECT id FROM ({seek})")
+        params.extend((asset, None, last, count))
+    candidates = " UNION ALL ".join(selects) + " ORDER BY id LIMIT ?"
+    params.append(count)
+    from contextlib import closing
+
+    with closing(
+        edge_candidates(
+            db, f"id IN ({candidates})", tuple(params), count, include_local_references=True
+        )
+    ) as rows:
+        yield from rows
+
+
 class GraphQueries:
     def __init__(self, store: GraphStore):
         self.store = store
@@ -100,7 +156,7 @@ class GraphQueries:
                 "CREATE TABLE IF NOT EXISTS graph_queries_schema(version INTEGER NOT NULL)"
             )
             version = connection.execute("SELECT version FROM graph_queries_schema").fetchone()
-            if version and version[0] not in (1, 2, 3, 4, 5, 6, 7):
+            if version and version[0] not in (1, 2, 3, 4, 5, 6, 7, 8):
                 raise ValueError("Unsupported graph query schema")
             if version is None:
                 for statement in (
@@ -350,6 +406,17 @@ class GraphQueries:
                     "reason": "excluded_by_collection_policy",
                     "sources": self._sources(connection),
                 }
+            # Preserve snapshot-only stores with small reservations. Exact object paths
+            # install their indexes atomically when that feature is first used.
+            if (
+                objects
+                and connection.execute("SELECT version FROM graph_queries_schema").fetchone()[0] < 8
+            ):
+                _install_object_indexes(connection)
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS graph_query_coarse(job TEXT NOT NULL,asset TEXT NOT NULL,PRIMARY KEY(job,asset))"
+                )
+                connection.execute("UPDATE graph_queries_schema SET version=8")
             job, replay, created = self._job(
                 connection,
                 "path" if target is not None else "impact",
@@ -443,16 +510,22 @@ class GraphQueries:
                     continue
                 column = "owner" if direction == "outgoing" else "target"
                 count = min(limit - examined, max(1, budget), 256)
-                rows = edge_candidates(
-                    connection,
-                    f"{column}=? AND id>?",
-                    (
-                        queued["node"].partition("/")[0] if objects else queued["node"],
-                        queued["last"],
-                    ),
-                    count,
-                    include_local_references=bool(objects),
-                )
+                if objects:
+                    asset = queued["node"].partition("/")[0]
+                    include_coarse = (
+                        connection.execute(
+                            "SELECT 1 FROM graph_query_coarse WHERE job=? AND asset=?",
+                            (job["id"], asset),
+                        ).fetchone()
+                        is None
+                    )
+                    rows = _object_candidates(
+                        connection, direction, queued["node"], queued["last"], count, include_coarse
+                    )
+                else:
+                    rows = edge_candidates(
+                        connection, f"{column}=? AND id>?", (queued["node"], queued["last"]), count
+                    )
                 processed, last_edge = 0, None
                 for row in rows:
                     if row["admitted"] is None:
@@ -514,6 +587,11 @@ class GraphQueries:
                 rows.close()
                 budget = max(0, budget - processed)
                 if processed < count and not full:
+                    if objects and include_coarse and not route_node:
+                        connection.execute(
+                            "INSERT OR IGNORE INTO graph_query_coarse(job,asset) VALUES (?,?)",
+                            (job["id"], asset),
+                        )
                     connection.execute(
                         "DELETE FROM graph_query_queue WHERE seq=?", (queued["seq"],)
                     )

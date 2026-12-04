@@ -574,3 +574,53 @@ def test_delete_snapshot_rejects_query_id_without_invalidating_cursor(graph):
     identity = snapshot(queries)
     assert queries.delete_snapshot(identity)
     assert not queries.delete_snapshot(identity)
+
+
+@pytest.mark.parametrize("direction", ["outgoing", "incoming"])
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_packed_object_chain_reads_each_candidate_once_on_disk(
+    graph, direction, upgrade, monkeypatch
+):
+    store, queries = graph
+    owner = "asset:" + "a" * 32
+    generation = store.observe(owner, "code", "packed")
+    yaml = "".join(f"--- !u!1 &{i}\nA:\n  next: {{fileID: {i + 1}}}\n" for i in range(1, 65))
+    assert store.publish(
+        owner,
+        "code",
+        generation,
+        (ref.edge() for ref in iter_serialized_references(yaml, owner_guid=owner[6:])),
+    )
+    if upgrade:
+        with store._connect(write=True) as db:
+            assert db.execute("SELECT version FROM graph_queries_schema").fetchone()[0] == 7
+            assert not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='edges_object_source'"
+            ).fetchone()
+        queries = GraphQueries(store)
+    original = query_module._object_candidates
+    reads = []
+
+    def counted(*args, **kwargs):
+        for row in original(*args, **kwargs):
+            reads.append(row["id"])
+            yield row
+
+    monkeypatch.setattr(query_module, "_object_candidates", counted)
+    start, end = ("1", "65") if direction == "outgoing" else ("65", "1")
+    options = dict(
+        node=owner,
+        target=owner,
+        node_file_id=start,
+        target_file_id=end,
+        direction=direction,
+        limit=7,
+    )
+    page = queries.path(**options)
+    edges = list(page["edges"])
+    while cursor := page["next_cursor"]:
+        page = queries.path(**options, cursor=cursor)
+        assert queries.path(**options, cursor=cursor) == page
+        edges.extend(page["edges"])
+    assert page["path_found"] and len(edges) == 64
+    assert len(reads) == len(set(reads)) == 64

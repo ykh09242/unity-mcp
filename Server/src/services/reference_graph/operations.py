@@ -10,44 +10,41 @@ import time
 from core.sqlite_runtime import sqlite_runtime
 from services.reference_graph.store import InvalidGraphRequest, _hash
 from services.reference_graph import mutation_capture, reclamation, snapshot_storage
+from services.reference_graph.configuration import (
+    ADAPTER_FIELDS,
+    CONFIG_FIELDS,
+    MAPPING_FIELDS,
+    require_fields,
+)
 from services.reference_graph.storage_budget import file_sizes
 from services.reference_graph.response_budget import PageBudget, bounded_rows
-
-
-CONFIG_FIELDS = {
-    "rule": {"call", "argument", "scheme", "mode", "prefix", "suffix", "enabled"},
-    "source": {"root", "include", "exclude", "mappings", "git_revision", "adapter"},
-    "policy": {"exclude", "respect_gitignore"},
-}
 
 
 def configuration(kind, value):
     if kind not in CONFIG_FIELDS or not isinstance(value, dict):
         raise InvalidGraphRequest("Configuration kind must be rule, source or policy")
+    try:
+        require_fields(kind, value)
+    except InvalidGraphRequest:
+        return {"enabled": False} if kind == "rule" else {}
     clean = {key: item for key, item in value.items() if key in CONFIG_FIELDS[kind]}
     if kind == "source":
         if "mappings" in clean:
             clean["mappings"] = [
-                {
-                    key: value
-                    for key, value in mapping.items()
-                    if key in {"field", "scheme", "mode", "prefix", "suffix", "values"}
-                }
+                {key: value for key, value in mapping.items() if key in MAPPING_FIELDS}
                 for mapping in clean["mappings"]
                 if isinstance(mapping, dict)
             ]
         if isinstance(clean.get("adapter"), dict):
             clean["adapter"] = {
-                key: value for key, value in clean["adapter"].items() if key in {"name", "version"}
+                key: value for key, value in clean["adapter"].items() if key in ADAPTER_FIELDS
             }
     return clean
 
 
 def import_action(options):
     kind = options.get("kind")
-    clean = configuration(kind, options.get("config"))
-    if clean != options["config"]:
-        raise InvalidGraphRequest("Configuration contains unsupported fields")
+    clean = require_fields(kind, options.get("config"))
     if kind == "source" and options.get("reauthorize") is not True:
         raise InvalidGraphRequest(
             "Importing a source requires explicit reauthorize=true for this scope"
@@ -203,6 +200,7 @@ def cleanup(workspace, *, before, limit=100):
         workspace.store._connect(write=True, public_edit=True, preallocate=False) as db,
     ):
         revision = db.execute("SELECT revision FROM graph_meta").fetchone()[0]
+        query_tables = reclamation.query_tables(db)
         scan = db.execute("SELECT * FROM graph_query_cleanup WHERE id=1").fetchone()
         after = (
             (scan["after_used"], scan["after_id"])
@@ -232,9 +230,7 @@ def cleanup(workspace, *, before, limit=100):
                 "SELECT 1 FROM graph_snapshots WHERE id=? AND (state<>'ready' OR ?=1)",
                 (identity, abandoned),
             ).fetchone()
-            changed, remaining = reclamation.delete_rows(
-                db, reclamation.QUERY_TABLES, identity, budget
-            )
+            changed, remaining = reclamation.delete_rows(db, query_tables, identity, budget)
             scratch += changed
             budget -= changed
             if remaining:
@@ -265,7 +261,7 @@ def cleanup(workspace, *, before, limit=100):
             "UPDATE graph_query_cleanup SET after_used=?,after_id=?,cutoff=?,revision=? WHERE id=1",
             (*(after if queries_remain and after is not None else (None, None)), before, revision),
         )
-        reclaimed, released_remain = reclamation.reclaim(db, budget)
+        reclaimed, released_remain = reclamation.reclaim(db, budget, query_tables)
         scratch += reclaimed
         abandoned, staging_remain = reclamation.staging(db, limit, time.time())
         mutation_removed, mutation_remain = mutation_capture.cleanup_page(

@@ -863,34 +863,44 @@ class GraphWorkspace:
             )
             if version == expected_version:
                 return version
-            # Grant CAS, evidence retirement and worker fencing are one commit.
-            # Old relative paths and diagnostics must never be reinterpreted under
-            # a replacement root, even when both roots contain the same filename.
-            connection.execute("DELETE FROM graph_worker")
-            connection.execute(
-                "UPDATE nodes SET present=0 WHERE id IN (SELECT owner FROM observations WHERE provider=?)",
-                (provider,),
-            )
+            self.retire_source(connection, provider)
+            return version
+
+    @staticmethod
+    def retire_source(connection, provider):
+        # Grant CAS, evidence retirement and worker fencing are one commit.
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_worker'"
+        ).fetchone():
             connection.execute(
                 "UPDATE observations SET state='deleted' WHERE provider=?", (provider,)
             )
-            for table in (
-                "graph_analysis",
-                "graph_issues",
-                "graph_external",
-                "graph_external_checkpoints",
-                "graph_external_watch",
-                "graph_external_events",
-            ):
+            return
+        # Old relative paths and diagnostics must never be reinterpreted under
+        # a replacement root, even when both roots contain the same filename.
+        connection.execute("DELETE FROM graph_worker")
+        connection.execute(
+            "UPDATE nodes SET present=0 WHERE id IN (SELECT owner FROM observations WHERE provider=?)",
+            (provider,),
+        )
+        connection.execute("UPDATE observations SET state='deleted' WHERE provider=?", (provider,))
+        for table in (
+            "graph_analysis",
+            "graph_issues",
+            "graph_external",
+            "graph_external_checkpoints",
+            "graph_external_watch",
+            "graph_external_events",
+            "graph_external_paths",
+        ):
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone():
                 connection.execute("DELETE FROM " + table + " WHERE provider=?", (provider,))
-            connection.execute("DELETE FROM graph_external_paths WHERE provider=?", (provider,))
-            connection.execute(
-                "DELETE FROM graph_state WHERE key=?", ("external_scan:" + provider,)
-            )
-            progress = self._state(connection, "progress", {})
-            progress["phase"] = "changes_pending"
-            self._set(connection, "progress", progress)
-            return version
+        connection.execute("DELETE FROM graph_state WHERE key=?", ("external_scan:" + provider,))
+        progress = GraphWorkspace._state(connection, "progress", {})
+        progress["phase"] = "changes_pending"
+        GraphWorkspace._set(connection, "progress", progress)
 
     def observe(self, worker: str, observation: Observation) -> int:
         return self.observe_many(worker, [observation])[0]

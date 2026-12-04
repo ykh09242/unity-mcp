@@ -143,7 +143,7 @@ def test_old_external_enumeration_cannot_register_new_owner_under_new_grant(grap
 
 
 def test_changed_rules_reject_previously_unseen_code_analyzed_under_old_rules(graph):
-    graph.put_rule("wrapper", {"function": "Assets.Load"}, expected_version=0)
+    graph.put_rule("wrapper", {"call": "Assets.Load", "scheme": "resources"}, expected_version=0)
     with pytest.raises(RevisionConflict):
         graph.observe("new-script", "code", "same-bytes", rules_revision=0)
     rules = graph.rules_state()
@@ -317,7 +317,7 @@ store.put_declaration(sys.argv[2], sys.argv[2], Edge('target', 'declared'), expe
 
 
 def test_source_revocation_hides_cached_edges_and_rejects_old_worker(graph):
-    graph.set_source("external:settings", {"folders": ["GameData"]}, expected_version=0)
+    graph.set_source("external:settings", {"include": ["GameData/**"]}, expected_version=0)
     generation = publish(graph, "config", "v1", ["prefab"], provider="external:settings")
     graph.set_source("external:settings", {}, expected_version=1, enabled=False)
     assert graph.query("prefab", direction="incoming")["edges"] == []
@@ -326,10 +326,10 @@ def test_source_revocation_hides_cached_edges_and_rejects_old_worker(graph):
 
 
 def test_source_configuration_change_invalidates_existing_worker(graph):
-    graph.set_source("external:settings", {"prefix": "before"}, expected_version=0)
+    graph.set_source("external:settings", {"include": ["before/**"]}, expected_version=0)
     publish(graph, "config", "initial", ["previous-root-asset"], provider="external:settings")
     old = graph.observe("config", "external:settings", "unchanged", source_version=1)
-    graph.set_source("external:settings", {"prefix": "after"}, expected_version=1)
+    graph.set_source("external:settings", {"include": ["after/**"]}, expected_version=1)
     assert not graph.publish("config", "external:settings", old, [Edge("before", "config")])
     assert graph.pending()[0]["generation"] > old
     assert graph.query("previous-root-asset", direction="incoming")["edges"] == []

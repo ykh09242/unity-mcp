@@ -225,12 +225,22 @@ async def test_config_pages_cas_reauthorization_and_isolation(setup, tmp_path, m
         monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_LOCAL_ROOTS", json.dumps([str(root)]))
         await service.execute(ctx, "import_config", {**source, "reauthorize": True})
         entry, _ = await service.resolve(ctx, "status")
-        entry.workspace.set_source(
-            "external:legacy",
-            {"root": str(root), "include": ["*.json"], "api_key": "never-export"},
-            expected_version=0,
-            enabled=False,
-        )
+        legacy = {"root": str(root), "include": ["*.json"], "api_key": "never-export"}
+        with pytest.raises(ValueError, match="unsupported"):
+            entry.workspace.set_source("external:legacy", legacy, expected_version=0, enabled=False)
+        # Seed a pre-contract database, then exercise its real admission migration.
+        with entry.workspace.store._connect(write=True) as db:
+            db.execute("DROP TRIGGER graph_config_source_insert")
+            db.execute(
+                "INSERT INTO sources VALUES ('external:legacy',1,1,?)", (json.dumps(legacy),)
+            )
+        entry.workspace.store._initialize()
+        with entry.workspace.store._connect() as db:
+            assert tuple(
+                db.execute(
+                    "SELECT version,enabled FROM sources WHERE provider='external:legacy'"
+                ).fetchone()
+            ) == (2, 0)
         exported = (await service.execute(ctx, "export_config", {"kind": "source"}))["data"]
         assert "never-export" not in json.dumps(exported["items"])
         ctx.instance = "two"

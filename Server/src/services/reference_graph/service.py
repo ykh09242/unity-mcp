@@ -163,6 +163,7 @@ def _observe_saved_status(root: Path, scope: GraphScope, editor: dict) -> dict:
                 workspace.state("analysis_version", bounded=True) != ANALYSIS_VERSION
                 or workspace.state("analysis_dirty", False, bounded=True)
                 or not store._rule_guards_installed(db)
+                or not store._configuration_guards_installed(db)
             )
             policy_pending = workspace.state("restart_policy_pending", False, bounded=True)
     except sqlite3.DatabaseError as error:
@@ -1654,7 +1655,9 @@ class ReferenceGraphService:
             enabled = options.get("enabled", True)
             if type(enabled) is not bool:
                 raise InvalidGraphRequest("enabled must be boolean")
-            configuration = options.get("config", {})
+            from services.reference_graph.configuration import require_fields
+
+            configuration = require_fields("source", options.get("config", {}))
             if enabled:
                 await drained_thread(self._grant, store.scope, configuration)
             data = {

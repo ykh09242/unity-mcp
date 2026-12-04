@@ -23,6 +23,11 @@ import threading
 from copy import deepcopy
 
 from services.reference_graph import response_budget, summary_clocks
+from services.reference_graph.configuration import (
+    InvalidGraphRequest,
+    invalid_fields_sql,
+    require_fields,
+)
 from services.reference_graph.response_budget import GraphResponseTooLarge, PageBudget, bounded_rows
 
 
@@ -140,10 +145,6 @@ def guard_graph_edit(check_now: Callable[[], None]):
 
 class RevisionConflict(ValueError):
     """Read the current version before retrying a mutation or page."""
-
-
-class InvalidGraphRequest(ValueError):
-    """The caller can correct the action or its options without reconnecting."""
 
 
 def _json(value: object) -> str:
@@ -480,6 +481,7 @@ class GraphStore:
                 self._validate_identity(connection)
                 and summary_clocks.installed(connection)
                 and self._rule_guards_installed(connection)
+                and self._configuration_guards_installed(connection)
             )
         if current:
             self._ensure_wal()
@@ -544,6 +546,8 @@ class GraphStore:
             summary_clocks.initialize_store(connection)
             if not self._rule_guards_installed(connection):
                 self._upgrade_rule_enablement(connection)
+            if not self._configuration_guards_installed(connection):
+                self._upgrade_configuration(connection)
             connection.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
         self._ensure_wal()
 
@@ -976,6 +980,7 @@ class GraphStore:
             return self._set_source(connection, provider, config, expected_version, enabled)
 
     def _set_source(self, connection, provider, config, expected_version, enabled) -> int:
+        require_fields("source", config)
         if not provider.startswith("external:") or provider == "external:":
             raise ValueError("Only named external sources can be configured")
         effective = _effective_source_config(config)
@@ -1149,6 +1154,7 @@ class GraphStore:
         return self._put_rule(identity, payload, expected_version=expected_version)[0]
 
     def _put_rule(self, identity: str, payload: dict, *, expected_version: int) -> tuple[int, bool]:
+        require_fields("rule", payload)
         if type(payload.get("enabled", True)) is not bool:
             raise InvalidGraphRequest("Wrapper rule enabled must be a boolean")
         defaults = {"enabled": True, "argument": 0, "mode": "single", "prefix": "", "suffix": ""}
@@ -1220,6 +1226,49 @@ class GraphStore:
                 "WHEN json_type(NEW.payload,'$.enabled') NOT IN ('true','false') BEGIN "
                 "SELECT RAISE(ABORT,'Wrapper rule enabled must be a boolean'); END"
             )
+
+    @staticmethod
+    def _configuration_guards_installed(connection):
+        return (
+            connection.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN "
+                "('graph_config_rule_insert','graph_config_rule_update','graph_config_source_insert','graph_config_source_update')"
+            ).fetchone()[0]
+            == 4
+        )
+
+    def _upgrade_configuration(self, connection):
+        # Retain malformed authored values locally for repair. Disable their effects before publishing new coverage.
+        bad_rule = invalid_fields_sql("rule", "payload")
+        changed = connection.execute(
+            "UPDATE rules SET version=version+1,payload=json_set(payload,'$.enabled',json('false')) "
+            f"WHERE COALESCE(json_extract(payload,'$.enabled'),1) AND {bad_rule}"
+        ).rowcount
+        if changed:
+            self._invalidate_wrapper_analysis(connection)
+        bad_source = invalid_fields_sql("source", "config")
+        from services.reference_graph.workspace import GraphWorkspace
+
+        while rows := connection.execute(
+            "SELECT provider FROM sources WHERE provider LIKE 'external:%' AND enabled=1 AND "
+            + bad_source
+            + " LIMIT 128"
+        ).fetchall():
+            for (provider,) in rows:
+                connection.execute(
+                    "UPDATE sources SET enabled=0,version=version+1 WHERE provider=?", (provider,)
+                )
+                connection.execute("DELETE FROM edges WHERE provider=?", (provider,))
+                GraphWorkspace.retire_source(connection, provider)
+                self._bump(connection)
+        for kind, table, field in (("rule", "rules", "payload"), ("source", "sources", "config")):
+            predicate = invalid_fields_sql(kind, "NEW." + field)
+            external = "NEW.provider LIKE 'external:%' AND " if kind == "source" else ""
+            for event, operation in (("insert", "INSERT"), ("update", "UPDATE OF " + field)):
+                connection.execute(
+                    f"CREATE TRIGGER IF NOT EXISTS graph_config_{kind}_{event} BEFORE {operation} ON {table} "
+                    f"WHEN {external}{predicate} BEGIN SELECT RAISE(ABORT,'Unsupported graph configuration fields'); END"
+                )
 
     def _invalidate_wrapper_analysis(self, connection):
         # A bare store predates workspace document metadata. Conservatively

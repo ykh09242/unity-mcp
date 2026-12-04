@@ -511,3 +511,30 @@ def test_releasing_partial_and_ready_snapshot_queries_preserves_saved_alias(work
     with store._connect() as db:
         assert db.execute("SELECT count(*) FROM graph_snapshot_edges").fetchone()[0] == 3
         assert db.execute("SELECT count(*) FROM graph_snapshot_refs").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("object_path", [False, True])
+def test_released_path_cleans_all_installed_scratch_under_one_row_limit(workspace, object_path):
+    queries = workspace.queries()
+    asset = "asset:" + "a" * 32
+    other = "asset:" + "b" * 32
+    options = {"node_file_id": "1", "target_file_id": "2"} if object_path else {}
+    page = queries.path(asset, other, direction="outgoing", **options)
+    job = page["query_id"]
+    with workspace.store._connect() as db:
+        assert db.execute("SELECT version FROM graph_queries_schema").fetchone()[0] == (
+            8 if object_path else 7
+        )
+        if object_path:
+            assert db.execute("SELECT 1 FROM graph_query_coarse WHERE job=?", (job,)).fetchone()
+    assert queries.release(job)
+    for _ in range(20):
+        result = cleanup(workspace, before=0, limit=1)
+        assert result["query_scratch_rows_removed"] <= 1
+        if not result["more"]:
+            break
+    assert not result["more"]
+    with workspace.store._connect() as db:
+        assert not db.execute("SELECT 1 FROM graph_reclamation WHERE identity=?", (job,)).fetchone()
+        if object_path:
+            assert not db.execute("SELECT 1 FROM graph_query_coarse WHERE job=?", (job,)).fetchone()

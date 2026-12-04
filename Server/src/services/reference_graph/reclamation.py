@@ -46,6 +46,14 @@ def enqueue(connection, kind, identity):
     connection.execute("INSERT OR IGNORE INTO graph_reclamation VALUES (?,?)", (kind, identity))
 
 
+def query_tables(connection):
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_query_coarse'"
+    ).fetchone():
+        return (("graph_query_coarse", "job"), *QUERY_TABLES)
+    return QUERY_TABLES
+
+
 def delete_rows(connection, tables, identity, budget):
     """Every backing predicate has an index; LIMIT applies before deletion."""
     removed = 0
@@ -106,7 +114,7 @@ def runtime(connection, identity, budget):
     ).fetchone() is not None
 
 
-def reclaim(connection, budget):
+def reclaim(connection, budget, query_backing):
     removed = 0
     # Queue entries are already eligible. Bound empty-job processing too, and
     # keep a partially reclaimed entry at the front until its backing is gone.
@@ -120,7 +128,7 @@ def reclaim(connection, budget):
             changed, remaining = runtime(connection, identity, budget - removed)
         else:
             tables = {
-                "query": QUERY_TABLES,
+                "query": query_backing,
                 "snapshot": SNAPSHOT_TABLES,
                 "mutation_batch": MUTATION_BATCH,
                 "mutation_events": (("graph_mutation_events", "receipt"),),
