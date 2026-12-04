@@ -569,6 +569,26 @@ def test_method_type_arguments_select_wrapper_arity_and_preserve_uncertain_overl
     ]
 
 
+def test_stored_constraints_can_separate_reference_and_value_overloads():
+    api = facts(
+        "api",
+        """class Api {
+        public static void Get<T>(object value) where T : class => UnityEngine.Resources.Load("one");
+        public static void Get<T>(T value) where T : struct { UnityEngine.Resources.Load("two"); }
+        public static void Next<T>() where T : class, new() {}
+    }""",
+    )
+    callers = [
+        facts("s", 'class S { void Run() { Api.Get<string>("x"); } }'),
+        facts("i", "class I { void Run() { Api.Get<int>(1); } }"),
+    ]
+    restored = Facts.from_dict(asdict(api))
+    assert {method.name for method in restored.methods} == {"Api.Get", "Api.Next"}
+    index = AnalysisIndex([restored, *callers], catalog())
+    assert keys(index, "s") == {"one"}
+    assert keys(index, "i") == {"two"}
+
+
 def test_unavailable_generic_inference_does_not_prove_a_competing_loader_overload():
     api = facts(
         "api",
@@ -977,8 +997,8 @@ def test_signed_minimum_literals_keep_type_for_each_radix(literal, expected):
     loader = facts(
         "loader",
         """class Loader {
-static void Load(int value) { UnityEngine.Resources.Load("one"); }
-static void Load(long value) { UnityEngine.Resources.Load("two"); }
+public static void Load(int value) { UnityEngine.Resources.Load("one"); }
+public static void Load(long value) { UnityEngine.Resources.Load("two"); }
 }""",
     )
     caller = facts("caller", f"class Use {{ void Run() {{ Loader.Load({literal}); }} }}")
@@ -1208,3 +1228,58 @@ UnityEngine.Resources.Load("one");
 #endif""",
     )
     assert keys(AnalysisIndex([item], catalog())) == {"one"}
+
+
+@pytest.mark.parametrize("name", ["System.String", "@string"])
+def test_shadowed_type_spelling_never_proves_builtin_reference_constraint(name):
+    declaration = (
+        "namespace System { public struct String {} }"
+        if name == "System.String"
+        else "public struct @string {}"
+    )
+    src = f"""namespace Game {{ {declaration}
+      class Api {{
+        public static void Get<T>(object value) where T:class {{UnityEngine.Resources.Load("one");}}
+        public static void Get<T>(T value) where T:struct {{UnityEngine.Resources.Load("two");}}
+      }}
+      class Use {{ void Run({name} value) {{ Api.Get<{name}>(value); }} }}
+    }}"""
+    # Put methods and the caller in separate facts so wrapper bodies are not direct caller edges.
+    library, caller = src.split("class Use")
+    index = AnalysisIndex(
+        [facts("api", library + "}"), facts("caller", "namespace Game { class Use" + caller)],
+        catalog(),
+    )
+    assert "one" not in keys(index)
+
+
+def test_same_short_type_name_across_namespaces_does_not_prove_overload():
+    api = facts(
+        "api",
+        """namespace A { public class Widget {} public class Api {
+    public static void Get(Widget w) {UnityEngine.Resources.Load("one");}
+    public static void Get(object w) {UnityEngine.Resources.Load("two");} } }""",
+    )
+    caller = facts(
+        "caller",
+        "namespace B { public class Widget {} class Use { void Run(Widget w) { A.Api.Get(w); } } }",
+    )
+    assert "one" not in keys(AnalysisIndex([api, caller], catalog()))
+
+
+def test_inherited_field_changes_refresh_unqualified_wrapper_only():
+    api = facts(
+        "api",
+        "class Api {public static void Fetch(string s){UnityEngine.Resources.Load(s);}} class Provider {public void Fetch(string s) {}}",
+    )
+    mid = facts("mid", "class Mid : Parent {}")
+    clear = facts("base", "class Parent {}")
+    shadow = facts("base", "class Parent { protected Provider Api; }")
+    caller = facts(
+        "caller", 'class Derived : Mid {void Run(){Api.Fetch("one");global::Api.Fetch("three");}}'
+    )
+    index = AnalysisIndex([api, mid, clear, caller], catalog())
+    assert keys(index) == {"one", "three"}
+    for change, expected in ((shadow, {"three"}), (clear, {"one", "three"})):
+        assert "caller" in index.update([change])
+        assert keys(index) == keys(AnalysisIndex([api, mid, change, caller], catalog())) == expected

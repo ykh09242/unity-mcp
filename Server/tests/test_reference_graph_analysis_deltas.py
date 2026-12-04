@@ -623,8 +623,9 @@ async def test_cancel_during_enqueue_drains_writer_and_rebuilds_on_retry(workspa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cache_state", ["warm", "expired", "evicted"])
+@pytest.mark.parametrize("parameter_type", ["int", "object"])
 async def test_blocked_declaration_and_unchanged_recovery_rebind_eligible_callers(
-    workspace, cache_state
+    workspace, cache_state, parameter_type
 ):
     engine = Reconciler(workspace, Editor(), allowed)
     worker = engine.worker
@@ -649,7 +650,10 @@ async def test_blocked_declaration_and_unchanged_recovery_rebind_eligible_caller
         "lib",
         "class Lib { public static void Load(string key) { UnityEngine.Resources.Load(key); } }",
     )
-    save_csharp(workspace, worker, part, "partial class C { void Load(object key) { } }")
+    # Both declarations shadow the import. Only object accepts a string and binds a dependency.
+    save_csharp(
+        workspace, worker, part, f"partial class C {{ void Load({parameter_type} key) {{ }} }}"
+    )
     await engine._analysis()
     assert not workspace.store.query("caller")["edges"]
     workspace.fail_asset(worker, {"guid": guid}, ValueError("synthetic failure"))
@@ -658,12 +662,13 @@ async def test_blocked_declaration_and_unchanged_recovery_rebind_eligible_caller
     elif cache_state == "expired":
         engine._analysis_used = time.monotonic() - 301
     await engine._analysis()
-    assert workspace.blocked_analysis() == {part}
-    assert [e["target"] for e in workspace.store.query("caller")["edges"]] == [
-        "asset:" + target["guid"]
-    ]
+    bound = parameter_type == "object"
+    assert workspace.blocked_analysis() == ({part, "caller"} if bound else {part})
+    assert [e["target"] for e in workspace.store.query("caller")["edges"]] == (
+        [] if bound else ["asset:" + target["guid"]]
+    )
     with workspace.store._connect() as db:
-        assert document_delta.pending(db, "", 100) == [part]
+        assert set(document_delta.pending(db, "", 100)) == ({part, "caller"} if bound else {part})
     assert not workspace.state("analysis_dirty")
     workspace.clean_asset(worker, guid)
     if cache_state == "expired":

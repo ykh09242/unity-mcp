@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 36
+ANALYSIS_VERSION = 37
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -121,6 +121,81 @@ _LOADER_SYMBOLS = frozenset(
 _IDENT = re.compile(r"@?[^\W\d]\w*", re.UNICODE)
 _GUID = re.compile(r"^[0-9a-fA-F]{32}$")
 _EXACT_ARGUMENT_TYPES = frozenset({"string", "int", "uint", "long", "ulong", "char", "bool"})
+_BUILTIN_VALUE_TYPES = frozenset(
+    {
+        "bool",
+        "byte",
+        "sbyte",
+        "short",
+        "ushort",
+        "int",
+        "uint",
+        "long",
+        "ulong",
+        "char",
+        "float",
+        "double",
+        "decimal",
+    }
+)
+_BUILTIN_TYPES = _BUILTIN_VALUE_TYPES | {"string", "object"}
+_IMPLICIT_NUMERIC = {
+    "sbyte": {"short", "int", "long", "float", "double", "decimal"},
+    "byte": {"short", "ushort", "int", "uint", "long", "ulong", "float", "double", "decimal"},
+    "short": {"int", "long", "float", "double", "decimal"},
+    "ushort": {"int", "uint", "long", "ulong", "float", "double", "decimal"},
+    "int": {"long", "float", "double", "decimal"},
+    "uint": {"long", "ulong", "float", "double", "decimal"},
+    "long": {"float", "double", "decimal"},
+    "ulong": {"float", "double", "decimal"},
+    "char": {"ushort", "int", "uint", "long", "ulong", "float", "double", "decimal"},
+    "float": {"double"},
+}
+_TYPE_ALIASES = dict(
+    zip(
+        (
+            "Object",
+            "String",
+            "Boolean",
+            "Byte",
+            "SByte",
+            "Int16",
+            "UInt16",
+            "Int32",
+            "UInt32",
+            "Int64",
+            "UInt64",
+            "Char",
+            "Single",
+            "Double",
+            "Decimal",
+        ),
+        (
+            "object",
+            "string",
+            "bool",
+            "byte",
+            "sbyte",
+            "short",
+            "ushort",
+            "int",
+            "uint",
+            "long",
+            "ulong",
+            "char",
+            "float",
+            "double",
+            "decimal",
+        ),
+        strict=True,
+    )
+)
+
+
+def _canonical_type(name: str) -> str:
+    return _TYPE_ALIASES.get(name[15:], name) if name.startswith("global::System.") else name
+
+
 _LAMBDA_PREFIXES = {"return", "async", "static", "=", "=>", "(", "[", "{", ",", "?", ":", "??"}
 _TYPE_ARGUMENT_SUFFIXES = frozenset("()[]{}.,;:?>=!&|^") | {"?.", "::"}
 _TYPE_PATTERN_PREFIXES = {"is", "as", "not", "case", "out", "ref", "in"}
@@ -267,7 +342,16 @@ def _tokens(source: str, check: Callable[[], None] = lambda: None) -> list[Token
         match = _IDENT.match(source, offset)
         if match:
             offset = match.end()
-            result.append(Token(match[0].lstrip("@"), line, "id"))
+            spelling = match[0]
+            name = spelling.lstrip("@")
+            # Escaped type keywords name user types. Keep them distinct from CLR aliases.
+            result.append(
+                Token(
+                    spelling if spelling.startswith("@") and name in _BUILTIN_TYPES else name,
+                    line,
+                    "id",
+                )
+            )
             continue
         pair = source[offset : offset + 2]
         if pair in ("=>", "::", "?.", "??", "<=", ">=", "<<"):
@@ -412,6 +496,7 @@ class Method:
     defaults: tuple[Expr | None, ...] = ()
     type_parameters: tuple[str, ...] = ()
     static_access: str = ""
+    constraints: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,6 +554,7 @@ class Facts:
                     ),
                     tuple(item.get("type_parameters", ())),
                     item.get("static_access", ""),
+                    tuple(tuple(pair) for pair in item.get("constraints", ())),
                 )
                 for item in data["methods"]
             ),
@@ -766,6 +852,12 @@ def parse_csharp(
             start = i + 1
             if token.text == "record" and tokens[start].text in ("class", "struct"):
                 start += 1
+            if (
+                start >= len(tokens)
+                or tokens[start].kind != "id"
+                or (i and tokens[i - 1].text in (":", ","))
+            ):
+                continue
             end = start
             while end < len(tokens) and tokens[end].text not in ("{", ";", "(", ":", "<"):
                 check()
@@ -913,7 +1005,7 @@ def parse_csharp(
                 else:
                     names = bindings[tokens[position].text]
                     names[block] = position if block not in names else -1
-        if token.text != "(" or i not in pairs or i in lambda_headers:
+        if token.text != "(" or i not in pairs or i in lambda_headers or i in parameter_positions:
             continue
         name_end = i - 1
         if name_end >= 0 and tokens[name_end].text == ">":
@@ -931,10 +1023,19 @@ def parse_csharp(
         name = "".join(t.text for t in tokens[start : name_end + 1])
         end = pairs[i]
         after = end + 1
-        if after < len(tokens) and tokens[after].text == "where":
-            while after < len(tokens) and tokens[after].text not in ("{", "=>", ";"):
+        constraints = []
+        while after < len(tokens) and tokens[after].text == "where":
+            if after + 2 >= len(tokens) or tokens[after + 2].text != ":":
+                break
+            variable = tokens[after + 1].text
+            start_constraint = after + 3
+            after = start_constraint
+            while after < len(tokens) and tokens[after].text not in ("where", "{", "=>", ";"):
                 check()
+                parameter_positions.add(after)
                 after += 1
+            for part in _split(tokens[start_constraint:after], ",", check):
+                constraints.append((variable, "".join(token.text for token in part)))
         is_definition = (
             after < len(tokens) and tokens[after].text in ("{", "=>") and "." not in name
         )
@@ -974,6 +1075,7 @@ def parse_csharp(
                 tuple(parameter_types),
                 tuple(defaults),
                 _method_type_arguments(tokens, i, type_arguments, check),
+                tuple(constraints),
             )
         else:
             candidates.append((i, name, start, end, block))
@@ -1278,7 +1380,7 @@ def parse_csharp(
             if scope.partial_types and "." in name and "::" not in receiver
             else (),
             local_function,
-            scope.inherited_types if name.rpartition(".")[2] in _LOADER_METHODS else (),
+            scope.inherited_types if "." in name and receiver.isidentifier() else (),
             method_types,
         )
         method_calls[identity].append(len(calls))
@@ -1293,6 +1395,7 @@ def parse_csharp(
             m[6],
             m[7],
             static_access.get(m[0], ""),
+            m[8],
         )
         for m in method_ranges
     )
@@ -1950,6 +2053,9 @@ class Analysis:
 
 
 def validate_rule(rule: dict) -> None:
+    from services.reference_graph.configuration import require_fields
+
+    require_fields("rule", rule)
     if isinstance(rule, dict) and type(rule.get("enabled", True)) is not bool:
         raise ValueError("Wrapper enabled must be boolean")
     if not isinstance(rule, dict) or not isinstance(rule.get("call"), str) or not rule["call"]:
@@ -2419,6 +2525,14 @@ class AnalysisIndex:
         # symbol dependencies needed to invalidate cached uncertainty later.
         return _compose(pieces())
 
+    def _bound_type(self, item, name):
+        if name.startswith("global::System."):
+            full = name.removeprefix("global::")
+            self._lookup_names(item.owner, [full])
+            if self.class_parts.get(full):
+                return name
+        return _canonical_type(name)
+
     def _bind(
         self, item: Facts, call: Call, owner: str, method: Method
     ) -> tuple[Expr, ...] | Literal[False] | None:
@@ -2457,24 +2571,39 @@ class AnalysisIndex:
                 constructed_inference = True
                 parameter_type = ""
             parameter_type = type_bindings.get(parameter_type, parameter_type)
-            canonical = {
-                "System.String": "string",
-                "System.Int32": "int",
-                "System.Int64": "long",
-                "System.UInt32": "uint",
-                "System.UInt64": "ulong",
-                "System.Boolean": "bool",
-                "System.Char": "char",
-            }
-            parameter_type = canonical.get(parameter_type.removeprefix("global::"), parameter_type)
-            argument_type = canonical.get(argument_type.removeprefix("global::"), argument_type)
+            parameter_type = self._bound_type(item, parameter_type)
+            argument_type = self._bound_type(item, argument_type)
             if argument_type and parameter_type and argument_type != parameter_type:
-                return None
+                if parameter_type == "object" and argument_type in _BUILTIN_VALUE_TYPES | {
+                    "string"
+                }:
+                    pass
+                elif argument_type in _BUILTIN_TYPES and parameter_type in _BUILTIN_TYPES:
+                    if parameter_type not in _IMPLICIT_NUMERIC.get(argument_type, ()):
+                        # An integral constant can narrow implicitly. Its value may be unavailable here.
+                        if not (
+                            argument_type == "int"
+                            and parameter_type
+                            in {"sbyte", "byte", "short", "ushort", "uint", "ulong"}
+                            or argument_type == "long"
+                            and parameter_type == "ulong"
+                        ):
+                            return None
+                    constructed_inference = True
+                else:
+                    # A user conversion or inheritance could make this overload applicable.
+                    constructed_inference = True
             supplied[target] = expression
         missing = infer - type_bindings.keys()
         if missing - uncertain:
             # A type parameter absent from every supplied parameter is not inferable.
             return None
+        for variable, constraint in method.constraints:
+            actual = self._bound_type(item, type_bindings.get(variable, ""))
+            if actual not in _BUILTIN_TYPES or constraint not in {"class", "struct"}:
+                constructed_inference = True
+            elif (constraint == "struct") != (actual in _BUILTIN_VALUE_TYPES):
+                return None
         bound = []
         for index in range(len(method.parameters)):
             if index in supplied:
@@ -2489,6 +2618,24 @@ class AnalysisIndex:
     def _non_generic_winner(self, item: Facts, call: Call, matches: list) -> list:
         # The non-generic tie-break applies after conversion ranking. Limit the
         # proof to positional, fully supplied, exact built-in argument types.
+        # A proven identity conversion beats a numeric widening on every argument.
+        if (
+            not any(call.argument_names)
+            and call.argument_types
+            and all(kind in _BUILTIN_TYPES for kind in call.argument_types)
+            and all(
+                not candidate.type_parameters
+                and len(candidate.parameter_types) == len(call.arguments)
+                for _, candidate, _ in matches
+            )
+        ):
+            exact = [row for row in matches if row[1].parameter_types == call.argument_types]
+            if len(exact) == 1 and exact[0][2] is not False:
+                source, candidate, _ = exact[0]
+                if candidate.static_access == "public" or (
+                    source == item.owner and call.scope == candidate.name.rpartition(".")[0]
+                ):
+                    return exact
         plain = [row for row in matches if not row[1].type_parameters]
         if (
             len(plain) != 1
@@ -2529,7 +2676,13 @@ class AnalysisIndex:
             for source, candidate, bindings in matches
         ):
             return matches
-        for argument, kind in zip(call.arguments, call.argument_types, strict=True):
+        for index, (argument, kind) in enumerate(
+            zip(call.arguments, call.argument_types, strict=True)
+        ):
+            if self._bound_type(item, method.parameter_types[index]) != (
+                self._bound_type(item, kind) if kind else "string"
+            ):
+                return matches
             if kind in _EXACT_ARGUMENT_TYPES:
                 continue
             if kind or self._bound(item, argument, {}) == UNKNOWN:
@@ -2611,7 +2764,17 @@ class AnalysisIndex:
             return [], None, "unresolved_receiver", ()
         qualifier, _, method = call.name.rpartition(".")
         receiver = qualifier.partition(".")[0]
-        if call.receiver_types and receiver.isidentifier():
+        if (
+            call.receiver_types
+            and receiver.isidentifier()
+            and (
+                method in _LOADER_METHODS
+                or any(
+                    name in self.methods or name in self.rules
+                    for name in self._names(item, call.name, call.scope, call.import_scope)
+                )
+            )
+        ):
             scope = call.scope
             for enclosing, type_id in call.receiver_types:
                 # Members declared by a nearer type precede an enclosing type's base members.

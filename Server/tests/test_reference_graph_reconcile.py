@@ -319,7 +319,8 @@ async def test_partial_declaration_rebinding_refreshes_ready_callers(setup, cach
         store = GraphStore(store.path, store.scope)
         workspace = GraphWorkspace(store)
         engine = Reconciler(workspace, editor, allowed)
-    editor.add(4, "Assets/Part.cs", "partial class C { void Load(object key) { } }")
+    # An inapplicable member shadows the imported method without binding the caller.
+    editor.add(4, "Assets/Part.cs", "partial class C { void Load(int key) { } }")
     assert await engine.reconcile()
 
     assert store.query(caller)["edges"] == []
@@ -3552,3 +3553,29 @@ async def test_undecodable_wrapper_does_not_leave_old_caller_edges_current(setup
     assert any(
         row["coverage"] == "partial_static" for row in workspace.diagnostics(caller)["coverage"]
     )
+
+
+@pytest.mark.asyncio
+async def test_v36_reopens_unchanged_constraints_and_replaces_obsolete_edge(setup):
+    store, workspace, editor, engine = setup
+    a = editor.add(1, "Assets/Resources/One.prefab", keys=[{"scheme": "resources", "value": "One"}])
+    b = editor.add(2, "Assets/Resources/Two.prefab", keys=[{"scheme": "resources", "value": "Two"}])
+    editor.add(
+        3,
+        "Assets/Api.cs",
+        'class Api { public static void Get<T>(object x) where T:class {UnityEngine.Resources.Load("One");} public static void Get<T>(T x) where T:struct {UnityEngine.Resources.Load("Two");} }',
+    )
+    caller = editor.add(
+        4, "Assets/Caller.cs", 'class Caller {void Run(){Api.Get<string>("hello");}}'
+    )
+    assert await engine.reconcile()
+    assert {row["target"] for row in store.query(caller)["edges"]} == {a}
+    with store._connect(write=True) as db:
+        workspace._set(db, "analysis_version", 36)
+        db.execute("UPDATE graph_documents SET payload=json_set(payload,'$.version',36)")
+        db.execute("UPDATE edges SET target=? WHERE owner=?", (b, caller))
+    editor.calls.clear()
+    assert await engine.reconcile()
+    assert any(action == "source" for action, _ in editor.calls)
+    assert {row["target"] for row in store.query(caller)["edges"]} == {a}
+    assert all(row["data"]["version"] == ANALYSIS_VERSION for row in workspace.documents())
