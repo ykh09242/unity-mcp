@@ -117,7 +117,7 @@ async def set_active_instance(
         try:
             async with asyncio.timeout_at(deadline):
                 target = await capture_observation_target(
-                    resolved, sessions_by_instance.get(resolved), user_id
+                    resolved, sessions_by_instance.get(resolved), user_id, deadline=deadline
                 )
         except Exception:
             pass  # Unavailable optional observation must not prevent selection.
@@ -169,7 +169,13 @@ async def selected_context(target, deadline):
             await authorize_remote_operation("get_editor_state", {}, session_id=target.session_id)
             async with ResponsePollLifetime() as lifetime:
                 response = await lifetime.fetch(
-                    fetch_observation(target, "get_editor_state", {}), 2
+                    fetch_observation(
+                        target,
+                        "get_editor_state",
+                        {},
+                        deadline=min(deadline, asyncio.get_running_loop().time() + 2),
+                    ),
+                    2,
                 )
             response = normalize_unity_response(response)
             data = response.get("data") if isinstance(response, dict) else None

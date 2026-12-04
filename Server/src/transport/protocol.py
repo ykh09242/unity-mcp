@@ -1,7 +1,7 @@
 """MCP protocol capabilities and internal resource request context."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
 from fastmcp import Context, FastMCP
@@ -16,6 +16,78 @@ _catalog_server: ContextVar[tuple[FastMCP, tuple[str, ...]] | None] = ContextVar
 _resource_read: ContextVar[tuple[FastMCP, str, str | None] | None] = ContextVar(
     "unity_mcp_resource_read", default=None
 )
+
+
+_gameobject_read = ContextVar("unity_gameobject_resource_target", default=None)
+
+
+def is_gameobject_resource(uri: str) -> bool:
+    return uri.startswith(
+        ("mcpforunity://scene/gameobject/", "mcpforunity://scene/gameobject-by-handle/")
+    )
+
+
+@asynccontextmanager
+async def gameobject_read_scope(ctx, uri: str):
+    from core.config import config
+    from dataclasses import replace
+    from transport.plugin_hub import PluginHub, _ConnectionReadIdentity
+
+    if not is_gameobject_resource(uri) or _gameobject_read.get() is not None:
+        yield
+        return
+    if config.transport_mode.lower() != "http":
+        from transport.legacy.unity_connection import capture_stdio_resource
+
+        instance = await ctx.get_state("unity_instance")
+        borrowed = await capture_stdio_resource(instance)
+        token = _gameobject_read.set(borrowed or False)
+        try:
+            yield
+        finally:
+            _gameobject_read.reset(token)
+        return
+    if not PluginHub.is_configured():
+        yield
+        return
+    session = await ctx.get_state("unity_session_id")
+    user = await ctx.get_state("user_id") if config.http_remote_hosted else None
+    identity = await ctx.get_state("mcpforunity.tool_permission_identity")
+    if identity is None and isinstance(session, str):
+        identity = await PluginHub.capture_tool_identity(session)
+    pinned = (
+        replace(identity, command_epoch=None)
+        if isinstance(identity, _ConnectionReadIdentity)
+        and identity.session_id == session
+        and identity.user_id == user
+        else False
+    )
+    if pinned is False and session is None and not await ctx.get_state("unity_instance"):
+        from transport.plugin_hub import InstanceSelectionRequiredError, NoUnitySessionError
+
+        try:
+            await PluginHub._resolve_session_id(None, user_id=user, retry_on_reload=False)
+        except InstanceSelectionRequiredError as exc:
+            pinned = {
+                "success": False,
+                "error": str(exc),
+                "hint": "select_instance",
+                "data": {
+                    "reason": "instance_selection_required",
+                    "available_instances": exc.available_instances,
+                },
+            }
+        except NoUnitySessionError:
+            pass
+    token = _gameobject_read.set(pinned)
+    try:
+        yield
+    finally:
+        _gameobject_read.reset(token)
+
+
+def gameobject_read_identity():
+    return _gameobject_read.get()
 
 
 @contextmanager

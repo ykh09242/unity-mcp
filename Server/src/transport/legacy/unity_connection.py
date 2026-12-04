@@ -2347,6 +2347,86 @@ def get_stdio_capability_snapshot(instance_id: str | None) -> CapabilityConnecti
         pool._pool_lock.release()
 
 
+@dataclass(frozen=True)
+class StdioResourceConnection:
+    pool: "UnityConnectionPool"
+    connection: UnityConnection
+    socket: object
+    generation: str | None
+
+    def matches_endpoint(self, selected):
+        conn = self.connection
+        return (
+            selected is not None
+            and conn.port == selected.port
+            and (
+                getattr(conn.selected_target, "listener_generation", None)
+                == getattr(selected, "listener_generation", None)
+                and (conn.selected_target is None or conn.selected_target.path == selected.path)
+            )
+        )
+
+    def current(self):
+        conn = self.connection
+        return (
+            self.matches_endpoint(self.pool._known_instances.get(conn.instance_id))
+            and self.pool is _unity_connection_pool
+            and not conn._retired
+            and self.pool._connections.get(conn.instance_id) is conn
+            and conn.sock is self.socket
+            and conn.session_generation == self.generation
+        )
+
+
+async def capture_stdio_resource(instance):
+    """Borrow the selected socket, authenticating a cold connection once before the resource read."""
+    import asyncio
+
+    if not instance or config.http_remote_hosted:
+        return None
+    pool = get_unity_connection_pool()
+    deadline = _command_deadline("get_gameobject", {})
+
+    def snapshot():
+        with pool._pool_lock:
+            selected = pool._resolve_instance_id(instance, list(pool._known_instances.values()))
+            conn = pool._connections.get(selected.id)
+            borrowed = (
+                StdioResourceConnection(pool, conn, conn.sock, conn.session_generation)
+                if conn and conn.sock is not None
+                else None
+            )
+            return selected, borrowed if borrowed is None or borrowed.matches_endpoint(
+                selected
+            ) else None
+
+    try:
+        async with asyncio.timeout_at(deadline):
+            try:
+                selected, borrowed = await asyncio.to_thread(snapshot)
+            except ConnectionError:
+                selected, borrowed = None, None
+            if borrowed is None:
+                conn = await _select_connection(instance, deadline, pool)
+                borrowed = StdioResourceConnection(pool, conn, conn.sock, conn.session_generation)
+                if selected is not None and (
+                    conn.instance_id != selected.id
+                    or not borrowed.matches_endpoint(selected)
+                    or getattr(selected, "listener_generation", None)
+                    != getattr(conn.authenticated_session, "server_generation", None)
+                ):
+                    return None
+            if (
+                borrowed.socket is not None
+                and (borrowed.generation or borrowed.connection.allow_legacy_auth)
+                and borrowed.current()
+            ):
+                return borrowed
+    except (ConnectionError, TimeoutError, OSError, ValueError):
+        return None
+    return None
+
+
 async def get_authenticated_stdio_generation(
     instance_id: str | None, *, deadline: float | None = None
 ) -> str | None:
@@ -3075,6 +3155,7 @@ async def async_send_command_with_retry(
     _expected_generation: str | None = None,
     _catalog_guard=None,
     _catalog_capture=None,
+    _resource_connection=None,
     _progress: ProgressSink | None = None,
     _preserve_queue_refusal: bool = False,
 ) -> dict[str, Any] | MCPResponse:
@@ -3091,6 +3172,11 @@ async def async_send_command_with_retry(
         _expected_generation=_expected_generation,
         _catalog_guard=_catalog_guard,
         _catalog_capture=_catalog_capture,
+        **(
+            {"_resource_connection": _resource_connection}
+            if _resource_connection is not None
+            else {}
+        ),
         **({"_progress": _progress} if _progress is not None else {}),
         **({"_preserve_queue_refusal": True} if _preserve_queue_refusal else {}),
     )
@@ -3111,6 +3197,7 @@ async def _async_send_command_response(
     _expected_generation: str | None = None,
     _catalog_guard=None,
     _catalog_capture=None,
+    _resource_connection=None,
     _progress: ProgressSink | None = None,
     _preserve_queue_refusal: bool = False,
 ) -> dict[str, Any] | MCPResponse:
@@ -3145,9 +3232,19 @@ async def _async_send_command_response(
         owner_pool = _resync_pool.get()
         if owner_pool is not None and owner_pool._retired:
             raise asyncio.CancelledError
-        connection = await _select_connection(instance_id, deadline, owner_pool)
+        connection = (
+            _resource_connection.connection
+            if _resource_connection is not None
+            else await _select_connection(instance_id, deadline, owner_pool)
+        )
         target = capture_stdio_target(connection)
-        operation_guard = target.is_current if connection.session_generation is not None else None
+        operation_guard = (
+            _resource_connection.current
+            if _resource_connection is not None
+            else target.is_current
+            if connection.session_generation is not None
+            else None
+        )
         policy = resolve_operation_policy(
             command_type, params, native=True, trusted_builtin=_catalog_guard is None
         )
@@ -3188,7 +3285,7 @@ async def _async_send_command_response(
                         _progress=_progress,
                         _connection=connection,
                         _operation_guard=operation_guard,
-                        _resume_owner=resume_owner,
+                        _resume_owner=None if _resource_connection is not None else resume_owner,
                     )
                 except NativeNotStarted as refusal:
                     resume = resume_owner.invocation

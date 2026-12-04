@@ -23,9 +23,11 @@ from transport.legacy.unity_connection import (
     get_authenticated_stdio_generation,
 )
 from transport.plugin_hub import PluginHub, http_request_budget
+from transport.command_dispatch import CommandNotDispatchedError
 
 JobKind = Literal["build", "package", "scenario", "recording", "auditor", "test"]
 POLL_INTERVAL = 2.0
+_status_read_deadline = ContextVar("status_read_deadline", default=None)
 _COMMANDS = {
     "build": "manage_build",
     "package": "manage_packages",
@@ -131,8 +133,58 @@ async def fetch_status(target: ObservationTarget, kind: JobKind, job_id: str):
     return await fetch_observation(target, command, params)
 
 
+def _lost_status(
+    kind, job_id, sent, reason="observation_connection_unavailable_or_changed", **details
+):
+    response = unavailable(reason)
+    response["data"].update(kind=kind, job_id=job_id, status_frame_dispatched=sent, **details)
+    response["data"]["next_read"] = {
+        "tool": "wait_for_operation",
+        "arguments": {"kind": kind, "job_id": job_id, "wait_timeout": 0},
+    }
+    return response
+
+
+async def _job_read(kind: JobKind, job_id: str, read) -> dict:
+    try:
+        native = await read
+    except CommandNotDispatchedError:
+        sent = False
+        details = {}
+    else:
+        payload = (
+            native.model_dump(exclude_none=True) if isinstance(native, MCPResponse) else native
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if (
+            isinstance(data, dict)
+            and payload.get("success") is False
+            and (
+                data.get("reason") == "observation_generation_changed"
+                or data.get("reason") == "operation_target_changed"
+                and data.get("dispatch") == "not_dispatched"
+            )
+        ):
+            return _lost_status(kind, job_id, False, reason="observation_generation_changed")
+        if not (
+            isinstance(data, dict)
+            and payload.get("success") is False
+            and data.get("reason") == "outcome_unknown"
+            and (
+                data.get("cause") == "disconnected"
+                or config.transport_mode.lower() == "stdio"
+                and "cause" not in data
+            )
+            and data.get("command") == _COMMANDS[kind]
+        ):
+            return project_observation(kind, job_id, native)
+        sent = True
+        details = {key: data[key] for key in ("command_id", "session_id", "phase") if key in data}
+    return _lost_status(kind, job_id, sent, **details)
+
+
 async def observe_status(target: ObservationTarget, kind: JobKind, job_id: str) -> dict:
-    response = project_observation(kind, job_id, await fetch_status(target, kind, job_id))
+    response = await _job_read(kind, job_id, fetch_status(target, kind, job_id))
     if (
         kind == "test"
         and response.get("success") is False
@@ -140,15 +192,20 @@ async def observe_status(target: ObservationTarget, kind: JobKind, job_id: str) 
     ):
         # The wait selected the first failure page itself. Losing that optional
         # page does not invalidate the job's separately retained final summary.
-        native = await fetch_observation(target, _COMMANDS[kind], {"job_id": job_id})
-        response = project_observation(kind, job_id, native)
+        response = await _job_read(
+            kind, job_id, fetch_observation(target, _COMMANDS[kind], {"job_id": job_id})
+        )
         if response.get("success") and response["data"]["terminal"]:
             response["data"]["summary"]["result_page_available"] = False
     return response
 
 
-async def fetch_observation(target: ObservationTarget, command: str, params: dict):
+async def fetch_observation(
+    target: ObservationTarget, command: str, params: dict, *, deadline: float | None = None
+):
     """Send one declared read against the captured authenticated generation."""
+    if deadline is None:
+        deadline = _status_read_deadline.get()
     if target.session_id is not None:
         current = await PluginHub._read_identity(target.session_id)
         if (
@@ -176,6 +233,7 @@ async def fetch_observation(target: ObservationTarget, command: str, params: dic
         instance_id=target.instance,
         retry_on_reload=False,
         _expected_generation=target.generation,
+        **({"_deadline": deadline} if deadline is not None else {}),
     )
 
 
@@ -413,19 +471,22 @@ async def wait_for_operation(
     except TimeoutError:
         return unavailable("observation_wait_expired_before_status")
     if target is None:
-        return unavailable("observation_connection_unavailable_or_changed")
+        return _lost_status(kind, job_id, False)
     response = None
     async with ResponsePollLifetime() as lifetime:
         while True:
             remaining = deadline - loop.time()
             if wait_timeout > 0 and remaining <= 0:
                 break
+            token = _status_read_deadline.set(deadline if wait_timeout else None)
             try:
                 response = await lifetime.fetch(
                     observe_status(target, kind, job_id), remaining if wait_timeout else None
                 )
             except TimeoutError:
                 break
+            finally:
+                _status_read_deadline.reset(token)
             if (
                 not response.get("success")
                 or not wait_timeout

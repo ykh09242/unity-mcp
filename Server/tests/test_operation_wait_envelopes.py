@@ -338,3 +338,32 @@ async def test_zero_wait_returns_one_nonterminal_observation_when_command_succee
     assert result["data"]["wait_status"] == "observed"
     assert result["data"]["terminal"] is False
     native_status.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(wait_module._COMMANDS))
+@pytest.mark.parametrize("when", ["before", "after", "queue", "lost_generation"])
+async def test_status_disconnect_retains_only_the_requested_job(kind, when):
+    from transport.command_dispatch import CommandNotDispatchedError
+
+    command = wait_module._COMMANDS[kind]
+
+    async def boundary():
+        if when == "before":
+            raise CommandNotDispatchedError("closed")
+        reasons = {
+            "after": {"reason": "outcome_unknown", "cause": "disconnected", "command": command},
+            "queue": {"reason": "operation_target_changed", "dispatch": "not_dispatched"},
+            "lost_generation": {"reason": "observation_generation_changed"},
+        }
+        return {"success": False, "data": reasons[when]}
+
+    reply = await wait_module._job_read(kind, JOB_ID, boundary())
+    assert not reply["success"]
+    data = reply["data"]
+    assert (data["job_id"], data["kind"], data["status_frame_dispatched"]) == (
+        JOB_ID,
+        kind,
+        when == "after",
+    )
+    assert data["next_read"]["arguments"] == {"kind": kind, "job_id": JOB_ID, "wait_timeout": 0}

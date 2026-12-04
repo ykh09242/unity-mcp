@@ -310,10 +310,13 @@ async def read_listed_resource(
     if not uri.startswith(("mcpforunity://", "skill://")) or "{" in uri or "}" in uri:
         raise AuthorizationError(f"{label.capitalize()} is unavailable")
     await authorize_remote_resource(uri)
+    from transport.protocol import gameobject_read_scope
+
     server = ctx.fastmcp
-    with internal_resource_read(server, uri, instance):
-        await server._check_resource_access(uri)
-        return await _read_observation(server, uri, label, allow_templates, reader, instance)
+    async with gameobject_read_scope(ctx, uri):
+        with internal_resource_read(server, uri, instance):
+            await server._check_resource_access(uri)
+            return await _read_observation(server, uri, label, allow_templates, reader, instance)
 
 
 async def read_published_document(

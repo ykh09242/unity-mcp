@@ -19,6 +19,82 @@ from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
 
 
+async def _send_gameobject(instance, command, params, **options):
+    from core.config import config
+    from models.unity_response import normalize_unity_response
+    from transport.unity_transport import CredentialLeaseError, require_credential_lease
+    from transport.command_dispatch import CommandNotDispatchedError
+    from transport.plugin_hub import PluginHub, http_request_budget
+    from transport.protocol import gameobject_read_identity
+    from transport.legacy.unity_connection import StdioResourceConnection
+
+    identity = gameobject_read_identity()
+    if identity is None:
+        return await send_with_unity_instance(
+            async_send_command_with_retry, instance, command, params, **options
+        )
+    if isinstance(identity, dict):
+        return identity
+    if identity:
+        request = http_request_budget.get()
+        budget = (
+            request.command_budget(command, PluginHub._command_timeouts(command, params)[1])
+            if request
+            else None
+        )
+        try:
+            if isinstance(identity, StdioResourceConnection):
+                response = await async_send_command_with_retry(
+                    command,
+                    params,
+                    instance_id=identity.connection.instance_id,
+                    retry_on_reload=False,
+                    _expected_generation=identity.generation,
+                    _resource_connection=identity,
+                )
+            else:
+                lease = (
+                    await require_credential_lease(identity.user_id)
+                    if config.http_remote_hosted
+                    else None
+                )
+                response = await PluginHub.send_command(
+                    identity.session_id,
+                    command,
+                    params,
+                    _expected_read=identity,
+                    _expected_generation=identity.generation,
+                    _budget=budget,
+                )
+                if lease is not None:
+                    await lease.check()
+        except CredentialLeaseError:
+            return {
+                "success": False,
+                "error": "auth_required",
+                "message": "Remote authorization ended.",
+            }
+        except CommandNotDispatchedError:
+            pass
+        else:
+            response = normalize_unity_response(
+                response.model_dump() if isinstance(response, MCPResponse) else response
+            )
+            data = response.get("data") if isinstance(response, dict) else None
+            if not isinstance(data, dict) or data.get("reason") not in {
+                "read_invalidated",
+                "observation_generation_changed",
+                "operation_target_changed",
+            }:
+                return response
+    return {
+        "success": False,
+        "error": "gameobject_identity_unavailable",
+        "message": "The selected Editor connection changed. Rediscover the object with find_gameobjects before reading it.",
+        "data": {"reason": "gameobject_identity_unavailable", "next_tool": "find_gameobjects"},
+    }
+
+
 def _normalize_response(response: dict | Any) -> MCPResponse:
     """Normalize Unity transport response to MCPResponse."""
     if isinstance(response, dict):
@@ -179,9 +255,7 @@ async def get_gameobject(ctx: Context, instance_id: str) -> MCPResponse:
     if error:
         return error
 
-    response = await send_with_unity_instance(
-        async_send_command_with_retry, unity_instance, "get_gameobject", {"instanceID": id_int}
-    )
+    response = await _send_gameobject(unity_instance, "get_gameobject", {"instanceID": id_int})
 
     return _normalize_response(response)
 
@@ -221,9 +295,7 @@ async def get_gameobject_children(
     if cursor is not None:
         params["children_cursor"] = cursor
     unity_instance = await get_unity_instance_from_context(ctx)
-    response = await send_with_unity_instance(
-        async_send_command_with_retry, unity_instance, "get_gameobject", params
-    )
+    response = await _send_gameobject(unity_instance, "get_gameobject", params)
     return _normalize_response(response)
 
 
@@ -283,8 +355,7 @@ async def get_gameobject_components(
     if error:
         return error
 
-    response = await send_with_unity_instance(
-        async_send_command_with_retry,
+    response = await _send_gameobject(
         unity_instance,
         "get_gameobject_components",
         {
@@ -417,8 +488,7 @@ async def get_gameobject_component(
     if strict:
         params["strictSelection"] = True
     unity_instance = await get_unity_instance_from_context(ctx)
-    response = await send_with_unity_instance(
-        async_send_command_with_retry,
+    response = await _send_gameobject(
         unity_instance,
         "get_gameobject_component_selected" if selected else "get_gameobject_component",
         params,
@@ -445,8 +515,7 @@ async def get_gameobject_by_handle(handle: str, ctx: Context) -> dict[str, Any]:
             "data": {"reason": "invalid_handle"},
         }
     unity_instance = await get_unity_instance_from_context(ctx)
-    return await send_with_unity_instance(
-        async_send_command_with_retry,
+    return await _send_gameobject(
         unity_instance,
         "get_gameobject_by_handle_v2",
         {"handle": handle},

@@ -277,7 +277,7 @@ class _ConnectionReadIdentity:
     user_id: str | None
     socket_id: int
     generation: str
-    command_epoch: int
+    command_epoch: int | None
     state_epoch: int
 
 
@@ -1872,7 +1872,10 @@ class PluginHub(WebSocketEndpoint):
             and getattr(state, "user_id", None) == identity.user_id
             and getattr(state, "plugin_session_id", None) == identity.session_id
             and getattr(state, "plugin_generation", None) == identity.generation
-            and getattr(state, "plugin_command_epoch", 0) == identity.command_epoch
+            and (
+                identity.command_epoch is None
+                or getattr(state, "plugin_command_epoch", 0) == identity.command_epoch
+            )
             # State epochs separate joining, not admission: two independent
             # fresh reads can both finish after invalidating older flights.
             and websocket.client_state == WebSocketState.CONNECTED
@@ -2584,8 +2587,8 @@ class PluginHub(WebSocketEndpoint):
                     _expected_read,
                     command_epoch=getattr(websocket.state, "plugin_command_epoch", 0),
                 )
-                if _expected_read is not None
-                else None
+                if _expected_read is not None and _expected_read.command_epoch is not None
+                else _expected_read
             )
             if command_type == "get_editor_state" and _expected_read is None:
                 epoch = getattr(websocket.state, "plugin_state_read_epoch", 0)

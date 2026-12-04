@@ -347,7 +347,10 @@ async def test_selected_context_is_bounded_to_captured_editor(monkeypatch):
     assert result["generation"] == "generation"
     assert result["editor_state"]["compilation"] == {"is_compiling": True}
     assert "unexpected" not in result["editor_state"]["unity"]
-    fetch.assert_awaited_once_with(target, "get_editor_state", {})
+    fetch.assert_awaited_once_with(
+        target, "get_editor_state", {}, deadline=fetch.await_args.kwargs["deadline"]
+    )
+    assert fetch.await_args.kwargs["deadline"] > 0
     fetch.reset_mock()
     result, observation = await selected_context(None, asyncio.get_running_loop().time() + 3)
     assert result["status"] == "unavailable" and observation is None
@@ -454,13 +457,17 @@ async def test_stdio_switch_captures_and_reads_only_selected_connection(monkeypa
     await ctx.set_state("unity_instance", "Old@aaaaaaaa", serializable=False)
     result = await selection.set_active_instance(ctx, target.id, include_context=True)
     assert result["data"]["context"]["status"] == "observed"
-    generation.assert_awaited_once_with(target.id, deadline=None)
+    capture_deadline = generation.await_args.kwargs["deadline"]
+    read_deadline = send.await_args.kwargs["_deadline"]
+    assert 0 < read_deadline <= capture_deadline
+    generation.assert_awaited_once_with(target.id, deadline=capture_deadline)
     send.assert_awaited_once_with(
         "get_editor_state",
         {},
         instance_id=target.id,
         retry_on_reload=False,
         _expected_generation="new-generation",
+        _deadline=read_deadline,
     )
 
 

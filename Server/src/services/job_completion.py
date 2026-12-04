@@ -72,7 +72,10 @@ async def complete_job(ctx, target, kind, response, wait_timeout):
                             raise TimeoutError("Initial observation budget exhausted")
                         async with ResponsePollLifetime() as lifetime:
                             state = await lifetime.fetch(
-                                fetch_observation(target, "get_editor_state", {}), remaining
+                                fetch_observation(
+                                    target, "get_editor_state", {}, deadline=deadline
+                                ),
+                                remaining,
                             )
                         state = normalize_unity_response(state)
                         source = (

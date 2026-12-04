@@ -1341,6 +1341,12 @@ class UnityInstanceMiddleware(Middleware):
                 with anyio.move_on_at(deadline):
                     await self._inject_unity_instance(context, allow_reconnect=False)
                 return await call_next(context)
+        from transport.protocol import gameobject_read_scope, is_gameobject_resource
+
+        if is_gameobject_resource(uri):
+            await self._inject_unity_instance(context, allow_reconnect=False)
+            async with gameobject_read_scope(context.fastmcp_context, uri):
+                return await call_next(context)
         if uri in {"mcpforunity://prefab-api", "mcpforunity://scene/gameobject-api"}:
             await self._inject_unity_instance(context, allow_reconnect=False)
             return await call_next(context)

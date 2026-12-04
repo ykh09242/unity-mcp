@@ -942,3 +942,23 @@ async def test_cancelled_attempt_cannot_publish_late_progress_source(
                 release.set()
                 await asyncio.gather(worker, return_exceptions=True)
         assert peer.business == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_resource_borrows_one_physical_socket_before_queueing(environment, legacy):
+    with wire_peer(legacy=legacy, commands=0) as peer:
+        conn = _connection(environment, peer, legacy=legacy)
+        assert conn.connect()
+        retained = await uc.capture_stdio_resource(IDENTITY)
+        assert retained and retained.current()
+        old = conn.sock
+        replacement, other = socket.socketpair()
+        try:
+            conn.sock = replacement
+            assert not retained.current()
+        finally:
+            conn.sock = old
+            replacement.close()
+            other.close()
+            conn.disconnect()
