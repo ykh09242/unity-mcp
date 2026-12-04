@@ -216,9 +216,11 @@ async def test_wait_for_operation_observes_only_the_original_busy_socket(
     monkeypatch.setattr(waiting, "async_send_command_with_retry", poll)
     submit = connections.submit_owned_executor
     probes = []
+    probe_times = []
     inspected = asyncio.Event()
 
     def submit_probe(*args):
+        probe_times.append(asyncio.get_running_loop().time())
         future = submit(*args)
         probes.append(future)
         future.add_done_callback(lambda _: inspected.set())
@@ -230,6 +232,8 @@ async def test_wait_for_operation_observes_only_the_original_busy_socket(
     with left, peer, replacement, second_peer:
         conn.sock = left
         conn.session_generation = "original"
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         with conn._io_lock:
             observation = asyncio.create_task(
                 waiting.wait_for_operation(context(), "package", "job", wait_timeout)
@@ -243,12 +247,15 @@ async def test_wait_for_operation_observes_only_the_original_busy_socket(
         result = await observation
     if wait_timeout and not replace:
         assert result["data"]["terminal"] is True
+        deadline = poll.await_args.kwargs["_deadline"]
+        assert started + wait_timeout <= deadline <= probe_times[0] + wait_timeout
         poll.assert_awaited_once_with(
             "manage_packages",
             {"action": "status", "job_id": "job"},
             instance_id=instance,
             retry_on_reload=False,
             _expected_generation="original",
+            _deadline=deadline,
         )
     else:
         assert result["error"] == "observation_connection_unavailable_or_changed"
@@ -379,23 +386,54 @@ async def test_stdio_job_waiters_share_status_but_replacement_and_legacy_stay_pr
     monkeypatch.setattr(
         job_waits, "get_authenticated_stdio_generation", AsyncMock(side_effect=lambda _: generation)
     )
-    sender = AsyncMock(
-        return_value={"success": True, "data": {"job_id": "job", "status": "succeeded"}}
-    )
+    original_fetch = sharing.SharedRead.fetch
+    expected_waiters = {"authenticated-one": 20, "authenticated-replacement": 2}
+    flights = {key: [] for key in expected_waiters}
+    joined = {key: asyncio.Event() for key in expected_waiters}
+
+    async def observed_fetch(read, factory, *, on_flight=None):
+        key = generation
+
+        def observe(flight):
+            if on_flight is not None:
+                on_flight(flight)
+            if key in expected_waiters:
+                flights[key].append(flight)
+                if len(flights[key]) == expected_waiters[key]:
+                    joined[key].set()
+
+        return await original_fetch(read, factory, on_flight=observe)
+
+    async def send(*args, **kwargs):
+        if generation in joined:
+            await await_signal(
+                joined[generation], "all waiters joined the generation's status read"
+            )
+        return {"success": True, "data": {"job_id": "job", "status": "succeeded"}}
+
+    monkeypatch.setattr(sharing.SharedRead, "fetch", observed_fetch)
+    sender = AsyncMock(side_effect=send)
     monkeypatch.setattr(jobs.unity_transport, "send_with_unity_instance", sender)
-    replies = await asyncio.gather(
-        *(jobs.get_test_job(context(), "job", wait_timeout=1) for _ in range(20))
-    )
-    assert all(reply.data.status == "succeeded" for reply in replies)
+    wait_timeout = max(1, int(watchdog_timeout()))
+
+    async def wait_for_jobs(count):
+        replies = await asyncio.gather(
+            *(jobs.get_test_job(context(), "job", wait_timeout=wait_timeout) for _ in range(count))
+        )
+        for reply in replies:
+            assert reply.success, reply
+            assert reply.data.status == "succeeded"
+
+    await wait_for_jobs(20)
+    assert len(set(flights[generation])) == 1
     assert sender.await_count == 1
     generation = None
-    await asyncio.gather(*(jobs.get_test_job(context(), "job", wait_timeout=1) for _ in range(2)))
+    await wait_for_jobs(2)
     assert sender.await_count == 3
     generation = "authenticated-replacement"
-    replacements = await asyncio.gather(
-        *(jobs.get_test_job(context(), "job", wait_timeout=1) for _ in range(2))
-    )
-    assert all(reply.data.status == "succeeded" for reply in replacements)
+    await wait_for_jobs(2)
+    assert len(set(flights[generation])) == 1
+    assert flights[generation][0] is not flights["authenticated-one"][0]
     assert sender.await_count == 4
 
 

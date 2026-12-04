@@ -1,4 +1,5 @@
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -66,7 +67,14 @@ async def test_default_does_not_capture_or_poll(monkeypatch):
 @pytest.mark.asyncio
 async def test_package_completion_returns_bounded_observed_source_flags(monkeypatch):
     target = object()
-    monkeypatch.setattr(module, "authorize_remote_operation", AsyncMock())
+    clock = Mock()
+    clock.time.return_value = 10.0
+    monkeypatch.setattr(module, "asyncio", SimpleNamespace(get_running_loop=lambda: clock))
+
+    def authorize(*args, **kwargs):
+        clock.time.return_value = 12.0
+
+    monkeypatch.setattr(module, "authorize_remote_operation", AsyncMock(side_effect=authorize))
     monkeypatch.setattr(
         module,
         "wait_for_operation",
@@ -104,7 +112,7 @@ async def test_package_completion_returns_bounded_observed_source_flags(monkeypa
         "compilation": {"is_compiling": True},
         "assets": {"external_changes_dirty": False},
     }
-    fetch.assert_awaited_once_with(target, "get_editor_state", {})
+    fetch.assert_awaited_once_with(target, "get_editor_state", {}, deadline=15.0)
 
 
 @pytest.mark.asyncio
