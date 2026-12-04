@@ -638,7 +638,8 @@ def test_keyboard_interrupt_reaps_actual_owned_native_descendant(tmp_path, monke
     script = (
         "import subprocess,pathlib,time; "
         f"child=subprocess.Popen([{base!r},'-c','import time;time.sleep(30)']); "
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid)); time.sleep(30)"
+        f"ready=pathlib.Path({str(pid_file)!r}); pending=ready.with_suffix('.tmp'); "
+        "pending.write_text(str(child.pid)); pending.replace(ready); time.sleep(30)"
     )
     actual_sleep = time.sleep
 

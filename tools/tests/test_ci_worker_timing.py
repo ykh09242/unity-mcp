@@ -384,7 +384,8 @@ def test_stopped_pytest_retains_actual_phase_after_subtest_reports(tmp_path, pha
         "import os, time\nfrom pathlib import Path\nimport pytest\n"
         "def block(phase):\n"
         f"    if phase == {phase!r}:\n"
-        "        Path('ready').write_text(str(os.getpid()))\n"
+        "        Path('ready.tmp').write_text(str(os.getpid()))\n"
+        "        Path('ready.tmp').replace('ready')\n"
         "        time.sleep(30)\n"
         "@pytest.fixture\ndef state():\n"
         "    block('setup')\n    yield\n    block('teardown')\n"
@@ -398,7 +399,8 @@ def test_stopped_pytest_retains_actual_phase_after_subtest_reports(tmp_path, pha
         (tmp_path / "conftest.py").write_text(
             "import os, time\nfrom pathlib import Path\n"
             "def block():\n"
-            "    Path('ready').write_text(str(os.getpid()))\n"
+            "    Path('ready.tmp').write_text(str(os.getpid()))\n"
+            "    Path('ready.tmp').replace('ready')\n"
             "    time.sleep(30)\n"
             + {
                 "collection": "def pytest_collection(session):\n    block()\n",

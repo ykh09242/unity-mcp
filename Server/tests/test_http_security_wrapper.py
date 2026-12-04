@@ -91,7 +91,9 @@ if stage != "grandchild":
     child = "worker" if stage == "controller" else "grandchild"
     output = {} if exits else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     subprocess.Popen([sys.executable, __file__, child, str(root), sys.argv[3]], **output)
-(root / stage).write_text(str(os.getpid()))
+pending = root / (stage + ".tmp")
+pending.write_text(str(os.getpid()))
+pending.replace(root / stage)
 if stage == "controller" and exits:
     while not (root / "grandchild").exists():
         time.sleep(0.01)
