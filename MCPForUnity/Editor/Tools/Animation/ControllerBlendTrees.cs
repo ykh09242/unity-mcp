@@ -48,7 +48,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                     return new { success = false, message = $"State '{stateName}' already exists in layer {layerIndex}" };
             }
 
-            AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new { success = false, message = pending };
             Undo.RecordObject(controller, "Create Blend Tree 1D");
             var state = stateMachine.AddState(stateName);
             var blendTree = new BlendTree
@@ -137,7 +138,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                     return new { success = false, message = $"State '{stateName}' already exists in layer {layerIndex}" };
             }
 
-            AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (AssetPathUtility.PendingAssetEdits(controller) is string pending)
+                return new { success = false, message = pending };
             Undo.RecordObject(controller, "Create Blend Tree 2D");
             var state = stateMachine.AddState(stateName);
             var blendTree = new BlendTree
@@ -239,7 +241,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                 if (blendTree.useAutomaticThresholds)
                     return new { success = false, message = "Disable automatic thresholds on this tree before adding a child at an explicit threshold." };
 
-                AssetPathUtility.GetFullAssetPath(ownerPath);
+                if (AssetPathUtility.PendingAssetEdits(blendTree) is string pending)
+                    return new { success = false, message = pending };
                 var previous = blendTree.children;
                 Undo.RecordObject(blendTree, "Add Blend Tree Child");
                 blendTree.AddChild(clip, threshold);
@@ -293,7 +296,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                     return new { success = false, message = "'position' must contain finite numbers for 2D blend trees" };
                 Vector2 position = new Vector2(posX, posY);
 
-                AssetPathUtility.GetFullAssetPath(ownerPath);
+                if (AssetPathUtility.PendingAssetEdits(blendTree) is string pending)
+                    return new { success = false, message = pending };
                 Undo.RecordObject(blendTree, "Add Blend Tree Child");
                 blendTree.AddChild(clip, position);
 
