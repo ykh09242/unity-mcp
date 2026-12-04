@@ -25,6 +25,54 @@ namespace MCPForUnityTests.Editor.Tools
         private bool captured;
         private long clock;
 
+        [Test]
+        public void RegistryPathsRetainCaseAndRequireOnlyTheirOwnRemoval()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "McpRegistryCase_" + Guid.NewGuid().ToString("N"));
+            string packages = Path.Combine(root, "Packages");
+            Directory.CreateDirectory(packages);
+            string path = Path.Combine(packages, "manifest.json");
+            try
+            {
+                File.WriteAllText(path, "{\"dependencies\":{}}");
+                Set(typeof(ManagePackages), "_registryDataPathForTests", (Func<string>)(() => Path.Combine(root, "Assets")));
+                Set(typeof(ManagePackages), "ResolveInvoker", (Action)(() => invocations++));
+                foreach (string name in new[] { "Team", "team" })
+                {
+                    var added = JObject.FromObject(
+                        ManagePackages.HandleCommand(
+                            new JObject
+                            {
+                                ["action"] = "add_registry",
+                                ["name"] = name == "Team" ? "First" : "Second",
+                                ["url"] = "https://example.test/" + name,
+                                ["scopes"] = new JArray("com." + name.ToLowerInvariant()),
+                            }
+                        )
+                    );
+                    Assert.IsTrue(added.Value<bool>("success"), added.ToString());
+                }
+                var bytes = File.ReadAllBytes(path);
+                var mismatch = JObject.FromObject(
+                    ManagePackages.HandleCommand(new JObject { ["action"] = "remove_registry", ["url"] = "https://example.test/Team/" })
+                );
+                Assert.IsFalse(mismatch.Value<bool>("success"));
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+                var removed = JObject.FromObject(
+                    ManagePackages.HandleCommand(new JObject { ["action"] = "remove_registry", ["url"] = "https://EXAMPLE.test/Team" })
+                );
+                Assert.IsTrue(removed.Value<bool>("success"), removed.ToString());
+                var remaining = (JArray)JObject.Parse(File.ReadAllText(path))["scopedRegistries"];
+                Assert.AreEqual(1, remaining.Count);
+                Assert.AreEqual("https://example.test/team", (string)remaining[0]["url"]);
+            }
+            finally
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, true);
+            }
+        }
+
         [SetUp]
         public void SetUp()
         {

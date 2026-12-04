@@ -457,14 +457,18 @@ namespace MCPForUnity.Editor.Tools
 
             if (string.IsNullOrEmpty(targetName))
             {
-                // Read current platform
+                var active = EditorUserBuildSettings.activeBuildTarget;
+                var activeGroup = BuildTargetMapping.GetTargetGroup(active);
+                BuildTargetMapping.ValidateBuildSubtarget(active, subtarget);
                 return new SuccessResponse(
                     "Current platform.",
                     new
                     {
-                        target = EditorUserBuildSettings.activeBuildTarget.ToString(),
-                        target_group = BuildTargetMapping.GetTargetGroup(EditorUserBuildSettings.activeBuildTarget).ToString(),
-                        subtarget = EditorUserBuildSettings.standaloneBuildSubtarget.ToString(),
+                        target = active.ToString(),
+                        target_group = activeGroup.ToString(),
+                        subtarget = activeGroup == BuildTargetGroup.Standalone
+                            ? EditorUserBuildSettings.standaloneBuildSubtarget.ToString()
+                            : StandaloneBuildSubtarget.Player.ToString(),
                     }
                 );
             }
@@ -473,13 +477,18 @@ namespace MCPForUnity.Editor.Tools
             if (!BuildTargetMapping.TryResolveBuildTarget(targetName, out var target))
                 return new ErrorResponse(BuildTargetMapping.GetUnknownBuildTargetMessage(targetName));
 
+            BuildTargetMapping.ValidateBuildSubtarget(target, subtarget);
             var group = BuildTargetMapping.GetTargetGroup(target);
             if (!BuildPipeline.IsBuildTargetSupported(group, target))
                 return new ErrorResponse($"Platform '{target}' is not installed. Install it via Unity Hub.");
 
             var subtargetToken = p.GetRaw("subtarget");
             var previousSubtarget = EditorUserBuildSettings.standaloneBuildSubtarget;
-            bool changeSubtarget = subtargetToken != null && subtargetToken.Type != JTokenType.Null && previousSubtarget != (StandaloneBuildSubtarget)subtarget;
+            bool changeSubtarget =
+                group == BuildTargetGroup.Standalone
+                && subtargetToken != null
+                && subtargetToken.Type != JTokenType.Null
+                && previousSubtarget != (StandaloneBuildSubtarget)subtarget;
             if (EditorUserBuildSettings.activeBuildTarget == target && !changeSubtarget)
                 return new SuccessResponse("Already on this platform.", new { target = target.ToString() });
 
@@ -519,7 +528,7 @@ namespace MCPForUnity.Editor.Tools
             string value = p.Get("value");
 
             // Resolve target
-            string err = BuildTargetMapping.TryResolveNamedBuildTarget(targetName, out var namedTarget);
+            string err = BuildTargetMapping.TryResolveNamedBuildTarget(targetName, ReadSubtarget(p), out var namedTarget);
             if (err != null)
                 return new ErrorResponse(err);
 

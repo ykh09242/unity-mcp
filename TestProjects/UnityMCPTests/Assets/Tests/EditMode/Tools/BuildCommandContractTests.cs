@@ -13,6 +13,76 @@ namespace MCPForUnityTests.EditMode.Tools
     public class BuildCommandContractTests
     {
         [Test]
+        public void MobileServerIsRefusedBeforeAnyPlatformOrPlayerSettingChanges()
+        {
+            var before = EditorUserBuildSettings.activeBuildTarget;
+            var desktop = EditorUserBuildSettings.standaloneBuildSubtarget;
+            string originalProduct = PlayerSettings.productName;
+            foreach (string action in new[] { "platform", "settings" })
+            {
+                var request = new JObject
+                {
+                    ["action"] = action,
+                    ["target"] = "android",
+                    ["subtarget"] = "server",
+                };
+                if (action == "settings")
+                {
+                    request["property"] = "product_name";
+                    request["value"] = PlayerSettings.productName + "_Rejected";
+                }
+                var result = JObject.FromObject(ManageBuild.HandleCommand(request));
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("Standalone", result.ToString());
+                Assert.AreEqual(originalProduct, PlayerSettings.productName);
+                Assert.AreEqual(before, EditorUserBuildSettings.activeBuildTarget);
+                Assert.AreEqual(desktop, EditorUserBuildSettings.standaloneBuildSubtarget);
+            }
+            Assert.IsNull(BuildTargetMapping.TryResolveNamedBuildTarget("windows64", (int)StandaloneBuildSubtarget.Server, out var server));
+            Assert.AreEqual(NamedBuildTarget.Server, server);
+        }
+
+        [Test]
+        public void ServerDefineWritePreservesStandalonePlayerSettings()
+        {
+            var player = NamedBuildTarget.Standalone;
+            var server = NamedBuildTarget.Server;
+            string beforePlayer = PlayerSettings.GetScriptingDefineSymbols(player);
+            string beforeServer = PlayerSettings.GetScriptingDefineSymbols(server);
+            string value = string.IsNullOrEmpty(beforeServer) ? "MCP_TEST_SERVER_DEFINE" : beforeServer + ";MCP_TEST_SERVER_DEFINE";
+            try
+            {
+                var request = new JObject
+                {
+                    ["action"] = "settings",
+                    ["target"] = "windows64",
+                    ["subtarget"] = "server",
+                    ["property"] = "defines",
+                    ["value"] = value,
+                };
+                var result = JObject.FromObject(ManageBuild.HandleCommand(request));
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("MCP_TEST_SERVER_DEFINE", PlayerSettings.GetScriptingDefineSymbols(server));
+                Assert.AreEqual(beforePlayer, PlayerSettings.GetScriptingDefineSymbols(player));
+                foreach (var property in new[] { "bundle_id", "scripting_backend", "architecture" })
+                {
+                    request.Remove("value");
+                    request["property"] = property;
+                    var read = JObject.FromObject(ManageBuild.HandleCommand(request));
+                    Assert.IsTrue(read.Value<bool>("success"), read.ToString());
+                    Assert.AreEqual(
+                        JObject.FromObject(BuildSettingsHelper.ReadProperty(property, server))["value"].ToString(),
+                        read["data"]["value"].ToString()
+                    );
+                }
+            }
+            finally
+            {
+                PlayerSettings.SetScriptingDefineSymbols(server, beforeServer);
+            }
+        }
+
+        [Test]
         public void SceneReplacementValidatesEveryPathBeforeChangingContentsOrFlags()
         {
             const string fixture = "Assets/Tests/EditMode/Tools/UIEditingEmptyScene.unity";

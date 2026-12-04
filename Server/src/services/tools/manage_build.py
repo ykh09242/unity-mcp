@@ -354,7 +354,7 @@ async def manage_build(
                 "message": "options must contain supported BuildOptions names.",
             }
     if (
-        action_lower in {"build", "batch", "platform", "plan", "build_from_plan"}
+        action_lower in {"build", "batch", "platform", "settings", "plan", "build_from_plan"}
         and subtarget is not None
     ):
         if not isinstance(subtarget, str) or subtarget.lower() not in {"player", "server"}:

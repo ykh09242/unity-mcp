@@ -102,7 +102,10 @@ namespace MCPForUnity.Editor.Tools.Build
                 throw new ArgumentException($"'subtarget' server requires a Standalone target; received '{target}'.");
         }
 
-        public static string TryResolveNamedBuildTarget(string name, out NamedBuildTarget namedTarget)
+        public static string TryResolveNamedBuildTarget(string name, out NamedBuildTarget namedTarget) =>
+            TryResolveNamedBuildTarget(name, (int)StandaloneBuildSubtarget.Player, out namedTarget);
+
+        internal static string TryResolveNamedBuildTarget(string name, int subtarget, out NamedBuildTarget namedTarget)
         {
             if (!TryResolveBuildTarget(name, out var buildTarget))
             {
@@ -119,7 +122,8 @@ namespace MCPForUnity.Editor.Tools.Build
                     : $"Build target group could not be resolved for target '{buildTarget}'.";
             }
 
-            namedTarget = NamedBuildTarget.FromBuildTargetGroup(targetGroup);
+            ValidateBuildSubtarget(buildTarget, subtarget);
+            namedTarget = GetNamedBuildTarget(buildTarget, (StandaloneBuildSubtarget)subtarget);
             return null;
         }
 

@@ -665,6 +665,19 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        private static bool SameRegistryUrl(string left, string right)
+        {
+            if (!Uri.TryCreate(left, UriKind.Absolute, out var a) || !Uri.TryCreate(right, UriKind.Absolute, out var b))
+                return false;
+            return string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase)
+                && a.Port == b.Port
+                && a.UserInfo == b.UserInfo
+                && left.EndsWith("/", StringComparison.Ordinal) == right.EndsWith("/", StringComparison.Ordinal)
+                && a.PathAndQuery == b.PathAndQuery
+                && a.Fragment == b.Fragment;
+        }
+
         // === add_registry ===
         private static object AddRegistry(ToolParams p)
         {
@@ -702,7 +715,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     if (
                         string.Equals(reg["name"]?.ToString(), nameResult.Value, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(reg["url"]?.ToString(), urlResult.Value, StringComparison.OrdinalIgnoreCase)
+                        || SameRegistryUrl(reg["url"]?.ToString(), urlResult.Value)
                     )
                     {
                         return new ErrorResponse($"A registry with name '{nameResult.Value}' or URL '{urlResult.Value}' already exists.");
@@ -761,7 +774,7 @@ namespace MCPForUnity.Editor.Tools
                 foreach (var reg in registries)
                 {
                     bool nameMatch = name != null && string.Equals(reg["name"]?.ToString(), name, StringComparison.OrdinalIgnoreCase);
-                    bool urlMatch = url != null && string.Equals(reg["url"]?.ToString(), url, StringComparison.OrdinalIgnoreCase);
+                    bool urlMatch = url != null && SameRegistryUrl(reg["url"]?.ToString(), url);
                     if (!nameMatch && !urlMatch)
                         continue;
                     if (toRemove != null || (name != null && !nameMatch) || (url != null && !urlMatch))

@@ -266,8 +266,11 @@ def platform(target: Optional[str], subtarget: Optional[str]):
 @click.argument("property_name")
 @click.option("--value", "-v", help="Value to set. Omit to read.")
 @click.option("--target", "-t", help="Build target for platform-specific settings")
+@click.option("--subtarget", type=click.Choice(["player", "server"], case_sensitive=False))
 @handle_unity_errors
-def settings(property_name: str, value: Optional[str], target: Optional[str]):
+def settings(
+    property_name: str, value: Optional[str], target: Optional[str], subtarget: Optional[str]
+):
     """Read or write player settings.
 
     \b
@@ -282,6 +285,8 @@ def settings(property_name: str, value: Optional[str], target: Optional[str]):
     """
     config = get_config()
     params = {"action": "settings", "property": property_name}
+    if subtarget is not None:
+        params["subtarget"] = subtarget
     if value is not None:
         params["value"] = value
     if target:
