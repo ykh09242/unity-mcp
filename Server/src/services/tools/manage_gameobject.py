@@ -296,7 +296,11 @@ async def manage_gameobject(
     ]
     | None = None,
     # --- Parameters for 'duplicate' ---
-    new_name: Annotated[str, "New name for the duplicated object (default: SourceName_Copy)"]
+    new_name: Annotated[
+        str,
+        "New name for 'duplicate' (default: SourceName_Copy) or the rename for 'modify'. "
+        "A modify request whose name and new_name differ is refused.",
+    ]
     | None = None,
     offset: Annotated[
         list[float] | str,
@@ -348,6 +352,26 @@ async def manage_gameobject(
             "success": False,
             "message": f"Action '{action}' requires parameter 'target' or its 'name' alias.",
         }
+    if action == "duplicate":
+        ignored = [
+            field
+            for field, value in (
+                ("rotation", rotation),
+                ("scale", scale),
+                ("space", space),
+                ("sibling_index", sibling_index),
+                ("world_position_stays", world_position_stays),
+                ("detach", detach),
+            )
+            if value is not None
+        ]
+        if ignored:
+            return {
+                "success": False,
+                "message": "duplicate accepts new_name, position, offset and parent; it does not apply "
+                + ", ".join(ignored)
+                + ". Modify the duplicate afterwards.",
+            }
     if space is not None and space not in {"local", "world"}:
         return {"success": False, "message": "space must be 'local' or 'world'."}
     if space == "world" and scale is not None:

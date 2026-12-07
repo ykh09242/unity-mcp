@@ -148,6 +148,13 @@ async def manage_material(
     render_mode presets couple Built-in Standard mode/blend/depth/tag/alpha keywords/queue;
     URP/HDRP/custom presets are unsupported. Presets reset queue to the mode default.
     """
+    if action.lower() == "set_renderer_color" and property is not None:
+        return {
+            "success": False,
+            "message": "set_renderer_color sets the renderer's main color (_BaseColor/_Color) and does not accept property; "
+            "use set_material_color with property for another color property.",
+        }
+
     # --- Normalize color with validation ---
     color, color_error = normalize_color(color, output_range="float", input_range=color_range)
     if color_error:

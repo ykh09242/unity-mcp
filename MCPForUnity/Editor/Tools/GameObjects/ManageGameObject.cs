@@ -89,9 +89,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             if (targetToken == null && !string.IsNullOrEmpty(name) && action != "create")
             {
                 targetToken = name;
-                // We don't update @params["target"] because we use targetToken locally mostly,
-                // but some downstream methods might parse @params directly. Let's update @params too for safety.
+                // The alias selects the target; it is not also a rename, so new_name stays the only new name.
                 @params["target"] = name;
+                @params.Remove("name");
             }
             // -------------------------------------------------------------------------------
 

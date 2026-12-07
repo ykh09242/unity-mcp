@@ -329,6 +329,9 @@ async def manage_scene_edits(
                 "target": target,
                 "operations": [item.model_dump() for item in parsed_operations],
             }
+            # The preview continuation carries a custom Undo name into apply_structure.
+            if undo_name != "MCP Scene Edits":
+                params["undo_name"] = undo_name
             if len(json.dumps(params, ensure_ascii=True)) > 4 * 1024 * 1024:
                 return {"success": False, "message": "Structure request exceeds 4 Mi characters."}
         except ValidationError as error:
