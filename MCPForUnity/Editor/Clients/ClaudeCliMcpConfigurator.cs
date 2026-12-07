@@ -309,7 +309,7 @@ namespace MCPForUnity.Editor.Clients
                         )
                         {
                             hasVersionMismatch = true;
-                            mismatchReason = StartupToolProfile.MismatchReason;
+                            mismatchReason = StartupToolProfile.MismatchReasonFor("Claude", OwnershipPath(projectDir));
                         }
                     }
                 }

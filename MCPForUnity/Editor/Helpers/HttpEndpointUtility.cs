@@ -63,12 +63,12 @@ namespace MCPForUnity.Editor.Helpers
             {
                 return string.Empty;
             }
-            catch (UnauthorizedAccessException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException)
             {
-                // A token written by another account (for example a root container) is unreadable here.
+                // For example a token owned by another account (a root container), a locked file or a directory.
                 // Callers read the token on every connection attempt, so warn once per domain load.
                 if (!unreadableTokenWarned)
-                    McpLog.Warn($"Cannot read the local MCP auth token at {path}; set UNITY_MCP_LOCAL_AUTH_TOKEN or fix its owner.");
+                    McpLog.Warn($"Cannot read the local MCP auth token at {path} ({ex.GetType().Name}); set UNITY_MCP_LOCAL_AUTH_TOKEN or check the file.");
                 unreadableTokenWarned = true;
                 return string.Empty;
             }

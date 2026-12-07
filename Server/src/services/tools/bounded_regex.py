@@ -46,11 +46,12 @@ class WorkBudget:
 
 
 _CR_LINE_START = r"(?:^|(?<=\r)(?!\n))"
-_CR_LINE_END = r"(?:$|(?=\r(?!\n)))"
+# Before any CR, or at a native end that is not the LF of a CRLF.
+_CR_LINE_END = r"(?:(?=\r)|(?!(?<=\r)\n)$)"
 
 
 def cr_line_anchors(pattern: str) -> str:
-    """Let multiline ``^`` and ``$`` also meet a lone CR, the edit tools' third line ending."""
+    """Let multiline ``^`` and ``$`` meet CR, LF and CRLF line endings alike."""
     out = []
     i = 0
     in_class = False
@@ -62,6 +63,13 @@ def cr_line_anchors(pattern: str) -> str:
             continue
         if in_class:
             in_class = char != "]"
+        elif pattern.startswith("(?#", i):
+            # A comment ends at the first ')' and its anchors are text.
+            end = pattern.find(")", i)
+            end = len(pattern) if end < 0 else end + 1
+            out.append(pattern[i:end])
+            i = end
+            continue
         elif char == "[":
             in_class = True
             # A leading ']' (after an optional '^') is a literal member of the class.

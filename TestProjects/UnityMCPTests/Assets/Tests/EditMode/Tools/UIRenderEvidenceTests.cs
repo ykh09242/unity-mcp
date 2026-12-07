@@ -553,6 +553,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 go.AddComponent<UIDocument>().panelSettings = panel;
                 other.AddComponent<UIDocument>().panelSettings = panel;
                 Assert.IsFalse(EditorUtility.IsDirty(panel));
+                bool hadUIFolder = AssetDatabase.IsValidFolder("Assets/UI");
 
                 var component = Send(
                     new JObject
@@ -571,6 +572,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 var renderCache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
                 Assert.IsFalse(renderCache.ContainsKey(panel.GetInstanceIDCompat()), "No render target outlives the call.");
                 Assert.IsEmpty(AssetDatabase.FindAssets($"RT_MCP_UI_Render_{panel.GetInstanceIDCompat()}"), "No render target asset outlives the call.");
+                Assert.AreEqual(hadUIFolder, AssetDatabase.IsValidFolder("Assets/UI"), "A folder made only for the render target is removed with it.");
                 Assert.IsFalse(EditorUtility.IsDirty(panel), "Render-only retargeting leaves no unsaved change.");
 
                 var pathForm = Send(

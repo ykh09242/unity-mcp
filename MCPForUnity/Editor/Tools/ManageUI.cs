@@ -1624,11 +1624,10 @@ namespace MCPForUnity.Editor.Tools
                             else
                                 UnityEngine.Object.DestroyImmediate(TemporarySettings, true);
                         }
-                        else
-                            Folders.Complete();
                     }
                     finally
                     {
+                        // The render target is already deleted, so this also removes a folder made only for it.
                         Folders.Dispose();
                     }
                 }
@@ -2282,8 +2281,7 @@ namespace MCPForUnity.Editor.Tools
                     : rtJustAssigned ? $"UI render saved to '{projectRelPath}' after assigning the panel target (all image alpha is zero)."
                     : $"UI render saved to '{projectRelPath}' (all image alpha is zero).";
 
-                if (ReferenceEquals(tempPs, null))
-                    renderAssetFolders.Complete();
+                // The render target is deleted in finally, and so is a folder made only for it.
                 return new SuccessResponse(msg, data);
             }
             finally

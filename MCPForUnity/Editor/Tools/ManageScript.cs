@@ -816,7 +816,7 @@ namespace MCPForUnity.Editor.Tools
             // Find first top-level using (supports alias, static, and dotted namespaces)
             var mUsing = System.Text.RegularExpressions.Regex.Match(
                 original,
-                @"(?m)^\s*using\s+(?:static\s+)?(?:[A-Za-z_]\w*\s*=\s*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*;",
+                CrLineAnchors(@"(?m)^\s*using\s+(?:static\s+)?(?:[A-Za-z_]\w*\s*=\s*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*;"),
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant,
                 TimeSpan.FromSeconds(2)
             );
@@ -3854,7 +3854,7 @@ namespace MCPForUnity.Editor.Tools
         }
 
         /// <summary>
-        /// Lets multiline ^ and $ also meet a lone CR, the edit tools' third line ending.
+        /// Lets multiline ^ and $ meet CR, LF and CRLF line endings alike.
         /// </summary>
         internal static string CrLineAnchors(string pattern)
         {
@@ -3872,6 +3872,15 @@ namespace MCPForUnity.Editor.Tools
                 }
                 if (inClass)
                     inClass = c != ']';
+                else if (string.CompareOrdinal(pattern, i, "(?#", 0, 3) == 0)
+                {
+                    // A comment ends at the first ')' and its anchors are text.
+                    int close = pattern.IndexOf(')', i);
+                    int end = close < 0 ? pattern.Length : close + 1;
+                    output.Append(pattern, i, end - i);
+                    i = end - 1;
+                    continue;
+                }
                 else if (c == '[')
                 {
                     inClass = true;
@@ -3891,7 +3900,8 @@ namespace MCPForUnity.Editor.Tools
                 }
                 else if (c == '$')
                 {
-                    output.Append(@"(?:$|(?=\r(?!\n)))");
+                    // Before any CR, or at a native end that is not the LF of a CRLF.
+                    output.Append(@"(?:(?=\r)|(?!(?<=\r)\n)$)");
                     continue;
                 }
                 output.Append(c);

@@ -432,6 +432,9 @@ namespace MCPForUnityTests.Editor.Tools
             );
             Assert.IsTrue(renamed.Value<bool>("success"), renamed.ToString());
             Assert.AreEqual("Rename", renamed["data"].Value<string>("undo_name"));
+
+            JObject tooLong = Named(new string('u', 81));
+            Assert.IsFalse(tooLong.Value<bool>("success"), "An over-long Undo name is refused before a preview token exists.");
         }
 
         [Test]

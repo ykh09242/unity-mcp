@@ -99,7 +99,9 @@ def write_json(path: pathlib.Path, data: dict) -> None:
     # Replace the manifest in one step so an interrupted write never leaves partial JSON.
     fd, temporary = tempfile.mkstemp(prefix=".manifest-", suffix=".json", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        # Keep the manifest's UTF-8 byte order mark, or its absence.
+        bom = path.exists() and path.read_bytes().startswith(b"\xef\xbb\xbf")
+        with os.fdopen(fd, "w", encoding="utf-8-sig" if bom else "utf-8", newline="\n") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
         if path.exists():

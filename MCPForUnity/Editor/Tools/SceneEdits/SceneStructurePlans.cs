@@ -98,6 +98,10 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                 Previews.Remove(expired);
             if (Previews.Count >= 32)
                 throw new ArgumentException("Structural preview capacity reached; wait for expiry.");
+            // An apply that names no Undo group keeps the one chosen at preview, so check it now.
+            string previewUndoName = request["undo_name"] == null ? null : Text(request, "undo_name");
+            if (previewUndoName?.Length > 80)
+                throw new ArgumentException("undo_name must contain 1-80 characters.");
             string token = Guid.NewGuid().ToString("N");
             Previews.Add(
                 token,
@@ -108,8 +112,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                     Hash = hash,
                     Operations = prepared,
                     Parents = parents,
-                    // An apply that names no Undo group keeps the one chosen at preview.
-                    UndoName = request["undo_name"] == null ? null : Text(request, "undo_name"),
+                    UndoName = previewUndoName,
                     ExpiresAt = EditorApplication.timeSinceStartup + Lifetime,
                 }
             );

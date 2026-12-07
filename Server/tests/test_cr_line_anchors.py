@@ -9,11 +9,12 @@ from services.tools.script_apply_edits import _apply_edits_locally
 @pytest.mark.parametrize(
     ("pattern", "expected"),
     [
-        (r"^x$", r"(?:^|(?<=\r)(?!\n))x(?:$|(?=\r(?!\n)))"),
+        (r"^x$", r"(?:^|(?<=\r)(?!\n))x(?:(?=\r)|(?!(?<=\r)\n)$)"),
         (r"\^\$", r"\^\$"),
         (r"[^$]", r"[^$]"),
         (r"[]^$]", r"[]^$]"),
-        (r"[^]$]+$", r"[^]$]+(?:$|(?=\r(?!\n)))"),
+        (r"[^]$]+$", r"[^]$]+(?:(?=\r)|(?!(?<=\r)\n)$)"),
+        (r"(?#^ and $)x", r"(?#^ and $)x"),
     ],
 )
 def test_anchor_rewrite_skips_escapes_and_classes(pattern, expected):
@@ -25,7 +26,7 @@ def test_multiline_anchors_meet_every_line_ending():
     starts = [m.start() for m in bounded_regex.find_matches(r"^", text, re.MULTILINE)]
     ends = [m.start() for m in bounded_regex.find_matches(r"$", text, re.MULTILINE)]
     assert starts == [0, 2, 5, 7]
-    assert ends == [1, 4, 6, 8]
+    assert ends == [1, 3, 6, 8]
 
 
 def test_anchors_without_multiline_are_unchanged():
@@ -39,3 +40,13 @@ async def test_lone_cr_file_accepts_line_anchored_replacement():
         text, [{"op": "regex_replace", "pattern": r"^int b;$", "replacement": "int c;"}]
     )
     assert edited == "int a;\rint c;\r"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newline", ["\r", "\n", "\r\n"])
+async def test_line_anchored_replacement_meets_every_line_ending(newline):
+    text = f"int a;{newline}int b;{newline}"
+    edited = await _apply_edits_locally(
+        text, [{"op": "regex_replace", "pattern": r"^int b;$", "replacement": "int c;"}]
+    )
+    assert edited == f"int a;{newline}int c;{newline}"

@@ -119,7 +119,7 @@ def run_switch(repo, manifest, choice=None, *, input=None):
 
 
 def assert_source(manifest, source, package="com.ykh09242.unity-mcp"):
-    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data = json.loads(manifest.read_text(encoding="utf-8-sig"))
     assert data["dependencies"][package] == source
     other = (
         "com.coplaydev.unity-mcp"
@@ -485,6 +485,7 @@ def test_manifest_with_utf8_bom_is_switched_and_replaced_atomically(repo, manife
 
     assert result.returncode == 0, result.stderr
     assert_source(manifest, f"file:{(repo / 'MCPForUnity').as_posix()}")
+    assert manifest.read_bytes().startswith(b"\xef\xbb\xbf"), "The rewrite keeps the BOM."
     assert [
         path.name for path in manifest.parent.iterdir() if path.name.startswith(".manifest-")
     ] == []

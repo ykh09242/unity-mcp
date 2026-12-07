@@ -121,6 +121,8 @@ namespace MCPForUnity.Editor.Tools
                         Plan previewPlan = Prepare(parameters["edits"], false);
                         // An apply that names no Undo group keeps the one chosen at preview.
                         previewPlan.UndoName = parameters["undo_name"] == null ? null : RequiredString(parameters, "undo_name");
+                        if (previewPlan.UndoName?.Length > 80)
+                            throw new ArgumentException("undo_name must be at most 80 characters.");
                         return Preview(previewPlan);
                     case "apply":
                         Plan plan;
