@@ -53,6 +53,41 @@ ALL_ACTIONS = (
 )
 
 
+_ORBIT_FIELDS = ("orbit_angles", "orbit_elevations", "orbit_distance", "orbit_fov")
+# The surround capture uses its own camera and always returns its six images inline.
+_MULTIVIEW_IGNORED = (
+    "camera",
+    "screenshot_file_name",
+    "screenshot_super_size",
+    "view_position",
+    "view_rotation",
+    *_ORBIT_FIELDS,
+)
+
+
+def _ignored_capture_inputs(action: str, **inputs: Any) -> str | None:
+    """Name capture inputs the Editor would not apply, or None."""
+    ignored = [
+        name for name in ("target", "search_method", "properties") if inputs[name] is not None
+    ]
+    if action == "screenshot_multiview":
+        ignored += [name for name in _MULTIVIEW_IGNORED if inputs[name] is not None]
+        if inputs["batch"] is not None and str(inputs["batch"]).lower() != "surround":
+            ignored.append("batch")
+        if inputs["include_image"] is not None and str(inputs["include_image"]).lower() in {
+            "false",
+            "0",
+        }:
+            ignored.append("include_image")
+        if inputs["capture_source"] == "scene_view":
+            ignored.append("capture_source")
+    elif str(inputs["batch"] or "").lower() != "orbit":
+        ignored += [name for name in _ORBIT_FIELDS if inputs[name] is not None]
+    if not ignored:
+        return None
+    return f"{action} does not apply " + ", ".join(ignored) + "."
+
+
 @mcp_for_unity_tool(
     group="legacy",
     description=(
@@ -215,6 +250,28 @@ async def manage_camera(
         params_dict["target"] = target
     if search_method is not None:
         params_dict["searchMethod"] = search_method
+
+    if action_normalized in CAPTURE_ACTIONS:
+        ignored_error = _ignored_capture_inputs(
+            action_normalized,
+            target=target,
+            search_method=search_method,
+            properties=properties,
+            batch=batch,
+            include_image=include_image,
+            capture_source=capture_source,
+            camera=camera,
+            screenshot_file_name=screenshot_file_name,
+            screenshot_super_size=screenshot_super_size,
+            view_position=view_position,
+            view_rotation=view_rotation,
+            orbit_angles=orbit_angles,
+            orbit_elevations=orbit_elevations,
+            orbit_distance=orbit_distance,
+            orbit_fov=orbit_fov,
+        )
+        if ignored_error:
+            return {"success": False, "message": ignored_error}
 
     # Screenshot params — only relevant for screenshot/screenshot_multiview actions
     if action_normalized in CAPTURE_ACTIONS:

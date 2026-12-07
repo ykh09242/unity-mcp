@@ -50,7 +50,7 @@ def test_camera_rejects_invalid_explicit_inputs_at_sdk_boundary():
                         assert sent[-1].get("properties") == properties
                     for field, wire in (("screenshot_super_size", "superSize"), ("max_resolution", "maxResolution"), ("orbit_angles", "orbitAngles")):
                         for value in (None, 2, "2"):
-                            await client.call_tool("manage_camera", {"action": "screenshot", field: value})
+                            await client.call_tool("manage_camera", {"action": "screenshot", field: value, **({"batch": "orbit"} if field == "orbit_angles" else {})})
                             if value is None: assert wire not in sent[-1]
                             else: assert sent[-1][wire] == 2
                     for value, expected in ((None, None), (False, False), ("false", False), ("0", False), (True, True), ("yes", True)):
