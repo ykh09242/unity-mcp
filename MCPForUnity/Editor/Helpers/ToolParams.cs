@@ -76,6 +76,16 @@ namespace MCPForUnity.Editor.Helpers
         }
 
         /// <summary>
+        /// Refuse non-null inputs that the action would not apply. Returns null when none were supplied.
+        /// Batch members and raw calls reach the Editor without the server adapters' checks.
+        /// </summary>
+        public ErrorResponse RefuseIgnored(string action, params string[] keys)
+        {
+            string[] ignored = keys.Where(key => GetToken(key) is JToken token && token.Type != JTokenType.Null).ToArray();
+            return ignored.Length == 0 ? null : new ErrorResponse($"{action} does not apply {string.Join(", ", ignored)}.", new { ignored });
+        }
+
+        /// <summary>
         /// Get raw JToken for complex types.
         /// Supports both snake_case and camelCase automatically.
         /// </summary>

@@ -270,6 +270,9 @@ namespace MCPForUnity.Editor.Tools
             }
 
             string path = @params["path"]?.ToString();
+            ErrorResponse ignored = RefuseIgnoredInputs(new ToolParams(@params), action);
+            if (ignored != null)
+                return ignored;
 
             try
             {
@@ -357,6 +360,45 @@ namespace MCPForUnity.Editor.Tools
             catch (Exception e)
             {
                 return PublicationFailure($"Failed to publish or import texture: {e.Message}", path, sourceSaved);
+            }
+        }
+
+        private static readonly string[] GeneratedPixelInputs = { "fillColor", "pattern", "patternSize", "pixels", "imagePath" };
+        private static readonly string[] ProceduralInputs = { "gradientType", "gradientAngle", "noiseScale", "octaves" };
+
+        // Batch members and raw calls reach this handler without the server adapter's per-action checks.
+        private static ErrorResponse RefuseIgnoredInputs(ToolParams p, string action)
+        {
+            switch (action)
+            {
+                case "create":
+                case "create_sprite":
+                case "apply_pattern":
+                    return p.RefuseIgnored(action, ProceduralInputs.Concat(new[] { "setPixels" }).ToArray());
+                case "modify":
+                    return p.RefuseIgnored(action, GeneratedPixelInputs.Concat(ProceduralInputs).Concat(new[] { "width", "height", "palette" }).ToArray());
+                case "delete":
+                    return p.RefuseIgnored(
+                        action,
+                        GeneratedPixelInputs
+                            .Concat(ProceduralInputs)
+                            .Concat(new[] { "width", "height", "palette", "setPixels", "spriteSettings", "importSettings" })
+                            .ToArray()
+                    );
+                case "apply_gradient":
+                    return p.RefuseIgnored(action, GeneratedPixelInputs.Concat(new[] { "noiseScale", "octaves", "setPixels", "importSettings" }).ToArray());
+                case "apply_noise":
+                    return p.RefuseIgnored(
+                        action,
+                        GeneratedPixelInputs.Concat(new[] { "gradientType", "gradientAngle", "setPixels", "importSettings" }).ToArray()
+                    );
+                case "set_import_settings":
+                    return p.RefuseIgnored(
+                        action,
+                        GeneratedPixelInputs.Concat(ProceduralInputs).Concat(new[] { "width", "height", "palette", "setPixels" }).ToArray()
+                    );
+                default:
+                    return null;
             }
         }
 

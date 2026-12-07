@@ -84,6 +84,10 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("Parameters cannot be null.");
             }
 
+            ErrorResponse ignored = RefuseIgnoredInputs(@params);
+            if (ignored != null)
+                return ignored;
+
             try
             {
                 if (ComponentSelection.IsRequested(@params, false))
@@ -134,8 +138,22 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        // Batch members and raw calls reach the Editor without the server adapter's checks.
+        private static ErrorResponse RefuseIgnoredInputs(JObject parameters)
+        {
+            var inputs = new ToolParams(parameters);
+            return NormalizeAction(parameters["action"]) switch
+            {
+                "add" => inputs.RefuseIgnored("add", "property", "value"),
+                "remove" => inputs.RefuseIgnored("remove", "properties"),
+                _ => null,
+            };
+        }
+
         internal static object HandleSelected(JObject parameters)
         {
+            if (parameters != null && RefuseIgnoredInputs(parameters) is ErrorResponse ignored)
+                return ignored;
             try
             {
                 if (!MCPServiceLocator.ToolDiscovery.IsToolEnabled("manage_components"))

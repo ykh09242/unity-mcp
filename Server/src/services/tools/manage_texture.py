@@ -866,6 +866,9 @@ async def manage_texture(
         "importSettings": import_settings_normalized,
     }
 
+    if "width" not in _TEXTURE_CONSUMED.get(action_lower, {"width"}):
+        # The default size is for generated pixels; other actions keep the existing texture.
+        params_dict["width"] = params_dict["height"] = None
     # Remove None values
     params_dict = {k: v for k, v in params_dict.items() if v is not None}
     if config.http_remote_hosted:

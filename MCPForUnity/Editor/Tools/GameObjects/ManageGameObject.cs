@@ -95,6 +95,36 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             }
             // -------------------------------------------------------------------------------
 
+            var inputs = new ToolParams(@params);
+            ErrorResponse ignored = action switch
+            {
+                "duplicate" => inputs.RefuseIgnored(
+                    "duplicate",
+                    "name",
+                    "rotation",
+                    "scale",
+                    "space",
+                    "siblingIndex",
+                    "worldPositionStays",
+                    "detach",
+                    "tag",
+                    "layer",
+                    "setActive",
+                    "isStatic",
+                    "componentsToAdd",
+                    "componentsToRemove",
+                    "componentProperties",
+                    "primitiveType",
+                    "saveAsPrefab",
+                    "prefabPath",
+                    "prefabFolder"
+                ),
+                "modify" => inputs.RefuseIgnored("modify", "offset"),
+                _ => null,
+            };
+            if (ignored != null)
+                return ignored;
+
             string searchMethod = @params["searchMethod"]?.ToString().ToLowerInvariant();
             string tag = @params["tag"]?.ToString();
             string layer = @params["layer"]?.ToString();

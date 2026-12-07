@@ -12,6 +12,25 @@ namespace MCPForUnity.Editor.Tools.Physics
         public static object ApplyForce(JObject @params)
         {
             var p = new ToolParams(@params);
+            bool explosion = string.Equals(p.Get("force_type"), "explosion", StringComparison.OrdinalIgnoreCase);
+            ErrorResponse ignored = explosion
+                ? p.RefuseIgnored("apply_force with force_type=explosion", "force", "torque", "position", "componentIndex")
+                : p.RefuseIgnored(
+                    "apply_force with force_type=normal",
+                    "explosion_position",
+                    "explosion_radius",
+                    "explosion_force",
+                    "upwards_modifier",
+                    "componentIndex"
+                );
+            // A normal force places its point of application; torque alone has none.
+            if (ignored == null && !explosion && p.GetRaw("position") is JToken position && position.Type != JTokenType.Null && p.GetRaw("force") == null)
+                ignored = new ErrorResponse(
+                    "apply_force with force_type=normal does not apply position without force.",
+                    new { ignored = new[] { "position" } }
+                );
+            if (ignored != null)
+                return ignored;
 
             var targetResult = p.GetRequired("target");
             var errorObj = targetResult.GetOrError(out _);

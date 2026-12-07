@@ -143,7 +143,7 @@ def test_prefab_texture_validation_and_wire_at_real_sdk_boundary():
                         result = await client.call_tool("manage_texture", {"action": "set_import_settings", "path": "Assets/Fixture.png", "import_settings": {"readable": False, "unrecognizedSetting": None, alias: platforms}})
                         wire = sent[-1][1]
                         check(wire["importSettings"] == {"isReadable": False, "unrecognizedSetting": None, "platformSettings": platforms}, "platform aliases and unknown mixed fields reach native " + alias)
-                        check(wire["action"] == "set_import_settings" and wire["width"] == wire["height"] == 64, "platform publication preserves action/defaults")
+                        check(wire["action"] == "set_import_settings" and "width" not in wire and "height" not in wire, "platform publication keeps the action and sends no generated size")
                         response = dict(result.structured_content)
                         response.pop("_debug_params", None)
                         check(response == reply, "actual native partial/effective report survives SDK " + alias)
