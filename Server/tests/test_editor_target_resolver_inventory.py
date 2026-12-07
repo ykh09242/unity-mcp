@@ -2,7 +2,7 @@
 
 The first-match resolvers pick one object for an ambiguous name and can load a
 persistent asset. Write paths use GameObjectLookup.FindMutationTarget or
-ResolveMutationTarget instead. A new caller of the legacy resolvers must be
+ResolveMutationTarget instead. A new caller of a first-match resolver must be
 added here with the reason its contract differs.
 """
 
@@ -10,17 +10,22 @@ from pathlib import Path
 import re
 
 EDITOR = Path(__file__).resolve().parents[2] / "MCPForUnity" / "Editor"
-LEGACY_CALL = re.compile(r"\b(?:GameObjectLookup\.FindByTarget|ObjectResolver\.ResolveGameObject)\(")
+FIRST_MATCH_CALL = re.compile(
+    r"\b(?:GameObjectLookup\.FindByTarget|ObjectResolver\.ResolveGameObject|Resolve<GameObject>)\("
+    r"|typeof\(GameObject\)\)\s+as\s+GameObject"
+    r"|SearchGameObjects\([^;]*maxResults:\s*1\)"
+)
 
+# Relative path -> (call count, reason the contract differs from a unique write target).
 CLASSIFIED = {
-    # The resolver's own implementation.
-    "Helpers/ObjectResolver.cs": "defines ResolveGameObject",
-    # An explicit instance ID cannot be ambiguous.
-    "Tools/ManageComponents.cs": "explicit by_id branch",
-    # Read-only binding root for curve paging; asset roots are valid inputs.
-    "Tools/Animation/ClipRoundTrip.cs": "read-only curve binding root",
-    # Method restricted to by_id/by_name/by_path; writes are bound to a revision holding the IDs.
-    "Tools/Terrain/TerrainState.cs": "revision-bound terrain selection",
+    "Helpers/ObjectResolver.cs": (2, "the resolver's own implementation"),
+    "Tools/ManageComponents.cs": (1, "explicit by_id branch; an instance ID cannot be ambiguous"),
+    "Tools/Animation/ClipRoundTrip.cs": (1, "read-only curve binding root; asset roots are valid, unknown methods refused"),
+    "Tools/Terrain/TerrainState.cs": (1, "methods restricted; writes bound to a revision holding the IDs"),
+    "Tools/MaterialRenderState.cs": (1, "read branch; the edit branch uses ResolveRendererMutationTarget"),
+    "Tools/ManageMaterial.cs": (1, "explicit Assets/ prefab asset path"),
+    "Tools/ManageUI.cs": (3, "explicit Assets/ prefab asset paths and a stored-ID comparison"),
+    "Tools/ManageScene.cs": (2, "screenshot camera and view-target reads"),
 }
 
 
@@ -31,21 +36,18 @@ def _callers():
         count = sum(
             1
             for line in text.splitlines()
-            if LEGACY_CALL.search(line) and "public static" not in line and not line.lstrip().startswith("//")
+            if FIRST_MATCH_CALL.search(line) and not line.lstrip().startswith("//")
+            and not re.search(r"\b(?:public|internal|private)\s+static\s+\S+\s+\w+\(", line)
         )
         if count:
             found[path.relative_to(EDITOR).as_posix()] = count
     return found
 
 
-def test_legacy_first_match_resolver_callers_are_classified():
+def test_first_match_resolver_callers_are_classified():
     callers = _callers()
-    assert set(callers) == set(CLASSIFIED), (
+    expected = {path: count for path, (count, _) in CLASSIFIED.items()}
+    assert callers == expected, (
         "Classify each new first-match resolver caller or route it through FindMutationTarget: "
-        f"{sorted(set(callers) ^ set(CLASSIFIED))}"
+        f"found {callers}, expected {expected}"
     )
-
-
-def test_classified_callers_keep_a_single_call_site():
-    # A second legacy call in a classified file needs its own review.
-    assert all(count == 1 for count in _callers().values()), _callers()

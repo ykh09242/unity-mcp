@@ -37,6 +37,10 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (stepSize <= 0f || float.IsNaN(stepSize) || float.IsInfinity(stepSize))
                 return new ErrorResponse("'step_size' must be a positive finite float.");
 
+            // Resolve the reported target before stepping: an ambiguous selector must fail before bodies move.
+            if (!string.IsNullOrEmpty(targetStr))
+                CollectTargetRigidbody(targetStr, searchMethod, dimension);
+
             int stepsExecuted = 0;
             if (dimension == "2d")
             {

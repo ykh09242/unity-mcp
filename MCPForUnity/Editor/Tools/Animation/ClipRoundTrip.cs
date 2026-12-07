@@ -53,7 +53,10 @@ namespace MCPForUnity.Editor.Tools.Animation
                 GameObject root = null;
                 if (request["target"] != null)
                 {
-                    root = ObjectResolver.ResolveGameObject(request["target"], (string)request["searchMethod"]);
+                    string rootMethod = (string)request["searchMethod"];
+                    if (!string.IsNullOrEmpty(rootMethod) && rootMethod != "by_id_or_name_or_path" && !GameObjectLookup.KnownSearchMethod(rootMethod).HasValue)
+                        throw new ArgumentException($"Unknown search method '{rootMethod}'.");
+                    root = ObjectResolver.ResolveGameObject(request["target"], rootMethod);
                     if (root == null)
                         throw new ArgumentException("Animation binding root was not found.");
                 }

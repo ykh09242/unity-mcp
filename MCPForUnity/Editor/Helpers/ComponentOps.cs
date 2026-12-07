@@ -1554,11 +1554,17 @@ namespace MCPForUnity.Editor.Helpers
                 return false;
             }
 
-            var ids = GameObjectLookup.SearchGameObjects(GameObjectLookup.SearchMethod.ByName, name, includeInactive: true, maxResults: 1);
+            var ids = GameObjectLookup.SearchGameObjects(GameObjectLookup.SearchMethod.ByName, name, includeInactive: true, maxResults: 2);
 
             if (ids.Count == 0)
             {
                 error = $"No GameObject named '{name}' found in scene.";
+                return false;
+            }
+            // A duplicate name must not wire in whichever object happens to be found first.
+            if (ids.Count > 1)
+            {
+                error = $"GameObject name '{name}' is ambiguous; reference it by instance ID.";
                 return false;
             }
 
