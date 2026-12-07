@@ -336,3 +336,60 @@ def test_following_oversized_sprite_page_does_not_skip_frames(monkeypatch, outpu
     assert following.exit_code == 0, following.output
     assert all(str(-9007199254741100 - i) in following.output for i in range(14 + expected, 81))
     assert requests == [(14, expected), (14 + expected, expected)]
+
+
+def _continued_page(monkeypatch, module_name, payload):
+    module = __import__(f"cli.commands.{module_name}", fromlist=["run_command"])
+    monkeypatch.setattr(module, "run_command", lambda *_args: {"success": True, "data": payload})
+
+
+@pytest.mark.parametrize("output_format", ["text", "table"])
+@pytest.mark.parametrize(
+    ("module_name", "command", "payload", "markers"),
+    [
+        (
+            "gameobject",
+            ["gameobject", "find", "Door"],
+            {"instanceIDs": [7000 + index for index in range(50)], "hasMore": True, "nextCursor": "c" * 32},
+            [str(7000 + index) for index in range(50)],
+        ),
+        (
+            "scene",
+            ["scene", "hierarchy"],
+            {
+                "items": [{"name": f"Node-{index:03d}", "instanceID": 8000 + index} for index in range(50)],
+                "next_cursor": 50,
+                "truncated": True,
+            },
+            [f"Node-{index:03d}" for index in range(50)],
+        ),
+        (
+            "prefab",
+            ["prefab", "hierarchy", "Assets/Door.prefab"],
+            {
+                "items": [{"name": f"Part-{index:03d}", "path": f"Root/Part-{index:03d}"} for index in range(50)],
+                "next_cursor": "a" * 32,
+            },
+            [f"Part-{index:03d}" for index in range(50)],
+        ),
+        (
+            "asset",
+            ["asset", "search", "Door*", "--metadata-only"],
+            {
+                "assets": [{"path": f"Assets/Door{index:03d}.prefab"} for index in range(50)],
+                "hasMore": True,
+                "searchSnapshot": f"mcp-as-v1_{'e' * 32}_{'f' * 32}",
+            },
+            [f"Door{index:03d}" for index in range(50)],
+        ),
+    ],
+)
+def test_a_page_with_a_printed_continuation_displays_every_row(
+    monkeypatch, output_format, module_name, command, payload, markers
+):
+    _continued_page(monkeypatch, module_name, payload)
+    page = CliRunner().invoke(cli, ["--no-project-context", "--format", output_format, *command])
+    assert page.exit_code == 0, page.output
+    missing = [marker for marker in markers if marker not in page.output]
+    assert missing == [], page.output
+    assert "more)" not in page.output and "more rows" not in page.output

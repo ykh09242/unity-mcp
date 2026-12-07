@@ -17,10 +17,23 @@ def format_output(
     *,
     show_success_message: bool = False,
     detailed_lists: bool = False,
+    complete_lists: bool = False,
 ) -> str:
     """Render a bounded summary and keep reusable identifiers outside truncated cells."""
+    page = data.get("data", data.get("result", data)) if isinstance(data, dict) else None
+    if isinstance(page, dict) and isinstance(page.get("data"), dict):
+        page = page["data"]
+    # A printed continuation must not skip rows that the bounded summary would elide.
+    if isinstance(page, dict) and any(
+        page.get(key) is not None for key in ("next_cursor", "nextCursor")
+    ):
+        complete_lists = True
     summary = _format_output(
-        data, format_type, show_success_message=show_success_message, detailed_lists=detailed_lists
+        data,
+        format_type,
+        show_success_message=show_success_message,
+        detailed_lists=detailed_lists,
+        complete_lists=complete_lists,
     )
     if format_type == "json" or not isinstance(data, dict):
         return summary
@@ -61,7 +74,9 @@ def format_search_output(
         )
     if token is not None:
         lines.append(f"{continuation}: {token}")
-    summary = format_output({**result, "data": data}, format_type)
+    summary = format_output(
+        {**result, "data": data}, format_type, complete_lists=token is not None
+    )
     return "\n".join([summary, *lines])
 
 
