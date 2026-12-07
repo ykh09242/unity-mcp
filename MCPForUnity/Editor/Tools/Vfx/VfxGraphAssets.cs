@@ -267,10 +267,16 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
 
             // Search in project assets
-            string[] guids = AssetDatabase.FindAssets("t:VisualEffectAsset " + templateName);
-            if (guids.Length > 0)
+            // Database order is not stable, so prefer an exact name and then the ordinal path.
+            string assetPath = AssetDatabase
+                .FindAssets("t:VisualEffectAsset " + templateName)
+                .Select(guid => AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: true))
+                .Where(path => !string.IsNullOrEmpty(path))
+                .OrderBy(path => string.Equals(System.IO.Path.GetFileNameWithoutExtension(path), templateName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(path => path, StringComparer.Ordinal)
+                .FirstOrDefault();
+            if (assetPath != null)
             {
-                string assetPath = AssetPathUtility.GetAssetPathFromGuid(guids[0], allowPackages: true);
                 // Convert asset path (e.g., "Assets/...") to absolute filesystem path
                 if (!string.IsNullOrEmpty(assetPath) && assetPath.StartsWith("Assets/"))
                 {
@@ -314,6 +320,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                         pending.Push(child);
                 }
             }
+            files.Sort(StringComparer.Ordinal);
             return files.ToArray();
         }
 
