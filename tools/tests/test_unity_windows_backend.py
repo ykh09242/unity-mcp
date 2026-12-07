@@ -158,3 +158,15 @@ def test_unpinned_editor_or_module_combination_cannot_download(
     with pytest.raises(ValueError, match="pinned"):
         windows.provision(root, backend, unity_version=version)
     assert not root.exists()
+
+
+@pytest.mark.parametrize("quote", ["'", "‘", "’", "‚", "‛"])
+def test_signature_script_doubles_every_powershell_single_quote(monkeypatch, tmp_path, quote):
+    calls = []
+    monkeypatch.setattr(
+        windows.subprocess,
+        "run",
+        lambda command, **_kwargs: calls.append(command) or subprocess.CompletedProcess(command, 0),
+    )
+    windows.verify_installer_signature(tmp_path / f"a{quote}b.exe")
+    assert f"a{quote}{quote}b.exe'" in calls[0][-1]

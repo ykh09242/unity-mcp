@@ -98,7 +98,7 @@ namespace MCPForUnity.Editor.Helpers
             root ??= new TomlTable();
 
             var mcpServers = GetOrCreateTable(root, "mcp_servers", "mcp_servers");
-            var unityMcp = GetOrCreateTable(mcpServers, "unityMCP", "mcp_servers.unityMCP");
+            var unityMcp = FlattenDottedKeys(GetOrCreateTable(mcpServers, "unityMCP", "mcp_servers.unityMCP"));
             // Refuse malformed nested settings rather than erase user configuration.
             ValidateNestedSettings(unityMcp);
 
@@ -173,11 +173,11 @@ namespace MCPForUnity.Editor.Helpers
                 unityMcp.Delete("http_headers");
 
             // Rewrite only the owned entry so comments and formatting elsewhere survive, and leave
-            // an unchanged entry byte-identical. An inline or dotted-key unityMCP entry cannot be
-            // written as its own [mcp_servers.unityMCP] block, so it keeps the whole-document
-            // rewrite, which also normalizes it for the owned-entry preview.
+            // an unchanged entry byte-identical. A dotted-key entry was flattened above and is
+            // rewritten as its own [mcp_servers.unityMCP] block. An inline unityMCP entry keeps the
+            // whole-document rewrite, which also normalizes it for the owned-entry preview.
             string document = existingToml ?? "";
-            if (!unityMcp.IsInline && unityMcp.RawTable.Values.All(child => child.CollapseLevel == 0))
+            if (!unityMcp.IsInline)
             {
                 try
                 {
@@ -305,7 +305,24 @@ namespace MCPForUnity.Editor.Helpers
                 throw new FormatException();
             if (!servers.TryGetNode("unityMCP", out var owned))
                 return null;
-            return owned as TomlTable ?? throw new FormatException();
+            return FlattenDottedKeys(owned as TomlTable ?? throw new FormatException());
+        }
+
+        /// <summary>
+        /// Tommy stores a dotted key's depth relative to the table that declared it, so a
+        /// table written on its own skips every dotted leaf. Reset the depth before writing it.
+        /// </summary>
+        internal static T FlattenDottedKeys<T>(T node)
+            where T : TomlNode
+        {
+            node.CollapseLevel = 0;
+            if (node is TomlTable table)
+                foreach (var child in table.RawTable.Values)
+                    FlattenDottedKeys(child);
+            else if (node is TomlArray array)
+                foreach (var child in array.RawArray)
+                    FlattenDottedKeys(child);
+            return node;
         }
 
         internal static string ReplaceOwnedEntry(string document, TomlTable desired)

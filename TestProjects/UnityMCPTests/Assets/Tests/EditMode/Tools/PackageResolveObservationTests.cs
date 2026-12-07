@@ -25,6 +25,41 @@ namespace MCPForUnityTests.Editor.Tools
         private bool captured;
         private long clock;
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void RegistryRewritesKeepTheManifestByteOrderMark(bool bom)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "McpRegistryBom_" + Guid.NewGuid().ToString("N"));
+            string packages = Path.Combine(root, "Packages");
+            Directory.CreateDirectory(packages);
+            string path = Path.Combine(packages, "manifest.json");
+            try
+            {
+                File.WriteAllText(path, "{\"dependencies\":{}}", new System.Text.UTF8Encoding(bom));
+                Set(typeof(ManagePackages), "_registryDataPathForTests", (Func<string>)(() => Path.Combine(root, "Assets")));
+                Set(typeof(ManagePackages), "ResolveInvoker", (Action)(() => invocations++));
+                var added = JObject.FromObject(
+                    ManagePackages.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "add_registry",
+                            ["name"] = "Bom",
+                            ["url"] = "https://example.test/bom",
+                            ["scopes"] = new JArray("com.bom"),
+                        }
+                    )
+                );
+                Assert.IsTrue(added.Value<bool>("success"), added.ToString());
+                byte[] bytes = File.ReadAllBytes(path);
+                Assert.AreEqual(bom, bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+            }
+            finally
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, true);
+            }
+        }
+
         [Test]
         public void RegistryPathsRetainCaseAndRequireOnlyTheirOwnRemoval()
         {

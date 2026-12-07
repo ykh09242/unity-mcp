@@ -169,6 +169,22 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("stale_handle", Value<string>(harness.Restore(receipt), "Code"));
         }
 
+        [TestCase("[mcp_servers]\nunityMCP.url = 'original-owned-endpoint'\nunityMCP.custom = 0\n")]
+        [TestCase("mcp_servers.unityMCP.url = 'original-owned-endpoint'\nmcp_servers.unityMCP.custom = 0\n")]
+        public void Restore_ReturnsADottedKeyTomlEntry(string document)
+        {
+            var path = Path.Combine(root, "config");
+            File.WriteAllText(path, "# preserved neighbor\n" + document);
+            var harness = new Harness(path, "toml");
+            var applied = harness.Apply(harness.Prepare());
+            Assert.AreEqual("applied", Value<string>(applied, "Code"));
+            var restored = harness.Restore(Value<object>(applied, "Receipt"));
+            Assert.AreEqual("restored", Value<string>(restored, "Code"));
+            var entry = CodexConfigHelper.OwnedEntry(File.ReadAllText(path));
+            Assert.AreEqual("original-owned-endpoint", entry["url"].AsString.Value);
+            Assert.AreEqual(0, entry["custom"].AsInteger.Value);
+        }
+
         [TestCase("json")]
         [TestCase("toml")]
         public void Restore_RefusesChangedOwnedEntryAndDoesNotReplaceUserSettings(string format)

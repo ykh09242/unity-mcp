@@ -134,7 +134,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                         client.configuredTransport = ConfiguredTransport.Stdio;
                     return client.status;
                 }
-                if (EntryMatchesTransport(unityMcp, expected))
+                if (EntryMatchesTransport(unityMcp, expected, out bool profileMismatch))
                 {
                     client.SetStatus(McpStatus.Configured);
                     client.configuredTransport = expected;
@@ -142,6 +142,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 else if (automatic != null)
                 {
                     WriteGeneratedConfiguration(path, automatic);
+                }
+                else if (profileMismatch)
+                {
+                    client.SetStatus(McpStatus.VersionMismatch, StartupToolProfile.MismatchReasonFor("OpenCode", path));
                 }
                 else
                 {
@@ -343,8 +347,9 @@ namespace MCPForUnity.Editor.Clients.Configurators
             };
         }
 
-        private bool EntryMatchesTransport(JObject entry, ConfiguredTransport expected)
+        private bool EntryMatchesTransport(JObject entry, ConfiguredTransport expected, out bool profileMismatch)
         {
+            profileMismatch = false;
             if (entry["enabled"]?.Value<bool>() == false)
             {
                 return false;
@@ -359,7 +364,10 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 }
                 string[] arguments = command.ToObject<string[]>();
                 string source = McpConfigurationHelper.ExtractUvxUrl(arguments);
-                return McpConfigurationHelper.PathsEqual(source, GetExpectedPackageSourceForValidation()) && StartupToolProfile.MatchesSelection(arguments);
+                if (!McpConfigurationHelper.PathsEqual(source, GetExpectedPackageSourceForValidation()))
+                    return false;
+                profileMismatch = !StartupToolProfile.MatchesSelection(arguments);
+                return !profileMismatch;
             }
 
             var expectedHeaders = HttpEndpointUtility.GetAuthHeaders();

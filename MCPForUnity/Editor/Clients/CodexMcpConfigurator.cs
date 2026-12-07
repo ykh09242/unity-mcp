@@ -130,7 +130,7 @@ namespace MCPForUnity.Editor.Clients
                                 if (!matches)
                                 {
                                     hasVersionMismatch = true;
-                                    mismatchReason = StartupToolProfile.MismatchReason;
+                                    mismatchReason = StartupToolProfile.MismatchReasonFor("Codex", path);
                                 }
                             }
                             else
@@ -223,7 +223,7 @@ namespace MCPForUnity.Editor.Clients
             )
                 return null;
             var launch = new JObject { ["command"] = command.Value, ["args"] = new JArray(args.Children.Select(arg => ((TomlString)arg).Value)) };
-            return JsonFileMcpConfigurator.IsGeneratedStdioEntry(launch) ? entry.ToInlineToml() : null;
+            return JsonFileMcpConfigurator.IsGeneratedStdioEntry(launch) ? CodexConfigHelper.FlattenDottedKeys(entry).ToInlineToml() : null;
         }
 
         public override void Unregister()

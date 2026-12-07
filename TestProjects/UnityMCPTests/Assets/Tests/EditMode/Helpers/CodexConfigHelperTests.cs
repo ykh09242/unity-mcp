@@ -185,13 +185,28 @@ namespace MCPForUnityTests.Editor.Helpers
         [TestCase("[mcp_servers]\nunityMCP = { command = \"old\", args = [] }\n")]
         [TestCase("mcp_servers.unityMCP.command = \"old\"\n")]
         [TestCase("[mcp_servers.unityMCP]\ncommand = \"old\"\nenv.CUSTOM = \"kept\"\n")]
+        [TestCase("[mcp_servers]\nunityMCP.command = \"old\"\nunityMCP.startup_timeout_sec = 300\n")]
+        [TestCase("mcp_servers.unityMCP.command = \"old\"\nmcp_servers.unityMCP.enabled = true\n")]
         public void UpsertNormalizesInlineAndDottedOwnedEntries(string document)
         {
             string result = CodexConfigHelper.UpsertCodexServerBlock(document, null);
             using var reader = new StringReader(result);
             var server = (TomlTable)TOML.Parse(reader)["mcp_servers"]["unityMCP"];
-            Assert.IsTrue(server.HasKey("args"));
+            Assert.IsTrue(server.HasKey("command") && server.HasKey("args"), result);
+            if (document.Contains("enabled"))
+                Assert.IsTrue(server.HasKey("enabled"), result);
             Assert.IsNotNull(CodexConfigHelper.ReplaceOwnedEntry(result, CodexConfigHelper.OwnedEntry(result)));
+        }
+
+        [TestCase("[mcp_servers]\nunityMCP.command = \"old\"\nunityMCP.args = [\"a\"]\n")]
+        [TestCase("mcp_servers.unityMCP.command = \"old\"\nmcp_servers.unityMCP.args = [\"a\"]\n")]
+        public void OwnedEntrySnapshotKeepsDottedKeys(string document)
+        {
+            var owned = CodexConfigHelper.OwnedEntry(document);
+            using var writer = new StringWriter();
+            owned.WriteTo(writer);
+            StringAssert.Contains("command = \"old\"", writer.ToString());
+            StringAssert.Contains("args", writer.ToString());
         }
 
         [Test]

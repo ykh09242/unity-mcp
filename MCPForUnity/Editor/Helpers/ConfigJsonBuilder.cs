@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
@@ -378,6 +379,16 @@ namespace MCPForUnity.Editor.Helpers
         }
 
         internal const string MismatchReason = "Configured tool profile doesn't match the selected startup profile. Re-configure to update.";
+
+        internal const string SharedMismatchReason =
+            "Another project last configured this shared client file with its own startup profile. Configure here to switch it to this project's profile; the other project will then differ.";
+
+        // A user-level client file is shared by every project; name the other owner instead of a plain mismatch.
+        internal static string MismatchReasonFor(string format, string path)
+        {
+            string receipt = GeneratedClientConfigOwnership.Receipt(format, path);
+            return receipt != null && !GeneratedClientConfigOwnership.IsCurrentProjectReceipt(receipt) ? SharedMismatchReason : MismatchReason;
+        }
 
         // Generated stdio arguments carry the startup profile; status compares it like the server source.
         internal static bool MatchesSelection(IReadOnlyList<string> args)

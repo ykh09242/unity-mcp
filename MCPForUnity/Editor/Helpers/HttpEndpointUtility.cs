@@ -33,6 +33,8 @@ namespace MCPForUnity.Editor.Helpers
             TimeSpan.FromMilliseconds(100)
         );
 
+        private static bool unreadableTokenWarned;
+
         /// <summary>
         /// Reads the current launch token on every connection, including reconnects.
         /// This method is safe on background threads and never reads EditorPrefs.
@@ -59,6 +61,15 @@ namespace MCPForUnity.Editor.Helpers
             }
             catch (DirectoryNotFoundException)
             {
+                return string.Empty;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // A token written by another account (for example a root container) is unreadable here.
+                // Callers read the token on every connection attempt, so warn once per domain load.
+                if (!unreadableTokenWarned)
+                    McpLog.Warn($"Cannot read the local MCP auth token at {path}; set UNITY_MCP_LOCAL_AUTH_TOKEN or fix its owner.");
+                unreadableTokenWarned = true;
                 return string.Empty;
             }
         }

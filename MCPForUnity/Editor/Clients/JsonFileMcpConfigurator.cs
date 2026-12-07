@@ -183,7 +183,7 @@ namespace MCPForUnity.Editor.Clients
                             {
                                 matches = false;
                                 hasVersionMismatch = true;
-                                mismatchReason = StartupToolProfile.MismatchReason;
+                                mismatchReason = StartupToolProfile.MismatchReasonFor("Json", path);
                             }
                         }
                         else
