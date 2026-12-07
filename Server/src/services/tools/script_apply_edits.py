@@ -630,6 +630,8 @@ async def _text_edit_spans(
                     "missing_field", "replace_range requires startLine/startCol/endLine/endCol"
                 )
             span = {field: _edit_integer(edit[field], field) for field in fields}
+            if (span["endLine"], span["endCol"]) < (span["startLine"], span["startCol"]):
+                raise _TextEditError("invalid_range", "replace_range end precedes start")
         elif op in ("prepend", "append"):
             line, col = line_col(0 if op == "prepend" else len(contents))
             span = {"startLine": line, "startCol": col, "endLine": line, "endCol": col}
@@ -702,21 +704,23 @@ def _preview_text_spans(
         return offsets[line - 1] + col - 1
 
     replacements = []
-    for span in spans:
+    for request_index, span in enumerate(spans):
         start = index(span["startLine"], span["startCol"])
         end = index(span["endLine"], span["endCol"])
         if end < start:
             raise ValueError("replace_range end precedes start")
-        replacements.append((start, end, span["newText"]))
-    ordered = sorted(replacements, key=lambda item: item[0], reverse=True)
+        replacements.append((start, end, span["newText"], request_index))
+    # Mirror Unity: at one position, the replacement applies first and inserts
+    # follow in reverse request order, so the result reads in request order.
+    ordered = sorted(
+        replacements, key=lambda item: (item[0], item[1] > item[0], item[3]), reverse=True
+    )
     for previous, current in zip(ordered, ordered[1:]):
         if current[1] > previous[0]:
             raise ValueError("Text edit spans overlap")
     pieces = []
     cursor = 0
-    # Unity's stable descending-start ordering processes same-position inserts
-    # in input order, so each subsequent insert appears before its predecessor.
-    for start, end, payload in reversed(ordered):
+    for start, end, payload, _ in reversed(ordered):
         pieces.extend((contents[cursor:start], payload))
         cursor = end
     pieces.append(contents[cursor:])

@@ -124,3 +124,19 @@ def test_structured_locator_refuses_traversal(path):
 
 def test_structured_locator_keeps_bare_name_under_assets():
     assert structured._normalize_script_locator("Foo", "") == ("Foo", "Assets")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [None, {"preview": True}])
+async def test_reversed_text_edit_is_refused_before_dispatch(monkeypatch, options):
+    sender = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(scripts, "send_mutation", sender)
+    monkeypatch.setattr(scripts, "send_with_unity_instance", sender)
+    monkeypatch.setattr(scripts, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    edits = [{"startLine": 5, "startCol": 1, "endLine": 3, "endCol": 1, "newText": "X"}]
+    response = await scripts.apply_text_edits(
+        None, "Assets/Scripts/Foo.cs", edits, precondition_sha256="0" * 64, options=options
+    )
+    assert response["success"] is False
+    assert response["code"] == "invalid_range"
+    assert sender.await_count == 0

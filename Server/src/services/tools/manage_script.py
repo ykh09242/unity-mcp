@@ -459,6 +459,12 @@ async def apply_text_edits(
         try:
             s = _pos_tuple(e, True)
             t = _pos_tuple(e, False)
+            if t < s:
+                return {
+                    "success": False,
+                    "code": "invalid_range",
+                    "message": "Text edit end precedes its start.",
+                }
             if s != t:
                 spans.append((s, t))
         except Exception:

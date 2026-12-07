@@ -794,7 +794,7 @@ namespace MCPForUnity.Editor.Tools
                     if (!TryIndexFromLineCol(original, el, ec, out int eidx))
                         return new ErrorResponse($"apply_text_edits: end out of range (line {el}, col {ec})");
                     if (eidx < sidx)
-                        (sidx, eidx) = (eidx, sidx);
+                        return new ErrorResponse($"apply_text_edits: end (line {el}, col {ec}) precedes start (line {sl}, col {sc})");
 
                     spans.Add((sidx, eidx, newText));
                     checked
@@ -850,7 +850,15 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Ensure non-overlap and apply from back to front
-            spans = spans.OrderByDescending(t => t.start).ToList();
+            // At one position the replacement applies first, then inserts in reverse request order,
+            // so the resulting text reads in request order.
+            spans = spans
+                .Select((span, index) => (span, index))
+                .OrderByDescending(item => item.span.start)
+                .ThenByDescending(item => item.span.end > item.span.start)
+                .ThenByDescending(item => item.index)
+                .Select(item => item.span)
+                .ToList();
             for (int i = 1; i < spans.Count; i++)
             {
                 if (spans[i].end > spans[i - 1].start)
@@ -2696,17 +2704,6 @@ namespace MCPForUnity.Editor.Tools
                                     return new ErrorResponse($"anchor_insert: anchor not found (filtered): {anchor}");
                                 int insAt = position == "after" ? m.Index + m.Length : m.Index;
                                 string norm = text;
-
-                                // Duplicate guard: if identical snippet already exists within this class, skip insert
-                                if (TryComputeClassSpan(ActiveBuffer(), name, null, out var clsStartDG, out var clsLenDG, out _))
-                                {
-                                    string classSlice = working.Substring(clsStartDG, Math.Min(clsLenDG, working.Length - clsStartDG));
-                                    if (classSlice.IndexOf(norm, StringComparison.Ordinal) >= 0)
-                                    {
-                                        // Do not insert duplicate; treat as no-op
-                                        break;
-                                    }
-                                }
                                 if (applySequentially)
                                 {
                                     working = working.Insert(insAt, norm);
@@ -2832,7 +2829,14 @@ namespace MCPForUnity.Editor.Tools
                         return new ErrorResponse("overlap", new { status = "overlap" });
                     }
 
-                    foreach (var r in replacements.OrderByDescending(r => r.start))
+                    // Same tie order as ApplyTextEdits: equal-position inserts read in request order.
+                    var applyOrder = replacements
+                        .Select((replacement, index) => (replacement, index))
+                        .OrderByDescending(item => item.replacement.start)
+                        .ThenByDescending(item => item.replacement.length > 0)
+                        .ThenByDescending(item => item.index)
+                        .Select(item => item.replacement);
+                    foreach (var r in applyOrder)
                         working = working.Remove(r.start, r.length).Insert(r.start, r.text);
                     appliedCount = replacements.Count;
                 }

@@ -120,6 +120,64 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(Original, File.ReadAllText(_path));
         }
 
+        [Test]
+        public void ReversedRange_RejectsWithoutWriting()
+        {
+            var response = Apply(
+                new JArray(
+                    new JObject
+                    {
+                        ["startLine"] = 5,
+                        ["startCol"] = 1,
+                        ["endLine"] = 4,
+                        ["endCol"] = 1,
+                        ["newText"] = "    int X;\n",
+                    }
+                )
+            );
+
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(Original, File.ReadAllText(_path));
+        }
+
+        [Test]
+        public void SamePositionInserts_FollowRequestOrderAroundReplacement()
+        {
+            JObject Insert(string text) => new JObject { ["startLine"] = 4, ["startCol"] = 1, ["endLine"] = 4, ["endCol"] = 1, ["newText"] = text };
+            var replace = new JObject { ["startLine"] = 4, ["startCol"] = 1, ["endLine"] = 5, ["endCol"] = 1, ["newText"] = "    public void R() { }\n" };
+
+            var response = Apply(new JArray(Insert("    // A\n"), replace, Insert("    // B\n")));
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(
+                "using System;\npublic class ContractEditProbe\n{\n    // A\n    // B\n    public void R() { }\n    public void B() { }\n}\n",
+                File.ReadAllText(_path)
+            );
+        }
+
+        [Test]
+        public void AnchorInsert_AppliesTextAlreadyPresentInClass()
+        {
+            var response = Apply(
+                new JArray(
+                    new JObject
+                    {
+                        ["op"] = "anchor_insert",
+                        ["anchor"] = @"public void A\(\) \{ \}",
+                        ["position"] = "after",
+                        ["text"] = "\n",
+                    }
+                ),
+                "edit"
+            );
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(
+                "using System;\npublic class ContractEditProbe\n{\n    public void A() { }\n\n    public void B() { }\n}\n",
+                File.ReadAllText(_path)
+            );
+        }
+
         private JObject Apply(string newText, int endLine)
         {
             return Apply(
