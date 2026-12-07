@@ -87,6 +87,28 @@ async def test_wide_irrelevant_containers_do_not_expand_into_object_graph(elemen
 
 
 @pytest.mark.asyncio
+async def test_http_app_body_ceiling_reaches_sdk_and_outer_ingress(public_app, monkeypatch):
+    app, headers, _ = public_app
+    app = app.state.fastmcp_server.http_app(
+        json_response=True, stateless_http=True, max_request_body_size=512
+    )
+    headers = [*headers, (b"mcp-protocol-version", LEGACY_VERSION.encode())]
+
+    def inspect(_raw):
+        pytest.fail("Configured SDK-oversize input reached metadata inspection")
+
+    monkeypatch.setattr("transport.mcp_version_middleware._mismatched_modern_id", inspect)
+    async with app.router.lifespan_context(app):
+        sent, reads = await invoke(
+            app,
+            scope_for([*headers, (b"content-length", b"513")], "/mcp"),
+            [{"type": "http.request", "body": b" " * 513}],
+        )
+    assert sent[0]["status"] == 413
+    assert reads == 0
+
+
+@pytest.mark.asyncio
 async def test_configured_sdk_ceiling_does_not_reduce_local_api_allowance(public_app, monkeypatch):
     app, headers, remote = public_app
     for middleware in app.user_middleware:

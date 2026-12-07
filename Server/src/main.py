@@ -641,6 +641,7 @@ class UnityMCP(ServerRuntimeOwner, FastMCP):
         allowed_hosts: list[str] | None = None,
         allowed_origins: list[str] | None = None,
         session_idle_timeout: float | Literal["auto"] | None = None,
+        max_request_body_size: int | None = None,
     ) -> "StarletteWithLifespan":
         if config.http_remote_hosted and not config.http_behind_tls_proxy:
             raise ValueError(
@@ -659,6 +660,7 @@ class UnityMCP(ServerRuntimeOwner, FastMCP):
             allowed_hosts=allowed_hosts,
             allowed_origins=allowed_origins,
             session_idle_timeout=session_idle_timeout,
+            max_request_body_size=max_request_body_size,
         )
         # add_middleware prepends: authenticate before inspecting or reading bodies.
         if app.state.transport_type == "streamable-http":
@@ -742,7 +744,7 @@ def create_mcp_server(
         ),
         **({"request_state_security": scene_inputs.policy} if scene_inputs is not None else {}),
     )
-    # FastMCP 4.2.6 exposes the SDK's display title only on its protocol server.
+    # FastMCP 4.2.7 exposes the SDK's display title only on its protocol server.
     mcp._mcp_server.title = "Unity MCP"
     mcp._unity_session_state_store = state_store
     mcp._scene_load_inputs = scene_inputs

@@ -201,6 +201,7 @@ def test_overflow_is_bounded_and_does_not_mask_delegate_failure() -> None:
         "4.2.2",
         "4.2.3",
         "4.2.6",
+        "4.2.7",
     ],
 )
 def test_reviewed_sdk_versions_are_supported(monkeypatch, fastmcp_version) -> None:
