@@ -569,7 +569,7 @@ namespace MCPForUnity.Editor.Tools
                 textSha.TransformBlock(utf8, 0, encoded, null, 0);
                 int first = -1;
                 int last = -1;
-                // Match Python splitlines(keepends=True), including CRLF across read boundaries.
+                // Count CR, LF and CRLF like the edit coordinates, including CRLF across read boundaries.
                 for (int i = 0; i < count && (line < endLine || previousCr && line == endLine); i++)
                 {
                     char value = chars[i];
@@ -581,7 +581,7 @@ namespace MCPForUnity.Editor.Tools
                             first = i;
                         last = i;
                     }
-                    if (!crlf && (value is '\n' or '\r' or '\v' or '\f' or '\u0085' or '\u2028' or '\u2029' || value >= '\u001c' && value <= '\u001e'))
+                    if (!crlf && (value is '\n' or '\r'))
                         line++;
                     previousCr = value == '\r';
                 }
@@ -1640,12 +1640,18 @@ namespace MCPForUnity.Editor.Tools
                 _line = 1;
                 // count newlines before start
                 for (int i = 0; i < start && i < text.Length; i++)
-                    if (text[i] == '\n')
+                    if (BreaksLine(text, i))
                         _line++;
                 _inSingleComment = false;
                 _inMultiComment = false;
                 InNonCode = false;
             }
+
+            // Lines are counted by CR, LF and CRLF, the rule every caller-visible coordinate uses.
+            private static bool BreaksLine(string text, int index) =>
+                text[index] == '\n' || text[index] == '\r' && (index + 1 >= text.Length || text[index + 1] != '\n');
+
+            private static bool IsLineTerminator(char value) => value is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029';
 
             public bool InNonCode { get; private set; }
             public int Position => _pos;
@@ -1655,7 +1661,7 @@ namespace MCPForUnity.Editor.Tools
             // Only the validation view calls this after observing a code '#' at line start.
             public void SkipDirectiveLine()
             {
-                while (_pos < _end && _text[_pos] != '\n' && _text[_pos] != '\r')
+                while (_pos < _end && !IsLineTerminator(_text[_pos]))
                     _pos++;
             }
 
@@ -1676,12 +1682,11 @@ namespace MCPForUnity.Editor.Tools
                 c = _text[_pos];
                 char next = _pos + 1 < _end ? _text[_pos + 1] : '\0';
 
-                if (c == '\n')
-                {
+                if (BreaksLine(_text, _pos))
                     _line++;
-                    if (_inSingleComment)
-                        _inSingleComment = false;
-                }
+                // Every C# line terminator ends a single-line comment, not only LF.
+                if (_inSingleComment && IsLineTerminator(c))
+                    _inSingleComment = false;
 
                 // Inside single-line comment
                 if (_inSingleComment)
@@ -1753,7 +1758,7 @@ namespace MCPForUnity.Editor.Tools
                     int closeCount = 0;
                     while (_pos < _end)
                     {
-                        if (_text[_pos] == '\n')
+                        if (BreaksLine(_text, _pos))
                             _line++;
                         if (_text[_pos] == '"')
                         {
@@ -1792,7 +1797,7 @@ namespace MCPForUnity.Editor.Tools
                     _pos += 2;
                     while (_pos < _end)
                     {
-                        if (_text[_pos] == '\n')
+                        if (BreaksLine(_text, _pos))
                             _line++;
                         if (_text[_pos] == '"')
                         {
@@ -1826,7 +1831,7 @@ namespace MCPForUnity.Editor.Tools
                             _pos++;
                             break;
                         }
-                        if (_text[_pos] == '\n')
+                        if (BreaksLine(_text, _pos))
                             _line++;
                         _pos++;
                     }
@@ -1871,7 +1876,7 @@ namespace MCPForUnity.Editor.Tools
                 while (_pos < _end)
                 {
                     char ch = _text[_pos];
-                    if (ch == '\n')
+                    if (BreaksLine(_text, _pos))
                         _line++;
 
                     if (interpDepth > 0)
@@ -1896,7 +1901,7 @@ namespace MCPForUnity.Editor.Tools
                             if (_text[_pos + 1] == '/')
                             {
                                 _pos += 2;
-                                while (_pos < _end && _text[_pos] != '\n')
+                                while (_pos < _end && !IsLineTerminator(_text[_pos]))
                                     _pos++;
                                 continue;
                             }
@@ -1905,7 +1910,7 @@ namespace MCPForUnity.Editor.Tools
                                 _pos += 2;
                                 while (_pos + 1 < _end && !(_text[_pos] == '*' && _text[_pos + 1] == '/'))
                                 {
-                                    if (_text[_pos] == '\n')
+                                    if (BreaksLine(_text, _pos))
                                         _line++;
                                     _pos++;
                                 }
@@ -1991,7 +1996,7 @@ namespace MCPForUnity.Editor.Tools
                 while (_pos < _end)
                 {
                     char ch = _text[_pos];
-                    if (ch == '\n')
+                    if (BreaksLine(_text, _pos))
                         _line++;
 
                     if (interpDepth > 0)
@@ -2016,7 +2021,7 @@ namespace MCPForUnity.Editor.Tools
                             if (_text[_pos + 1] == '/')
                             {
                                 _pos += 2;
-                                while (_pos < _end && _text[_pos] != '\n')
+                                while (_pos < _end && !IsLineTerminator(_text[_pos]))
                                     _pos++;
                                 continue;
                             }
@@ -2025,7 +2030,7 @@ namespace MCPForUnity.Editor.Tools
                                 _pos += 2;
                                 while (_pos + 1 < _end && !(_text[_pos] == '*' && _text[_pos + 1] == '/'))
                                 {
-                                    if (_text[_pos] == '\n')
+                                    if (BreaksLine(_text, _pos))
                                         _line++;
                                     _pos++;
                                 }
@@ -2107,7 +2112,7 @@ namespace MCPForUnity.Editor.Tools
                 int end = Math.Min(_end, nested.Position);
                 while (_pos < end)
                 {
-                    if (_text[_pos] == '\n')
+                    if (BreaksLine(_text, _pos))
                         _line++;
                     _pos++;
                 }

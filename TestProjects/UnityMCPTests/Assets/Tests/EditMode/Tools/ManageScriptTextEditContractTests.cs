@@ -120,6 +120,57 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(Original, File.ReadAllText(_path));
         }
 
+        [TestCase("\u2028")]
+        [TestCase("\u0085")]
+        [TestCase("\f")]
+        public void ReadWindow_UsesEditLineNumbers(string separator)
+        {
+            File.WriteAllText(_path, "using System;\n// a" + separator + "b\npublic class ContractEditProbe\n{\n}\n", new UTF8Encoding(false));
+            var read = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "read",
+                        ["name"] = "ContractEditProbe",
+                        ["path"] = _folder,
+                        ["start_line"] = 3,
+                        ["line_count"] = 1,
+                    }
+                )
+            );
+
+            Assert.IsTrue(read.Value<bool>("success"), read.ToString());
+            Assert.AreEqual("public class ContractEditProbe\n", read["data"].Value<string>("contents"));
+        }
+
+        [Test]
+        public void CarriageReturnOnlySource_EndsCommentsForBraceBalance()
+        {
+            string source = "using System;\r// note\rpublic class ContractEditProbe\r{\r    public void A() { }\r}\r";
+            File.WriteAllText(_path, source, new UTF8Encoding(false));
+            string hash;
+            using (var sha = SHA256.Create())
+                hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(source))).Replace("-", string.Empty).ToLowerInvariant();
+            var response = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "apply_text_edits",
+                        ["name"] = "ContractEditProbe",
+                        ["path"] = _folder,
+                        ["precondition_sha256"] = hash,
+                        ["edits"] = new JArray(
+                            new JObject { ["startLine"] = 5, ["startCol"] = 1, ["endLine"] = 5, ["endCol"] = 1, ["newText"] = "    // B\r" }
+                        ),
+                        ["options"] = new JObject { ["refresh"] = "deferred", ["validate"] = "syntax" },
+                    }
+                )
+            );
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(source.Replace("{\r    public", "{\r    // B\r    public"), File.ReadAllText(_path));
+        }
+
         [Test]
         public void ReversedRange_RejectsWithoutWriting()
         {

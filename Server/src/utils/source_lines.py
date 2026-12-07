@@ -18,9 +18,9 @@ def source_line_locations(contents: str, offsets: Iterable[int]) -> dict[int, So
     if not selected:
         return {}
 
-    # Match ManageScript.SourceLineWindow. CRLF is one boundary; offsets still
-    # address the original source, including positions within a separator.
-    boundaries = re.finditer(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", contents)
+    # Match the edit coordinates and ManageScript's read window: CR, LF and CRLF
+    # (one boundary) end a line. Offsets still address the original source.
+    boundaries = re.finditer(r"\r\n|[\n\r]", contents)
     boundary = next(boundaries, None)
     line_number = 1
     line_start = 0

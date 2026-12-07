@@ -140,3 +140,25 @@ async def test_reversed_text_edit_is_refused_before_dispatch(monkeypatch, option
     assert response["success"] is False
     assert response["code"] == "invalid_range"
     assert sender.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separator", ["\v", "\f", "\x1c", "\x85", " ", " "])
+async def test_find_in_file_line_is_the_line_an_edit_replaces(monkeypatch, separator):
+    # Given a separator that is not a line break for edits before the match.
+    source = f"using System;\n// a{separator}b\nclass Foo {{\n    int target = 2;\n    int keep = 8;\n}}\n"
+    monkeypatch.setattr(
+        search,
+        "send_with_unity_instance",
+        AsyncMock(return_value={"success": True, "data": {"contents": source, "sha256": "x"}}),
+    )
+    monkeypatch.setattr(search, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    # When the reported line is replaced through the production span replay.
+    found = await search.find_in_file(None, "Assets/Foo.cs", "int target")
+    line = found["data"]["matches"][0]["line"]
+    edited = structured._preview_text_spans(
+        source,
+        [{"startLine": line, "startCol": 1, "endLine": line + 1, "endCol": 1, "newText": "    int target = 3;\n"}],
+    )
+    # Then only the matched line changes.
+    assert edited == source.replace("int target = 2;", "int target = 3;")

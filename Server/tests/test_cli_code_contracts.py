@@ -148,10 +148,7 @@ def test_search_returns_one_json_document_for_matches_and_empty_sources(
     assert data["truncated"] is False
 
 
-@pytest.mark.parametrize(
-    "separator",
-    ["\r", "\r\n", "\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"],
-)
+@pytest.mark.parametrize("separator", ["\r", "\r\n", "\n"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_search_uses_native_line_boundaries_in_regex_order(script_response, separator, reverse):
     response, _ = script_response
@@ -170,7 +167,7 @@ def test_search_uses_native_line_boundaries_in_regex_order(script_response, sepa
     assert all(not row["contentTruncated"] for row in matches)
 
 
-@pytest.mark.parametrize("separator", ["\r", "\r\n", "\u2028"])
+@pytest.mark.parametrize("separator", ["\r", "\r\n", "\n"])
 def test_search_keeps_bounded_centered_excerpts_on_native_lines(script_response, separator):
     response, _ = script_response
     response["data"]["contents"] = separator.join(
@@ -186,6 +183,22 @@ def test_search_keeps_bounded_centered_excerpts_on_native_lines(script_response,
     assert match["content"] == "a" * 250 + "needle" + "b" * 244
     assert match["contentTruncated"] is True
     assert match["matchTruncated"] is False
+
+
+@pytest.mark.parametrize(
+    "separator", ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+)
+def test_search_reports_edit_line_numbers_across_non_edit_separators(script_response, separator):
+    # Given separators that Python splitlines treats as breaks but edits do not.
+    response, _ = script_response
+    response["data"]["contents"] = "first" + separator + "x\nneedle\n"
+    # When the CLI searches.
+    result = CliRunner().invoke(
+        cli, ["--format", "json", "code", "search", "needle", "Assets/Foo.cs"]
+    )
+    # Then the reported line is the one an edit at that line would replace.
+    assert result.exit_code == 0, result.output
+    assert [row["line"] for row in json.loads(result.stdout)["data"]["matches"]] == [2]
 
 
 @pytest.mark.parametrize(
