@@ -173,22 +173,27 @@ namespace MCPForUnity.Editor.Helpers
                 unityMcp.Delete("http_headers");
 
             // Rewrite only the owned entry so comments and formatting elsewhere survive, and leave
-            // an unchanged entry byte-identical. Layouts the owned-entry replacement cannot prove
-            // safe (inline or dotted unityMCP entries) keep the whole-document rewrite.
+            // an unchanged entry byte-identical. An inline or dotted-key unityMCP entry cannot be
+            // written as its own [mcp_servers.unityMCP] block, so it keeps the whole-document
+            // rewrite, which also normalizes it for the owned-entry preview.
             string document = existingToml ?? "";
-            try
+            if (!unityMcp.IsInline && unityMcp.RawTable.Values.All(child => child.CollapseLevel == 0))
             {
-                var current = OwnedEntry(document);
-                if (current != null && SameToml(current, unityMcp))
-                    return document;
-                return ReplaceOwnedEntry(document, unityMcp);
+                try
+                {
+                    var current = OwnedEntry(document);
+                    if (current != null && SameToml(current, unityMcp))
+                        return document;
+                    return ReplaceOwnedEntry(document, unityMcp);
+                }
+                catch (FormatException)
+                {
+                    // Fall through to the whole-document rewrite used before owned-entry writes.
+                }
             }
-            catch (ConfigurationLayoutException)
-            {
-                using var writer = new StringWriter();
-                root.WriteTo(writer);
-                return writer.ToString();
-            }
+            using var writer = new StringWriter();
+            root.WriteTo(writer);
+            return writer.ToString();
         }
 
         public static bool TryParseCodexServer(string toml, out string command, out string[] args)
@@ -320,7 +325,11 @@ namespace MCPForUnity.Editor.Helpers
             {
                 using var writer = new StringWriter();
                 desired.WriteTo(writer, "mcp_servers.unityMCP");
-                remainder = remainder.TrimEnd() + "\n" + writer.ToString();
+                // Follow the document's line endings and do not start a new file with a blank line.
+                string newline = document != null && document.Contains("\r\n") ? "\r\n" : "\n";
+                string block = writer.ToString().Replace("\r\n", "\n").Replace("\n", newline);
+                string kept = remainder.TrimEnd();
+                remainder = kept.Length == 0 ? block : kept + newline + block;
                 GetOrCreateTable(expected, "mcp_servers", "mcp_servers")["unityMCP"] = desired;
             }
             else if (expected.TryGetNode("mcp_servers", out var node) && node is TomlTable servers)

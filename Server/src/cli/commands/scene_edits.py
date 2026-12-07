@@ -18,7 +18,7 @@ def _read_edits(path: str, require_expected: bool) -> list[dict]:
     try:
         if source.stat().st_size > 4 * 1024 * 1024:
             raise click.ClickException("Edit file exceeds 4 MiB.")
-        payload = json.loads(source.read_text(encoding="utf-8"))
+        payload = json.loads(source.read_text(encoding="utf-8-sig"))
         edits = TypeAdapter(list[SceneEdit]).validate_python(payload)
         if not 1 <= len(edits) <= 1000:
             raise click.ClickException("Edit file must contain 1-1000 entries.")

@@ -102,6 +102,9 @@ def write_json(path: pathlib.Path, data: dict) -> None:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
+        if path.exists():
+            # mkstemp creates 0600; keep the manifest's existing permissions.
+            os.chmod(temporary, path.stat().st_mode & 0o7777)
         os.replace(temporary, path)
     finally:
         pathlib.Path(temporary).unlink(missing_ok=True)

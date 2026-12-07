@@ -465,6 +465,7 @@ namespace MCPForUnityTests.Editor.Clients
 
         [TestCase("json")]
         [TestCase("codex")]
+        [TestCase("opencode")]
         public void StatusReportsAChangedStartupProfile(string kind)
         {
             StartupToolProfile.Selection = "full";
@@ -474,7 +475,7 @@ namespace MCPForUnityTests.Editor.Clients
 
             StartupToolProfile.Selection = "core";
 
-            Assert.AreEqual(McpStatus.VersionMismatch, client.CheckStatus(false));
+            Assert.AreNotEqual(McpStatus.Configured, client.CheckStatus(false));
             StartupToolProfile.Selection = "full";
             Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
         }

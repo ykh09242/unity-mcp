@@ -182,6 +182,27 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.AreEqual(first, CodexConfigHelper.UpsertCodexServerBlock(first, null), "An unchanged entry is returned byte-identical.");
         }
 
+        [TestCase("[mcp_servers]\nunityMCP = { command = \"old\", args = [] }\n")]
+        [TestCase("mcp_servers.unityMCP.command = \"old\"\n")]
+        [TestCase("[mcp_servers.unityMCP]\ncommand = \"old\"\nenv.CUSTOM = \"kept\"\n")]
+        public void UpsertNormalizesInlineAndDottedOwnedEntries(string document)
+        {
+            string result = CodexConfigHelper.UpsertCodexServerBlock(document, null);
+            using var reader = new StringReader(result);
+            var server = (TomlTable)TOML.Parse(reader)["mcp_servers"]["unityMCP"];
+            Assert.IsTrue(server.HasKey("args"));
+            Assert.IsNotNull(CodexConfigHelper.ReplaceOwnedEntry(result, CodexConfigHelper.OwnedEntry(result)));
+        }
+
+        [Test]
+        public void UpsertFollowsLineEndingsAndStartsNewFilesWithTheEntry()
+        {
+            string fresh = CodexConfigHelper.UpsertCodexServerBlock("", null);
+            Assert.IsFalse(fresh.StartsWith("\n") || fresh.StartsWith("\r"), fresh);
+            string crlf = CodexConfigHelper.UpsertCodexServerBlock("model = \"m\"\r\n", null);
+            Assert.IsFalse(crlf.Replace("\r\n", "").Contains("\n"), "Every line ending is CRLF.");
+        }
+
         [Test]
         public void UpsertCodexServerBlock_StdioRefusesCustomHttpHeaders()
         {

@@ -13,8 +13,9 @@ services:
       - PYTHONPATH=/app/Server/src
     # The server writes its per-launch token to token-8080 here, where the Unity plugin and CLI
     # on the host read it. Set UNITY_MCP_AUTH_DIR when HOME does not name your user profile
-    # (for example %USERPROFILE%\.unity-mcp\auth on Windows). On Linux the file is owned by
-    # the container user; run the service with your UID (`user:`) if the host cannot read it.
+    # (for example %USERPROFILE%\.unity-mcp\auth on Windows). On Linux the file is owned by the
+    # container's root user with mode 0600; if your user cannot read it, pass the token to clients
+    # through UNITY_MCP_LOCAL_AUTH_TOKEN.
     volumes:
-      - "${UNITY_MCP_AUTH_DIR:-${HOME}/.unity-mcp/auth}:/root/.unity-mcp/auth"
+      - "${UNITY_MCP_AUTH_DIR:-${HOME:?set UNITY_MCP_AUTH_DIR or HOME}/.unity-mcp/auth}:/root/.unity-mcp/auth"
     command: ["--transport", "http", "--http-host", "0.0.0.0", "--http-port", "8080"]

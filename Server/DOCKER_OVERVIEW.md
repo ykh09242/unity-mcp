@@ -25,10 +25,15 @@ docker pull msanatan/mcp-for-unity-server:latest
 ### 2. Run the server
 
 ```bash
-docker run -p 8080:8080 msanatan/mcp-for-unity-server:latest
+docker run -p 127.0.0.1:8080:8080 -v "$HOME/.unity-mcp/auth:/root/.unity-mcp/auth" \
+  msanatan/mcp-for-unity-server:latest --transport http --http-host 0.0.0.0 --http-port 8080
 ```
 
-This starts the MCP server on port 8080.
+This starts the HTTP MCP server on port 8080, reachable from this machine only. The image's
+default command is stdio. The server writes its per-launch token to `token-8080` in the mounted
+directory, where the Unity plugin and CLI read it. On Linux that file is owned by the container's
+root user with mode 0600; read it with elevated rights or pass it to clients through
+`UNITY_MCP_LOCAL_AUTH_TOKEN` if your user cannot.
 
 ### 3. Configure your MCP Client
 
@@ -58,7 +63,7 @@ The server connects to the Unity Editor automatically when both are running. No 
 Example running with environment variables:
 
 ```bash
-docker run -p 8080:8080 -e LOG_LEVEL=DEBUG msanatan/mcp-for-unity-server:latest
+docker run -p 127.0.0.1:8080:8080 -e LOG_LEVEL=DEBUG msanatan/mcp-for-unity-server:latest
 ```
 
 ---

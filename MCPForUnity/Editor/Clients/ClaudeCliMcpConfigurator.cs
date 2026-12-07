@@ -303,6 +303,14 @@ namespace MCPForUnity.Editor.Clients
 
                             mismatchReason = "Configured server source doesn't match the selected source. Re-configure to update.";
                         }
+                        else if (
+                            serverConfig["args"] is JArray registeredArgs
+                            && !StartupToolProfile.MatchesSelection(registeredArgs.Select(arg => arg?.ToString()).ToArray())
+                        )
+                        {
+                            hasVersionMismatch = true;
+                            mismatchReason = StartupToolProfile.MismatchReason;
+                        }
                     }
                 }
 

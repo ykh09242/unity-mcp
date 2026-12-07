@@ -215,7 +215,7 @@ def test_local_compose_publishes_only_on_loopback_and_shares_the_token_directory
     service = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["unity-mcp-server"]
     assert service["ports"] == ["127.0.0.1:8080:8080"]
     assert service["volumes"] == [
-        "${UNITY_MCP_AUTH_DIR:-${HOME}/.unity-mcp/auth}:/root/.unity-mcp/auth"
+        "${UNITY_MCP_AUTH_DIR:-${HOME:?set UNITY_MCP_AUTH_DIR or HOME}/.unity-mcp/auth}:/root/.unity-mcp/auth"
     ]
     dockerfile = (ROOT / "Server/Dockerfile").read_text().splitlines()
     assert not any(line.startswith("USER ") for line in dockerfile), "token path assumes /root"
