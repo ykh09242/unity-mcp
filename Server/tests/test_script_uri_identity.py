@@ -76,3 +76,51 @@ async def test_delete_preserves_absolute_directory_for_editor_containment(monkey
         "manage_script",
         {"action": "delete", "name": "Foo", "path": "C:/Assets/Game/Assets/Nested/Assets"},
     )
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "Assets/../Foo.cs",
+        "Assets/Scripts/../../Foo.cs",
+        "Assets/Editor/../../ProjectSettings/Foo.cs",
+        "Assets/Scripts/%2e%2e/%2e%2e/Foo.cs",
+        "file:///proj/Assets/../Foo.cs",
+        "Foo.cs",
+        "ProjectSettings/Foo.cs",
+    ],
+)
+def test_script_locator_refuses_traversal_and_rerooted_directories(uri):
+    # Given a locator that normalization would map onto a different Assets file.
+    # When the shared locator parses it.
+    # Then it refuses instead of re-rooting the request.
+    with pytest.raises(ValueError):
+        scripts._split_uri(uri)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uri", ["Assets/Scripts/../../Foo.cs", "Assets/Editor/../../ProjectSettings/Foo.cs"])
+@pytest.mark.parametrize("entrypoint", ["apply_text_edits", "get_sha", "delete_script", "validate_script"])
+async def test_traversal_locator_makes_no_editor_call(monkeypatch, uri, entrypoint):
+    sender = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(scripts, "send_mutation", sender)
+    monkeypatch.setattr(scripts, "send_with_unity_instance", sender)
+    monkeypatch.setattr(scripts, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    parameters = {"ctx": None, "uri": uri}
+    if entrypoint == "apply_text_edits":
+        parameters["edits"] = [
+            {"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 1, "newText": ""}
+        ]
+    response = await getattr(scripts, entrypoint)(**parameters)
+    assert response["success"] is False
+    assert sender.await_count == 0
+
+
+@pytest.mark.parametrize("path", ["Assets/Scripts/../../Foo.cs", ""])
+def test_structured_locator_refuses_traversal(path):
+    with pytest.raises(ValueError):
+        structured._normalize_script_locator("Foo" if path else "../Foo.cs", path)
+
+
+def test_structured_locator_keeps_bare_name_under_assets():
+    assert structured._normalize_script_locator("Foo", "") == ("Foo", "Assets")

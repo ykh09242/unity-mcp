@@ -197,11 +197,16 @@ def _split_uri(uri: str) -> tuple[str, str]:
     # Strip leading slash only for Windows drive-letter forms like "/C:/..."
     if re.match(r"^/[A-Za-z]:/", raw_path):
         raw_path = raw_path[1:]
+    # Normalizing '..' away would silently re-root the request onto another file.
+    if ".." in raw_path.split("/"):
+        raise ValueError("Script URIs must not contain '..' segments.")
     # Use wire separators independently of the server host's operating system.
     # Never truncate at an Assets segment: it may belong to another project.
     norm = posixpath.normpath(raw_path)
     name = script_name_from_filename(posixpath.basename(norm))
     directory = posixpath.dirname(norm)
+    if not _is_script_directory(directory):
+        raise ValueError("Script URIs must resolve under 'Assets/' or an absolute project path.")
     return name, directory
 
 
@@ -759,12 +764,6 @@ async def delete_script(
         name, directory = _split_uri(uri)
     except ValueError as exc:
         return {"success": False, "code": "invalid_uri", "message": str(exc)}
-    if not _is_script_directory(directory):
-        return {
-            "success": False,
-            "code": "path_outside_assets",
-            "message": "URI must resolve under 'Assets/'.",
-        }
     name_error = _validate_script_name(name)
     if name_error:
         return {"success": False, "code": "bad_name", "message": name_error}
@@ -822,12 +821,6 @@ async def validate_script(
         name, directory = _split_uri(uri)
     except ValueError as exc:
         return {"success": False, "code": "invalid_uri", "message": str(exc)}
-    if not _is_script_directory(directory):
-        return {
-            "success": False,
-            "code": "path_outside_assets",
-            "message": "URI must resolve under 'Assets/'.",
-        }
     if level not in ("basic", "standard"):
         return {
             "success": False,
