@@ -4,7 +4,7 @@
 
 **December 7, 2026 (Asia/Seoul).** Fixes for the 23 entries reviewed at `d940640a4`, FOLLOW-03 and the package refresh are on branch `claude/project-thread-8nt75d` (PR #359 to `beta`), from `8b8c162` to `d5cf385`. After each family of fixes an independent read-only reviewer checked correctness, side effects and unchanged callers sharing the same cause. Each confirmed omission was fixed in the same unit, and the table names the review follow-up commits.
 
-**Disposition.** Python-only entries whose trigger and neighboring control passed at the public boundary are **closed**: SCRIPT-02, SCRIPT-08, INPUT-02, CLIENT-07, CLIENT-10, SETUP-04, SETUP-05 and FOLLOW-03. Every entry that changed C# is **fixed, awaiting native verification** and stays open: EDIT-10 to EDIT-14, SCRIPT-01, SCRIPT-03 to SCRIPT-07, INPUT-01, CLIENT-08, CLIENT-09, SETUP-02 and SETUP-03. Their EditMode tests were written but not run. The repository compile gate checks them on CI. MENU-01 remains unconfirmed. New follow-ups are INPUT-03, EDIT-15, SCRIPT-09, SETUP-06 and CLIENT-11.
+**Disposition.** Python-only entries whose trigger and neighboring control passed at the public boundary are **closed**: SCRIPT-02, SCRIPT-08, INPUT-02, CLIENT-07, CLIENT-10, SETUP-04, SETUP-05 and FOLLOW-03. Every entry that changed C# is **fixed, awaiting native verification** and stays open: EDIT-10 to EDIT-14, SCRIPT-01, SCRIPT-03 to SCRIPT-07, INPUT-01, CLIENT-08, CLIENT-09, SETUP-02 and SETUP-03. Their EditMode tests were written but not run. The repository compile gate checks them on CI. The follow-ups found by that pass (INPUT-03, EDIT-15, SCRIPT-09, SETUP-06, CLIENT-11) and MENU-01 were then fixed in `494f9c8` to `d6e446f`; see [follow-up fixes](#follow-up-fixes). Each changed C#, so each stays **fixed, awaiting native verification**. Items found during that work are under [remaining follow-ups](#remaining-follow-ups).
 
 **Environment and verification.** Linux container, Python 3.13, locked dev environment. No Unity Editor, PowerShell or Docker daemon. With the owner's approval, the Ubuntu .NET SDK 10.0.115 was installed late in the session to run CSharpier and the .NET-dependent gzip tests.
 
@@ -17,6 +17,10 @@
 | C# formatting | **Executed.** `tools/check_changed_formatting.py` reproduced the CI failure on nine files. CSharpier 1.4.1 formatted them in `e123ea7`, and the same check then passed. |
 | Native EditMode and PlayMode | **Not run.** No licensed Editor. Every new C# test is unexecuted. |
 | Installed-wheel SDK comparison | **Not run locally.** The `dependency-sdk-comparison` workflow runs it. `validate()` passed against synthetic arm results. |
+| Server suite on `d6e446f` (follow-ups) | **Executed.** 18721 passed, 59 skipped. `test_telemetry_tool_milestone_on_script_create` failed alone because it relied on another test importing the real tool; fixed in `d70b79f`. |
+| `tools/tests` for the follow-ups | **Executed.** `test_unity_windows_backend.py` 15 passed, 1 skipped (Windows only); `test_mcp_source.py` 50 passed. |
+| C# anchor and Tommy logic outside Unity | **Executed.** `CrLineAnchors` and the dotted-key flattening were compiled with the repository source in a throwaway .NET 10 console and matched the expected positions and output. This is not a Unity compile. |
+| Follow-up formatting and references | **Executed.** `check_changed_formatting.py` passed; `generate_docs_reference.py`, `generate_declared_action_contracts.py --check` and `generate_tool_capabilities.py --check` agree. |
 
 ### Fixes by family
 
@@ -52,7 +56,28 @@ The release notes of every updated Python package, FastMCP and the held Unity pa
 - **FastMCP 4.2.7.** Adopted with the SDK manifest, the transport benchmark allow-list and the installed-wheel comparison (previous arm 4.2.6). The new `http_app(max_request_body_size=...)` argument is forwarded by the project override. A regression shows the outer ingress refuses a body over a smaller configured ceiling without reading it. `d5cf385`.
 - **Held.** Unity Test Framework 1.5+ and Editor Coroutines 1.1.0 need a newer Editor than the 2021.3 floor. Advancing the launcher source pin needs a merged server commit.
 
-### New follow-ups
+### Follow-up fixes
+
+An independent read-only reviewer checked these commits and searched unchanged code for the same causes. Its confirmed findings were fixed in `d6e446f`.
+
+| Item | Change and evidence | Status |
+| --- | --- | --- |
+| INPUT-03, ignored inputs in other tools | Python refuses texture fields an action ignores (and fill with pattern or pixels), multiview and non-capture camera fields, `asset_type` differing from `filter_type`, and `apply_force` explosion/normal mixes and `component_index`. `ToolParams.RefuseIgnored` applies the same refusals in `ManageTexture`, `ManageCamera`, `ManageAsset`, `PhysicsForceOps`, and the INPUT-02 set in `ManageComponents` (both entry points), `ManageMaterial`, `ManageGameObject` and `ManageScene`, so `batch_execute` and raw routes match. `da4e15a`, `c81aedd`. [Python tests](../Server/tests/test_ignored_inputs_refused_media_physics.py) · [C# tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/IgnoredInputRefusalTests.cs) | Fixed; native unverified |
+| EDIT-15, VFX template order | Template files are sorted ordinally; the AssetDatabase fallback prefers the exact name, then ordinal path. `test_first_asset_search_hit_inventory.py` fails on a new unguarded `guids[0]`. `494f9c8`. | Fixed; native unverified |
+| SCRIPT-09, undo names, CLI digest, anchors | Scene-edit and structural applies keep the preview's undo name unless the apply names one; preview refuses a name over 80 characters. `shader update --expected-sha256` sends `expectedBytesSha256`. Multiline `^`/`$` meet CR, LF and CRLF alike in bounded Python regexes, the C# anchor edits and the C# using-header guard; `(?#...)` comments are left as written. `02d8bc1`, `d6e446f`. [Anchor tests](../Server/tests/test_cr_line_anchors.py) · [C# anchor tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ManageScriptDelimiterTests.cs) | Fixed; native unverified |
+| SETUP-06, setup edges | The token read warns once and returns no token on access or IO failure. The Windows CI signature script doubles every PowerShell single quote. Registry edits and `mcp_source.py` keep a manifest BOM or its absence. `CodexConfigHelper.FlattenDottedKeys` makes dotted-key entries survive snapshot, upsert, restore and receipts. A shared client file last configured by another project with a different profile says so (JSON, Codex, OpenCode, Claude CLI). `8ccfe5b`, `d6e446f`. [Codex tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Helpers/CodexConfigHelperTests.cs) · [Ownership tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Clients/StartupConfigurationOwnershipTests.cs) | Fixed; native unverified |
+| CLIENT-11, stale render pixels | Immediate and deferred renders release their target and its `Assets/UI` asset when they finish, and remove a folder made only for it. An immediate render after a warmed one reports `target_just_assigned`. `2a88bf2`, `d6e446f`. [Render tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/UIRenderEvidenceTests.cs) | Fixed; native unverified |
+| MENU-01, quit item | `File/Exit` is blocked with `File/Quit`. Whether Unity exposes it under that path was not confirmed on a Windows Editor; the block holds either way. `9e71abf`. | Fixed; native unverified |
+
+**Deliberate differences.** Over MCP, `apply_structure` without a name now uses the Editor default "MCP Scene Structure" rather than "MCP Scene Edits". An apply that passes the default name exactly cannot override a named preview. OpenCode reports a profile-only difference as a version mismatch, like the other configurators, instead of an incorrect path. A Codex receipt or snapshot taken before the flattening can look stale once for a hand-written dotted entry.
+
+### Remaining follow-ups
+
+- **CLIENT-12 · P3 · cleanup.** With every render releasing its target, the 60-second idle cache in `ManageUI` (`TouchPanelCache`, `CleanupIdlePanelTargets`, `s_renderCacheClock`, the `releaseCache: false` branch and the re-attach branch) is reachable only from `ManageUIRenderLifecycleTests`. Deleting it means rewriting those tests, which needs a native run to validate; left until one is available.
+- **SCRIPT-10 · P3.** Python `replace_range` uses `str.splitlines()`, which also splits on `\v`, `\f`, `\x1c`–`\x1e`, `\x85`, U+2028 and U+2029, so its line numbers can differ from the CR/LF/CRLF rule.
+- **MENU-02 · P3 · unconfirmed.** The menu block is an exact path match; shortcut-suffixed paths, the macOS application-menu quit and project-switch items were not checked. `ExecuteCode`'s substring denylist does not catch `ExecuteMenuItem("File/Exit")`, `Environment.Exit` or `Process.GetCurrentProcess().Kill()`; consent is required, so this is defense in depth.
+
+### Earlier follow-ups (now fixed above)
 
 - **INPUT-03 · P3.** Other tools still accept ignored inputs: texture modify/gradient/noise fields, `screenshot_multiview` batch and non-capture fields, asset search with both `asset_type` and `filter_type`, and physics `apply_force` explosion fields with a normal force. The INPUT-02 refusals live in Python adapters, so `batch_execute` and raw routes still accept the ignored keys.
 - **EDIT-15 · P3.** `VfxGraphAssets.FindTemplate` uses `guids[0]` and unsorted files. Template selection depends on database order.
@@ -242,7 +267,7 @@ The release notes of every updated Python package, FastMCP and the held Unity pa
 ### Carried-forward and unconfirmed
 
 - **FOLLOW-03 remains open.** Production `_maybe_autoselect_instance` with a recording hub and stdio pool logged "falling back to stdio" for both `ConnectionError` and `RuntimeError` with one HTTP read and zero stdio reads. Successful HTTP selection and the genuine stdio error were correct controls.
-- **MENU-01 · unconfirmed.** `ExecuteMenuItem` blocks only `File/Quit`. If the Windows Editor exposes quit as `File/Exit`, it bypasses the documented block. Needs an inspect call on a Windows Editor; consent is already required.
+- **MENU-01 · unconfirmed.** `ExecuteMenuItem` blocks only `File/Quit`. If the Windows Editor exposes quit as `File/Exit`, it bypasses the documented block. Needs an inspect call on a Windows Editor; consent is already required. Fixed by blocking `File/Exit` in `9e71abf`; see [follow-up fixes](#follow-up-fixes).
 - **Earlier open coverage.** The physical and platform rows in [verification and coverage left open](#verification-and-coverage-left-open) are unchanged by this pass.
 
 ### Optional proposals
