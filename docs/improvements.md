@@ -1,5 +1,72 @@
 # Unity MCP improvement record
 
+## Implementation of the December 7 review
+
+**December 7, 2026 (Asia/Seoul).** Fixes for the 23 entries reviewed at `d940640a4`, FOLLOW-03 and the package refresh are on branch `claude/project-thread-8nt75d` (PR #359 to `beta`), from `8b8c162` to `d5cf385`. After each family of fixes an independent read-only reviewer checked correctness, side effects and unchanged callers sharing the same cause. Each confirmed omission was fixed in the same unit, and the table names the review follow-up commits.
+
+**Disposition.** Python-only entries whose trigger and neighboring control passed at the public boundary are **closed**: SCRIPT-02, SCRIPT-08, INPUT-02, CLIENT-07, CLIENT-10, SETUP-04, SETUP-05 and FOLLOW-03. Every entry that changed C# is **fixed, awaiting native verification** and stays open: EDIT-10 to EDIT-14, SCRIPT-01, SCRIPT-03 to SCRIPT-07, INPUT-01, CLIENT-08, CLIENT-09, SETUP-02 and SETUP-03. Their EditMode tests were written but not run. The repository compile gate checks them on CI. MENU-01 remains unconfirmed. New follow-ups are INPUT-03, EDIT-15, SCRIPT-09, SETUP-06 and CLIENT-11.
+
+**Environment and verification.** Linux container, Python 3.13, locked dev environment. No Unity Editor, .NET SDK, PowerShell or Docker daemon. Installing a .NET SDK to run CSharpier locally was not permitted in this session.
+
+| Check | Result |
+| --- | --- |
+| Server suite `pytest tests/ -W error -n 4` on `d5cf385` | **Executed.** 18667 passed, 66 skipped. Seven errors in `test_large_result_gzip.py` need a local `dotnet`; they fail identically before these changes. |
+| `tools/tests` | **Executed.** 129 failures and errors, identical before and after the dependency refresh. They need full Git history, release evidence or source pins that the shallow clone lacks. The changed suites (`test_mcp_source.py`, `test_distribution_inputs.py`, `test_bench_transport_diagnostic.py`) passed. |
+| Generated references | **Executed.** `generate_docs_reference.py --check`, `generate_declared_action_contracts.py --check`, `generate_tool_capabilities.py --check` and `generate_sdk_compatibility.py` agree. |
+| C# compile | **CI only.** "Compile Check (no license)" found UNT0007 (`??` on a Unity object) in `ParticleControl.cs`; fixed in `c9ec0d8`. |
+| C# formatting | **CI only, failing on `c9ec0d8`.** CSharpier 1.4.1 reported nine changed C# files. It cannot run here and the job prints no diff. |
+| Native EditMode and PlayMode | **Not run.** No licensed Editor. Every new C# test is unexecuted. |
+| Installed-wheel SDK comparison | **Not run locally.** The `dependency-sdk-comparison` workflow runs it. `validate()` passed against synthetic arm results. |
+
+### Fixes by family
+
+| Item | Change and evidence | Status |
+| --- | --- | --- |
+| EDIT-10 / EDIT-11, first-match resolvers | VFX, ProBuilder, Animator control, clip/controller creation, component fallback, rigidbody/simulation reads and UI Toolkit attach, modify, tree and render now use `ResolveMutationTarget` or refuse unknown methods and ambiguity. `ManageVFX` refuses selector keys inside `properties`. Combine/merge refuse duplicate resolved targets. Review added simulation and reference targets and widened the scan. `test_editor_target_resolver_inventory.py` fails when an Editor file calls `FindByTarget`/`ResolveGameObject` without a classification. `69d909e`, `a167e45`, `c9ec0d8`. [Inventory](../Server/tests/test_editor_target_resolver_inventory.py) · [Particle tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ParticleWriteIntegrityTests.cs) | Fixed; native unverified |
+| EDIT-12, localization sibling saves | `set_string_entry` and `set_fallbacks` refuse while another object in the file is dirty, before applying and again before saving. `3ebfae0`, `5728406`. [Tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/LocalizationIntegrityTests.cs) | Fixed; native unverified |
+| EDIT-13, shared PanelSettings render | An immediate render always restores the previous target and clears the dirty flag when the panel was clean before. The deferred warm-up path does the same. The path form renders through an unsaved `HideAndDontSave` copy of the first PanelSettings under `Assets` in ordinal order, and does not persist its target. `591f891`. [Render tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/UIRenderEvidenceTests.cs) | Fixed; native unverified |
+| EDIT-14, re-attach defaults | Re-attach keeps the existing PanelSettings and `sort_order` unless supplied. A new component falls back deterministically to `Assets`. The response reports the actual order. `591f891`. [Attach test](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ManageUITests.cs) | Fixed; native unverified |
+| SCRIPT-01, line rule | Search, windowed reads, CLI `code search` and the brace lexer use CR, LF and CRLF only. Review extended the rule to structural inserts, overlap checks, warnings and diffs. `0b3bfcd`, `88a72a8`. [Python tests](../Server/tests/test_script_uri_identity.py) | Fixed; native unverified |
+| SCRIPT-02, traversal | The shared locator refuses `..`, encoded dots, empty and non-`Assets` directories before normalizing. Zero sends for every listed form; ordinary paths still work. `8b8c162`. | Closed |
+| SCRIPT-03 to SCRIPT-05 | The implicit `anchor_insert` duplicate skip was removed. Reversed ranges are refused in Python and C#. Same-position edits apply in request order. `feb2e95`, `88a72a8`. [C# contracts](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ManageScriptTextEditContractTests.cs) | Fixed; native unverified |
+| SCRIPT-06 | The brace lexer ends `//` comments at CR and LF. `0b3bfcd`. | Fixed; native unverified |
+| SCRIPT-07 | Direct script writes refuse UTF-16/32 sources. Shader `update` accepts `expected_bytes_sha256` from the read. `7ef2157`. [Shader tests](../Server/tests/test_shader_boundary_regressions.py) | Fixed; native unverified |
+| SCRIPT-08 | `precondition_sha256` is described as required by the Editor. `7ef2157`. | Closed |
+| INPUT-01 | `name` used as the target alias is removed before planning. Conflicting `name` and `new_name` return `conflicting_rename` before target resolution. `8f6895f`, `9cc7335`. [Modify tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ManageGameObjectModifyTests.cs) | Fixed; native unverified |
+| INPUT-02 | Python adapters refuse every listed ignored input, plus the review's additions: component index/instance on add, `properties` on remove, the full set of duplicate-ignored fields, `offset` on modify and `name`/`path` on `get_hierarchy`. The `preview_structure` `undo_name` forwarding was reverted because the Editor ignores it there. `8f6895f`, `9cc7335`. [Outgoing-request tests](../Server/tests/test_ignored_inputs_refused.py) | Closed (other tools: INPUT-03) |
+| CLIENT-07 | Text and table output render every row when a continuation is printed. Nested, offset and `has_more` continuations are detected up to three levels deep. The scene hierarchy no longer prints a second table. `6fbbe10`, `8498979`. [CLI tests](../Server/tests/test_cli_table_rendering.py) | Closed |
+| CLIENT-08 | Counted reads keep the newest matches in chronological order; paged `total` is described as a lower bound. `e1a9e70`, `8498979`. [Projection test](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ConsoleProjectionTests.cs) | Fixed; native unverified |
+| CLIENT-09 | `LocalHttpAuth.EscapePowerShellSingleQuoted` doubles U+0027 and U+2018–U+201B and serves both builders. `test_powershell_quote_escaping_inventory.py` fails on a new builder that escapes only the ASCII quote. `db6ffc7`. | Fixed; native unverified |
+| CLIENT-10 | `manage_profiler targets` allows 256 in the schema; the UI hash limit says 8 MiB. Tested through the FastMCP schema. `1d7dd61`. [Bounds test](../Server/tests/test_published_bounds_match_editor.py) | Closed |
+| SETUP-02 | Codex Configure replaces only the owned entry, keeps comments, BOM and line endings, and skips unchanged writes. An inline entry is normalized instead of throwing. `313ae4f`, `d6a8622`. [Codex tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Helpers/CodexConfigHelperTests.cs) | Fixed; native unverified |
+| SETUP-03 | JSON, Codex, OpenCode and Claude CLI status compare the generated startup profile and report a mismatch. `313ae4f`, `d6a8622`. | Fixed; native unverified |
+| SETUP-04 | `mcp_source.py` reads `utf-8-sig`, writes atomically and keeps file permissions. `scene_edits.py` reads BOM files. `ef44aca`, `d6a8622`. [Tests](../tools/tests/test_mcp_source.py) | Closed |
+| SETUP-05 | Compose publishes on `127.0.0.1` and mounts the token directory. A distribution test asserts the host address. `ef44aca`. Running the container was not possible. | Closed |
+| FOLLOW-03 | HTTP auto-selection failures are logged as HTTP outcomes. `1d7dd61`. [Transport test](../Server/tests/test_transport_characterization.py) | Closed |
+
+### Package refresh
+
+The release notes of every updated Python package, FastMCP and the held Unity packages were reviewed. Details are in the [December 7 dependency review](development/dependency-refresh-2026-12-07.md).
+
+- **Python lock.** 16 packages moved; floors rose for httpx, uvicorn, regex and pylint. `e295d69`.
+- **FastMCP 4.2.7.** Adopted with the SDK manifest, the transport benchmark allow-list and the installed-wheel comparison (previous arm 4.2.6). The new `http_app(max_request_body_size=...)` argument is forwarded by the project override. A regression shows the outer ingress refuses a body over a smaller configured ceiling without reading it. `d5cf385`.
+- **Held.** Unity Test Framework 1.5+ and Editor Coroutines 1.1.0 need a newer Editor than the 2021.3 floor. Advancing the launcher source pin needs a merged server commit.
+
+### New follow-ups
+
+- **INPUT-03 · P3.** Other tools still accept ignored inputs: texture modify/gradient/noise fields, `screenshot_multiview` batch and non-capture fields, asset search with both `asset_type` and `filter_type`, and physics `apply_force` explosion fields with a normal force. The INPUT-02 refusals live in Python adapters, so `batch_execute` and raw routes still accept the ignored keys.
+- **EDIT-15 · P3.** `VfxGraphAssets.FindTemplate` uses `guids[0]` and unsorted files. Template selection depends on database order.
+- **SCRIPT-09 · P3.** Structural `apply_structure` with a `preview_id` sends the default undo name instead of the preview's. The CLI shader command has no `expected_bytes_sha256`. `re.MULTILINE` anchors do not match after CR-only line ends.
+- **SETUP-06 · P3.** `HttpEndpointUtility` does not handle `UnauthorizedAccessException` for a root-owned token from the container. `tools/unity_windows_ci.py` still escapes only the ASCII quote. `ManagePackages` drops a manifest BOM on rewrite. The Tommy dotted-key snapshot in `ClientConfigurationChangeService` is unchanged. A global client config shared by projects using different profiles reports a mismatch in one of them.
+- **CLIENT-11 · P3.** A render's cached RenderTexture asset under `Assets/UI` stays for up to 60 idle seconds after a deferred render, and an immediate render can return stale pixels before the panel repaints.
+
+### Deliberate differences and behavior changes
+
+- Direct edits keep dropping a UTF-8 BOM; they now refuse UTF-16/32 instead of converting.
+- The Roslyn line rule and the CLI non-`Assets` locator keep their separate contracts.
+- `by_tag`, `by_layer` and `by_component` mutation targets now refuse ambiguity. A Prefab Stage refuses main-scene `by_id` targets. DontDestroyOnLoad targets are not verified.
+- A hand-written JSON entry with `args` but no `command` now reports a profile mismatch.
+
 ## Review at `d940640a4`
 
 **December 7, 2026 (Asia/Seoul).** Reviewed revision `d940640a43086fb61fc1377b83744f59517c4bd8` on branch `claude/project-thread-8nt75d`, identical in content to `origin/beta`. The previous record entry was written at this same revision, so no product code changed since the December 4 implementation. This pass therefore started from the items that record left open (FOLLOW-03, the coverage gaps and OPT-01/OPT-02) and then reviewed areas that no earlier pass had named: HTTP security, UI tooling, optional-package authoring writers, script and file tools, Python/C# parameter parity and paging, client configuration and packaging, and asset generation, Blender, profiler and menu execution.
