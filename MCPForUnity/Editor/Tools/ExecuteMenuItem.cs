@@ -20,8 +20,9 @@ namespace MCPForUnity.Editor.Tools
     /// </summary>
     public static class ExecuteMenuItem
     {
-        // Basic blacklist to prevent execution of disruptive menu items.
-        private static readonly HashSet<string> _menuPathBlacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "File/Quit" };
+        // Basic blacklist to prevent execution of disruptive menu items. The Windows and Linux
+        // Editors name the quit item File/Exit.
+        private static readonly HashSet<string> _menuPathBlacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "File/Quit", "File/Exit" };
         private const string ConsolePath = "Window/General/Console";
         private static readonly HashSet<Observation> Observations = new();
         private static int _activeObserverCount;

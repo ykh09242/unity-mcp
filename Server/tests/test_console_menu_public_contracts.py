@@ -70,6 +70,7 @@ cases = [
     (['menu', 'Fixture/Action'], 'execute_menu_item', {'menu_path': 'Fixture/Action'}),
     (['menu', ''], 'execute_menu_item', {'menu_path': ''}),
     (['menu', 'File/Quit'], 'execute_menu_item', {'menu_path': 'File/Quit'}),
+    (['menu', 'File/Exit'], 'execute_menu_item', {'menu_path': 'File/Exit'}),
 ]
 for args, command, expected in cases:
     for failed, wrapped in ((False, False), (False, True), (True, False), (True, True)):
@@ -172,7 +173,7 @@ console_cases = [
 ]
 menu_cases = [({}, {}), ({'menu_path': None}, {}),
               *[({'menu_path': value}, {'menuPath': value})
-                for value in ('', ' ', 'Fixture/Action', 'File/Quit')]]
+                for value in ('', ' ', 'Fixture/Action', 'File/Quit', 'File/Exit')]]
 
 def model_response(response):
     return {'success': response['success'], 'message': response.get('message'),

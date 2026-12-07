@@ -403,7 +403,7 @@ namespace MCPForUnityTests.Editor.Tools.Characterization
         [Test]
         public void HandleCommand_ExecuteMenuItem_BlacklistsQuit()
         {
-            // Current behavior: File/Quit is blacklisted for safety
+            // Current behavior: File/Quit and File/Exit are blacklisted for safety
             var result = ExecuteMenuItem.HandleCommand(new JObject { ["menuPath"] = "File/Quit" });
             var jo = ToJO(result);
             Assert.IsFalse((bool)jo["success"], "Quit should be blocked");

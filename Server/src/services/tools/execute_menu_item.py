@@ -27,7 +27,7 @@ ALL_ACTIONS = ["execute", "inspect", "exists", "evaluate_availability"]
         "run project validation callbacks and requires read, edit and run grants plus Editor consent. "
         "Default execution reports invocation only; arbitrary completion and modal handling "
         "are not guaranteed. Only Window/General/Console supports console_window_open observation. "
-        "CONTEXT execution is unsupported and File/Quit is blocked. Inspection and observation "
+        "CONTEXT execution is unsupported and File/Quit and File/Exit are blocked. Inspection and observation "
         "require native support; unsupported peers refuse without falling back to execution."
     ),
     annotations=ToolAnnotations(
