@@ -23,6 +23,15 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 findParams = new JObject { ["searchInactive"] = true };
             }
 
+            string name = @params["name"]?.ToString();
+            string newName = @params["new_name"]?.ToString() ?? @params["newName"]?.ToString();
+            if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(newName) && name != newName)
+                return new ErrorResponse(
+                    $"Both name '{name}' and new_name '{newName}' request a rename. Supply one. No changes from this request were applied.",
+                    new { code = "conflicting_rename" }
+                );
+            name = string.IsNullOrEmpty(name) ? newName : name;
+
             var targetError = ManageGameObjectCommon.ResolveMutationTarget(targetToken, searchMethod, out GameObject targetGo, findParams);
             if (targetError != null)
                 return targetError;
@@ -59,14 +68,6 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 return new ErrorResponse(e.Message);
             }
 
-            string name = @params["name"]?.ToString();
-            string newName = @params["new_name"]?.ToString() ?? @params["newName"]?.ToString();
-            if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(newName) && name != newName)
-                return new ErrorResponse(
-                    $"Both name '{name}' and new_name '{newName}' request a rename. Supply one. No changes from this request were applied.",
-                    new { code = "conflicting_rename" }
-                );
-            name = string.IsNullOrEmpty(name) ? newName : name;
             var stage = PrefabStageUtility.GetCurrentPrefabStage();
             if (!string.IsNullOrEmpty(name) && name != targetGo.name && stage != null && stage.prefabContentsRoot == targetGo)
                 return new ErrorResponse(

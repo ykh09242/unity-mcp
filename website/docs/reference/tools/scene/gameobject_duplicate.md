@@ -26,7 +26,7 @@ Duplicate a GameObject with optional name, parent and position changes.
 | `name` | `str \| None` | — | GameObject name for 'create' (initial name) and 'modify' (rename) actions. |
 | `parent` | `str \| int \| None` | — | Parent name, path or exact integer instance ID for create, modify and duplicate. |
 | `position` | `list[float] \| dict[str, float] \| str \| None` | — | Position as [x, y, z] array, {x, y, z} object, or JSON string |
-| `new_name` | `str \| None` | — | New name for 'duplicate' (default: SourceName_Copy) or the rename for 'modify'. A modify request whose name and new_name differ is refused. |
+| `new_name` | `str \| None` | — | New name for 'duplicate' (default: SourceName_Copy) or the rename for 'modify'. With an explicit target, modify refuses a name and new_name that differ; when name is the target alias, new_name is the rename. |
 | `offset` | `list[float] \| str \| None` | — | Offset from original/reference position as [x, y, z] array (list or JSON string) |
 | `refresh_if_dirty` | `bool` | — | Set false to skip optional asset refreshes before this command. True preserves the operation's existing refresh policy and permissions. |
 | `unity_instance` | `str \| int \| None` | — | Target Unity instance for this call: Name@hash or hash prefix; an integer selects only that exact port over stdio and is rejected over HTTP. Read mcpforunity://instances for available targets. Omit to use the legacy active selection or the sole available instance. |

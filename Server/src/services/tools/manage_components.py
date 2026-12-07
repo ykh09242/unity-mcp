@@ -139,8 +139,9 @@ async def manage_components(
                 "success": False,
                 "message": "Use either component_index or component_instance_id, not both.",
             }
-        if action == "add" and (component_index is not None or component_instance_id is not None):
-            return {"success": False, "message": "add cannot select an existing component."}
+
+    if action == "add" and (component_index is not None or component_instance_id is not None):
+        return {"success": False, "message": "add cannot select an existing component."}
 
     if action not in {"add", "remove", "set_property"}:
         return {

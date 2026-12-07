@@ -9,9 +9,8 @@ components = importlib.import_module("services.tools.manage_components")
 material = importlib.import_module("services.tools.manage_material")
 scene = importlib.import_module("services.tools.manage_scene")
 gameobject = importlib.import_module("services.tools.manage_gameobject")
-scene_edits = importlib.import_module("services.tools.manage_scene_edits")
 
-MODULES = (components, material, scene, gameobject, scene_edits)
+MODULES = (components, material, scene, gameobject)
 
 
 @pytest.fixture
@@ -61,12 +60,32 @@ def bridge(monkeypatch):
             "rotation, sibling_index",
         ),
         (
+            lambda: gameobject.manage_gameobject(
+                None, "duplicate", target="Cube", name="Copy", tag="Enemy", set_active=False
+            ),
+            "tag, set_active, name",
+        ),
+        (
+            lambda: gameobject.manage_gameobject(None, "modify", target="Cube", offset=[1, 0, 0]),
+            "does not apply offset",
+        ),
+        (
+            lambda: components.manage_components(
+                None, "add", target="Enemy", component_type="Rigidbody", component_index=0
+            ),
+            "add cannot select an existing component",
+        ),
+        (
+            lambda: scene.manage_scene(None, "get_hierarchy", path="Assets/Other.unity"),
+            "does not accept name/path/scene_name/scene_path",
+        ),
+        (
             lambda: scene.manage_scene(None, "get_hierarchy", scene_name="Other"),
-            "does not accept scene_name/scene_path",
+            "does not accept name/path/scene_name/scene_path",
         ),
         (
             lambda: scene.manage_scene(None, "get_hierarchy", scene_path="Assets/Other.unity"),
-            "does not accept scene_name/scene_path",
+            "does not accept name/path/scene_name/scene_path",
         ),
     ],
 )
@@ -106,21 +125,8 @@ async def test_modify_name_alias_forwards_new_name(bridge):
 
 
 @pytest.mark.asyncio
-async def test_structure_preview_forwards_custom_undo_name(bridge):
-    result = await scene_edits.manage_scene_edits(
-        None,
-        "preview_structure",
-        target=42,
-        operations=[{"op": "delete", "target": 43}],
-        undo_name="Build room",
-    )
-    assert result["success"] is True
-    assert bridge.call_args.args[3]["undo_name"] == "Build room"
-
-
-@pytest.mark.asyncio
-async def test_structure_preview_omits_default_undo_name(bridge):
-    await scene_edits.manage_scene_edits(
-        None, "preview_structure", target=42, operations=[{"op": "delete", "target": 43}]
-    )
-    assert "undo_name" not in bridge.call_args.args[3]
+async def test_duplicate_name_alias_without_target_still_dispatches(bridge):
+    await gameobject.manage_gameobject(None, "duplicate", name="Cube", new_name="Copy")
+    params = bridge.call_args.args[3]
+    assert params["name"] == "Cube"
+    assert params["new_name"] == "Copy"

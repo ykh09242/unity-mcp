@@ -299,7 +299,8 @@ async def manage_gameobject(
     new_name: Annotated[
         str,
         "New name for 'duplicate' (default: SourceName_Copy) or the rename for 'modify'. "
-        "A modify request whose name and new_name differ is refused.",
+        "With an explicit target, modify refuses a name and new_name that differ; "
+        "when name is the target alias, new_name is the rename.",
     ]
     | None = None,
     offset: Annotated[
@@ -352,6 +353,11 @@ async def manage_gameobject(
             "success": False,
             "message": f"Action '{action}' requires parameter 'target' or its 'name' alias.",
         }
+    if action == "modify" and offset is not None:
+        return {
+            "success": False,
+            "message": "modify does not apply offset; use position, or move_relative for a relative move.",
+        }
     if action == "duplicate":
         ignored = [
             field
@@ -362,13 +368,26 @@ async def manage_gameobject(
                 ("sibling_index", sibling_index),
                 ("world_position_stays", world_position_stays),
                 ("detach", detach),
+                ("tag", tag),
+                ("layer", layer),
+                ("set_active", set_active),
+                ("is_static", is_static),
+                ("components_to_add", components_to_add),
+                ("components_to_remove", components_to_remove),
+                ("component_properties", component_properties),
+                ("primitive_type", primitive_type),
+                ("save_as_prefab", save_as_prefab),
+                ("prefab_path", prefab_path),
+                ("prefab_folder", prefab_folder),
+                # name is only the target alias when target is omitted; new_name names the copy.
+                ("name", name if target is not None else None),
             )
             if value is not None
         ]
         if ignored:
             return {
                 "success": False,
-                "message": "duplicate accepts new_name, position, offset and parent; it does not apply "
+                "message": "duplicate accepts target, new_name, position, offset and parent; it does not apply "
                 + ", ".join(ignored)
                 + ". Modify the duplicate afterwards.",
             }
