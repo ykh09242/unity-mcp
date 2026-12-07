@@ -69,15 +69,16 @@ readback without a capture ID. Assigning a target does not prove that UI Toolkit
 has painted it. An immediate call restores the panel's previous target, and its
 previous clean state, before it returns, so other documents on the same
 PanelSettings keep drawing on screen and a later save cannot persist the render
-target. A cached target can still hold pixels painted by an earlier capture, so
-an immediate image is not proof of the current UI. Use `warmup_updates` when the
+target. Every capture releases its render target when it finishes, so a later
+call never reads pixels painted for an earlier one. An immediate image is still
+not proof of the current UI. Use `warmup_updates` when the
 image must include painted content. Deferred warmup marks the panel dirty when it
 restores the target, because other commands or a save can run during warmup.
 
 The UXML `path` form renders through an unsaved copy of the first PanelSettings
 under `Assets` by path (or a new unsaved one), so no project PanelSettings or live
-UI is retargeted and its render target is never written to the project. A component target keeps a cached render target asset under `Assets/UI`
-for up to 60 idle seconds after the call; the panel no longer references it.
+UI is retargeted and its render target is never written to the project. A component target writes a render target asset under `Assets/UI`
+for the duration of the call and deletes it before the call, or the deferred capture, completes.
 
 To wait before a single readback, supply `warmup_updates` from **1 to 4** on the
 start request. It returns `capture_id`; poll or cancel that ID exactly as above.
@@ -103,7 +104,7 @@ image is downscaled:
 | --- | --- |
 | `capture_source` | `panel_render_texture` in Edit mode; `game_view` in Play mode. |
 | `full_game_view` | True only for the composited Game view. Target metadata does not imply a crop. |
-| `readiness` | `target_just_assigned` for immediate Edit capture (`existing_target_readback` only if the panel still points at the cached target when the call starts); `bounded_editor_updates_elapsed` for deferred Edit capture; `end_of_frame_capture` for Play capture. |
+| `readiness` | `target_just_assigned` for immediate Edit capture (`existing_target_readback` only if an interrupted cleanup left a target of the same size); `bounded_editor_updates_elapsed` for deferred Edit capture; `end_of_frame_capture` for Play capture. |
 | `warmup_updates_requested`, `warmup_updates_observed` | Bounded Edit update counts, not a count of proven repaint completions. |
 | `ui_repaint_completion` | `not_observed`; no UI Toolkit completion callback is inferred. |
 | `hasContent` | Legacy Boolean: at least one image pixel has nonzero alpha. It is not a UI-presence verdict. |

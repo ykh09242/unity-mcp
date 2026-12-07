@@ -1608,7 +1608,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 try
                 {
-                    FinishPanelRender(PanelId, Panel, Target, !ReferenceEquals(TemporarySettings, null));
+                    FinishPanelRender(PanelId, Panel, Target, true);
                 }
                 finally
                 {
@@ -2075,12 +2075,8 @@ namespace MCPForUnity.Editor.Tools
                         s_panelsCleanBeforeRender.Add(psId);
                 }
 
-                // Check if we already have a persistent RT assigned to this PanelSettings.
-                // If the RT exists and its size matches, the panel has been rendering into it.
-                // If not, create one and assign it — content will be available on the next call.
-                // Look up from our cache rather than panelSettings.targetTexture,
-                // because we set targetTexture = null after each successful read
-                // to restore on-screen rendering.  The RT itself stays alive in s_panelRTs.
+                // Every finished render releases its target, so a cached RT exists here only when a cleanup
+                // path left one behind. Its size is still checked before it is reused.
                 bool rtJustAssigned = false;
                 RenderTexture rt = null;
 
@@ -2298,7 +2294,9 @@ namespace MCPForUnity.Editor.Tools
                     {
                         // Immediate Edit readback restores the panel's previous target and dirty state now, so
                         // other documents keep drawing on screen and a later save cannot persist the render target.
-                        FinishPanelRender(renderPanelId, renderPanel, renderTarget, !ReferenceEquals(tempPs, null));
+                        // The target is released too: the detached panel never repaints it, so reuse would only
+                        // return an earlier capture's pixels.
+                        FinishPanelRender(renderPanelId, renderPanel, renderTarget, true);
                     }
                     finally
                     {

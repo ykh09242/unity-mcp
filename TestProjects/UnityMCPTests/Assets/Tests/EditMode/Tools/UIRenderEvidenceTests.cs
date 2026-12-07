@@ -118,48 +118,38 @@ namespace MCPForUnityTests.EditMode.Tools
             AssetDatabase.SaveAssetIfDirty(sentinel);
             Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sentinel, out string guid, out long localId));
             byte[] originalBytes = File.ReadAllBytes(sentinelPath);
-            var clock = typeof(ManageUI).GetField("s_renderCacheClock", StaticPrivate);
-            object previousClock = clock.GetValue(null);
-            double now = 1000;
+            var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
             try
             {
-                clock.SetValue(null, (Func<double>)(() => now));
                 var cold = Send(fixture.Request("collision-cold.png", 0));
                 Assert.IsTrue(cold.Value<bool>("success"), cold.ToString());
+                Assert.IsFalse(cache.ContainsKey(panelId), "An immediate render releases its target before it returns.");
                 AssertSentinel();
-                var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
-                var first = cache[panelId];
-                string firstPath = AssetDatabase.GetAssetPath(first);
-                Assert.That(firstPath, Does.StartWith("Assets/UI/"));
-                Assert.AreNotEqual(sentinelPath, firstPath);
 
                 var resize = fixture.Request("collision-resize.png", 0);
                 resize["width"] = 32;
                 var resized = Send(resize);
                 Assert.IsTrue(resized.Value<bool>("success"), resized.ToString());
-                Assert.IsTrue(first == null, "Resizing releases the previous owned target.");
-                Assert.AreNotSame(first, cache[panelId]);
-                Assert.AreEqual(32, cache[panelId].width);
+                Assert.IsFalse(cache.ContainsKey(panelId));
                 AssertSentinel();
 
                 var warmup = fixture.Request("collision-cancel.png");
                 warmup["width"] = 32;
                 var started = Send(warmup);
                 Assert.IsTrue(started.Value<bool>("success"), started.ToString());
+                var pendingTarget = cache[panelId];
+                string pendingPath = AssetDatabase.GetAssetPath(pendingTarget);
+                Assert.That(pendingPath, Does.StartWith("Assets/UI/"));
+                Assert.AreNotEqual(sentinelPath, pendingPath);
                 warmup["capture_id"] = started["data"]["capture_id"];
                 warmup["cancel_capture"] = true;
                 Assert.IsTrue(Send(warmup).Value<bool>("success"));
-                AssertSentinel();
-                var idleTarget = cache[panelId];
-                string idlePath = AssetDatabase.GetAssetPath(idleTarget);
-                now += 61;
-                Invoke("CleanupIdlePanelTargets");
                 Assert.IsFalse(cache.ContainsKey(panelId));
-                Assert.IsTrue(idleTarget == null);
-                Assert.IsNull(AssetDatabase.LoadMainAssetAtPath(idlePath));
+                Assert.IsTrue(pendingTarget == null);
+                Assert.IsNull(AssetDatabase.LoadMainAssetAtPath(pendingPath));
                 AssertSentinel();
 
-                Assert.IsTrue(Send(fixture.Request("collision-global.png", 0)).Value<bool>("success"));
+                Assert.IsTrue(Send(fixture.Request("collision-global.png")).Value<bool>("success"));
                 var globalTarget = cache[panelId];
                 string globalPath = AssetDatabase.GetAssetPath(globalTarget);
                 Invoke("CleanupRenderTextures");
@@ -170,7 +160,6 @@ namespace MCPForUnityTests.EditMode.Tools
             }
             finally
             {
-                clock.SetValue(null, previousClock);
                 CleanupOwnedState();
                 AssetDatabase.DeleteAsset(sentinelPath);
                 if (createdFolder && Directory.GetFileSystemEntries("Assets/UI").Length == 0)
@@ -192,18 +181,15 @@ namespace MCPForUnityTests.EditMode.Tools
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ReplacingOwnedRenderAssetPreservesReplacementDuringCleanup(bool idle)
+        public void ReplacingOwnedRenderAssetPreservesReplacementDuringCleanup(bool cancel)
         {
             fixture = new Fixture(Color.clear);
-            var clock = typeof(ManageUI).GetField("s_renderCacheClock", StaticPrivate);
-            object previousClock = clock.GetValue(null);
-            double now = 1000;
             string path = null;
             try
             {
-                clock.SetValue(null, (Func<double>)(() => now));
-                var response = Send(fixture.Request("replace-owned.png", 0));
-                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                var request = fixture.Request("replace-owned.png");
+                var started = Send(request);
+                Assert.IsTrue(started.Value<bool>("success"), started.ToString());
                 int panelId = fixture.Panel.GetInstanceIDCompat();
                 var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
                 var previous = cache[panelId];
@@ -214,8 +200,14 @@ namespace MCPForUnityTests.EditMode.Tools
                 byte[] bytes = File.ReadAllBytes(path);
                 Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(replacement, out string guid, out long localId));
                 Assert.IsTrue(previous == null, "The previous cached native object is destroyed by replacement.");
-                now += 61;
-                Invoke(idle ? "CleanupIdlePanelTargets" : "CleanupRenderTextures");
+                if (cancel)
+                {
+                    request["capture_id"] = started["data"]["capture_id"];
+                    request["cancel_capture"] = true;
+                    Assert.IsTrue(Send(request).Value<bool>("success"));
+                }
+                else
+                    Invoke("CleanupRenderTextures");
                 Assert.IsFalse(cache.ContainsKey(panelId));
                 Assert.IsTrue(AssetDatabase.LoadAssetAtPath<RenderTexture>(path) == replacement);
                 Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(replacement, out string actualGuid, out long actualId));
@@ -225,7 +217,6 @@ namespace MCPForUnityTests.EditMode.Tools
             }
             finally
             {
-                clock.SetValue(null, previousClock);
                 CleanupOwnedState();
                 if (path != null)
                     AssetDatabase.DeleteAsset(path);
@@ -342,7 +333,9 @@ namespace MCPForUnityTests.EditMode.Tools
             AssertEvidence(warm, false, 64, 64, 4096);
             Assert.AreEqual("bounded_editor_updates_elapsed", warm["data"].Value<string>("readiness"));
             Assert.AreEqual(4, warm["data"].Value<int>("warmup_updates_observed"));
-            Assert.AreEqual(2, Directory.GetFiles(fixture.FullFolder, "*.png").Length, "One PNG per requested capture, no hidden retry outputs.");
+            var after = Send(fixture.Request("after.png", 0));
+            Assert.AreEqual("target_just_assigned", after["data"].Value<string>("readiness"), "An immediate render never reads the warmed target again.");
+            Assert.AreEqual(3, Directory.GetFiles(fixture.FullFolder, "*.png").Length, "One PNG per requested capture, no hidden retry outputs.");
         }
 
         [Test]
@@ -575,6 +568,9 @@ namespace MCPForUnityTests.EditMode.Tools
                 );
                 Assert.IsTrue(component.Value<bool>("success"), component.ToString());
                 Assert.IsNull(panel.targetTexture, "The shared panel draws on screen again after the call.");
+                var renderCache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
+                Assert.IsFalse(renderCache.ContainsKey(panel.GetInstanceIDCompat()), "No render target outlives the call.");
+                Assert.IsEmpty(AssetDatabase.FindAssets($"RT_MCP_UI_Render_{panel.GetInstanceIDCompat()}"), "No render target asset outlives the call.");
                 Assert.IsFalse(EditorUtility.IsDirty(panel), "Render-only retargeting leaves no unsaved change.");
 
                 var pathForm = Send(
