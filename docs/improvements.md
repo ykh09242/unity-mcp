@@ -1,5 +1,199 @@
 # Unity MCP improvement record
 
+## Review at `d940640a4`
+
+**December 7, 2026 (Asia/Seoul).** Reviewed revision `d940640a43086fb61fc1377b83744f59517c4bd8` on branch `claude/project-thread-8nt75d`, identical in content to `origin/beta`. The previous record entry was written at this same revision, so no product code changed since the December 4 implementation. This pass therefore started from the items that record left open (FOLLOW-03, the coverage gaps and OPT-01/OPT-02) and then reviewed areas that no earlier pass had named: HTTP security, UI tooling, optional-package authoring writers, script and file tools, Python/C# parameter parity and paging, client configuration and packaging, and asset generation, Blender, profiler and menu execution.
+
+**Disposition.** FOLLOW-03 is still open and reproduced. Seven read-only reviewers reported 26 candidate defects. After reconciliation by cause there are 23 new confirmed entries (5 P1, 10 P2, 8 P3), one unconfirmed entry needing a native check and eight new optional proposals. No authentication, authorization or download-security gap was found. The largest family is one already recorded: writers that resolve their target with the legacy first-match resolver instead of the shared mutation resolver introduced for EDIT-04/EDIT-06.
+
+### Scope and evidence
+
+| Area | What this review exercised | Limits |
+| --- | --- | --- |
+| HTTP security and routing | Real `create_mcp_server(...)`/`http_app()` under Starlette's TestClient: 16 method/path pairs without and with a wrong token, Origin and `Sec-Fetch-Site`, duplicate token header, foreign Host, `text/plain` POST and four WebSocket handshakes. Production auto-selection with recording backends. Existing auth, admission and hosted-scoping suites **599 passed, 4 skipped**. | No new multi-user hosted probe; hosted isolation rests on code reading and those suites. Legacy stdio bridge authentication was only skimmed. |
+| UI tooling | Fake-send capture of `manage_ui`, `manage_ugui` and `capture_ui_snapshot` requests. UI suites **628 passed, 14 skipped**. Static trace of `ManageUI.cs`, `ManageUGUI.cs`, `UISourcePatch`, `CaptureUISnapshot`. | UI inventory paging internals, UGUI diagnostic actions and compound-control transactions were not traced natively. |
+| Optional-package authoring | Save-call inventory of 91 sites across terrain, navigation, timeline, VFX, ProBuilder, localization, input, input actions, netcode, addressables, sprite, texture, shader and ScriptableObject. Fake-send `manage_vfx` probe and a Python-to-C# key scan. 14 suites **288/288**. | Static C# trace only. Prefab-asset `activeInHierarchy` on the by-ID route and ProBuilder `CombineMeshes` with duplicate input are unverified. |
+| Script and file tools | Real `_split_uri`, `apply_text_edits`, `script_apply_edits`, `delete_script`, `find_in_file`, `_script_lines_and_starts` and `_preview_text_spans` with recording sends. 8 suites **307/307**. | CLI script edit path, change-set apply/recover and `manage_script_quality` internals were not traced in depth. |
+| Parity and paging | Fake-send capture for 15 core tools and the real Click CLI with 120-row fake sources. 18 suites **435/435**. Static trace of every pagination implementation for these tools. | Not every `manage_editor`/`manage_camera` C# reader; scoped `find_gameobjects` cursor resume. |
+| Client configuration and packaging | `mcp_source.py` against temporary manifests; simulated PowerShell single-quote scanning of the C# command builders; packaging suites **335 passed, 8 skipped**. 29 failures and 25 errors were all `Required local Git object/path unavailable` from the shallow clone, not product behavior. | No .NET, PowerShell or Docker daemon. `SkillSyncService` and the Roslyn installer were only skimmed. |
+| Asset generation, Blender, profiler, menu | FastMCP schema and call probe for `manage_profiler`; 432/432 related tests. Static trace of the download policy, transport, provider host pinning, recording paths and snapshot paging. | No native snapshot parsing, Mono TLS, glTF/ZIP extraction or Blender socket. |
+
+**Environment.** Linux container, Python 3.13 with the locked dev environment. No Unity Editor, .NET SDK, PowerShell or Docker daemon. Every C# observation in this section is a static trace unless an entry states otherwise. Python observations come from production functions called with controlled inputs. The probe scripts are kept outside the repository under `/tmp/review/<area>/` in the review session.
+
+### Selection: legacy first-match resolvers on write paths
+
+#### EDIT-10 · P1 · VFX, ProBuilder, Animation control, component and rigidbody paths still use the first-match resolver
+
+- **Cause.** `ObjectResolver.ResolveGameObject` and `GameObjectLookup.FindByTarget` map an unknown search method to `by_name`, take the first of `SearchGameObjects(..., maxResults: 1)` and, for an object target such as `{"find": "Assets/..."}`, load a persistent asset. The EDIT-04/EDIT-06 fix added `ResolveMutationTarget`, which refuses unknown methods, ambiguity and persistent or preview objects, but these callers never adopted it.
+- **Trigger.** Two scene objects named `Cube`; `manage_probuilder delete_faces target="Cube"` edits whichever is found first. `combine_meshes`/`merge_objects` with `["Wall","Wall"]` resolves both entries to the same object and still reports two. `manage_vfx` flattens `properties` into top-level parameters, so `properties={"target":{"find":"Assets/Prefabs/Fx.prefab"}}` reaches the persistent prefab and `properties={"search_method":"by_tga"}` becomes a name lookup, bypassing the typed Python parameters. The fake-send probe showed both payloads forwarded unchanged.
+- **Impact.** Unintended edits to a different scene object or to a prefab asset that is later saved with the project.
+- **Locations.** [ManageVfxCommon.cs](../MCPForUnity/Editor/Tools/Vfx/ManageVfxCommon.cs#L37) (every particle, line, trail and VisualEffect writer) · [ManageVFX.cs normalization](../MCPForUnity/Editor/Tools/Vfx/ManageVFX.cs#L136) · [ManageProBuilder.cs](../MCPForUnity/Editor/Tools/ProBuilder/ManageProBuilder.cs#L376) plus lines 1668 and 1881 · [AnimatorControl.cs](../MCPForUnity/Editor/Tools/Animation/AnimatorControl.cs#L52) (five writers) · `ClipCreate.cs:354`, `ControllerCreate.cs:513`, `ClipPresets.cs:64`, `ClipRoundTrip.cs:56` · [ManageComponents.cs fallback `FindTarget`](../MCPForUnity/Editor/Tools/ManageComponents.cs#L661) · [PhysicsRigidbodyOps.cs read `FindTarget`](../MCPForUnity/Editor/Tools/Physics/PhysicsRigidbodyOps.cs#L215) · `PhysicsSimulationOps.cs:199`.
+- **Different contracts.** Terrain restricts the method, requires a string target and a loaded scene, and binds writes to a revision containing the object IDs. Navigation, Input, Timeline and SpriteFullSetup use exact IDs or refuse ambiguity. `AnimatorRead`, `PhysicsValidationOps` and the rigidbody/simulation read paths are reads; their first-match result can still report a different object than a later write and must at least refuse unknown methods.
+- **Fix.** Route every writer listed above through `ResolveMutationTarget`. Make the reads refuse unknown methods and ambiguity. In `ManageVFX`, refuse selector keys inside `properties`. Refuse duplicate resolved targets in combine/merge.
+- **Verification.** Native EditMode matrix: two same-name objects, an unknown method, an object-form prefab target and a selector inside `properties` refuse with no changed candidate and unchanged prefab bytes; unique-name and exact-ID controls still succeed. Python tests for the selector-in-properties refusal.
+- **Done when.** No remaining Editor write path calls `FindByTarget`/`ResolveGameObject` without an ambiguity and eligibility check, checked by a repository scan that is part of the tests.
+
+#### EDIT-11 · P2 · UI Toolkit attach and element edits pick the first GameObject with the requested name
+
+- **Cause.** `attach_ui_document` resolves `{"find": target}` through `ObjectResolver`, while `detach_ui_document` uses `ResolveMutationTarget`. `modify_visual_element`, `get_visual_tree` and `render_ui` share the first-match lookup.
+- **Trigger.** Two GameObjects named `HUD`; attach by name adds a UIDocument to the first, while detach with the same input is refused as ambiguous.
+- **Locations.** [ManageUI.cs](../MCPForUnity/Editor/Tools/ManageUI.cs#L511) and lines 1015, 1946, 2524.
+- **Fix, verification, done.** Same cause and closure as EDIT-10. Duplicate-name attach is refused, attach by instance ID succeeds and the other object is unchanged.
+
+### Persistence: writes that change or save state the caller did not select
+
+#### EDIT-12 · P1 · Localization string and fallback edits save dirty sibling subassets
+
+- **Cause.** `Persist` calls `SetDirty(asset)` then `SaveAssetIfDirty(asset)`, which serializes the whole file. The pre-checks only inspect the table/locale and its shared table, and the revision hashes the main object. `set_asset_entry` in the same tool already refuses dirty siblings through `HasDirtySibling`.
+- **Trigger.** A StringTable or Locale file containing a subasset with unsaved edits; `set_string_entry` or `set_fallbacks` with a fresh revision writes the sibling's pending edit too. This is the EDIT-01 shape in a writer that review did not reach.
+- **Locations.** [ManageLocalization.cs Persist](../MCPForUnity/Editor/Tools/Localization/ManageLocalization.cs#L891) and its rollback save · [Guarded sibling action](../MCPForUnity/Editor/Tools/Localization/LocalizationAssetEdits.cs#L75).
+- **Fix.** Refuse before `apply()` when any object at the path other than the target is dirty, using `AssetPathUtility.PendingAssetEdits`; recheck before the save and in the rollback save.
+- **Verification and done.** Mirror the existing asset-entry sibling tests for both actions: refusal with unchanged bytes and a still-dirty sibling, then success after an explicit save, and a clean control.
+
+#### EDIT-13 · P1 · Edit-mode `render_ui` retargets a shared PanelSettings asset and creates a project RenderTexture
+
+- **Cause.** The render path creates `Assets/UI/RT_MCP_UI_Render_<id>.renderTexture` and assigns it to the panel's real PanelSettings asset. On success the binding is kept as a warm cache and only restored after 60 idle seconds, on detach or on domain reload. The path-only form borrows `FindAssets("t:PanelSettings")[0]` rather than a temporary PanelSettings.
+- **Trigger and impact.** During that window every document using the PanelSettings draws off-screen, any save including the one in `BuildRunner.SaveBeforeBuild` persists the RenderTexture reference, the dirty PanelSettings makes `update_panel_settings` refuse, and the path form can capture unrelated live UI in the verification image.
+- **Locations.** [ManageUI.cs render binding](../MCPForUnity/Editor/Tools/ManageUI.cs#L2090), keep-warm decision at lines 2246 and 2257, path form at 2019.
+- **Fix.** In Edit mode use a non-persistent RenderTexture and restore the previous `targetTexture` and dirty state immediately after readback; never borrow a project PanelSettings for the path form.
+- **Verification and done.** Native test with a second document on the same PanelSettings: after the call `targetTexture` is restored, the asset is not dirty, no `.renderTexture` exists under `Assets/UI` and saving leaves the file bytes unchanged.
+
+#### EDIT-14 · P2 · Re-attaching a UIDocument replaces its PanelSettings and resets its sort order
+
+- **Cause.** `sort_order` defaults to 0 and an omitted `panel_settings` becomes the first PanelSettings found in the project, and `Configure` writes both onto an existing UIDocument.
+- **Trigger.** A document with PanelSettings `GamePanel` and order 5 is re-attached with only a new `source_asset`; both values change and are saved with the scene. The parameter description says a default is created when omitted, which does not match.
+- **Locations.** [ManageUI.cs](../MCPForUnity/Editor/Tools/ManageUI.cs#L528) lines 528–568 · [UIComponentAdapter.cs](../MCPForUnity/Editor/Helpers/UIComponentAdapter.cs#L83) · [Python description](../Server/src/services/tools/manage_ui.py#L226).
+- **Fix.** Keep the current values on an existing component unless supplied; choose a fallback only for a new component, deterministically from `Assets/`.
+- **Verification and done.** Native re-attach test with two PanelSettings assets preserves both values; a new component still receives a PanelSettings.
+
+### Script coordinates and locators
+
+#### SCRIPT-01 · P1 · Search and read windows count lines differently from edits
+
+- **Cause.** Edits count only CR, LF and CRLF. `find_in_file`, CLI `code search` and windowed reads use Python `splitlines` breaks (`\v`, `\f`, `\x1c`–`\x1e`, U+0085, U+2028, U+2029). The brace lexer counts only LF.
+- **Trigger.** A form feed and a U+2028 before the target. `find_in_file` reported line 7 for `int target = 2;`; replacing line 7 overwrote `int keepB = 8;`. The precondition hash still matched because the file had not changed.
+- **Locations.** [source_lines.py](../Server/src/utils/source_lines.py#L23) · [ManageScript.cs ReadScriptWindow](../MCPForUnity/Editor/Tools/ManageScript.cs#L584) · edit side `ManageScript.cs:1560` and [manage_script.py](../Server/src/services/tools/manage_script.py#L58).
+- **Fix.** One public line rule, CR/LF/CRLF, for search, windows, edits and hints.
+- **Verification and done.** A fixture per separator shows the reported line and the edited text agree in search, windowed read and edit, with no change to other lines.
+
+#### SCRIPT-02 · P1 · `..` in a script URI is normalized away and the edit is re-rooted
+
+- **Cause.** `_split_uri` applies `posixpath.normpath` before any containment check. `Assets/Scripts/../../Foo.cs` becomes an empty directory, which the Editor maps to `Assets/Scripts`; `Assets/Editor/../../ProjectSettings/Foo.cs` becomes `Assets/ProjectSettings/Foo.cs`.
+- **Evidence.** `apply_text_edits` and `script_apply_edits` sent preview and mutation for both inputs; `delete_script` refused with `path_outside_assets`. `get_sha` and `find_in_file` share the locator.
+- **Locations.** [manage_script.py `_split_uri`](../Server/src/services/tools/manage_script.py#L202) and callers at lines 278, 1126 · [script_apply_edits.py](../Server/src/services/tools/script_apply_edits.py#L874) · [find_in_file.py](../Server/src/services/tools/find_in_file.py#L70).
+- **Fix.** Refuse `..`, empty and non-`Assets` relative directories in the shared locator before normalization.
+- **Verification and done.** All script locator tools make zero sends for `Assets/../X.cs`, `Assets/A/../../PS/X.cs` and `%2e%2e` forms; ordinary `Assets/` paths still work.
+
+#### SCRIPT-03 · P2 · `anchor_insert` silently skips text that already occurs in the class
+
+- **Cause.** The insert is skipped when its text appears anywhere in the class, with no report; a lone skip returns success with "No-op". [ManageScript.cs](../MCPForUnity/Editor/Tools/ManageScript.cs#L2700).
+- **Fix and done.** Remove the implicit skip so the insert is applied as requested; a test inserting a line identical to a sibling method's line shows it inserted.
+
+#### SCRIPT-04 · P2 · A reversed range is swapped on direct paths but refused on preview and ordered paths
+
+- **Cause.** C# `ApplyTextEdits` swaps an end before start; Python's direct paths forward it, while `_preview_text_spans` and ordered preparation refuse it. Probe: `5:1`–`3:1` reached the writer with success.
+- **Fix and done.** Refuse reversed ranges in Python before reading and in C#; zero writes on both tools with and without preview.
+
+#### SCRIPT-05 · P2 · Inserts at the same position are applied in reverse request order
+
+- **Cause.** Spans are sorted by start descending with a stable sort, so later equal-start inserts land first; two `append` edits `first`, `second` produce `second\nfirst\n`. `[insert, replace]` at the same start is refused while `[replace, insert]` succeeds.
+- **Locations.** `ManageScript.cs:853`, [script_apply_edits.py](../Server/src/services/tools/script_apply_edits.py#L711).
+- **Fix and done.** Break ties by descending request index so the final text follows request order; tests for append, prepend and same-point ranges on both tools.
+
+#### SCRIPT-06 · P3 · The brace lexer ends `//` comments only at LF
+
+- **Cause.** In a CR-only file a `}` after a comment is treated as commented out, so valid edits are refused as `unbalanced_braces`. `ManageScript.cs:1671`.
+- **Fix and done.** Treat CR and the C# line terminators as line ends; a CR-only fixture edits successfully.
+
+#### SCRIPT-07 · P3 · Direct writes change encoding without saying so, and shader `update` has no caller precondition
+
+- **Cause.** `WriteScriptFile` writes UTF-8 without BOM, converting UTF-16/32 sources; ordered and change-set edits refuse UTF-16. `ManageShader.UpdateShader` replaces the file using only a digest taken inside the call.
+- **Fix and done.** Refuse non-UTF-8 sources on direct script writes as the ordered path does, and accept an optional caller digest for shader `update`; tests cover both refusals and the unchanged UTF-8 control.
+
+#### SCRIPT-08 · P3 · `apply_text_edits` presents `precondition_sha256` as optional
+
+- **Cause.** The Editor refuses every call without it (`ManageScript.cs:757`). The Python annotation and description should state that it is required and obtained with `get_sha`.
+
+### Inputs accepted but not applied
+
+#### INPUT-01 · P2 · `manage_gameobject modify` ignores `new_name` when `name` is the target alias
+
+- **Cause.** `name` is copied into `target`, and the rename then uses `name ?? new_name`, so `name="Player", new_name="Hero"` renames nothing and reports success. [GameObjectModify.cs](../MCPForUnity/Editor/Tools/GameObjects/GameObjectModify.cs#L62) · [ManageGameObject.cs](../MCPForUnity/Editor/Tools/GameObjects/ManageGameObject.cs#L85).
+- **Fix and done.** When `name` served as the target alias it is not a rename; conflicting `name` and `new_name` with an explicit target are refused. Native and Python tests for both shapes.
+
+#### INPUT-02 · P3 · Several actions forward inputs that the Editor ignores
+
+- **Cases.** `manage_components add` drops `property`/`value`; `manage_material set_renderer_color` ignores `property`; legacy `duplicate` ignores `space`, `rotation`, `scale` and `sibling_index`; `manage_scene get_hierarchy` ignores `scene_name`/`scene_path`; `manage_scene_edits preview_structure` never sends `undo_name`.
+- **Fix and done.** Each Python adapter refuses inputs the action does not consume, or maps them where the Editor has a field; outgoing-request tests per case.
+
+### Public client output
+
+#### CLIENT-07 · P2 · Human-readable CLI pages print a cursor past rows they did not display
+
+- **Cause.** The shared text renderer shows the first and last five list rows and table cells are truncated, while `gameobject find`, `scene hierarchy` text mode, `prefab hierarchy` and `asset search` still print the native continuation. Following it skipped IDs 5–44 in text and 4–49 in table for a 50-row page.
+- **Earlier passing case.** CLIENT-01's hierarchy control exercised the table loop in `scene.py`, which prints every row. Text mode and the other commands were not exercised; JSON is unaffected.
+- **Fix and done.** Render every row identifier when a continuation is printed; a real Click client following the displayed cursor visits every row in text and table.
+
+#### CLIENT-08 · P2 · `read_console` returns the oldest matches while documenting the most recent
+
+- **Cause.** The scan walks oldest first and stops at `count`; the description says "10 most recent entries". Paging `total` stops counting one row past the page. [ReadConsole.cs](../MCPForUnity/Editor/Tools/ReadConsole.cs#L407).
+- **Fix and done.** Return the last `count` matches in chronological order for non-paged reads and describe `total` as a lower bound; native test logging more than `count` entries includes the newest.
+
+#### CLIENT-09 · P2 · The C# PowerShell builders escape only the ASCII apostrophe
+
+- **Cause.** CLIENT-03 fixed Python follow-up commands. `LocalHttpAuth.BuildCommand` and `UvInstaller.BuildInstallCommand` still double only `'`, while PowerShell also closes single quotes at U+2018–U+201B. A profile path such as `C:\Users\O’Brien` breaks the generated token helper on every connection, and status still shows Configured.
+- **Locations.** [LocalHttpAuth.cs](../MCPForUnity/Editor/Helpers/LocalHttpAuth.cs#L29) · [UvInstaller.cs](../MCPForUnity/Editor/Dependencies/UvInstaller.cs#L46) · [Python fix](../Server/src/cli/utils/followup.py#L11).
+- **Fix and done.** One C# helper doubling all five quote characters, used by both builders; EditMode tests with each character.
+
+#### CLIENT-10 · P3 · Published bounds and descriptions disagree with the Editor
+
+- **Cases.** `manage_profiler targets` has `maxItems: 32` in the MCP schema while the validator and Editor accept 256; 33 and 256 targets were refused by schema with nothing sent. The existing test called the coroutine directly, bypassing the schema. `manage_ui expected_source_hash` says 1 MiB; the Editor limit is 8 MiB.
+- **Fix and done.** Align to the Editor bounds and test through the FastMCP schema.
+
+### Setup and packaging
+
+#### SETUP-02 · P2 · Codex Configure rewrites the whole `config.toml` and drops comments
+
+- **Cause.** Configure and automatic refresh parse the file with Tommy and write the whole tree, losing inline, array and trailing comments and reformatting other entries; the Preview and Unregister paths already replace only the owned entry. [CodexConfigHelper.cs](../MCPForUnity/Editor/Helpers/CodexConfigHelper.cs#L93) · [McpConfigurationHelper.cs](../MCPForUnity/Editor/Helpers/McpConfigurationHelper.cs#L186).
+- **Fix and done.** Build the new text with `ReplaceOwnedEntry` and skip unchanged writes; an EditMode fixture with comments, CRLF and BOM keeps the bytes outside the owned entry and a second Configure is byte-identical.
+
+#### SETUP-03 · P3 · Stdio status ignores the startup tool profile
+
+- **Cause.** JSON and Codex status compare only the `--from` source, so a changed tool profile still shows Configured. `JsonFileMcpConfigurator.cs:155`, `CodexMcpConfigurator.cs:118`.
+- **Fix and done.** Compare the generated profile arguments as well and report a mismatch.
+
+#### SETUP-04 · P3 · `mcp_source.py` fails on a manifest with a UTF-8 BOM
+
+- **Cause.** The manifest is read with `utf-8` while `package.json` uses `utf-8-sig`; a BOM manifest raises an uncaught `JSONDecodeError`. [mcp_source.py](../mcp_source.py#L91).
+- **Fix and done.** Read with `utf-8-sig` and write atomically; BOM case in `tools/tests/test_mcp_source.py`.
+
+#### SETUP-05 · P3 · Local `docker-compose.yml` publishes on all host interfaces and cannot share its token
+
+- **Cause.** `"8080:8080"` binds every host interface and the per-launch token stays inside the container, contradicting the Dockerfile guidance to publish only to `127.0.0.1` and supply the token.
+- **Fix and done.** Publish `127.0.0.1:8080:8080` and mount the token directory; a test asserts the host address.
+
+### Carried-forward and unconfirmed
+
+- **FOLLOW-03 remains open.** Production `_maybe_autoselect_instance` with a recording hub and stdio pool logged "falling back to stdio" for both `ConnectionError` and `RuntimeError` with one HTTP read and zero stdio reads. Successful HTTP selection and the genuine stdio error were correct controls.
+- **MENU-01 · unconfirmed.** `ExecuteMenuItem` blocks only `File/Quit`. If the Windows Editor exposes quit as `File/Exit`, it bypasses the documented block. Needs an inspect call on a Windows Editor; consent is already required.
+- **Earlier open coverage.** The physical and platform rows in [verification and coverage left open](#verification-and-coverage-left-open) are unchanged by this pass.
+
+### Optional proposals
+
+- **OPT-03 · dead code.** `ImportModelFile.StageUnderAssets` and its sanitizer, the test-only `_apply_edits_locally` (which defaults missing range fields), and the unused `TerminalLauncher` wrapper have no production callers.
+- **OPT-04 · snapshot diagnostics.** `capture_ui_snapshot` replaces native ambiguity and not-found messages with a generic failure.
+- **OPT-05 · UGUI hierarchy paging.** `get_hierarchy` reports `truncated` without a cursor.
+- **OPT-06 · model catalog paging.** `ListModels` pages by offset while a refresh can replace the catalog.
+- **OPT-07 · C# regex budget.** Structural anchors have a per-call 2 s timeout but no total budget.
+- **OPT-08 · local token discovery.** The Python reader skips the token for bind-all hosts while the Editor reads it; the existing auth directory's mode is not tightened.
+- **OPT-09 · VFX create on an inactive namesake.** `particle_create` creates a duplicate root when an inactive object has the name.
+- **OPT-10 · unreachable recording budget.** `MAX_PIXEL_FRAMES` cannot be reached under the other limits.
+- **OPT-01, OPT-02 and the GRAPH-04 timing proposal** remain as recorded below.
+
+### Candidates rejected in this pass
+
+Every local route returns 401 without a valid token and the plugin WebSocket closes with 1008; comparisons use `compare_digest`; Origin and `Sec-Fetch-Site` are refused; hosted sessions, catalogs and graph facades are scoped by the authenticated lease; no selection is keyed by `client_id`; Editor consent is checked on all three dispatch paths and for batch members. Asset downloads enforce HTTPS host allowlists, per-hop redirect validation, private-address blocking, DNS pinning and size limits. UXML/USS writes are atomic and contained. Timeline, ScriptableObject, Addressables, sprite and texture saves are guarded. Python and C# parameter keys match for every tool examined. Script writes cannot escape `Assets/` and stale edits are refused by digest. The pagination implementations for legacy find, scene and prefab hierarchy, overrides, serialized inspection, components, snapshots and frame debugger are consistent.
+
 ## Implementation of the December 4 review
 
 The 25 entries reviewed at `32b8eb581` have fixes on `beta`. The entries below cover the reproduced triggers and corrections found by independent reviewers who inspected both the fixes and related unchanged callers. Each row identifies the evidence for its tested variants. The coverage limits at the end remain open. The original findings and earlier passing controls are retained under [review at `32b8eb581`](#review-at-32b8eb581).
