@@ -12,7 +12,7 @@ namespace MCPForUnity.Editor.Tools.Animation
     {
         public static object GetInfo(JObject @params)
         {
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 
@@ -105,7 +105,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         public static object GetParameter(JObject @params)
         {
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 

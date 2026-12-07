@@ -40,6 +40,66 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(child.isPlaying);
         }
 
+        [Test]
+        public void AmbiguousOrNestedSelectorsAreRefusedWithoutWriting()
+        {
+            var twin = new GameObject(root.name);
+            var twinSystem = twin.AddComponent<ParticleSystem>();
+            var twinMain = twinSystem.main;
+            twinMain.duration = 5;
+            var requests = new[]
+            {
+                new JObject { ["action"] = "particle_set_main", ["target"] = root.name, ["properties"] = new JObject { ["duration"] = 9 } },
+                new JObject { ["action"] = "particle_set_main", ["target"] = root.name, ["searchMethod"] = "by_tga", ["properties"] = new JObject { ["duration"] = 9 } },
+                new JObject
+                {
+                    ["action"] = "particle_set_main",
+                    ["properties"] = new JObject { ["target"] = root.GetInstanceIDCompat(), ["search_method"] = "by_id", ["duration"] = 9 },
+                },
+            };
+
+            foreach (var request in requests)
+            {
+                JObject result = JObject.FromObject(ManageVFX.HandleCommand(request));
+                Assert.IsFalse(result.Value<bool>("success"), request + " => " + result);
+                Assert.AreEqual(5f, particles.main.duration);
+                Assert.AreEqual(5f, twinSystem.main.duration);
+            }
+
+            JObject exact = Call("particle_set_main", new JObject { ["duration"] = 9 });
+            Assert.IsTrue(exact.Value<bool>("success"), exact.ToString());
+            Assert.AreEqual(9f, particles.main.duration);
+            Assert.AreEqual(5f, twinSystem.main.duration);
+        }
+
+        [Test]
+        public void ComponentAddByDuplicateNameIsRefused()
+        {
+            var twin = new GameObject(root.name);
+            JObject result = JObject.FromObject(
+                MCPForUnity.Editor.Tools.ManageComponents.HandleCommand(
+                    new JObject { ["action"] = "add", ["target"] = root.name, ["componentType"] = "BoxCollider" }
+                )
+            );
+
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.IsNull(root.GetComponent<BoxCollider>());
+            Assert.IsNull(twin.GetComponent<BoxCollider>());
+        }
+
+        [Test]
+        public void FindMutationTargetRefusesAmbiguityAndUnknownMethods()
+        {
+            Assert.AreSame(root, GameObjectLookup.FindMutationTarget(root.GetInstanceIDCompat(), null));
+            Assert.AreSame(root, GameObjectLookup.FindMutationTarget(root.name, "by_name"));
+            Assert.IsNull(GameObjectLookup.FindMutationTarget("__McpMissing_" + Guid.NewGuid().ToString("N"), null));
+            Assert.Throws<ArgumentException>(() => GameObjectLookup.FindMutationTarget(root.name, "by_tga"));
+            Assert.IsNull(GameObjectLookup.FindMutationTarget(new JObject { ["find"] = "Assets/__McpMissing.prefab" }, null));
+            var twin = new GameObject(root.name);
+            Assert.Throws<ArgumentException>(() => GameObjectLookup.FindMutationTarget(root.name, null));
+            Assert.IsNotNull(twin);
+        }
+
         [OneTimeSetUp]
         public void OneTimeSetUp() => sceneFixture.PrepareRunnerBootstrap();
 

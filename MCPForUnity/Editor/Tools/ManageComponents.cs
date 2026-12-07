@@ -664,9 +664,17 @@ namespace MCPForUnity.Editor.Tools
                 return null;
 
             if (string.Equals(searchMethod, "by_path", StringComparison.OrdinalIgnoreCase))
-                return FindHierarchyPaths(targetToken.ToString(), 1).Select(GameObjectLookup.FindById).FirstOrDefault();
-            if (!string.IsNullOrEmpty(searchMethod))
+            {
+                var paths = FindHierarchyPaths(targetToken.ToString(), 2);
+                if (paths.Count > 1)
+                    throw new ArgumentException("Target is ambiguous; use an instance ID.");
+                return paths.Select(GameObjectLookup.FindById).FirstOrDefault();
+            }
+            // An explicit instance ID is unambiguous; every other method must name exactly one object.
+            if (string.Equals(searchMethod, "by_id", StringComparison.OrdinalIgnoreCase))
                 return GameObjectLookup.FindByTarget(targetToken, searchMethod, true);
+            if (!string.IsNullOrEmpty(searchMethod))
+                return GameObjectLookup.FindMutationTarget(targetToken, searchMethod, true);
 
             // Try instance ID first
             if (targetToken.Type == JTokenType.Integer)
@@ -693,7 +701,7 @@ namespace MCPForUnity.Editor.Tools
                 return matches.Count == 1 ? GameObjectLookup.FindById(matches[0]) : null;
             }
 
-            return GameObjectLookup.FindByTarget(targetToken, "by_name", true);
+            return GameObjectLookup.FindMutationTarget(targetToken, "by_name", true);
         }
 
         // Path segments must correspond to separate transforms: flattening names would

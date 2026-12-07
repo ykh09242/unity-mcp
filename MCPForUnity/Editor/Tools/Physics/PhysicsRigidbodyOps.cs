@@ -214,8 +214,9 @@ namespace MCPForUnity.Editor.Tools.Physics
 
         private static GameObject FindTarget(JToken target, string searchMethod)
         {
+            // Reads report the same object a later write would select: ambiguity is refused.
             if (!string.IsNullOrEmpty(searchMethod))
-                return GameObjectLookup.FindByTarget(target, searchMethod);
+                return GameObjectLookup.FindMutationTarget(target, searchMethod);
 
             if (int.TryParse(target.ToString(), out int instanceId))
             {
@@ -224,7 +225,7 @@ namespace MCPForUnity.Editor.Tools.Physics
                     return byId.activeInHierarchy ? byId : null;
             }
 
-            return GameObjectLookup.FindByTarget(target, "by_name");
+            return GameObjectLookup.FindMutationTarget(target, "by_name");
         }
 
         private static object ConfigureRigidbody3D(GameObject go, JObject properties)

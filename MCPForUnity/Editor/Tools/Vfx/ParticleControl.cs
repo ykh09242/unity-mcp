@@ -24,21 +24,16 @@ namespace MCPForUnity.Editor.Tools.Vfx
             bool? playOnAwake = @params["playOnAwake"] != null ? @params["playOnAwake"].ReadScalar<bool>() : null;
             bool? looping = @params["looping"] != null ? @params["looping"].ReadScalar<bool>() : null;
 
-            GameObject go = ManageVfxCommon.FindTargetGameObject(@params);
             string searchMethod = (targetInstruction != null ? targetInstruction["method"] : @params["searchMethod"])?.ToString();
             if (string.IsNullOrEmpty(searchMethod) || string.Equals(searchMethod, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase))
                 searchMethod =
                     int.TryParse(target, out _) ? "by_id"
                     : target.Contains("/") ? "by_path"
                     : "by_name";
+            // Inactive objects count, so an inactive namesake receives the system instead of a duplicate root.
+            // Ambiguous selectors and unknown methods are refused before anything is created.
+            GameObject go = GameObjectLookup.FindMutationTarget(new JValue(target), searchMethod, includeInactive: true);
             // Explicit identity must never turn a failed lookup into a new root object.
-            // ID lookups may target inactive objects without widening name/path searches.
-            if (go == null && string.Equals(searchMethod, "by_id", StringComparison.OrdinalIgnoreCase))
-            {
-                var inactiveTarget = GameObjectLookup.FindByTarget(new JValue(target), "by_id", includeInactive: true);
-                if (inactiveTarget != null && !EditorUtility.IsPersistent(inactiveTarget) && inactiveTarget.scene.IsValid() && inactiveTarget.scene.isLoaded)
-                    go = inactiveTarget;
-            }
             if (go == null && !string.Equals(searchMethod, "by_name", StringComparison.OrdinalIgnoreCase))
                 return new { success = false, message = $"Target '{target}' not found for particle_create ({searchMethod})." };
 

@@ -508,8 +508,9 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Find the GameObject
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
+            var ambiguity = ResolveUITarget(target, out GameObject go);
+            if (ambiguity != null)
+                return ambiguity;
             if (go == null)
             {
                 return new ErrorResponse($"Could not find target GameObject: {target}");
@@ -1011,8 +1012,9 @@ namespace MCPForUnity.Editor.Tools
 
             if (target.Length > 4096)
                 return new ErrorResponse("get_visual_tree target must be at most 4096 characters.");
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
+            var ambiguity = ResolveUITarget(target, out GameObject go);
+            if (ambiguity != null)
+                return ambiguity;
             if (go == null)
             {
                 return new ErrorResponse("Could not find target GameObject for get_visual_tree.");
@@ -1942,8 +1944,9 @@ namespace MCPForUnity.Editor.Tools
             Type renderComponentType;
             if (!string.IsNullOrEmpty(target))
             {
-                var goInstruction = new JObject { ["find"] = target };
-                var go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
+                var ambiguity = ResolveUITarget(target, out GameObject go);
+                if (ambiguity != null)
+                    return ambiguity;
                 if (go == null)
                     return new ErrorResponse($"Could not find target GameObject: {target}");
                 targetUI = UIComponentAdapter.Resolve(go, p.Get("component_type"));
@@ -2438,6 +2441,20 @@ namespace MCPForUnity.Editor.Tools
 
         // ---- Detach UIDocument ----
 
+        // One selection rule for every UI target: an Assets/ path names a prefab asset, any other
+        // selector must match exactly one scene object. Returns only the ambiguity error; a missing
+        // target leaves go null so each action keeps its own message.
+        private static ErrorResponse ResolveUITarget(string target, out GameObject go)
+        {
+            if (AssetPathUtility.NormalizeSeparators(target).StartsWith("Assets/", StringComparison.Ordinal))
+            {
+                go = ObjectResolver.Resolve<GameObject>(new JObject { ["find"] = target });
+                return null;
+            }
+            var error = ManageGameObjectCommon.ResolveMutationTarget(target, null, out go);
+            return error != null && error.Code == "ambiguous_target" ? error : null;
+        }
+
         private static object DetachUIDocument(JObject @params)
         {
             var p = new ToolParams(@params);
@@ -2521,8 +2538,9 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("'element_name' parameter is required.");
             }
 
-            var goInstruction = new JObject { ["find"] = target };
-            GameObject go = ObjectResolver.Resolve(goInstruction, typeof(GameObject)) as GameObject;
+            var ambiguity = ResolveUITarget(target, out GameObject go);
+            if (ambiguity != null)
+                return ambiguity;
             if (go == null)
             {
                 return new ErrorResponse($"Could not find target GameObject: {target}");

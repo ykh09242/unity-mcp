@@ -510,7 +510,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (controller == null)
                 return ControllerNotFoundError(@params);
 
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 

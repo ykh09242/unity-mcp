@@ -375,7 +375,17 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
         internal static GameObject FindTarget(JObject @params)
         {
-            return ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            return GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
+        }
+
+        // Each listed target must resolve to a distinct object; a repeated or ambiguous entry
+        // would otherwise be counted twice while the second object is silently left out.
+        private static GameObject ResolveListedTarget(string targetStr, HashSet<int> seen)
+        {
+            var go = GameObjectLookup.FindMutationTarget(targetStr, null);
+            if (go != null && !seen.Add(go.GetInstanceIDCompat()))
+                throw new ArgumentException($"Target '{targetStr}' resolves to a GameObject already listed.");
+            return go;
         }
 
         private static Component GetProBuilderMesh(GameObject go)
@@ -1662,10 +1672,11 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
             var targets = targetsToken.ToObject<string[]>();
             var pbMeshes = new List<Component>();
+            var seen = new HashSet<int>();
 
             foreach (var targetStr in targets)
             {
-                var go = ObjectResolver.ResolveGameObject(targetStr, null);
+                var go = ResolveListedTarget(targetStr, seen);
                 if (go == null)
                     return new ErrorResponse($"GameObject not found: {targetStr}");
                 var pbMesh = GetProBuilderMesh(go);
@@ -1875,10 +1886,11 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
             var pbMeshes = new List<Component>();
             var nonPbObjects = new List<GameObject>();
+            var seen = new HashSet<int>();
 
             foreach (var targetStr in targets)
             {
-                var go = ObjectResolver.ResolveGameObject(targetStr, null);
+                var go = ResolveListedTarget(targetStr, seen);
                 if (go == null)
                     return new ErrorResponse($"GameObject not found: {targetStr}");
                 var pbMesh = GetProBuilderMesh(go);

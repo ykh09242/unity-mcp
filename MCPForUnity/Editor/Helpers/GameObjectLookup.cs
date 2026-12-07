@@ -125,6 +125,40 @@ namespace MCPForUnity.Editor.Helpers
             return target != null ? null : new ErrorResponse($"GameObject '{selector}' for '{parameter}' not found.");
         }
 
+        /// <summary>
+        /// Write-target resolution for handlers that report failures by exception. Unknown methods and
+        /// ambiguous selectors throw; a missing, persistent or preview-scene object returns null.
+        /// Instruction objects ({"find", "method"}) are unwrapped but never load assets.
+        /// </summary>
+        internal static GameObject FindMutationTarget(JToken targetToken, string searchMethod, bool includeInactive = false)
+        {
+            if (targetToken is JObject instruction)
+            {
+                searchMethod = instruction["method"]?.ToString() ?? searchMethod;
+                targetToken = instruction["find"];
+            }
+            if (targetToken == null || targetToken.Type == JTokenType.Null || string.IsNullOrWhiteSpace(targetToken.ToString()))
+                return null;
+            if (targetToken.Type != JTokenType.String && targetToken.Type != JTokenType.Integer)
+                throw new ArgumentException("Target must be a GameObject name, hierarchy path or instance ID.");
+            // Keep the legacy default inference: an integer is an ID and a '/' selects a hierarchy path.
+            if (string.IsNullOrEmpty(searchMethod) || string.Equals(searchMethod, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase))
+            {
+                string selector = targetToken.ToString();
+                searchMethod =
+                    int.TryParse(selector, out _) ? "by_id"
+                    : selector.Contains("/") ? "by_path"
+                    : "by_name";
+            }
+            if (!KnownSearchMethod(searchMethod).HasValue)
+                throw new ArgumentException($"Unknown search method '{searchMethod}'.");
+            var error = ResolveMutationTarget(targetToken, searchMethod, includeInactive, out var target);
+            // Only the ambiguity response carries data; every other failure means no eligible object.
+            if (error?.Data != null)
+                throw new ArgumentException(error.Error);
+            return target;
+        }
+
         // GameObject.Find accepts active objects in all loaded scenes and treats '/' as a hierarchy separator.
         // Keep its eligibility and path rules while looking for a second match before a write.
         internal static ErrorResponse ResolveActiveHierarchyTarget(string selector, out GameObject target, string parameter = "target")

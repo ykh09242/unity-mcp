@@ -196,11 +196,11 @@ namespace MCPForUnity.Editor.Tools.Physics
             var results = new List<object>();
             GameObject go;
             if (!string.IsNullOrEmpty(searchMethod))
-                go = GameObjectLookup.FindByTarget(JToken.FromObject(targetStr), searchMethod);
+                go = GameObjectLookup.FindMutationTarget(JToken.FromObject(targetStr), searchMethod);
             else if (int.TryParse(targetStr, out int instanceId) && GameObjectLookup.FindById(instanceId) is GameObject byId)
                 go = byId.activeInHierarchy ? byId : null;
             else
-                go = GameObjectLookup.FindByTarget(JToken.FromObject(targetStr), "by_name");
+                go = GameObjectLookup.FindMutationTarget(JToken.FromObject(targetStr), "by_name");
             if (go == null)
                 return results;
 

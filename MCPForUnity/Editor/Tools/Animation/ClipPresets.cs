@@ -61,7 +61,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (targetToken != null && targetToken.Type != JTokenType.Null)
             {
                 string searchMethod = @params["searchMethod"]?.ToString();
-                var go = ObjectResolver.ResolveGameObject(targetToken, searchMethod);
+                var go = GameObjectLookup.FindMutationTarget(targetToken, searchMethod);
                 if (go != null)
                     offset = go.transform.localPosition;
             }

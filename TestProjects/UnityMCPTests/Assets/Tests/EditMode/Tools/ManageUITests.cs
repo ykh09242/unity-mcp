@@ -414,6 +414,54 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void AttachUIDocument_DuplicateNameIsRefusedAndInstanceIdSelects()
+        {
+            string uxmlPath = $"{TempRoot}/AttachDuplicate_{Guid.NewGuid():N}.uxml";
+            ManageUI.HandleCommand(
+                new JObject
+                {
+                    ["action"] = "create",
+                    ["path"] = uxmlPath,
+                    ["contents"] = "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Test\" /></ui:UXML>",
+                }
+            );
+            AssetDatabase.Refresh();
+            string name = "UITestObject_Duplicate_" + Guid.NewGuid().ToString("N");
+            var first = new GameObject(name);
+            var second = new GameObject(name);
+            try
+            {
+                JObject Attach(JToken target) =>
+                    ToJObject(
+                        ManageUI.HandleCommand(
+                            new JObject
+                            {
+                                ["action"] = "attach_ui_document",
+                                ["component_type"] = "ui_document",
+                                ["target"] = target,
+                                ["source_asset"] = uxmlPath,
+                            }
+                        )
+                    );
+
+                var ambiguous = Attach(name);
+                Assert.IsFalse(ambiguous.Value<bool>("success"), ambiguous.ToString());
+                Assert.IsNull(first.GetComponent<UIDocument>());
+                Assert.IsNull(second.GetComponent<UIDocument>());
+
+                var exact = Attach(second.GetInstanceIDCompat().ToString());
+                Assert.IsTrue(exact.Value<bool>("success"), exact.ToString());
+                Assert.IsNull(first.GetComponent<UIDocument>());
+                Assert.IsNotNull(second.GetComponent<UIDocument>());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(first);
+                UnityEngine.Object.DestroyImmediate(second);
+            }
+        }
+
+        [Test]
         public void AttachUIDocument_MissingTarget_ReturnsError()
         {
             var result = ToJObject(ManageUI.HandleCommand(new JObject { ["action"] = "attach_ui_document", ["source_asset"] = "Assets/UI/Test.uxml" }));
