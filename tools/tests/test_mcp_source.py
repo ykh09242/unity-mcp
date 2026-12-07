@@ -476,3 +476,13 @@ def test_unpublished_local_revision_preserves_manifest(repo, manifest, detached)
     assert result.returncode == 1
     assert "cannot determine the selected package identity" in result.stderr
     assert manifest.read_bytes() == original
+
+
+def test_manifest_with_utf8_bom_is_switched_and_replaced_atomically(repo, manifest):
+    manifest.write_bytes(b"\xef\xbb\xbf" + manifest.read_bytes().removeprefix(b"\xef\xbb\xbf"))
+
+    result = run_switch(repo, manifest, "4")
+
+    assert result.returncode == 0, result.stderr
+    assert_source(manifest, f"file:{(repo / 'MCPForUnity').as_posix()}")
+    assert [path.name for path in manifest.parent.iterdir() if path.name.startswith(".manifest-")] == []

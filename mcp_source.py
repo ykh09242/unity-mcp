@@ -90,14 +90,21 @@ def find_manifest(explicit: str | None) -> pathlib.Path:
 
 
 def read_json(path: pathlib.Path) -> dict:
-    with path.open("r", encoding="utf-8") as f:
+    # Unity and Windows editors may save the manifest with a UTF-8 BOM.
+    with path.open("r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 
 def write_json(path: pathlib.Path, data: dict) -> None:
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
+    # Replace the manifest in one step so an interrupted write never leaves partial JSON.
+    fd, temporary = tempfile.mkstemp(prefix=".manifest-", suffix=".json", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(temporary, path)
+    finally:
+        pathlib.Path(temporary).unlink(missing_ok=True)
 
 
 def is_local_origin(origin: str) -> bool:

@@ -209,3 +209,13 @@ def test_compose_changes_select_required_validation(compose_name, workflow_name,
     assert any(fnmatchcase(compose_name, pattern) for pattern in triggers[event]["paths"])
     assert ci_scope.classify(f"M\0{compose_name}\0") == "full"
     assert ci_scope.classify(f"M\0tools/ci_test_performance.py\0M\0{compose_name}\0") == "full"
+
+
+def test_local_compose_publishes_only_on_loopback_and_shares_the_token_directory():
+    service = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["unity-mcp-server"]
+    assert service["ports"] == ["127.0.0.1:8080:8080"]
+    assert service["volumes"] == [
+        "${UNITY_MCP_AUTH_DIR:-${HOME}/.unity-mcp/auth}:/root/.unity-mcp/auth"
+    ]
+    dockerfile = (ROOT / "Server/Dockerfile").read_text().splitlines()
+    assert not any(line.startswith("USER ") for line in dockerfile), "token path assumes /root"
