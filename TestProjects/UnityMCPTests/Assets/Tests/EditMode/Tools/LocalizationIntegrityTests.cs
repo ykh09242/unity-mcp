@@ -881,6 +881,39 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void FallbackCorrectionRefusesWhileAnotherObjectInTheFileIsDirty()
+        {
+            var sibling = AddSavedSibling(fr);
+            sibling.name = "Pending sibling";
+            EditorUtility.SetDirty(sibling);
+            byte[] before = System.IO.File.ReadAllBytes(PathOf(fr));
+            string Revision()
+            {
+                JObject locales = Send("list_locales", new JObject { ["paths"] = new JArray(PathOf(fr)) });
+                return locales["data"]["locales"][0].Value<string>("revision");
+            }
+            var request = new JObject
+            {
+                ["locale_path"] = PathOf(fr),
+                ["fallback_locale_paths"] = new JArray(PathOf(en)),
+                ["expected_revision"] = Revision(),
+            };
+
+            JObject refused = Send("set_fallbacks", request);
+
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            StringAssert.Contains("dirty_asset", refused.ToString());
+            CollectionAssert.AreEqual(before, System.IO.File.ReadAllBytes(PathOf(fr)));
+            Assert.IsTrue(EditorUtility.IsDirty(sibling));
+
+            AssetDatabase.SaveAssetIfDirty(sibling);
+            request["expected_revision"] = Revision();
+            JObject applied = Send("set_fallbacks", request);
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreEqual("Pending sibling", sibling.name);
+        }
+
+        [Test]
         public void DuplicateSharedKeyNamesAreDiagnosed()
         {
             Call(shared, "AddKey", new[] { typeof(string), typeof(long) }, "Greeting", 104L);
