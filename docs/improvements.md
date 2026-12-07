@@ -6,15 +6,15 @@
 
 **Disposition.** Python-only entries whose trigger and neighboring control passed at the public boundary are **closed**: SCRIPT-02, SCRIPT-08, INPUT-02, CLIENT-07, CLIENT-10, SETUP-04, SETUP-05 and FOLLOW-03. Every entry that changed C# is **fixed, awaiting native verification** and stays open: EDIT-10 to EDIT-14, SCRIPT-01, SCRIPT-03 to SCRIPT-07, INPUT-01, CLIENT-08, CLIENT-09, SETUP-02 and SETUP-03. Their EditMode tests were written but not run. The repository compile gate checks them on CI. MENU-01 remains unconfirmed. New follow-ups are INPUT-03, EDIT-15, SCRIPT-09, SETUP-06 and CLIENT-11.
 
-**Environment and verification.** Linux container, Python 3.13, locked dev environment. No Unity Editor, .NET SDK, PowerShell or Docker daemon. Installing a .NET SDK to run CSharpier locally was not permitted in this session.
+**Environment and verification.** Linux container, Python 3.13, locked dev environment. No Unity Editor, PowerShell or Docker daemon. With the owner's approval, the Ubuntu .NET SDK 10.0.115 was installed late in the session to run CSharpier and the .NET-dependent gzip tests.
 
 | Check | Result |
 | --- | --- |
-| Server suite `pytest tests/ -W error -n 4` on `d5cf385` | **Executed.** 18667 passed, 66 skipped. Seven errors in `test_large_result_gzip.py` need a local `dotnet`; they fail identically before these changes. |
+| Server suite `pytest tests/ -W error -n 4` on `d5cf385` | **Executed.** 18667 passed, 66 skipped. Seven `test_large_result_gzip.py` tests errored without `dotnet`. After the SDK install, that file passed 21 of 21. |
 | `tools/tests` | **Executed.** 129 failures and errors, identical before and after the dependency refresh. They need full Git history, release evidence or source pins that the shallow clone lacks. The changed suites (`test_mcp_source.py`, `test_distribution_inputs.py`, `test_bench_transport_diagnostic.py`) passed. |
 | Generated references | **Executed.** `generate_docs_reference.py --check`, `generate_declared_action_contracts.py --check`, `generate_tool_capabilities.py --check` and `generate_sdk_compatibility.py` agree. |
 | C# compile | **CI only.** "Compile Check (no license)" found UNT0007 (`??` on a Unity object) in `ParticleControl.cs`; fixed in `c9ec0d8`. |
-| C# formatting | **CI only, failing on `c9ec0d8`.** CSharpier 1.4.1 reported nine changed C# files. It cannot run here and the job prints no diff. |
+| C# formatting | **Executed.** `tools/check_changed_formatting.py` reproduced the CI failure on nine files. CSharpier 1.4.1 formatted them in `e123ea7`, and the same check then passed. |
 | Native EditMode and PlayMode | **Not run.** No licensed Editor. Every new C# test is unexecuted. |
 | Installed-wheel SDK comparison | **Not run locally.** The `dependency-sdk-comparison` workflow runs it. `validate()` passed against synthetic arm results. |
 
