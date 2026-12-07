@@ -13,6 +13,22 @@ namespace MCPForUnityTests.Editor.Tools
     /// </summary>
     public class ManageScriptDelimiterTests
     {
+        [TestCase(@"^x$", @"(?:^|(?<=\r)(?!\n))x(?:$|(?=\r(?!\n)))")]
+        [TestCase(@"\^\$", @"\^\$")]
+        [TestCase(@"[]^$]", @"[]^$]")]
+        [TestCase(@"[^]$]+$", @"[^]$]+(?:$|(?=\r(?!\n)))")]
+        public void CrLineAnchors_RewritesOnlyBareAnchors(string pattern, string expected)
+        {
+            Assert.AreEqual(expected, ManageScript.CrLineAnchors(pattern));
+        }
+
+        [Test]
+        public void CrLineAnchors_MeetLoneCrLineEndings()
+        {
+            var rx = new System.Text.RegularExpressions.Regex(ManageScript.CrLineAnchors(@"^int b;$"), System.Text.RegularExpressions.RegexOptions.Multiline);
+            Assert.AreEqual(7, rx.Match("int a;\rint b;\r").Index);
+        }
+
         // ── CheckBalancedDelimiters ──────────────────────────────────────
 
         [Test]

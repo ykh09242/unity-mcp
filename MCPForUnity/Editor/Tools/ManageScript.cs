@@ -2335,7 +2335,7 @@ namespace MCPForUnity.Editor.Tools
                             return new ErrorResponse("invalid_edit", $"{mode} requires 'anchor' (regex).");
                         try
                         {
-                            _ = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                            _ = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                         }
                         catch (ArgumentException ex)
                         {
@@ -2703,7 +2703,7 @@ namespace MCPForUnity.Editor.Tools
 
                             try
                             {
-                                var rx = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                                 var allMatches = rx.Matches(working);
                                 if (allMatches.Count == 0)
                                     return new ErrorResponse($"anchor_insert: anchor not found: {anchor}");
@@ -2736,7 +2736,7 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse("anchor_delete requires 'anchor' (regex).");
                             try
                             {
-                                var rx = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                                 var allDelMatches = rx.Matches(working);
                                 if (allDelMatches.Count == 0)
                                     return new ErrorResponse($"anchor_delete: anchor not found: {anchor}");
@@ -2770,7 +2770,7 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse("anchor_replace requires 'anchor' (regex).");
                             try
                             {
-                                var rx = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                                 var allReplMatches = rx.Matches(working);
                                 if (allReplMatches.Count == 0)
                                     return new ErrorResponse($"anchor_replace: anchor not found: {anchor}");
@@ -3851,6 +3851,52 @@ namespace MCPForUnity.Editor.Tools
             insertAt = classStart + (position == "start" ? open + 1 : end - 1);
             why = end <= code.Length ? null : "could not find class closing brace";
             return why == null;
+        }
+
+        /// <summary>
+        /// Lets multiline ^ and $ also meet a lone CR, the edit tools' third line ending.
+        /// </summary>
+        internal static string CrLineAnchors(string pattern)
+        {
+            var output = new StringBuilder(pattern.Length);
+            bool inClass = false;
+            for (int i = 0; i < pattern.Length; i++)
+            {
+                char c = pattern[i];
+                if (c == '\\')
+                {
+                    output.Append(c);
+                    if (i + 1 < pattern.Length)
+                        output.Append(pattern[++i]);
+                    continue;
+                }
+                if (inClass)
+                    inClass = c != ']';
+                else if (c == '[')
+                {
+                    inClass = true;
+                    // A leading ']' (after an optional '^') is a literal member of the class.
+                    int end = i + 1 + (i + 1 < pattern.Length && pattern[i + 1] == '^' ? 1 : 0);
+                    if (end < pattern.Length && pattern[end] == ']')
+                    {
+                        output.Append(pattern, i, end - i + 1);
+                        i = end;
+                        continue;
+                    }
+                }
+                else if (c == '^')
+                {
+                    output.Append(@"(?:^|(?<=\r)(?!\n))");
+                    continue;
+                }
+                else if (c == '$')
+                {
+                    output.Append(@"(?:$|(?=\r(?!\n)))");
+                    continue;
+                }
+                output.Append(c);
+            }
+            return output.ToString();
         }
 
         /// <summary>

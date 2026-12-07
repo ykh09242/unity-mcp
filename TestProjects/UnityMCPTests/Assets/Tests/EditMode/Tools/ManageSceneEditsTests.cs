@@ -194,6 +194,23 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ApplyWithoutUndoNameKeepsThePreviewUndoName()
+        {
+            var target = Create("named-undo");
+            JObject preview = Send(
+                new JObject
+                {
+                    ["action"] = "preview",
+                    ["edits"] = new JArray(Edit(target, "localScale", new JArray(2, 2, 2))),
+                    ["undo_name"] = "Resize props",
+                }
+            );
+            JObject applied = Send(new JObject { ["action"] = "apply", ["preview_id"] = Token(preview) });
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreEqual("Resize props", applied["data"].Value<string>("undo_name"));
+        }
+
+        [Test]
         public void DirectNoOpsPreserveCleanSceneUndoGroupAndEarlierReceipt()
         {
             var target = Create("no-op");

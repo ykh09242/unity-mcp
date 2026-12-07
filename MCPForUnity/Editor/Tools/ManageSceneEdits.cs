@@ -82,6 +82,7 @@ namespace MCPForUnity.Editor.Tools
         private sealed class Plan
         {
             internal List<Edit> Edits;
+            internal string UndoName;
             internal double ExpiresAt;
         }
 
@@ -117,7 +118,10 @@ namespace MCPForUnity.Editor.Tools
                     case "preview":
                         if (parameters["preview_id"] != null)
                             throw new ArgumentException("preview_id is only valid for apply.");
-                        return Preview(Prepare(parameters["edits"], false));
+                        Plan previewPlan = Prepare(parameters["edits"], false);
+                        // An apply that names no Undo group keeps the one chosen at preview.
+                        previewPlan.UndoName = parameters["undo_name"] == null ? null : RequiredString(parameters, "undo_name");
+                        return Preview(previewPlan);
                     case "apply":
                         Plan plan;
                         if (parameters["preview_id"] != null)
@@ -133,7 +137,7 @@ namespace MCPForUnity.Editor.Tools
                         }
                         else
                             plan = Prepare(parameters["edits"], true);
-                        string undoName = parameters["undo_name"] == null ? "MCP Scene Edits" : RequiredString(parameters, "undo_name");
+                        string undoName = parameters["undo_name"] == null ? plan.UndoName ?? "MCP Scene Edits" : RequiredString(parameters, "undo_name");
                         if (undoName.Length > 80)
                             throw new ArgumentException("undo_name must be at most 80 characters.");
                         Verify(plan, false);

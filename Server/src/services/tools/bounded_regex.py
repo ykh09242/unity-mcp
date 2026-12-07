@@ -45,6 +45,40 @@ class WorkBudget:
         return min(TIMEOUT_SECONDS, max(0.000001, self.deadline - monotonic()))
 
 
+_CR_LINE_START = r"(?:^|(?<=\r)(?!\n))"
+_CR_LINE_END = r"(?:$|(?=\r(?!\n)))"
+
+
+def cr_line_anchors(pattern: str) -> str:
+    """Let multiline ``^`` and ``$`` also meet a lone CR, the edit tools' third line ending."""
+    out = []
+    i = 0
+    in_class = False
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "\\":
+            out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+            # A leading ']' (after an optional '^') is a literal member of the class.
+            end = i + 1 + (pattern[i + 1 : i + 2] == "^")
+            if pattern[end : end + 1] == "]":
+                out.append(pattern[i : end + 1])
+                i = end + 1
+                continue
+        elif char == "^":
+            char = _CR_LINE_START
+        elif char == "$":
+            char = _CR_LINE_END
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
 def _compile(pattern: str, text: str, flags: int):
     if len(pattern) > MAX_PATTERN_CHARS:
         raise ValueError(f"Regex pattern exceeds {MAX_PATTERN_CHARS} characters")
@@ -53,6 +87,8 @@ def _compile(pattern: str, text: str, flags: int):
     repetitions = re.findall(r"\{(\d*)(?:,(\d*))?\}", pattern)
     if any(int(value) > MAX_TEXT_CHARS for bounds in repetitions for value in bounds if value):
         raise ValueError("Regex repetition exceeds the input size limit")
+    if flags & regex.MULTILINE:
+        pattern = cr_line_anchors(pattern)
     return regex.compile(pattern, flags | regex.VERSION0)
 
 

@@ -357,3 +357,33 @@ def test_digest_precondition_is_refused_outside_update(shader_route, action, dig
     assert result["success"] is False
     instance.assert_not_called()
     sender.assert_not_called()
+
+
+def test_cli_shader_update_forwards_the_read_digest(shader_http):
+    _, requests = shader_http
+    digest = "a" * 64
+    args = [
+        "--format",
+        "json",
+        "shader",
+        "update",
+        "Assets/Owned.shader",
+        "--contents",
+        "Shader {}",
+    ]
+    result = CliRunner().invoke(cli, [*args, "--expected-sha256", digest])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert requests[-1]["params"]["expectedBytesSha256"] == digest
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "expectedBytesSha256" not in requests[-1]["params"]
+
+
+def test_cli_shader_update_refuses_a_malformed_digest_before_request(shader_http):
+    _, requests = shader_http
+    result = CliRunner().invoke(
+        cli,
+        ["shader", "update", "Assets/Owned.shader", "--contents", "x", "--expected-sha256", "zz"],
+    )
+    assert result.exit_code != 0
+    assert not requests

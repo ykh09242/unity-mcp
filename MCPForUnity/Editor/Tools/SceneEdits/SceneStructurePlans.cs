@@ -28,6 +28,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
             internal string Hash;
             internal JArray Operations;
             internal Dictionary<string, string> Parents;
+            internal string UndoName;
             internal double ExpiresAt;
         }
 
@@ -107,6 +108,8 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                     Hash = hash,
                     Operations = prepared,
                     Parents = parents,
+                    // An apply that names no Undo group keeps the one chosen at preview.
+                    UndoName = request["undo_name"] == null ? null : Text(request, "undo_name"),
                     ExpiresAt = EditorApplication.timeSinceStartup + Lifetime,
                 }
             );
@@ -136,7 +139,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
             if (EditorApplication.timeSinceStartup >= plan.ExpiresAt)
                 throw new ArgumentException("Structural preview expired. Preview again.");
             Verify(plan);
-            string undoName = request["undo_name"] == null ? "MCP Scene Structure" : Text(request, "undo_name");
+            string undoName = request["undo_name"] == null ? plan.UndoName ?? "MCP Scene Structure" : Text(request, "undo_name");
             if (undoName.Length > 80)
                 throw new ArgumentException("undo_name must contain 1-80 characters.");
             var objects = Objects(plan.Root).ToDictionary(node => Key(node.gameObject), node => node.gameObject, StringComparer.Ordinal);

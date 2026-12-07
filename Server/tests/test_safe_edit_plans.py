@@ -68,11 +68,21 @@ async def test_invalid_structure_never_dispatches(bridge, arguments):
 async def test_structure_apply_is_bound_to_token(bridge):
     result = await scene.manage_scene_edits(None, "apply_structure", preview_id="fixture")
     assert result["success"] is True
-    assert bridge.call_args.args[3] == {
-        "action": "apply_structure",
-        "preview_id": "fixture",
-        "undo_name": "MCP Scene Edits",
-    }
+    # Omitting the default lets the Editor keep the Undo group chosen at preview.
+    assert bridge.call_args.args[3] == {"action": "apply_structure", "preview_id": "fixture"}
+
+
+@pytest.mark.asyncio
+async def test_named_undo_groups_reach_structural_preview_and_apply(bridge):
+    operations = [{"op": "create", "temp_id": "$a", "name": "A", "parent": 7}]
+    await scene.manage_scene_edits(
+        None, "preview_structure", target=7, operations=operations, undo_name="Build room"
+    )
+    assert bridge.call_args.args[3]["undo_name"] == "Build room"
+    await scene.manage_scene_edits(
+        None, "apply_structure", preview_id="fixture", undo_name="Rename"
+    )
+    assert bridge.call_args.args[3]["undo_name"] == "Rename"
 
 
 @pytest.mark.asyncio
