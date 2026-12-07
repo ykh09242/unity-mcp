@@ -292,7 +292,13 @@ namespace MCPForUnity.Editor.Tools
                 if (expectedBytesSha256 != null && !string.Equals(expected, expectedBytesSha256, StringComparison.OrdinalIgnoreCase))
                     return new ErrorResponse(
                         "stale_file",
-                        new { status = "stale_file", path = relativePath, expected_bytes_sha256 = expectedBytesSha256, current_bytes_sha256 = expected }
+                        new
+                        {
+                            status = "stale_file",
+                            path = relativePath,
+                            expected_bytes_sha256 = expectedBytesSha256,
+                            current_bytes_sha256 = expected,
+                        }
                     );
                 AtomicAssetFile.Replace(fullPath, StrictUtf8.GetBytes(contents), expected);
                 saved = true;

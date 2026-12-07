@@ -359,8 +359,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 }
                 string[] arguments = command.ToObject<string[]>();
                 string source = McpConfigurationHelper.ExtractUvxUrl(arguments);
-                return McpConfigurationHelper.PathsEqual(source, GetExpectedPackageSourceForValidation())
-                    && StartupToolProfile.MatchesSelection(arguments);
+                return McpConfigurationHelper.PathsEqual(source, GetExpectedPackageSourceForValidation()) && StartupToolProfile.MatchesSelection(arguments);
             }
 
             var expectedHeaders = HttpEndpointUtility.GetAuthHeaders();

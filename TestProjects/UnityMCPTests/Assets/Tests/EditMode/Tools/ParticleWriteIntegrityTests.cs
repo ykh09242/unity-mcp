@@ -49,12 +49,28 @@ namespace MCPForUnityTests.Editor.Tools
             twinMain.duration = 5;
             var requests = new[]
             {
-                new JObject { ["action"] = "particle_set_main", ["target"] = root.name, ["properties"] = new JObject { ["duration"] = 9 } },
-                new JObject { ["action"] = "particle_set_main", ["target"] = root.name, ["searchMethod"] = "by_tga", ["properties"] = new JObject { ["duration"] = 9 } },
                 new JObject
                 {
                     ["action"] = "particle_set_main",
-                    ["properties"] = new JObject { ["target"] = root.GetInstanceIDCompat(), ["search_method"] = "by_id", ["duration"] = 9 },
+                    ["target"] = root.name,
+                    ["properties"] = new JObject { ["duration"] = 9 },
+                },
+                new JObject
+                {
+                    ["action"] = "particle_set_main",
+                    ["target"] = root.name,
+                    ["searchMethod"] = "by_tga",
+                    ["properties"] = new JObject { ["duration"] = 9 },
+                },
+                new JObject
+                {
+                    ["action"] = "particle_set_main",
+                    ["properties"] = new JObject
+                    {
+                        ["target"] = root.GetInstanceIDCompat(),
+                        ["search_method"] = "by_id",
+                        ["duration"] = 9,
+                    },
                 },
             };
 
@@ -78,7 +94,12 @@ namespace MCPForUnityTests.Editor.Tools
             var twin = new GameObject(root.name);
             JObject result = JObject.FromObject(
                 MCPForUnity.Editor.Tools.ManageComponents.HandleCommand(
-                    new JObject { ["action"] = "add", ["target"] = root.name, ["componentType"] = "BoxCollider" }
+                    new JObject
+                    {
+                        ["action"] = "add",
+                        ["target"] = root.name,
+                        ["componentType"] = "BoxCollider",
+                    }
                 )
             );
 

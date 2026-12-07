@@ -77,8 +77,7 @@ namespace MCPForUnity.Editor.Helpers
         internal VisualTreeAsset SourceAsset =>
             Component is UIDocument document ? document.visualTreeAsset : (VisualTreeAsset)Property("visualTreeAsset").GetValue(Component);
 
-        internal object SortOrder =>
-            Component is UIDocument document ? document.sortingOrder : Property("sortingOrder").GetValue(Component);
+        internal object SortOrder => Component is UIDocument document ? document.sortingOrder : Property("sortingOrder").GetValue(Component);
 
         internal PanelSettings PanelSettings =>
             Component is UIDocument document ? document.panelSettings : (PanelSettings)Property("panelSettings").GetValue(Component);

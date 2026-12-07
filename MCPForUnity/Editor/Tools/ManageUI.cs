@@ -553,7 +553,8 @@ namespace MCPForUnity.Editor.Tools
             {
                 // A component without PanelSettings gets the first project PanelSettings by path, or a new default.
                 AssetSearchSnapshots.Observe("ui_find_assets");
-                string existingPath = AssetDatabase.FindAssets("t:PanelSettings", new[] { "Assets" })
+                string existingPath = AssetDatabase
+                    .FindAssets("t:PanelSettings", new[] { "Assets" })
                     .Select(guid => AssetPathUtility.GetAssetPathFromGuid(guid))
                     .Where(path => !string.IsNullOrEmpty(path))
                     .OrderBy(path => path, StringComparer.Ordinal)
@@ -1293,6 +1294,7 @@ namespace MCPForUnity.Editor.Tools
         private static readonly Dictionary<int, RenderTexture> s_panelRTs = new();
         private static readonly Dictionary<int, (RenderTexture target, string path, string guid, long localId)> s_panelRTAssets = new();
         private static readonly Dictionary<int, (PanelSettings panel, RenderTexture previousTarget)> s_panelBindings = new();
+
         // Panels that were clean before a render retarget them; restoring the target clears that render-only dirt.
         private static readonly HashSet<int> s_panelsCleanBeforeRender = new();
         private static readonly Dictionary<int, double> s_panelLastUsed = new();
@@ -2036,7 +2038,8 @@ namespace MCPForUnity.Editor.Tools
                     tempPs = ScriptableObject.CreateInstance<PanelSettings>();
                     tempPs.hideFlags = HideFlags.HideAndDontSave;
                     AssetSearchSnapshots.Observe("ui_find_assets");
-                    var templatePath = AssetDatabase.FindAssets("t:PanelSettings", new[] { "Assets" })
+                    var templatePath = AssetDatabase
+                        .FindAssets("t:PanelSettings", new[] { "Assets" })
                         .Select(guid => AssetPathUtility.GetAssetPathFromGuid(guid))
                         .Where(path => !string.IsNullOrEmpty(path))
                         .OrderBy(path => path, StringComparer.Ordinal)

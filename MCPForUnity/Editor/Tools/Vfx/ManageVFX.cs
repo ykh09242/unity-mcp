@@ -142,7 +142,10 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 {
                     string key = NormalizeKey(prop.Name, true);
                     // Selectors inside properties would bypass the typed top-level target contract.
-                    if (string.Equals(key, "target", StringComparison.OrdinalIgnoreCase) || string.Equals(key, "searchMethod", StringComparison.OrdinalIgnoreCase))
+                    if (
+                        string.Equals(key, "target", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "searchMethod", StringComparison.OrdinalIgnoreCase)
+                    )
                         throw new ArgumentException($"'{prop.Name}' must be a top-level parameter, not inside properties.");
                     normalized[key] = NormalizeToken(prop.Value);
                 }

@@ -160,7 +160,14 @@ namespace MCPForUnityTests.Editor.Tools
                         ["path"] = _folder,
                         ["precondition_sha256"] = hash,
                         ["edits"] = new JArray(
-                            new JObject { ["startLine"] = 5, ["startCol"] = 1, ["endLine"] = 5, ["endCol"] = 1, ["newText"] = "    // B\r" }
+                            new JObject
+                            {
+                                ["startLine"] = 5,
+                                ["startCol"] = 1,
+                                ["endLine"] = 5,
+                                ["endCol"] = 1,
+                                ["newText"] = "    // B\r",
+                            }
                         ),
                         ["options"] = new JObject { ["refresh"] = "deferred", ["validate"] = "syntax" },
                     }
@@ -207,8 +214,23 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void SamePositionInserts_FollowRequestOrderAroundReplacement()
         {
-            JObject Insert(string text) => new JObject { ["startLine"] = 4, ["startCol"] = 1, ["endLine"] = 4, ["endCol"] = 1, ["newText"] = text };
-            var replace = new JObject { ["startLine"] = 4, ["startCol"] = 1, ["endLine"] = 5, ["endCol"] = 1, ["newText"] = "    public void R() { }\n" };
+            JObject Insert(string text) =>
+                new JObject
+                {
+                    ["startLine"] = 4,
+                    ["startCol"] = 1,
+                    ["endLine"] = 4,
+                    ["endCol"] = 1,
+                    ["newText"] = text,
+                };
+            var replace = new JObject
+            {
+                ["startLine"] = 4,
+                ["startCol"] = 1,
+                ["endLine"] = 5,
+                ["endCol"] = 1,
+                ["newText"] = "    public void R() { }\n",
+            };
 
             var response = Apply(new JArray(Insert("    // A\n"), replace, Insert("    // B\n")));
 

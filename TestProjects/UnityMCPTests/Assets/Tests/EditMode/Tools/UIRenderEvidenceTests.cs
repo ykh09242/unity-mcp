@@ -67,9 +67,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
                 int id = Panel.GetInstanceIDCompat();
                 if (cache.TryGetValue(id, out var target))
-                    typeof(ManageUI)
-                        .GetMethod("FinishPanelRender", StaticPrivate | BindingFlags.Public)
-                        .Invoke(null, new object[] { id, Panel, target, true });
+                    typeof(ManageUI).GetMethod("FinishPanelRender", StaticPrivate | BindingFlags.Public).Invoke(null, new object[] { id, Panel, target, true });
                 UnityEngine.Object.DestroyImmediate(Object);
                 UnityEngine.Object.DestroyImmediate(Panel);
                 // PNGs and JSON receipts intentionally remain in this unique Temp folder for

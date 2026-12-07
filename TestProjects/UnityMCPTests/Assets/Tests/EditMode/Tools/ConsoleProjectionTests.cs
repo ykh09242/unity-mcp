@@ -77,10 +77,7 @@ namespace MCPForUnityTests.Editor.Tools
                 )
             );
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());
-            CollectionAssert.AreEqual(
-                new[] { marker + " #3", marker + " #4" },
-                ((JArray)response["data"]).Select(entry => entry.Value<string>()).ToArray()
-            );
+            CollectionAssert.AreEqual(new[] { marker + " #3", marker + " #4" }, ((JArray)response["data"]).Select(entry => entry.Value<string>()).ToArray());
         }
 
         [Test]
