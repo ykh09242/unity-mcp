@@ -313,6 +313,19 @@ namespace MCPForUnityTests.Editor.Helpers
             StringAssert.DoesNotContain("ExecutionPolicy Bypass", command);
         }
 
+        [TestCase('\u0027')]
+        [TestCase('\u2018')]
+        [TestCase('\u2019')]
+        [TestCase('\u201A')]
+        [TestCase('\u201B')]
+        public void WindowsTokenHelperDoublesEveryPowerShellSingleQuote(char quote)
+        {
+            string path = "C:\\synthetic dir\\O" + quote + "Brien\\token-8080";
+            string command = LocalHttpAuth.BuildCommand(path, true);
+            string script = System.Text.Encoding.Unicode.GetString(System.Convert.FromBase64String(command.Substring(command.LastIndexOf(' ') + 1)));
+            StringAssert.Contains("'C:\\synthetic dir\\O" + quote + quote + "Brien\\token-8080'", script);
+        }
+
         [TestCase("https://synthetic.example.test/mcp")]
         [TestCase("file:///synthetic/path")]
         public void TokenHelperNeverTargetsArbitraryRemoteEndpoints(string url) =>
