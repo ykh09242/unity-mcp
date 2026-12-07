@@ -463,6 +463,22 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(client.GetConfigPath()));
         }
 
+        [TestCase("json")]
+        [TestCase("codex")]
+        public void StatusReportsAChangedStartupProfile(string kind)
+        {
+            StartupToolProfile.Selection = "full";
+            var client = Create(kind);
+            client.Configure();
+            Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+
+            StartupToolProfile.Selection = "core";
+
+            Assert.AreEqual(McpStatus.VersionMismatch, client.CheckStatus(false));
+            StartupToolProfile.Selection = "full";
+            Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+        }
+
         [TestCase("core", true)]
         [TestCase("minimal", true)]
         [TestCase("full", true)]

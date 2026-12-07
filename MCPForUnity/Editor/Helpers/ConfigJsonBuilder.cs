@@ -377,6 +377,23 @@ namespace MCPForUnity.Editor.Helpers
             throw new ArgumentException("Select a startup preset or one or more registered tool groups.", nameof(selection));
         }
 
+        internal const string MismatchReason = "Configured tool profile doesn't match the selected startup profile. Re-configure to update.";
+
+        // Generated stdio arguments carry the startup profile; status compares it like the server source.
+        internal static bool MatchesSelection(IReadOnlyList<string> args)
+        {
+            var configured = new List<string>();
+            for (int i = 0; args != null && i < args.Count; i++)
+            {
+                if (args[i] != "--tool-profile" && args[i] != "--tool-groups")
+                    continue;
+                configured.Add(args[i]);
+                if (i + 1 < args.Count)
+                    configured.Add(args[++i]);
+            }
+            return configured.SequenceEqual(Arguments(Selection));
+        }
+
         internal static string CommandSuffix(string selection) => string.IsNullOrEmpty(selection) ? "" : " " + string.Join(" ", Arguments(selection));
     }
 }

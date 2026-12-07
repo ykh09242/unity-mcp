@@ -172,10 +172,23 @@ namespace MCPForUnity.Editor.Helpers
             if (unityMcp.TryGetNode("http_headers", out headersNode) && !((TomlTable)headersNode).Keys.Any())
                 unityMcp.Delete("http_headers");
 
-            // Serialize back to TOML
-            using var writer = new StringWriter();
-            root.WriteTo(writer);
-            return writer.ToString();
+            // Rewrite only the owned entry so comments and formatting elsewhere survive, and leave
+            // an unchanged entry byte-identical. Layouts the owned-entry replacement cannot prove
+            // safe (inline or dotted unityMCP entries) keep the whole-document rewrite.
+            string document = existingToml ?? "";
+            try
+            {
+                var current = OwnedEntry(document);
+                if (current != null && SameToml(current, unityMcp))
+                    return document;
+                return ReplaceOwnedEntry(document, unityMcp);
+            }
+            catch (ConfigurationLayoutException)
+            {
+                using var writer = new StringWriter();
+                root.WriteTo(writer);
+                return writer.ToString();
+            }
         }
 
         public static bool TryParseCodexServer(string toml, out string command, out string[] args)

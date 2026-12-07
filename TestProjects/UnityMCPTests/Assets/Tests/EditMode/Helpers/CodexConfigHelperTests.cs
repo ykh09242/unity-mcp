@@ -169,6 +169,20 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
+        public void UpsertKeepsTextOutsideTheOwnedEntryAndIsStableOnRepeat()
+        {
+            string prefix =
+                "# user comment\r\nmodel = \"synthetic-model\" # trailing comment\r\n"
+                + "list = [\r\n  1, # first\r\n  2,\r\n]\r\n[mcp_servers.other]\r\ncommand = \"other\"   # aligned\r\n";
+            string first = CodexConfigHelper.UpsertCodexServerBlock(prefix + "[mcp_servers.unityMCP]\r\ncommand = \"old\"\r\nargs = []\r\n", null);
+
+            StringAssert.StartsWith(prefix.TrimEnd(), first);
+            using (var reader = new StringReader(first))
+                Assert.IsTrue(TOML.Parse(reader)["mcp_servers"]["unityMCP"].HasKey("args"));
+            Assert.AreEqual(first, CodexConfigHelper.UpsertCodexServerBlock(first, null), "An unchanged entry is returned byte-identical.");
+        }
+
+        [Test]
         public void UpsertCodexServerBlock_StdioRefusesCustomHttpHeaders()
         {
             var error = Assert.Throws<System.FormatException>(() =>

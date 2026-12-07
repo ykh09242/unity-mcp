@@ -126,7 +126,12 @@ namespace MCPForUnity.Editor.Clients
                         {
                             if (McpConfigurationHelper.PathsEqual(configured, expected))
                             {
-                                matches = true;
+                                matches = StartupToolProfile.MatchesSelection(args);
+                                if (!matches)
+                                {
+                                    hasVersionMismatch = true;
+                                    mismatchReason = StartupToolProfile.MismatchReason;
+                                }
                             }
                             else
                             {

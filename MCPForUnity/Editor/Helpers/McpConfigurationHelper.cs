@@ -191,8 +191,17 @@ namespace MCPForUnity.Editor.Helpers
                 beforeComparison += () => automatic.ValidateProposal(endpoint);
             }
 
-            EnsureConfigDirectoryExists(configPath);
-            WriteGuardedConfiguration(configPath, updatedToml, snapshot, beforeComparison);
+            if (snapshot != null && string.Equals(updatedToml, existingToml, StringComparison.Ordinal))
+            {
+                // An unchanged entry leaves the file, its timestamps and its bytes untouched.
+                CheckUnchangedConfiguration(configPath, snapshot, beforeComparison);
+            }
+            else
+            {
+                EnsureConfigDirectoryExists(configPath);
+                bool bom = snapshot != null && snapshot.Length >= 3 && snapshot[0] == 0xEF && snapshot[1] == 0xBB && snapshot[2] == 0xBF;
+                WriteGuardedConfiguration(configPath, updatedToml, snapshot, beforeComparison, new UTF8Encoding(bom));
+            }
             if (recordOwnership)
                 GeneratedClientConfigOwnership.Record("Codex", configPath, CodexMcpConfigurator.GeneratedStdioEntry(updatedToml));
 
