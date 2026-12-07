@@ -601,6 +601,11 @@ class TestTelemetrySubAction:
 
     def test_telemetry_tool_milestone_on_script_create(self):
         """Verify telemetry_tool records FIRST_SCRIPT_CREATION milestone."""
+        # The action label exists only once the real tool registers its contract.
+        from core.telemetry import register_tool_actions
+        from services.tools.manage_script import manage_script
+
+        register_tool_actions("manage_script", manage_script)
 
         @telemetry_tool("manage_script")
         def create_script(name, action=None):
