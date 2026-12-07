@@ -234,7 +234,8 @@ namespace MCPForUnityTests.Editor.Tools
 
                 Assert.IsTrue(result.Value<bool>("success"), result.ToString());
                 var data = (JObject)result["data"];
-                Assert.AreEqual(line == 1 ? first : second, data.Value<string>("contents"));
+                // U+2029 is not an edit line break, so line 2 runs to the end of the file.
+                Assert.AreEqual(line == 1 ? first : second + "last", data.Value<string>("contents"));
                 Assert.AreEqual(Hash(Utf8.GetBytes(text)), data.Value<string>("sha256"));
                 Assert.AreEqual(Hash(File.ReadAllBytes(probe.FullPath)), data.Value<string>("bytes_sha256"));
             });

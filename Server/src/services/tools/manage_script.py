@@ -254,7 +254,8 @@ async def apply_text_edits(
         "List of edits to apply to the script, i.e. a list of {startLine,startCol,endLine,endCol,newText} (1-indexed!)",
     ],
     precondition_sha256: Annotated[
-        str, "Optional SHA256 of the script to edit, used to prevent concurrent edits"
+        str,
+        "SHA256 from get_sha or a read; required by the Editor. Without it the call writes nothing and returns precondition_required with current_sha256.",
     ]
     | None = None,
     strict: Annotated[bool, "Optional strict flag, used to enforce strict mode"] | None = None,

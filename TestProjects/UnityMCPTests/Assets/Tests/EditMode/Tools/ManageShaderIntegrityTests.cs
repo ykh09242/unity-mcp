@@ -294,6 +294,30 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("// default shader", (string)response["data"]["contents"]);
         }
 
+        [Test]
+        public void UpdateRefusesWhenTheReadDigestIsStale()
+        {
+            var create = Request("create");
+            create["contents"] = ValidShader();
+            Assert.IsTrue(JObject.FromObject(ManageShader.HandleCommand(create)).Value<bool>("success"));
+            var read = JObject.FromObject(ManageShader.HandleCommand(Request("read")));
+            string digest = read["data"].Value<string>("bytesSha256");
+            Assert.AreEqual(64, digest.Length, read.ToString());
+            string external = ValidShader() + "\n// external edit";
+            File.WriteAllText(ShaderPath, external, new UTF8Encoding(false));
+
+            var update = Request("update");
+            update["contents"] = ValidShader() + "\n// caller edit";
+            update["expectedBytesSha256"] = digest;
+            var stale = JObject.FromObject(ManageShader.HandleCommand(update));
+
+            Assert.IsFalse(stale.Value<bool>("success"), stale.ToString());
+            Assert.AreEqual(external, File.ReadAllText(ShaderPath));
+            update["expectedBytesSha256"] = JObject.FromObject(ManageShader.HandleCommand(Request("read")))["data"].Value<string>("bytesSha256");
+            var fresh = JObject.FromObject(ManageShader.HandleCommand(update));
+            Assert.IsTrue(fresh.Value<bool>("success"), fresh.ToString());
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void SavedShaderReportsObservedDiagnosticsAndRetainsSourceAndGuid(bool invalid)

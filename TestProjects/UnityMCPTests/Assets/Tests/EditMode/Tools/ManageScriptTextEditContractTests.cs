@@ -171,6 +171,19 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(source.Replace("{\r    public", "{\r    // B\r    public"), File.ReadAllText(_path));
         }
 
+        [TestCase("apply_text_edits")]
+        [TestCase("edit")]
+        public void Utf16Source_IsRefusedWithoutConversion(string action)
+        {
+            File.WriteAllText(_path, Original, new UnicodeEncoding(false, true));
+            byte[] before = File.ReadAllBytes(_path);
+
+            var response = JObject.FromObject(ManageScript.HandleCommand(BoundaryRequest(action)));
+
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(_path));
+        }
+
         [Test]
         public void ReversedRange_RejectsWithoutWriting()
         {

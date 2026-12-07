@@ -1,4 +1,5 @@
 import base64
+import re
 from typing import Annotated, Any, Literal
 
 from fastmcp import Context
@@ -78,6 +79,11 @@ async def manage_shader(
         "Shader directory for CRUD; full asset path for graph inspection, diagnostics or compilation.",
     ] = "Assets/",
     contents: Annotated[str, "Shader code for 'create'/'update'"] | None = None,
+    expected_bytes_sha256: Annotated[
+        str,
+        "update only: the bytesSha256 returned by read; refuses the update if the file changed since.",
+    ]
+    | None = None,
     page_size: Annotated[int | str, "inspect_graph page size, 1-100 (default 50)."] | None = None,
     page_number: Annotated[int | str, "inspect_graph page number, 1-based."] | None = None,
     read_offset: Annotated[StrictInt | str, "read source byte offset after the BOM (default 0)."]
@@ -125,6 +131,14 @@ async def manage_shader(
                 params["readEncoding"] = read_encoding or "text"
             except (ValueError, TypeError) as exc:
                 return {"success": False, "message": str(exc)}
+
+        if expected_bytes_sha256 is not None:
+            if action != "update" or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_bytes_sha256):
+                return {
+                    "success": False,
+                    "message": "expected_bytes_sha256 is a 64-hex digest accepted only by 'update'.",
+                }
+            params["expectedBytesSha256"] = expected_bytes_sha256
 
         # Base64 encode the contents if they exist to avoid JSON escaping issues
         if contents is not None:

@@ -611,11 +611,14 @@ namespace MCPForUnity.Editor.Tools
             return ReadScriptContentsWithDigest(fullPath, out _);
         }
 
-        private static string ReadScriptContentsWithDigest(string fullPath, out string rawDigest)
+        private static string ReadScriptContentsWithDigest(string fullPath, out string rawDigest, bool requireUtf8 = false)
         {
             byte[] bytes = File.ReadAllBytes(fullPath);
             rawDigest = AtomicAssetFile.Digest(bytes);
             var (encoding, offset) = ScriptEncoding(bytes, bytes.Length);
+            // Edits write UTF-8; refuse instead of silently converting a UTF-16/32 file.
+            if (requireUtf8 && !ReferenceEquals(encoding, StrictFileUtf8))
+                throw new NotSupportedException("UTF-16/32 sources are not rewritten by script edits; convert the file to UTF-8 first.");
             return encoding.GetString(bytes, offset, bytes.Length - offset);
         }
 
@@ -745,7 +748,7 @@ namespace MCPForUnity.Editor.Tools
             string originalDigest = null;
             try
             {
-                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest);
+                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest, requireUtf8: true);
             }
             catch (Exception ex)
             {
@@ -2385,7 +2388,7 @@ namespace MCPForUnity.Editor.Tools
             string originalDigest = null;
             try
             {
-                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest);
+                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest, requireUtf8: true);
             }
             catch (Exception ex)
             {

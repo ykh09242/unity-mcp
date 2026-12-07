@@ -330,3 +330,30 @@ def test_shader_cli_page_options_and_partial_notice(shader_http):
     result = CliRunner().invoke(cli, ["shader", "read", "Assets/Owned.shader", "--limit", "3"])
     assert result.exit_code != 0
     assert len(requests) == 1
+
+
+def test_update_forwards_the_read_digest_as_its_precondition(shader_route):
+    _, sender = shader_route
+    digest = "ab" * 32
+    result = inline(
+        shader_tool.manage_shader(
+            None, action="update", name="Owned", contents="Shader {}", expected_bytes_sha256=digest
+        )
+    )
+    assert result["success"] is True
+    assert sender.await_args.args[3]["expectedBytesSha256"] == digest
+
+
+@pytest.mark.parametrize(
+    "action,digest", [("update", "not-a-digest"), ("read", "ab" * 32), ("create", "ab" * 32)]
+)
+def test_digest_precondition_is_refused_outside_update(shader_route, action, digest):
+    instance, sender = shader_route
+    result = inline(
+        shader_tool.manage_shader(
+            None, action=action, name="Owned", contents="Shader {}", expected_bytes_sha256=digest
+        )
+    )
+    assert result["success"] is False
+    instance.assert_not_called()
+    sender.assert_not_called()
