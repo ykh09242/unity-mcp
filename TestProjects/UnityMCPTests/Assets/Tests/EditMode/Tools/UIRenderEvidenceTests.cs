@@ -69,7 +69,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 if (cache.TryGetValue(id, out var target))
                     typeof(ManageUI)
                         .GetMethod("FinishPanelRender", StaticPrivate | BindingFlags.Public)
-                        .Invoke(null, new object[] { id, Panel, target, false, true });
+                        .Invoke(null, new object[] { id, Panel, target, true });
                 UnityEngine.Object.DestroyImmediate(Object);
                 UnityEngine.Object.DestroyImmediate(Panel);
                 // PNGs and JSON receipts intentionally remain in this unique Temp folder for
@@ -538,6 +538,75 @@ namespace MCPForUnityTests.EditMode.Tools
                 }.ToString()
             );
             return pixels;
+        }
+
+        [Test]
+        public void ImmediateRenderRestoresProjectPanelTargetAndCleanState()
+        {
+            string folder = "Assets/Temp/UIRenderRestore-" + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(folder);
+            AssetDatabase.Refresh();
+            string panelPath = folder + "/Shared.asset";
+            string uxmlPath = folder + "/Shared.uxml";
+            File.WriteAllText(uxmlPath, "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Shared\" /></ui:UXML>");
+            AssetDatabase.ImportAsset(uxmlPath);
+            var panel = ScriptableObject.CreateInstance<PanelSettings>();
+            AssetDatabase.CreateAsset(panel, panelPath);
+            AssetDatabase.SaveAssetIfDirty(panel);
+            byte[] panelBytes = File.ReadAllBytes(panelPath);
+            var go = new GameObject("UIRenderRestore-" + Guid.NewGuid().ToString("N"));
+            var other = new GameObject("UIRenderRestoreOther-" + Guid.NewGuid().ToString("N"));
+            string output = "Temp/UIRenderRestore-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                go.AddComponent<UIDocument>().panelSettings = panel;
+                other.AddComponent<UIDocument>().panelSettings = panel;
+                Assert.IsFalse(EditorUtility.IsDirty(panel));
+
+                var component = Send(
+                    new JObject
+                    {
+                        ["action"] = "render_ui",
+                        ["target"] = go.GetInstanceIDCompat().ToString(),
+                        ["component_type"] = "ui_document",
+                        ["width"] = 32,
+                        ["height"] = 32,
+                        ["file_name"] = "component.png",
+                        ["output_folder"] = output,
+                    }
+                );
+                Assert.IsTrue(component.Value<bool>("success"), component.ToString());
+                Assert.IsNull(panel.targetTexture, "The shared panel draws on screen again after the call.");
+                Assert.IsFalse(EditorUtility.IsDirty(panel), "Render-only retargeting leaves no unsaved change.");
+
+                var pathForm = Send(
+                    new JObject
+                    {
+                        ["action"] = "render_ui",
+                        ["path"] = uxmlPath,
+                        ["width"] = 32,
+                        ["height"] = 32,
+                        ["file_name"] = "path.png",
+                        ["output_folder"] = output,
+                    }
+                );
+                Assert.IsTrue(pathForm.Value<bool>("success"), pathForm.ToString());
+                Assert.IsNull(panel.targetTexture, "The UXML path form never borrows a project PanelSettings.");
+                Assert.IsFalse(EditorUtility.IsDirty(panel));
+
+                AssetDatabase.SaveAssetIfDirty(panel);
+                CollectionAssert.AreEqual(panelBytes, File.ReadAllBytes(panelPath), "Saving persists no render target reference.");
+            }
+            finally
+            {
+                var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
+                int id = panel.GetInstanceIDCompat();
+                if (cache.TryGetValue(id, out var target))
+                    ManageUI.FinishPanelRender(id, panel, target, true);
+                UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(other);
+                AssetDatabase.DeleteAsset(folder);
+            }
         }
 
         private static JObject Send(JObject request) => JObject.FromObject(ManageUI.HandleCommand(request));

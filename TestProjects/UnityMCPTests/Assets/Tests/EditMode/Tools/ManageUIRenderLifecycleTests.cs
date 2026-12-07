@@ -31,7 +31,7 @@ namespace MCPForUnityTests.Editor.Tools
                 if (Cache.TryGetValue(id, out var owned))
                 {
                     Bindings.TryGetValue(id, out var binding);
-                    ManageUI.FinishPanelRender(id, binding.panel, owned, false, true);
+                    ManageUI.FinishPanelRender(id, binding.panel, owned, true);
                 }
                 Cache.Remove(id);
                 Bindings.Remove(id);
@@ -227,7 +227,7 @@ namespace MCPForUnityTests.Editor.Tools
         public void FailedCaptureRestoresBindingAndKeepsBorrowedPanelCache()
         {
             var item = Seed();
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false, false);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false);
             Assert.AreSame(item.prior, item.panel.targetTexture);
             Assert.AreSame(item.owned, Cache[item.id]);
             Assert.IsTrue(item.owned != null);
@@ -235,19 +235,10 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void SuccessfulWarmupKeepsOwnedTargetAttached()
+        public void TransientPanelReleasesOnlyOwnedCache()
         {
             var item = Seed();
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true, false);
-            Assert.AreSame(item.owned, item.panel.targetTexture);
-            Assert.AreSame(item.owned, Cache[item.id]);
-        }
-
-        [Test]
-        public void TransientPanelReleasesOnlyOwnedCacheEvenDuringWarmup()
-        {
-            var item = Seed();
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
             Assert.AreSame(item.prior, item.panel.targetTexture);
             Assert.IsFalse(Cache.ContainsKey(item.id));
             Assert.IsFalse(Bindings.ContainsKey(item.id));
@@ -262,7 +253,7 @@ namespace MCPForUnityTests.Editor.Tools
             var external = new RenderTexture(8, 8, 0);
             objects.Add(external);
             item.panel.targetTexture = external;
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
             Assert.AreSame(external, item.panel.targetTexture);
             Assert.IsTrue(external != null && item.prior != null);
             Assert.IsFalse(Cache.ContainsKey(item.id));
@@ -275,7 +266,7 @@ namespace MCPForUnityTests.Editor.Tools
             var replacement = new RenderTexture(8, 8, 0);
             objects.Add(replacement);
             Cache[item.id] = replacement;
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
             Assert.AreSame(replacement, Cache[item.id]);
             Assert.IsTrue(Bindings.ContainsKey(item.id));
             Assert.AreSame(item.owned, item.panel.targetTexture);
@@ -287,7 +278,7 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var item = Seed();
             UnityEngine.Object.DestroyImmediate(item.panel);
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
             Assert.IsFalse(Cache.ContainsKey(item.id));
             Assert.IsFalse(Bindings.ContainsKey(item.id));
             Assert.IsTrue(item.owned == null);
@@ -300,7 +291,7 @@ namespace MCPForUnityTests.Editor.Tools
             var item = Seed();
             UnityEngine.Object.DestroyImmediate(item.owned);
             item.panel.targetTexture = null;
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
             Assert.IsNull(item.panel.targetTexture);
             Assert.IsFalse(Cache.ContainsKey(item.id));
         }
@@ -314,7 +305,7 @@ namespace MCPForUnityTests.Editor.Tools
             item.panel.targetTexture = external;
             UnityEngine.Object.DestroyImmediate(item.owned);
             UnityEngine.Object.DestroyImmediate(external);
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
             Assert.IsFalse(ReferenceEquals(item.panel.targetTexture, item.prior));
             Assert.IsFalse(Cache.ContainsKey(item.id));
         }
@@ -324,7 +315,7 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var item = Seed();
             UnityEngine.Object.DestroyImmediate(item.owned);
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
             Assert.IsFalse(Cache.ContainsKey(item.id));
             Assert.IsFalse(Bindings.ContainsKey(item.id));
             Assert.IsTrue(item.prior != null && item.panel != null);

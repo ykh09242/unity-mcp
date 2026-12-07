@@ -36,7 +36,7 @@ namespace MCPForUnity.Editor.Tools
             foreach (int panelId in new List<int>(s_panelRTs.Keys))
             {
                 s_panelBindings.TryGetValue(panelId, out var binding);
-                FinishPanelRender(panelId, binding.panel, s_panelRTs[panelId], false, true);
+                FinishPanelRender(panelId, binding.panel, s_panelRTs[panelId], true);
             }
             s_panelRTs.Clear();
             s_panelRTAssets.Clear();
@@ -525,11 +525,13 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Could not load VisualTreeAsset at: {sourceAssetPath}");
             }
 
-            // Load or create PanelSettings
-            int sortOrder = p.GetInt("sort_order") ?? 0;
+            // Re-attaching keeps the component's current PanelSettings and order unless they are supplied.
+            int? sortOrder = p.GetInt("sort_order");
             using var folders = new AssetFolderScope();
             string panelSettingsPath = p.Get("panel_settings") ?? p.Get("panelSettings");
             PanelSettings panelSettings = null;
+            var existingComponent = go.GetComponent(componentType);
+            var existing = existingComponent == null ? null : new UIComponentAdapter(existingComponent);
 
             if (!string.IsNullOrEmpty(panelSettingsPath))
             {
@@ -543,16 +545,21 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse($"Could not load PanelSettings at: {panelSettingsPath}");
                 }
             }
+            else if (existing?.PanelSettings != null)
+            {
+                panelSettings = existing.PanelSettings;
+            }
             else
             {
-                // Find existing or create default PanelSettings
+                // A component without PanelSettings gets the first project PanelSettings by path, or a new default.
                 AssetSearchSnapshots.Observe("ui_find_assets");
-                string[] guids = AssetDatabase.FindAssets("t:PanelSettings");
-                if (guids.Length > 0)
-                {
-                    string existingPath = AssetPathUtility.GetAssetPathFromGuid(guids[0], allowPackages: true);
+                string existingPath = AssetDatabase.FindAssets("t:PanelSettings", new[] { "Assets" })
+                    .Select(guid => AssetPathUtility.GetAssetPathFromGuid(guid))
+                    .Where(path => !string.IsNullOrEmpty(path))
+                    .OrderBy(path => path, StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (existingPath != null)
                     panelSettings = AssetDatabase.LoadAssetAtPath<PanelSettings>(existingPath);
-                }
 
                 if (panelSettings == null)
                 {
@@ -563,6 +570,8 @@ namespace MCPForUnity.Editor.Tools
                     }
                 }
             }
+            if (existing == null)
+                sortOrder ??= 0;
 
             var ui = UIComponentAdapter.Attach(go, componentType);
             Undo.RecordObject(ui.Component, "Configure UI component");
@@ -578,7 +587,7 @@ namespace MCPForUnity.Editor.Tools
                     componentType = ui.Kind,
                     sourceAsset = sourceAssetPath,
                     panelSettings = AssetDatabase.GetAssetPath(panelSettings),
-                    sortOrder,
+                    sortOrder = ui.SortOrder,
                     verification = ObserveDocument(ui),
                 }
             );
@@ -1284,6 +1293,8 @@ namespace MCPForUnity.Editor.Tools
         private static readonly Dictionary<int, RenderTexture> s_panelRTs = new();
         private static readonly Dictionary<int, (RenderTexture target, string path, string guid, long localId)> s_panelRTAssets = new();
         private static readonly Dictionary<int, (PanelSettings panel, RenderTexture previousTarget)> s_panelBindings = new();
+        // Panels that were clean before a render retarget them; restoring the target clears that render-only dirt.
+        private static readonly HashSet<int> s_panelsCleanBeforeRender = new();
         private static readonly Dictionary<int, double> s_panelLastUsed = new();
         private static Func<double> s_renderCacheClock = () => EditorApplication.timeSinceStartup;
         private static double s_nextRenderCleanup;
@@ -1331,7 +1342,7 @@ namespace MCPForUnity.Editor.Tools
                 if (now - s_panelLastUsed[panelId] < RenderCacheIdleSeconds)
                     continue;
                 s_panelBindings.TryGetValue(panelId, out var binding);
-                FinishPanelRender(panelId, binding.panel, target, false, true);
+                FinishPanelRender(panelId, binding.panel, target, true);
             }
             StopRenderCleanupIfEmpty();
         }
@@ -1362,7 +1373,7 @@ namespace MCPForUnity.Editor.Tools
                     StopRenderCleanupIfEmpty();
                 }
                 else
-                    FinishPanelRender(panelId, binding.panel, ownedTarget, false, true);
+                    FinishPanelRender(panelId, binding.panel, ownedTarget, true);
             }
         }
 
@@ -1386,7 +1397,7 @@ namespace MCPForUnity.Editor.Tools
                 throw new ArgumentException($"UI rendering can cache at most {MaxCachedPanels} panels.");
         }
 
-        internal static void FinishPanelRender(int panelId, PanelSettings panel, RenderTexture ownedTarget, bool keepWarmupBinding, bool releaseCache)
+        internal static void FinishPanelRender(int panelId, PanelSettings panel, RenderTexture ownedTarget, bool releaseCache)
         {
             // Destroyed Unity wrappers must remain distinct from null and replacement cache entries.
             if (ReferenceEquals(ownedTarget, null))
@@ -1395,13 +1406,16 @@ namespace MCPForUnity.Editor.Tools
                 return;
             try
             {
-                if ((!keepWarmupBinding || releaseCache) && panel != null && s_panelBindings.TryGetValue(panelId, out var binding))
+                if (panel != null && s_panelBindings.TryGetValue(panelId, out var binding))
                 {
                     var currentTarget = panel.targetTexture;
                     if (ReferenceEquals(currentTarget, ownedTarget) || (ownedTarget != null && currentTarget == ownedTarget))
                     {
                         panel.targetTexture = binding.previousTarget;
-                        EditorUtility.SetDirty(panel);
+                        if (s_panelsCleanBeforeRender.Remove(panelId))
+                            EditorUtility.ClearDirty(panel);
+                        else
+                            EditorUtility.SetDirty(panel);
                     }
                 }
             }
@@ -1592,7 +1606,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 try
                 {
-                    FinishPanelRender(PanelId, Panel, Target, false, !ReferenceEquals(TemporarySettings, null));
+                    FinishPanelRender(PanelId, Panel, Target, !ReferenceEquals(TemporarySettings, null));
                 }
                 finally
                 {
@@ -1999,7 +2013,6 @@ namespace MCPForUnity.Editor.Tools
             PanelSettings renderPanel = null;
             int renderPanelId = 0;
             RenderTexture renderTarget = null;
-            bool keepWarmupBinding = false;
             var renderAssetFolders = new AssetFolderScope();
 
             try
@@ -2018,17 +2031,25 @@ namespace MCPForUnity.Editor.Tools
                     tempGo.hideFlags = HideFlags.HideAndDontSave;
                     ui = new UIComponentAdapter(tempGo.AddComponent(renderComponentType));
 
+                    // Render through an owned, unsaved PanelSettings so no project asset or live UI is retargeted.
+                    // A project PanelSettings only donates its serialized look (theme, scale) to the copy.
+                    tempPs = ScriptableObject.CreateInstance<PanelSettings>();
+                    tempPs.hideFlags = HideFlags.HideAndDontSave;
                     AssetSearchSnapshots.Observe("ui_find_assets");
-                    string[] guids = AssetDatabase.FindAssets("t:PanelSettings");
-                    PanelSettings ps = null;
-                    if (guids.Length > 0)
-                        ps = AssetDatabase.LoadAssetAtPath<PanelSettings>(AssetPathUtility.GetAssetPathFromGuid(guids[0], allowPackages: true));
-                    if (ps == null)
+                    var templatePath = AssetDatabase.FindAssets("t:PanelSettings", new[] { "Assets" })
+                        .Select(guid => AssetPathUtility.GetAssetPathFromGuid(guid))
+                        .Where(path => !string.IsNullOrEmpty(path))
+                        .OrderBy(path => path, StringComparer.Ordinal)
+                        .FirstOrDefault();
+                    var template = templatePath == null ? null : AssetDatabase.LoadAssetAtPath<PanelSettings>(templatePath);
+                    if (template != null)
                     {
-                        ps = CreateDefaultPanelSettings("Assets/UI/DefaultPanelSettings.asset", renderAssetFolders, created => tempPs = created);
+                        EditorUtility.CopySerialized(template, tempPs);
+                        tempPs.hideFlags = HideFlags.HideAndDontSave;
+                        tempPs.targetTexture = null;
                     }
 
-                    ui.Configure(vta, ps, 0);
+                    ui.Configure(vta, tempPs, 0);
                 }
 
                 if (ui.PanelSettings == null)
@@ -2043,6 +2064,13 @@ namespace MCPForUnity.Editor.Tools
                 ValidateUICacheBudget(psId, width, height);
                 bool rememberBinding = !s_panelRTs.TryGetValue(psId, out var ownedTarget) || panelSettings.targetTexture != ownedTarget;
                 var previousTarget = rememberBinding ? panelSettings.targetTexture : s_panelBindings[psId].previousTarget;
+                if (rememberBinding)
+                {
+                    if (EditorUtility.IsDirty(panelSettings))
+                        s_panelsCleanBeforeRender.Remove(psId);
+                    else
+                        s_panelsCleanBeforeRender.Add(psId);
+                }
 
                 // Check if we already have a persistent RT assigned to this PanelSettings.
                 // If the RT exists and its size matches, the panel has been rendering into it.
@@ -2076,13 +2104,15 @@ namespace MCPForUnity.Editor.Tools
                     else
                     {
                         // Size changed — release only the exact target asset created for this cache entry.
-                        FinishPanelRender(psId, panelSettings, cachedRt, false, true);
+                        FinishPanelRender(psId, panelSettings, cachedRt, true);
                     }
                 }
 
                 if (rt == null)
                 {
-                    // Create RT as an asset so PanelSettings can serialize the reference properly
+                    // A project PanelSettings serializes its target, so that target is an owned asset;
+                    // the unsaved render-only PanelSettings of the UXML path form uses an unsaved target.
+                    bool persistTarget = ReferenceEquals(tempPs, null);
                     bool adopted = false;
                     try
                     {
@@ -2090,21 +2120,26 @@ namespace MCPForUnity.Editor.Tools
                         rt.name = $"MCP_UI_Render_{psId}";
                         rt.Create();
 
-                        string rtFolder = "Assets/UI";
-                        renderAssetFolders.EnsureFolder(rtFolder);
-                        string rtAssetPath = AssetPathUtility.GetContainedAssetPath(
-                            AssetDatabase.GenerateUniqueAssetPath($"{rtFolder}/RT_MCP_UI_Render_{psId}.renderTexture")
-                        );
-                        if (rtAssetPath == null)
-                            throw new InvalidOperationException("Could not create a contained UI render target path.");
-                        // Record the exact creation intent before native persistence can succeed or throw.
-                        // Rollback before GUID identification still requires this same main-asset object and path.
-                        s_panelRTAssets[psId] = (rt, rtAssetPath, null, 0);
-                        AssetDatabase.CreateAsset(rt, rtAssetPath);
-                        if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(rt, out string rtGuid, out long rtLocalId))
-                            throw new InvalidOperationException("Could not identify the owned UI render target asset.");
-                        s_panelRTAssets[psId] = (rt, rtAssetPath, rtGuid, rtLocalId);
-                        AssetDatabase.SaveAssetIfDirty(rt);
+                        if (persistTarget)
+                        {
+                            string rtFolder = "Assets/UI";
+                            renderAssetFolders.EnsureFolder(rtFolder);
+                            string rtAssetPath = AssetPathUtility.GetContainedAssetPath(
+                                AssetDatabase.GenerateUniqueAssetPath($"{rtFolder}/RT_MCP_UI_Render_{psId}.renderTexture")
+                            );
+                            if (rtAssetPath == null)
+                                throw new InvalidOperationException("Could not create a contained UI render target path.");
+                            // Record the exact creation intent before native persistence can succeed or throw.
+                            // Rollback before GUID identification still requires this same main-asset object and path.
+                            s_panelRTAssets[psId] = (rt, rtAssetPath, null, 0);
+                            AssetDatabase.CreateAsset(rt, rtAssetPath);
+                            if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(rt, out string rtGuid, out long rtLocalId))
+                                throw new InvalidOperationException("Could not identify the owned UI render target asset.");
+                            s_panelRTAssets[psId] = (rt, rtAssetPath, rtGuid, rtLocalId);
+                            AssetDatabase.SaveAssetIfDirty(rt);
+                        }
+                        else
+                            rt.hideFlags = HideFlags.HideAndDontSave;
 
                         s_panelRTs[psId] = rt;
                         TouchPanelCache(psId);
@@ -2136,6 +2171,8 @@ namespace MCPForUnity.Editor.Tools
 
                 if (warmupUpdates > 0)
                 {
+                    // Other commands or a save can run during warmup, so its restore must not hide dirt.
+                    s_panelsCleanBeforeRender.Remove(renderPanelId);
                     var request = new PendingUICapture(@params, ui, renderComponentType, resolvedFolderSpec);
                     int generation = BeginPendingCapture();
                     s_pendingCaptureRequest = request;
@@ -2246,7 +2283,6 @@ namespace MCPForUnity.Editor.Tools
                     : rtJustAssigned ? $"UI render saved to '{projectRelPath}' after assigning the panel target (all image alpha is zero)."
                     : $"UI render saved to '{projectRelPath}' (all image alpha is zero).";
 
-                keepWarmupBinding = rtJustAssigned;
                 if (ReferenceEquals(tempPs, null))
                     renderAssetFolders.Complete();
                 return new SuccessResponse(msg, data);
@@ -2257,7 +2293,9 @@ namespace MCPForUnity.Editor.Tools
                 {
                     try
                     {
-                        FinishPanelRender(renderPanelId, renderPanel, renderTarget, keepWarmupBinding, !ReferenceEquals(tempPs, null));
+                        // Immediate Edit readback restores the panel's previous target and dirty state now, so
+                        // other documents keep drawing on screen and a later save cannot persist the render target.
+                        FinishPanelRender(renderPanelId, renderPanel, renderTarget, !ReferenceEquals(tempPs, null));
                     }
                     finally
                     {
@@ -2516,7 +2554,7 @@ namespace MCPForUnity.Editor.Tools
                 foreach (var value in UnityEngine.Resources.FindObjectsOfTypeAll(rendererType))
                     if (value is Component component && new UIComponentAdapter(component).PanelSettings == panel)
                         return;
-            FinishPanelRender(panelId, panel, target, false, true);
+            FinishPanelRender(panelId, panel, target, true);
         }
 
         // ---- Modify Visual Element ----

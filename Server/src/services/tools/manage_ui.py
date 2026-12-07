@@ -223,9 +223,16 @@ async def manage_ui(
     | None = None,
     source_asset: Annotated[str, "Path to UXML VisualTreeAsset (e.g., 'Assets/UI/MainMenu.uxml')."]
     | None = None,
-    panel_settings: Annotated[str, "Path to PanelSettings asset. Auto-creates default if omitted."]
+    panel_settings: Annotated[
+        str,
+        "Path to PanelSettings asset. When omitted, attach keeps an existing component's PanelSettings; "
+        "otherwise it uses the first PanelSettings under Assets by path, or creates Assets/UI/DefaultPanelSettings.asset.",
+    ]
     | None = None,
-    sort_order: Annotated[int, "UI component sort order (default 0)."] | None = None,
+    sort_order: Annotated[
+        int, "UI component sort order. When omitted, attach keeps an existing component's order; a new component gets 0."
+    ]
+    | None = None,
     # create_panel_settings
     scale_mode: Annotated[
         Literal[
