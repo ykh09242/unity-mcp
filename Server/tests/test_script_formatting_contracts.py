@@ -271,3 +271,8 @@ async def test_reversed_replace_range_is_refused_before_writing(wire):
         response = await tools.script_apply_edits(AsyncMock(), "Foo", "Assets", edits, options)
         assert response["success"] is False
     writer.assert_not_awaited()
+
+
+def test_preview_diff_lines_follow_edit_line_rule():
+    assert tools._edit_lines("a\fb\nc\r\nd\re") == ["a\fb\n", "c\r\n", "d\r", "e"]
+    assert tools._edit_lines("") == []

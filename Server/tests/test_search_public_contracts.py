@@ -256,14 +256,18 @@ async def main():
             result = await client.call_tool('find_in_file', {'uri': 'Assets/Fixture.cs', 'pattern': 'needle'})
             check(result.structured_content == {'success': True, 'data': {'matches': expected_matches, 'count': 2, 'total_matches': 2, 'sha256': 'a' * 64, 'bytes_sha256': 'b' * 64}}, 'Editor text and raw-byte hash evidence retained distinctly')
             check(len(requests[before:]) == 1, 'hash metadata uses the same source read')
-            # Match ManageScript.SourceLineWindow: CRLF is one boundary, and
-            # separators must not be normalized because offsets address source text.
+            # Match the edit coordinates: CR, LF and CRLF (one boundary) end a line; other
+            # separators stay inside the line, and offsets address the unnormalized source.
             for separator in ('\r', '\r\n', '\n', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'):
                 source = separator.join(('a😀', ' needle needle ', '', 'needle', ''))
                 raw = {'success': True, 'data': {'contents': source}}
                 starts = [source.index('needle'), source.index('needle') + 7, source.rindex('needle')]
+                breaks = separator in ('\r', '\r\n', '\n')
+                lines = (2, 2, 4) if breaks else (1, 1, 1)
+                whole = source.strip()
+                contents = ('needle needle', 'needle needle', 'needle') if breaks else (whole, whole, whole)
                 expected = [dict(line=line, content=content, match='needle', start=start, end=start + 6)
-                            for line, content, start in zip((2, 2, 4), ('needle needle', 'needle needle', 'needle'), starts)]
+                            for line, content, start in zip(lines, contents, starts)]
                 for pattern, wanted in (('needle', expected), ('(?r)needle', expected[::-1])):
                     result = await client.call_tool('find_in_file', {'uri': 'Assets/Fixture.cs', 'pattern': pattern})
                     check(result.structured_content == {'success': True, 'data': {'matches': wanted, 'count': 3, 'total_matches': 3, 'sha256': None, 'bytes_sha256': None}}, 'source boundary ' + repr(separator) + ' ' + pattern)

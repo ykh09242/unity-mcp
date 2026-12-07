@@ -396,7 +396,7 @@ async def apply_text_edits(
                 try:
                     a, b = rng
                     if b < a:
-                        a, b = b, a
+                        raise ValueError("Text edit end precedes its start.")
                     sl, sc = line_col_from_index(a)
                     el, ec = line_col_from_index(b)
                     e2["startLine"] = sl

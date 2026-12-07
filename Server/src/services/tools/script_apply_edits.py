@@ -688,6 +688,11 @@ async def _text_edit_spans(
     return spans
 
 
+def _edit_lines(text: str) -> list[str]:
+    """Split like edit coordinates: only CR, LF and CRLF end a line."""
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
+
+
 def _preview_text_spans(
     contents: str,
     spans: list[dict[str, Any]],
@@ -1009,8 +1014,8 @@ def _prepared_handoff(
         diff = list(
             islice(
                 difflib.unified_diff(
-                    original.splitlines(keepends=True),
-                    candidate.splitlines(keepends=True),
+                    _edit_lines(original),
+                    _edit_lines(candidate),
                     fromfile="before",
                     tofile="after",
                     n=3,

@@ -162,3 +162,17 @@ async def test_find_in_file_line_is_the_line_an_edit_replaces(monkeypatch, separ
     )
     # Then only the matched line changes.
     assert edited == source.replace("int target = 2;", "int target = 3;")
+
+
+@pytest.mark.asyncio
+async def test_reversed_index_range_is_refused(monkeypatch):
+    sender = AsyncMock(return_value={"success": True, "data": {"contents": "abcdef\n"}})
+    monkeypatch.setattr(scripts, "send_mutation", sender)
+    monkeypatch.setattr(scripts, "send_with_unity_instance", sender)
+    monkeypatch.setattr(scripts, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    response = await scripts.apply_text_edits(
+        None, "Assets/Scripts/Foo.cs", [{"range": [4, 1], "text": "X"}], precondition_sha256="0" * 64
+    )
+    assert response["success"] is False
+    assert response["code"] == "invalid_range"
+    assert all(call.args[2:3] != ("manage_script",) or call.args[3].get("action") == "read" for call in sender.await_args_list)

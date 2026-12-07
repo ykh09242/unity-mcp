@@ -453,8 +453,8 @@ namespace MCPForUnityTests.Editor.Tools
             Apply(a, b);
             string expected =
                 position == "end"
-                    ? "public class FormattingProbe {\n    public void B() { }\n    public void A() { }\n}"
-                    : "public class FormattingProbe\n{\n    public void B() { }\n    public void A() { }\n    public void Anchor() { }\n}";
+                    ? "public class FormattingProbe {\n    public void A() { }\n    public void B() { }\n}"
+                    : "public class FormattingProbe\n{\n    public void A() { }\n    public void B() { }\n    public void Anchor() { }\n}";
             Assert.AreEqual(expected, Read());
         }
 

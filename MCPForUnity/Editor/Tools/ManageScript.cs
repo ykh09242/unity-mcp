@@ -2808,7 +2808,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     if (HasOverlaps(replacements))
                     {
-                        var ordered = replacements.OrderByDescending(r => r.start).ToList();
+                        var ordered = replacements.OrderByDescending(r => r.start).ThenByDescending(r => r.length > 0).ToList();
                         for (int i = 1; i < ordered.Count; i++)
                         {
                             if (ordered[i].start + ordered[i].length > ordered[i - 1].start)
@@ -2982,7 +2982,8 @@ namespace MCPForUnity.Editor.Tools
 
         private static bool HasOverlaps(IEnumerable<(int start, int length, string text)> list)
         {
-            var arr = list.OrderBy(x => x.start).ToArray();
+            // At one start an insert precedes the replacement, matching the apply order.
+            var arr = list.OrderBy(x => x.start).ThenBy(x => x.length > 0).ToArray();
             for (int i = 1; i < arr.Length; i++)
             {
                 if (arr[i - 1].start + arr[i - 1].length > arr[i].start)
@@ -3249,19 +3250,19 @@ namespace MCPForUnity.Editor.Tools
             string text
         )
         {
-            // Equal-position inserts keep the existing stable order (last edit appears first).
-            // A line break needed against the original prefix belongs only to that first final snippet.
-            for (int i = 0; i < replacements.Count; i++)
-                if (structuralInsertions.Contains(i) && replacements[i].start == position)
-                {
-                    var previous = replacements[i];
-                    int prefix =
-                        previous.text.StartsWith("\r\n", StringComparison.Ordinal) ? 2
-                        : previous.text.StartsWith("\r", StringComparison.Ordinal) || previous.text.StartsWith("\n", StringComparison.Ordinal) ? 1
-                        : 0;
-                    if (prefix > 0)
-                        replacements[i] = (previous.start, previous.length, previous.text.Substring(prefix));
-                }
+            // Equal-position inserts appear in request order. A line break needed against the original
+            // prefix belongs only to the first snippet, so a later snippet at that position drops its own.
+            bool follows = false;
+            for (int i = 0; i < replacements.Count && !follows; i++)
+                follows = structuralInsertions.Contains(i) && replacements[i].start == position;
+            if (follows)
+            {
+                int prefix =
+                    text.StartsWith("\r\n", StringComparison.Ordinal) ? 2
+                    : text.StartsWith("\r", StringComparison.Ordinal) || text.StartsWith("\n", StringComparison.Ordinal) ? 1
+                    : 0;
+                text = text.Substring(prefix);
+            }
             structuralInsertions.Add(replacements.Count);
             replacements.Add((position, 0, text));
         }
@@ -4918,8 +4919,9 @@ namespace MCPForUnity.Editor.Tools
         {
             int line = 1,
                 lineStart = 0;
+            // CR, LF and CRLF end a line, as in every other caller-visible coordinate.
             for (int i = 0; i < index; i++)
-                if (source[i] == '\n')
+                if (source[i] == '\n' || source[i] == '\r' && (i + 1 >= source.Length || source[i + 1] != '\n'))
                 {
                     line++;
                     lineStart = i + 1;
