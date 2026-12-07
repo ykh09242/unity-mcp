@@ -199,7 +199,7 @@ async def manage_ui(
     ] = True,
     expected_source_hash: Annotated[
         str,
-        "patch_source apply requires source_hash from preview. Detects changed source before write. UTF8 files <=1 MiB; preserves BOM, surrounding bytes and .meta.",
+        "patch_source apply requires source_hash from preview. Detects changed source before write. UTF8 files <=8 MiB; preserves BOM, surrounding bytes and .meta.",
     ]
     | None = None,
     # attach_ui_document / get_visual_tree / render_ui
