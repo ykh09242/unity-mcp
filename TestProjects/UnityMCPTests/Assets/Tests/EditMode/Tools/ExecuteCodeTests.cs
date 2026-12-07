@@ -330,6 +330,19 @@ namespace MCPForUnityTests.Editor.Tools
             StringAssert.Contains("Blocked pattern", result.Value<string>("error"));
         }
 
+        [TestCase("EditorApplication.ExecuteMenuItem(\"File/Exit\");")]
+        [TestCase("EditorApplication.ExecuteMenuItem(\"File/Quit\");")]
+        [TestCase("System.Environment.Exit(0);")]
+        [TestCase("System.Environment.FailFast(\"stop\");")]
+        [TestCase("System.Diagnostics.Process.GetCurrentProcess().Kill();")]
+        public void Execute_SafetyChecks_BlocksEditorQuitRoutes(string code)
+        {
+            var result = Execute(code);
+
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("Blocked pattern", result.Value<string>("error"));
+        }
+
         [Test]
         public void Execute_SafetyChecks_BlocksInfiniteLoop()
         {

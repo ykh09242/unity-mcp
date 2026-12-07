@@ -79,6 +79,12 @@ namespace MCPForUnity.Editor.Tools
             "AssetDatabase.DeleteAsset",
             "AssetDatabase.MoveAssetToTrash",
             "EditorApplication.Exit",
+            // Quit through the menu, the runtime or the process, which EditorApplication.Exit alone misses.
+            "File/Exit",
+            "File/Quit",
+            "Environment.Exit",
+            "Environment.FailFast",
+            "GetCurrentProcess().Kill",
             "Process.Start",
             "Process.Kill",
             "while(true)",

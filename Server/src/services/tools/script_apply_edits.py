@@ -483,7 +483,7 @@ async def _apply_edits_locally(original_text: str, edits: list[dict[str, Any]]) 
             end_col = _edit_integer(edit.get("endCol", 1), "endCol")
             replacement = edit.get("text", "")
             budget.consume(len(replacement))
-            lines = text.splitlines(keepends=True)
+            lines = _edit_lines(text)
             max_line = len(lines) + 1  # 1-based, exclusive end
             if (
                 start_line < 1

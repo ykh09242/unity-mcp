@@ -74,8 +74,8 @@ An independent read-only reviewer checked these commits and searched unchanged c
 ### Remaining follow-ups
 
 - **CLIENT-12 · P3 · cleanup.** With every render releasing its target, the 60-second idle cache in `ManageUI` (`TouchPanelCache`, `CleanupIdlePanelTargets`, `s_renderCacheClock`, the `releaseCache: false` branch and the re-attach branch) is reachable only from `ManageUIRenderLifecycleTests`. Deleting it means rewriting those tests, which needs a native run to validate; left until one is available.
-- **SCRIPT-10 · P3.** Python `replace_range` uses `str.splitlines()`, which also splits on `\v`, `\f`, `\x1c`–`\x1e`, `\x85`, U+2028 and U+2029, so its line numbers can differ from the CR/LF/CRLF rule.
-- **MENU-02 · P3 · unconfirmed.** The menu block is an exact path match; shortcut-suffixed paths, the macOS application-menu quit and project-switch items were not checked. `ExecuteCode`'s substring denylist does not catch `ExecuteMenuItem("File/Exit")`, `Environment.Exit` or `Process.GetCurrentProcess().Kill()`; consent is required, so this is defense in depth.
+- **SCRIPT-10 · P3 · fixed.** Python `replace_range` split lines with `str.splitlines()`, which also splits on `\v`, `\f`, `\x1c`–`\x1e`, `\x85`, U+2028 and U+2029. It now uses the shared CR/LF/CRLF splitter. [Test](../Server/tests/test_cr_line_anchors.py). Closed (Python only).
+- **MENU-02 · P3 · partly fixed.** `ExecuteCode`'s safety patterns now also block `File/Exit`, `File/Quit`, `Environment.Exit`, `Environment.FailFast` and `GetCurrentProcess().Kill`; consent and the opt-out are unchanged. Fixed; native unverified. Still unconfirmed: shortcut-suffixed menu paths, the macOS application-menu quit and project-switch items, which need a native Editor.
 
 ### Earlier follow-ups (now fixed above)
 

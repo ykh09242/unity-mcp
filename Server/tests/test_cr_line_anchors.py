@@ -50,3 +50,23 @@ async def test_line_anchored_replacement_meets_every_line_ending(newline):
         text, [{"op": "regex_replace", "pattern": r"^int b;$", "replacement": "int c;"}]
     )
     assert edited == f"int a;{newline}int c;{newline}"
+
+
+@pytest.mark.asyncio
+async def test_replace_range_counts_only_cr_lf_and_crlf_lines():
+    # Form feed and U+2028 are text, not line ends, for edit coordinates.
+    text = "a\fb c\nd\n"
+    edited = await _apply_edits_locally(
+        text,
+        [
+            {
+                "op": "replace_range",
+                "startLine": 2,
+                "startCol": 1,
+                "endLine": 2,
+                "endCol": 2,
+                "text": "D",
+            }
+        ],
+    )
+    assert edited == "a\fb c\nD\n"
