@@ -241,12 +241,26 @@ def format_as_table(data: Any, *, complete_lists: bool = False) -> str:
             if complete_lists and isinstance(result, dict) and "success" in result:
                 return format_as_table(result, complete_lists=True)
             if complete_lists and isinstance(result, dict):
-                # A page with a continuation lists every row; scalars stay in a key/value table.
-                scalars = [[str(k), str(v)[:60]] for k, v in result.items() if not isinstance(v, list)]
-                sections = [_build_table(scalars, headers=["Key", "Value"], row_limit=None)] if scalars else []
+                # A page with a continuation lists every row in full; scalars stay in a
+                # key/value table and nested objects (such as a nested page) render the same way.
+                scalars = [
+                    [str(k), str(v)] for k, v in result.items() if not isinstance(v, (list, dict))
+                ]
+                sections = (
+                    [_build_table(scalars, headers=["Key", "Value"], row_limit=None, cell_limit=None)]
+                    if scalars
+                    else []
+                )
                 for key, value in result.items():
                     if isinstance(value, list):
-                        sections.append(f"{key}:\n" + _build_table(value, row_limit=None))
+                        sections.append(
+                            f"{key}:\n" + _build_table(value, row_limit=None, cell_limit=None)
+                        )
+                    elif isinstance(value, dict):
+                        sections.append(
+                            f"{key}:\n"
+                            + format_as_table({"success": True, "data": value}, complete_lists=True)
+                        )
                 return "\n\n".join(sections)
 
         # Single dict as key-value table
@@ -268,6 +282,7 @@ def _build_table(
     *,
     total_rows: int | None = None,
     row_limit: int | None = _TABLE_ROW_LIMIT,
+    cell_limit: int | None = 40,
 ) -> str:
     """Build an ASCII table from list data."""
     if not data:
@@ -280,13 +295,13 @@ def _build_table(
     if all(isinstance(item, dict) for item in data):
         if headers is None:
             headers = list(dict.fromkeys(key for item in data for key in item))
-        rows = [[str(item.get(h, ""))[:40] for h in headers] for item in data]
+        rows = [[str(item.get(h, ""))[:cell_limit] for h in headers] for item in data]
     elif all(isinstance(item, (list, tuple)) for item in data):
-        rows = [[str(cell)[:40] for cell in row] for row in data]
+        rows = [[str(cell)[:cell_limit] for cell in row] for row in data]
         if headers is None:
             headers = [f"Col{i}" for i in range(max(len(row) for row in data))]
     else:
-        rows = [[str(item)[:60]] for item in data]
+        rows = [[str(item)[: 60 if cell_limit is not None else None]] for item in data]
         headers = headers or ["Value"]
 
     # Calculate column widths

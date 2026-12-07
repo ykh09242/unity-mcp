@@ -393,3 +393,37 @@ def test_a_page_with_a_printed_continuation_displays_every_row(
     missing = [marker for marker in markers if marker not in page.output]
     assert missing == [], page.output
     assert "more)" not in page.output and "more rows" not in page.output
+
+
+@pytest.mark.parametrize("output_format", ["text", "table"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": {"rows": "ROWS", "next_cursor": "x"}},
+        {"result_page": {"rows": "ROWS", "next_cursor": "x"}},
+        {"rows": "ROWS", "next_offset": 50},
+        {"rows": "ROWS", "offset": 0, "limit": 50, "has_more": True},
+    ],
+)
+def test_nested_and_offset_continuations_display_every_full_row(output_format, payload):
+    from cli.utils.output import format_output
+
+    rows = [{"path": f"Assets/Very/Long/Folder/Structure/Item-{index:03d}.prefab"} for index in range(50)]
+
+    def fill(value):
+        return {key: rows if item == "ROWS" else fill(item) if isinstance(item, dict) else item for key, item in value.items()}
+
+    rendered = format_output({"success": True, "data": fill(payload)}, output_format)
+    missing = [row["path"] for row in rows if row["path"] not in rendered]
+    assert missing == [], rendered
+
+
+def test_scene_hierarchy_table_with_cursor_prints_each_row_once(monkeypatch):
+    payload = {
+        "items": [{"name": f"Node-{index:03d}", "instanceID": 8000 + index} for index in range(50)],
+        "next_cursor": 50,
+    }
+    _continued_page(monkeypatch, "scene", payload)
+    page = CliRunner().invoke(cli, ["--no-project-context", "--format", "table", "scene", "hierarchy"])
+    assert page.exit_code == 0, page.output
+    assert page.output.count("Node-007") == 1

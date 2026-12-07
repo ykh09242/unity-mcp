@@ -11,6 +11,20 @@ from unity_mcp_evidence.formatting import (
 )
 
 
+_CONTINUATION_KEYS = ("next_cursor", "nextCursor", "next_offset", "nextOffset")
+
+
+def _has_continuation(value: Any, depth: int = 0) -> bool:
+    """Detect a cursor, offset or has-more continuation in a payload or its nested pages."""
+    if not isinstance(value, dict) or depth > 3:
+        return False
+    if any(value.get(key) is not None for key in _CONTINUATION_KEYS):
+        return True
+    if value.get("has_more") is True or value.get("hasMore") is True:
+        return True
+    return any(_has_continuation(item, depth + 1) for item in value.values())
+
+
 def format_output(
     data: Any,
     format_type: str = "text",
@@ -20,13 +34,8 @@ def format_output(
     complete_lists: bool = False,
 ) -> str:
     """Render a bounded summary and keep reusable identifiers outside truncated cells."""
-    page = data.get("data", data.get("result", data)) if isinstance(data, dict) else None
-    if isinstance(page, dict) and isinstance(page.get("data"), dict):
-        page = page["data"]
     # A printed continuation must not skip rows that the bounded summary would elide.
-    if isinstance(page, dict) and any(
-        page.get(key) is not None for key in ("next_cursor", "nextCursor")
-    ):
+    if _has_continuation(data):
         complete_lists = True
     summary = _format_output(
         data,
