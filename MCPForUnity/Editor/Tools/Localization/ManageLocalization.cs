@@ -186,7 +186,13 @@ namespace MCPForUnity.Editor.Tools.Localization
             CheckRevision(p, Revision(obj, shared));
             if (EditorUtility.IsDirty(obj) || (shared != null && EditorUtility.IsDirty(shared)))
                 throw new InvalidOperationException("dirty_asset: save or discard existing Inspector edits before a correction.");
+            // Persist saves obj's whole file, so a dirty subasset in that file would be written too.
+            if (HasDirtyFileSibling(obj))
+                throw new InvalidOperationException("dirty_asset: the selected file contains other unsaved edits; save or discard them first.");
         }
+
+        private static bool HasDirtyFileSibling(Object obj) =>
+            AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(obj)).Any(o => o && o != obj && EditorUtility.IsDirty(o));
 
         private static int Page(JObject p, string name, int fallback, int min, int max)
         {
@@ -899,6 +905,8 @@ namespace MCPForUnity.Editor.Tools.Localization
             {
                 apply();
                 EditorUtility.SetDirty(asset);
+                if (HasDirtyFileSibling(asset))
+                    throw new InvalidOperationException("dirty_asset: another object in the selected file changed during the correction.");
                 saveAttempted = true;
                 AssetDatabase.SaveAssetIfDirty(asset);
                 if (EditorUtility.IsDirty(asset) || AssetDatabase.AssetPathToGUID(path) != guid)

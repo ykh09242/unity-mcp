@@ -852,6 +852,35 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void StringEntryRefusesWhileAnotherObjectInTheFileIsDirty()
+        {
+            var sibling = AddSavedSibling(frTable);
+            sibling.name = "Pending sibling";
+            EditorUtility.SetDirty(sibling);
+            byte[] before = System.IO.File.ReadAllBytes(PathOf(frTable));
+            var request = new JObject
+            {
+                ["table_path"] = PathOf(frTable),
+                ["key_id"] = "101",
+                ["value"] = "Bonjour",
+                ["expected_revision"] = Revision(frTable),
+            };
+
+            JObject refused = Send("set_string_entry", request);
+
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            StringAssert.Contains("dirty_asset", refused.ToString());
+            CollectionAssert.AreEqual(before, System.IO.File.ReadAllBytes(PathOf(frTable)));
+            Assert.IsTrue(EditorUtility.IsDirty(sibling));
+
+            AssetDatabase.SaveAssetIfDirty(sibling);
+            request["expected_revision"] = Revision(frTable);
+            JObject applied = Send("set_string_entry", request);
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreEqual("Pending sibling", sibling.name);
+        }
+
+        [Test]
         public void DuplicateSharedKeyNamesAreDiagnosed()
         {
             Call(shared, "AddKey", new[] { typeof(string), typeof(long) }, "Greeting", 104L);
