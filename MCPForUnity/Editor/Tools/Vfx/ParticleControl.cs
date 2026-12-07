@@ -33,9 +33,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
             // Inactive objects count, so an inactive namesake receives the system instead of a duplicate root.
             // Ambiguous selectors and unknown methods are refused before anything is created.
             // Active objects first, across every loaded scene; then inactive ones in the edited scene.
-            GameObject go =
-                GameObjectLookup.FindMutationTarget(new JValue(target), searchMethod)
-                ?? GameObjectLookup.FindMutationTarget(new JValue(target), searchMethod, includeInactive: true);
+            GameObject go = GameObjectLookup.FindMutationTarget(new JValue(target), searchMethod);
+            if (go == null)
+                go = GameObjectLookup.FindMutationTarget(new JValue(target), searchMethod, includeInactive: true);
             // Explicit identity must never turn a failed lookup into a new root object.
             if (go == null && !string.Equals(searchMethod, "by_name", StringComparison.OrdinalIgnoreCase))
                 return new { success = false, message = $"Target '{target}' not found for particle_create ({searchMethod})." };

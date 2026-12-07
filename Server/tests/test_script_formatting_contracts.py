@@ -258,7 +258,11 @@ def test_preview_spans_follow_request_order_around_a_replacement():
     insert_a = {"startLine": 2, "startCol": 1, "endLine": 2, "endCol": 1, "newText": "A\n"}
     insert_b = {"startLine": 2, "startCol": 1, "endLine": 2, "endCol": 1, "newText": "B\n"}
     replace = {"startLine": 2, "startCol": 1, "endLine": 3, "endCol": 1, "newText": "R\n"}
-    for spans in ([insert_a, replace, insert_b], [replace, insert_a, insert_b], [insert_a, insert_b, replace]):
+    for spans in (
+        [insert_a, replace, insert_b],
+        [replace, insert_a, insert_b],
+        [insert_a, insert_b, replace],
+    ):
         assert tools._preview_text_spans(source, spans) == "a\nA\nB\nR\nc\n"
 
 
@@ -266,7 +270,16 @@ def test_preview_spans_follow_request_order_around_a_replacement():
 async def test_reversed_replace_range_is_refused_before_writing(wire):
     reader, writer = wire
     reader.return_value = {"success": True, "data": {"contents": "a\nb\nc\nd\n"}}
-    edits = [{"op": "replace_range", "startLine": 3, "startCol": 1, "endLine": 1, "endCol": 1, "text": "X\n"}]
+    edits = [
+        {
+            "op": "replace_range",
+            "startLine": 3,
+            "startCol": 1,
+            "endLine": 1,
+            "endCol": 1,
+            "text": "X\n",
+        }
+    ]
     for options in (None, {"preview": True}):
         response = await tools.script_apply_edits(AsyncMock(), "Foo", "Assets", edits, options)
         assert response["success"] is False

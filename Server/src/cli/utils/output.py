@@ -83,9 +83,7 @@ def format_search_output(
         )
     if token is not None:
         lines.append(f"{continuation}: {token}")
-    summary = format_output(
-        {**result, "data": data}, format_type, complete_lists=token is not None
-    )
+    summary = format_output({**result, "data": data}, format_type, complete_lists=token is not None)
     return "\n".join([summary, *lines])
 
 

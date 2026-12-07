@@ -230,7 +230,8 @@ async def manage_ui(
     ]
     | None = None,
     sort_order: Annotated[
-        int, "UI component sort order. When omitted, attach keeps an existing component's order; a new component gets 0."
+        int,
+        "UI component sort order. When omitted, attach keeps an existing component's order; a new component gets 0.",
     ]
     | None = None,
     # create_panel_settings

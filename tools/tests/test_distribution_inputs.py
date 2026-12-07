@@ -212,7 +212,9 @@ def test_compose_changes_select_required_validation(compose_name, workflow_name,
 
 
 def test_local_compose_publishes_only_on_loopback_and_shares_the_token_directory():
-    service = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["unity-mcp-server"]
+    service = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"][
+        "unity-mcp-server"
+    ]
     assert service["ports"] == ["127.0.0.1:8080:8080"]
     assert service["volumes"] == [
         "${UNITY_MCP_AUTH_DIR:-${HOME:?set UNITY_MCP_AUTH_DIR or HOME}/.unity-mcp/auth}:/root/.unity-mcp/auth"

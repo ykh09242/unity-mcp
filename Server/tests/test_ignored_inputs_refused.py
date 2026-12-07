@@ -49,7 +49,11 @@ def bridge(monkeypatch):
         ),
         (
             lambda: material.manage_material(
-                None, "set_renderer_color", target="Cube", color=[1, 0, 0, 1], property="_EmissionColor"
+                None,
+                "set_renderer_color",
+                target="Cube",
+                color=[1, 0, 0, 1],
+                property="_EmissionColor",
             ),
             "does not accept property",
         ),

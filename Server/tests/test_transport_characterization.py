@@ -968,7 +968,10 @@ class TestAutoSelectInstance:
         ("error", "expected"),
         [
             (ConnectionError("hub down"), "PluginHub auto-select probe failed (ConnectionError)"),
-            (RuntimeError("hub broken"), "PluginHub auto-select probe failed with unexpected error (RuntimeError)"),
+            (
+                RuntimeError("hub broken"),
+                "PluginHub auto-select probe failed with unexpected error (RuntimeError)",
+            ),
         ],
     )
     async def test_http_probe_failure_logs_http_outcome_without_stdio_reads(

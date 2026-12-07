@@ -174,7 +174,13 @@ def test_raw_snake_case_selectors_stay_top_level():
     from cli.commands.vfx import _normalize_vfx_params
 
     params = _normalize_vfx_params(
-        {"action": "particle_set_main", "target": "Fx", "search_method": "by_name", "component_index": 1, "duration": 2}
+        {
+            "action": "particle_set_main",
+            "target": "Fx",
+            "search_method": "by_name",
+            "component_index": 1,
+            "duration": 2,
+        }
     )
     assert params == {
         "action": "particle_set_main",

@@ -350,14 +350,20 @@ def _continued_page(monkeypatch, module_name, payload):
         (
             "gameobject",
             ["gameobject", "find", "Door"],
-            {"instanceIDs": [7000 + index for index in range(50)], "hasMore": True, "nextCursor": "c" * 32},
+            {
+                "instanceIDs": [7000 + index for index in range(50)],
+                "hasMore": True,
+                "nextCursor": "c" * 32,
+            },
             [str(7000 + index) for index in range(50)],
         ),
         (
             "scene",
             ["scene", "hierarchy"],
             {
-                "items": [{"name": f"Node-{index:03d}", "instanceID": 8000 + index} for index in range(50)],
+                "items": [
+                    {"name": f"Node-{index:03d}", "instanceID": 8000 + index} for index in range(50)
+                ],
                 "next_cursor": 50,
                 "truncated": True,
             },
@@ -367,7 +373,10 @@ def _continued_page(monkeypatch, module_name, payload):
             "prefab",
             ["prefab", "hierarchy", "Assets/Door.prefab"],
             {
-                "items": [{"name": f"Part-{index:03d}", "path": f"Root/Part-{index:03d}"} for index in range(50)],
+                "items": [
+                    {"name": f"Part-{index:03d}", "path": f"Root/Part-{index:03d}"}
+                    for index in range(50)
+                ],
                 "next_cursor": "a" * 32,
             },
             [f"Part-{index:03d}" for index in range(50)],
@@ -408,10 +417,16 @@ def test_a_page_with_a_printed_continuation_displays_every_row(
 def test_nested_and_offset_continuations_display_every_full_row(output_format, payload):
     from cli.utils.output import format_output
 
-    rows = [{"path": f"Assets/Very/Long/Folder/Structure/Item-{index:03d}.prefab"} for index in range(50)]
+    rows = [
+        {"path": f"Assets/Very/Long/Folder/Structure/Item-{index:03d}.prefab"}
+        for index in range(50)
+    ]
 
     def fill(value):
-        return {key: rows if item == "ROWS" else fill(item) if isinstance(item, dict) else item for key, item in value.items()}
+        return {
+            key: rows if item == "ROWS" else fill(item) if isinstance(item, dict) else item
+            for key, item in value.items()
+        }
 
     rendered = format_output({"success": True, "data": fill(payload)}, output_format)
     missing = [row["path"] for row in rows if row["path"] not in rendered]
@@ -424,6 +439,8 @@ def test_scene_hierarchy_table_with_cursor_prints_each_row_once(monkeypatch):
         "next_cursor": 50,
     }
     _continued_page(monkeypatch, "scene", payload)
-    page = CliRunner().invoke(cli, ["--no-project-context", "--format", "table", "scene", "hierarchy"])
+    page = CliRunner().invoke(
+        cli, ["--no-project-context", "--format", "table", "scene", "hierarchy"]
+    )
     assert page.exit_code == 0, page.output
     assert page.output.count("Node-007") == 1

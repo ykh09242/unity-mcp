@@ -247,7 +247,11 @@ def format_as_table(data: Any, *, complete_lists: bool = False) -> str:
                     [str(k), str(v)] for k, v in result.items() if not isinstance(v, (list, dict))
                 ]
                 sections = (
-                    [_build_table(scalars, headers=["Key", "Value"], row_limit=None, cell_limit=None)]
+                    [
+                        _build_table(
+                            scalars, headers=["Key", "Value"], row_limit=None, cell_limit=None
+                        )
+                    ]
                     if scalars
                     else []
                 )

@@ -485,7 +485,9 @@ def test_manifest_with_utf8_bom_is_switched_and_replaced_atomically(repo, manife
 
     assert result.returncode == 0, result.stderr
     assert_source(manifest, f"file:{(repo / 'MCPForUnity').as_posix()}")
-    assert [path.name for path in manifest.parent.iterdir() if path.name.startswith(".manifest-")] == []
+    assert [
+        path.name for path in manifest.parent.iterdir() if path.name.startswith(".manifest-")
+    ] == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")

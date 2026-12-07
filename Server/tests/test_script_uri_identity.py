@@ -99,8 +99,12 @@ def test_script_locator_refuses_traversal_and_rerooted_directories(uri):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("uri", ["Assets/Scripts/../../Foo.cs", "Assets/Editor/../../ProjectSettings/Foo.cs"])
-@pytest.mark.parametrize("entrypoint", ["apply_text_edits", "get_sha", "delete_script", "validate_script"])
+@pytest.mark.parametrize(
+    "uri", ["Assets/Scripts/../../Foo.cs", "Assets/Editor/../../ProjectSettings/Foo.cs"]
+)
+@pytest.mark.parametrize(
+    "entrypoint", ["apply_text_edits", "get_sha", "delete_script", "validate_script"]
+)
 async def test_traversal_locator_makes_no_editor_call(monkeypatch, uri, entrypoint):
     sender = AsyncMock(return_value={"success": True, "data": {}})
     monkeypatch.setattr(scripts, "send_mutation", sender)
@@ -158,7 +162,15 @@ async def test_find_in_file_line_is_the_line_an_edit_replaces(monkeypatch, separ
     line = found["data"]["matches"][0]["line"]
     edited = structured._preview_text_spans(
         source,
-        [{"startLine": line, "startCol": 1, "endLine": line + 1, "endCol": 1, "newText": "    int target = 3;\n"}],
+        [
+            {
+                "startLine": line,
+                "startCol": 1,
+                "endLine": line + 1,
+                "endCol": 1,
+                "newText": "    int target = 3;\n",
+            }
+        ],
     )
     # Then only the matched line changes.
     assert edited == source.replace("int target = 2;", "int target = 3;")
@@ -171,8 +183,14 @@ async def test_reversed_index_range_is_refused(monkeypatch):
     monkeypatch.setattr(scripts, "send_with_unity_instance", sender)
     monkeypatch.setattr(scripts, "get_unity_instance_from_context", AsyncMock(return_value=None))
     response = await scripts.apply_text_edits(
-        None, "Assets/Scripts/Foo.cs", [{"range": [4, 1], "text": "X"}], precondition_sha256="0" * 64
+        None,
+        "Assets/Scripts/Foo.cs",
+        [{"range": [4, 1], "text": "X"}],
+        precondition_sha256="0" * 64,
     )
     assert response["success"] is False
     assert response["code"] == "invalid_range"
-    assert all(call.args[2:3] != ("manage_script",) or call.args[3].get("action") == "read" for call in sender.await_args_list)
+    assert all(
+        call.args[2:3] != ("manage_script",) or call.args[3].get("action") == "read"
+        for call in sender.await_args_list
+    )
