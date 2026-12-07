@@ -523,14 +523,11 @@ namespace MCPForUnity.Editor.Tools
                     }
                     else
                     {
+                        // Keep the newest `count` matches in chronological order: the scan runs oldest first.
                         formattedEntries.Add(formattedEntry);
-                        retrievedCount++;
-
-                        // Apply count limit (after filtering)
-                        if (count.HasValue && retrievedCount >= count.Value)
-                        {
-                            break;
-                        }
+                        if (count.HasValue && formattedEntries.Count > count.Value)
+                            formattedEntries.RemoveAt(0);
+                        retrievedCount = formattedEntries.Count;
                     }
                 }
             }
