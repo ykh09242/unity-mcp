@@ -1300,10 +1300,14 @@ class GraphStore:
         with self._connect() as connection:
             return connection.execute("SELECT rules_revision FROM graph_meta").fetchone()[0]
 
-    def rules_state(self, *, bounded: bool = False) -> dict:
+    def rules_state(self, *, bounded: bool = False, enabled_only: bool = False) -> dict:
         with self._connect() as connection:
             revision = connection.execute("SELECT rules_revision FROM graph_meta").fetchone()[0]
-            statement = "SELECT * FROM rules ORDER BY id"
+            statement = (
+                "SELECT * FROM rules WHERE COALESCE(json_extract(payload,'$.enabled'),1) ORDER BY id"
+                if enabled_only
+                else "SELECT * FROM rules ORDER BY id"
+            )
             rows = bounded_rows(connection, statement) if bounded else connection.execute(statement)
             budget, rules = PageBudget(), []
             for row in rows:

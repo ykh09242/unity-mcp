@@ -3647,3 +3647,15 @@ async def test_idle_checks_and_unrelated_rule_writes_do_not_decode_disabled_draf
             "copy", {"call": "Active.Loader.Load", "scheme": "resources"}, expected_version=0
         )
     assert store.rules_revision() == store.rules_state()["revision"]
+
+    # When analysis does run, it reads only enabled rule bodies.
+    returned = []
+    monkeypatch.setattr(
+        store,
+        "rules_state",
+        lambda **kw: returned.append((kw, actual_state(**kw))) or returned[-1][1],
+    )
+    assert await engine.reconcile()
+    assert returned and all(kw == {"enabled_only": True} for kw, _ in returned)
+    assert all([rule["id"] for rule in state["rules"]] == ["active"] for _, state in returned)
+    assert len(actual_state()["rules"]) == drafts + 1

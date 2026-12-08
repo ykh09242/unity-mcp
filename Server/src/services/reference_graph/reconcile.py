@@ -1316,7 +1316,8 @@ class Reconciler:
             self.workspace.state, "analysis_dirty", False
         ):
             return
-        rules = await drained_thread(self.store.rules_state)
+        # Analysis binds only enabled rules; drafts stay undecoded.
+        rules = await drained_thread(self.store.rules_state, enabled_only=True)
         rules_changed = rules["revision"] != analyzed_revision
         await self._phase("analyzing")
 
