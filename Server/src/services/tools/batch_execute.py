@@ -242,11 +242,6 @@ async def batch_execute(
             params = {}
         if not isinstance(params, dict):
             raise ValueError(f"Command '{tool_name}' must specify parameters as an object/dict")
-        direct = direct_only_member(tool_name, params)
-        if direct is not None:
-            raise ValueError(
-                f"Command at index {index} ({direct}) returns server-validated evidence; call it directly"
-            )
 
         # The peer signs the original spelling for target previews. Keep it on
         # the wire after verifying that native key conversion has a unique result.
@@ -264,6 +259,13 @@ async def batch_execute(
 
         require_script_verification_capacity(normalized_commands)
     await authorize_remote_operation("batch_execute", {"commands": normalized_commands}, ctx=ctx)
+    # After authorization, so a denied batch still reports its permission error.
+    for index, command in enumerate(normalized_commands):
+        direct = direct_only_member(command["tool"], command["params"])
+        if direct is not None:
+            raise ValueError(
+                f"Command at index {index} ({direct}) returns server-validated evidence; call it directly"
+            )
     unity_instance = await get_unity_instance_from_context(ctx)
     try:
         max_commands = await _get_max_commands_from_editor_state(ctx, unity_instance)
