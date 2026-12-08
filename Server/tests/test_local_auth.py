@@ -402,3 +402,42 @@ async def test_cli_loopback_control_never_routes_its_token_to_an_environment_pro
         else:
             await list_custom_tools(cfg)
     assert selected == [(next_hop, 8181 if next_hop == "proxy.invalid" else 8080)]
+
+
+@pytest.mark.parametrize(
+    ("host", "loopback"), [("0.0.0.0", "127.0.0.1"), ("::", "::1"), ("[::]", "::1")]
+)
+def test_cli_reaches_a_bind_all_server_through_loopback_with_its_token(
+    tmp_path, monkeypatch, host, loopback
+):
+    monkeypatch.delenv(LOCAL_AUTH_FILE_ENV, raising=False)
+    monkeypatch.delenv(LOCAL_AUTH_TOKEN_ENV, raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = local_auth_token_path(8080)
+    path.parent.mkdir(parents=True)
+    path.write_text("local-test-token")
+    config = CLIConfig(host=host, port=8080)
+    assert config.host == loopback
+    assert read_local_auth_token(config.host, 8080) == "local-test-token"
+    assert CLIConfig(host="untrusted.example").host == "untrusted.example"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_launch_narrows_an_existing_default_token_directory(tmp_path, monkeypatch):
+    monkeypatch.delenv(LOCAL_AUTH_FILE_ENV, raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    directory = local_auth_token_path(8080).parent
+    directory.mkdir(parents=True, mode=0o755)
+    directory.chmod(0o755)
+    with local_auth_token(8080):
+        assert directory.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_launch_leaves_an_explicit_token_directory_mode_alone(tmp_path, monkeypatch):
+    directory = tmp_path / "shared"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    monkeypatch.setenv(LOCAL_AUTH_FILE_ENV, str(directory / "token"))
+    with local_auth_token(8080):
+        assert directory.stat().st_mode & 0o777 == 0o755

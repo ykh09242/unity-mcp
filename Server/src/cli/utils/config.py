@@ -1,5 +1,6 @@
 """CLI Configuration utilities."""
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from typing import Optional
@@ -46,6 +47,16 @@ class CLIConfig:
     unity_instance: Optional[str] = None
     verbose: bool = False
     expected_project_root: str | None = None
+
+    def __post_init__(self) -> None:
+        # A client reaches a bind-all server through loopback. Using the loopback literal keeps
+        # the launch token, proxy bypass and project checks on their local path.
+        try:
+            unspecified = ipaddress.ip_address(self.host.strip("[]")).is_unspecified
+        except ValueError:
+            unspecified = False
+        if unspecified:
+            self.host = "::1" if ":" in self.host else "127.0.0.1"
 
     @classmethod
     def from_env(cls) -> "CLIConfig":
