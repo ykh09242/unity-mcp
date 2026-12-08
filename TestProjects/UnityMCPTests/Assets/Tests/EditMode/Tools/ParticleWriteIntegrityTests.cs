@@ -254,6 +254,30 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void CreateByNameReusesInactiveNamesakeInsteadOfAddingRoot()
+        {
+            root.SetActive(false);
+            int rootCount = ownedScene.rootCount;
+            JObject response = JObject.FromObject(
+                ManageVFX.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "particle_create",
+                        ["target"] = root.name,
+                        ["searchMethod"] = "by_name",
+                        ["properties"] = new JObject { ["looping"] = false },
+                    }
+                )
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.IsFalse(response.Value<bool>("createdGameObject"));
+            Assert.AreEqual(rootCount, ownedScene.rootCount);
+            Assert.AreSame(particles, root.GetComponent<ParticleSystem>());
+            Assert.IsFalse(particles.main.loop);
+            Assert.IsFalse(root.activeSelf);
+        }
+
+        [Test]
         public void CreateExistingInactiveIdRecordsTransformSystemAndMaterialForUndoRedo()
         {
             root.SetActive(false);
