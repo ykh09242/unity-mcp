@@ -31,7 +31,7 @@ namespace MCPForUnityTests.Editor.Tools
                 if (Cache.TryGetValue(id, out var owned))
                 {
                     Bindings.TryGetValue(id, out var binding);
-                    ManageUI.FinishPanelRender(id, binding.panel, owned, true);
+                    ManageUI.FinishPanelRender(id, binding.panel, owned);
                 }
                 Cache.Remove(id);
                 Bindings.Remove(id);
@@ -60,100 +60,6 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         private static void PruneCache() => typeof(ManageUI).GetMethod("PruneUICache", PrivateStatic).Invoke(null, null);
-
-        [UnityEngine.TestTools.UnityTest]
-        public System.Collections.IEnumerator IdlePanelTargetsExpireAndRestoreBorrowedBinding()
-        {
-            var clock = typeof(ManageUI).GetField("s_renderCacheClock", PrivateStatic);
-            Assert.IsNotNull(clock, "A panel cache needs idle lifetime ownership.");
-            object previous = clock.GetValue(null);
-            double now = 1000;
-            try
-            {
-                clock.SetValue(null, (System.Func<double>)(() => now));
-                var item = Seed();
-                typeof(ManageUI).GetMethod("TouchPanelCache", PrivateStatic).Invoke(null, new object[] { item.id });
-                now += 61;
-                yield return null;
-                yield return null;
-                Assert.IsFalse(Cache.ContainsKey(item.id));
-                Assert.IsFalse(Bindings.ContainsKey(item.id));
-                Assert.IsTrue(item.owned == null);
-                Assert.AreSame(item.prior, item.panel.targetTexture);
-                Assert.IsFalse((bool)typeof(ManageUI).GetField("s_renderCleanupScheduled", PrivateStatic).GetValue(null));
-            }
-            finally
-            {
-                clock.SetValue(null, previous);
-            }
-        }
-
-        [UnityEngine.TestTools.UnityTest]
-        public System.Collections.IEnumerator IdleCleanupProtectsAnActiveDeferredCapture()
-        {
-            var clock = typeof(ManageUI).GetField("s_renderCacheClock", PrivateStatic);
-            var pending = typeof(ManageUI).GetField("s_pendingPanelCapture", PrivateStatic);
-            object previousClock = clock.GetValue(null);
-            object previousCapture = pending.GetValue(null);
-            Assert.IsNull(previousCapture);
-            double now = 1000;
-            try
-            {
-                clock.SetValue(null, (System.Func<double>)(() => now));
-                var item = Seed();
-                var capture = System.Activator.CreateInstance(pending.FieldType, true);
-                var fields = BindingFlags.Instance | BindingFlags.NonPublic;
-                pending.FieldType.GetField("PanelId", fields).SetValue(capture, item.id);
-                pending.FieldType.GetField("Panel", fields).SetValue(capture, item.panel);
-                pending.FieldType.GetField("Target", fields).SetValue(capture, item.owned);
-                pending.SetValue(null, capture);
-                typeof(ManageUI).GetMethod("TouchPanelCache", PrivateStatic).Invoke(null, new object[] { item.id });
-                now += 61;
-                yield return null;
-                yield return null;
-                Assert.AreSame(item.owned, Cache[item.id]);
-                Assert.IsTrue(item.owned != null);
-                pending.SetValue(null, null);
-                now += 2;
-                yield return null;
-                yield return null;
-                Assert.IsFalse(Cache.ContainsKey(item.id));
-            }
-            finally
-            {
-                pending.SetValue(null, previousCapture);
-                clock.SetValue(null, previousClock);
-            }
-        }
-
-        [Test]
-        public void DetachingLastDocumentReleasesCache_ButSharedSettingsStayWarm()
-        {
-            var item = Seed();
-            var first = new GameObject("FirstCachedDocument");
-            var second = new GameObject("SecondCachedDocument");
-            objects.Add(first);
-            objects.Add(second);
-            first.AddComponent<UIDocument>().panelSettings = item.panel;
-            second.AddComponent<UIDocument>().panelSettings = item.panel;
-            foreach (var document in new[] { first, second })
-            {
-                var response = Newtonsoft.Json.Linq.JObject.FromObject(
-                    ManageUI.HandleCommand(
-                        new Newtonsoft.Json.Linq.JObject
-                        {
-                            ["action"] = "detach_ui_document",
-                            ["target"] = document.GetInstanceIDCompat().ToString(),
-                            ["component_type"] = "ui_document",
-                        }
-                    )
-                );
-                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
-                Assert.AreEqual(document == first, Cache.ContainsKey(item.id));
-            }
-            Assert.IsTrue(item.owned == null);
-            Assert.AreSame(item.prior, item.panel.targetTexture);
-        }
 
         [Test]
         public void DestroyedBorrowedPanelPrunesOnlyItsOwnedTarget()
@@ -185,27 +91,6 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void EightLivePanelCachesRemainAndStillRejectNinthPanel()
-        {
-            var items = new List<(int id, PanelSettings panel, RenderTexture owned, RenderTexture prior)>();
-            for (int i = 0; i < 8; i++)
-                items.Add(Seed());
-            var next = ScriptableObject.CreateInstance<PanelSettings>();
-            objects.Add(next);
-            PruneCache();
-            var exception = Assert.Throws<TargetInvocationException>(() =>
-                typeof(ManageUI).GetMethod("ValidateUICacheBudget", PrivateStatic).Invoke(null, new object[] { next.GetInstanceIDCompat(), 16, 16 })
-            );
-            StringAssert.Contains("at most 8 panels", exception.InnerException.Message);
-            foreach (var item in items)
-            {
-                Assert.AreSame(item.owned, Cache[item.id]);
-                Assert.AreSame(item.owned, item.panel.targetTexture);
-                Assert.IsTrue(item.panel != null && item.owned != null && item.prior != null);
-            }
-        }
-
-        [Test]
         public void ReplacementLiveBindingIsPreservedAfterOldPanelDestruction()
         {
             var item = Seed();
@@ -224,21 +109,10 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void FailedCaptureRestoresBindingAndKeepsBorrowedPanelCache()
-        {
-            var item = Seed();
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, false);
-            Assert.AreSame(item.prior, item.panel.targetTexture);
-            Assert.AreSame(item.owned, Cache[item.id]);
-            Assert.IsTrue(item.owned != null);
-            Assert.AreSame(originalActive, RenderTexture.active);
-        }
-
-        [Test]
         public void TransientPanelReleasesOnlyOwnedCache()
         {
             var item = Seed();
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned);
             Assert.AreSame(item.prior, item.panel.targetTexture);
             Assert.IsFalse(Cache.ContainsKey(item.id));
             Assert.IsFalse(Bindings.ContainsKey(item.id));
@@ -253,7 +127,7 @@ namespace MCPForUnityTests.Editor.Tools
             var external = new RenderTexture(8, 8, 0);
             objects.Add(external);
             item.panel.targetTexture = external;
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned);
             Assert.AreSame(external, item.panel.targetTexture);
             Assert.IsTrue(external != null && item.prior != null);
             Assert.IsFalse(Cache.ContainsKey(item.id));
@@ -266,7 +140,7 @@ namespace MCPForUnityTests.Editor.Tools
             var replacement = new RenderTexture(8, 8, 0);
             objects.Add(replacement);
             Cache[item.id] = replacement;
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned);
             Assert.AreSame(replacement, Cache[item.id]);
             Assert.IsTrue(Bindings.ContainsKey(item.id));
             Assert.AreSame(item.owned, item.panel.targetTexture);
@@ -278,7 +152,7 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var item = Seed();
             UnityEngine.Object.DestroyImmediate(item.panel);
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned);
             Assert.IsFalse(Cache.ContainsKey(item.id));
             Assert.IsFalse(Bindings.ContainsKey(item.id));
             Assert.IsTrue(item.owned == null);
@@ -291,7 +165,7 @@ namespace MCPForUnityTests.Editor.Tools
             var item = Seed();
             UnityEngine.Object.DestroyImmediate(item.owned);
             item.panel.targetTexture = null;
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned);
             Assert.IsNull(item.panel.targetTexture);
             Assert.IsFalse(Cache.ContainsKey(item.id));
         }
@@ -305,7 +179,7 @@ namespace MCPForUnityTests.Editor.Tools
             item.panel.targetTexture = external;
             UnityEngine.Object.DestroyImmediate(item.owned);
             UnityEngine.Object.DestroyImmediate(external);
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned);
             Assert.IsFalse(ReferenceEquals(item.panel.targetTexture, item.prior));
             Assert.IsFalse(Cache.ContainsKey(item.id));
         }
@@ -315,7 +189,7 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var item = Seed();
             UnityEngine.Object.DestroyImmediate(item.owned);
-            ManageUI.FinishPanelRender(item.id, item.panel, item.owned, true);
+            ManageUI.FinishPanelRender(item.id, item.panel, item.owned);
             Assert.IsFalse(Cache.ContainsKey(item.id));
             Assert.IsFalse(Bindings.ContainsKey(item.id));
             Assert.IsTrue(item.prior != null && item.panel != null);

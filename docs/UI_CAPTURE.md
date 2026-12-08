@@ -104,7 +104,7 @@ image is downscaled:
 | --- | --- |
 | `capture_source` | `panel_render_texture` in Edit mode; `game_view` in Play mode. |
 | `full_game_view` | True only for the composited Game view. Target metadata does not imply a crop. |
-| `readiness` | `target_just_assigned` for immediate Edit capture (`existing_target_readback` only if an interrupted cleanup left a target of the same size); `bounded_editor_updates_elapsed` for deferred Edit capture; `end_of_frame_capture` for Play capture. |
+| `readiness` | `target_just_assigned` for immediate Edit capture, which always reads a new target; `bounded_editor_updates_elapsed` for deferred Edit capture; `end_of_frame_capture` for Play capture. |
 | `warmup_updates_requested`, `warmup_updates_observed` | Bounded Edit update counts, not a count of proven repaint completions. |
 | `ui_repaint_completion` | `not_observed`; no UI Toolkit completion callback is inferred. |
 | `hasContent` | Legacy Boolean: at least one image pixel has nonzero alpha. It is not a UI-presence verdict. |

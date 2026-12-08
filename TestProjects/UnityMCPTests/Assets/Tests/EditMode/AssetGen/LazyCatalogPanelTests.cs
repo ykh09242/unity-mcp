@@ -587,7 +587,7 @@ namespace MCPForUnityTests.Editor.AssetGen
                 if (cache.TryGetValue(id, out var target))
                     typeof(ManageUI)
                         .GetMethod("FinishPanelRender", BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Public)
-                        .Invoke(null, new object[] { id, panel, target, true });
+                        .Invoke(null, new object[] { id, panel, target });
                 UnityEngine.Object.DestroyImmediate(gameObject);
                 UnityEngine.Object.DestroyImmediate(panel);
             }

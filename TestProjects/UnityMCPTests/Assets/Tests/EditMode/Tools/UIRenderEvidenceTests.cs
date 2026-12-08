@@ -67,7 +67,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
                 int id = Panel.GetInstanceIDCompat();
                 if (cache.TryGetValue(id, out var target))
-                    typeof(ManageUI).GetMethod("FinishPanelRender", StaticPrivate | BindingFlags.Public).Invoke(null, new object[] { id, Panel, target, true });
+                    typeof(ManageUI).GetMethod("FinishPanelRender", StaticPrivate | BindingFlags.Public).Invoke(null, new object[] { id, Panel, target });
                 UnityEngine.Object.DestroyImmediate(Object);
                 UnityEngine.Object.DestroyImmediate(Panel);
                 // PNGs and JSON receipts intentionally remain in this unique Temp folder for
@@ -177,6 +177,29 @@ namespace MCPForUnityTests.EditMode.Tools
                 Assert.AreEqual(7, current.width);
                 Assert.AreEqual(9, current.height);
             }
+        }
+
+        [Test]
+        public void RenderReleasesATargetThatAnInterruptedCleanupLeftBehind()
+        {
+            fixture = new Fixture(Color.clear);
+            int panelId = fixture.Panel.GetInstanceIDCompat();
+            var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
+            var bindings =
+                (Dictionary<int, (PanelSettings panel, RenderTexture previousTarget)>)
+                    typeof(ManageUI).GetField("s_panelBindings", StaticPrivate).GetValue(null);
+            var stale = new RenderTexture(64, 64, 0) { hideFlags = HideFlags.HideAndDontSave };
+            cache[panelId] = stale;
+            bindings[panelId] = (fixture.Panel, null);
+            fixture.Panel.targetTexture = stale;
+
+            var response = Send(fixture.Request("stale.png", 0));
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual("target_just_assigned", response["data"].Value<string>("readiness"));
+            Assert.IsTrue(stale == null, "The leftover target is released, never read.");
+            Assert.IsFalse(cache.ContainsKey(panelId));
+            Assert.IsNull(fixture.Panel.targetTexture);
         }
 
         [TestCase(false)]
@@ -598,7 +621,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
                 int id = panel.GetInstanceIDCompat();
                 if (cache.TryGetValue(id, out var target))
-                    ManageUI.FinishPanelRender(id, panel, target, true);
+                    ManageUI.FinishPanelRender(id, panel, target);
                 UnityEngine.Object.DestroyImmediate(go);
                 UnityEngine.Object.DestroyImmediate(other);
                 AssetDatabase.DeleteAsset(folder);
