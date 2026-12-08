@@ -191,6 +191,9 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("CONTEXT/Transform/Owned DEV11 9a438d", "context_required")]
         [TestCase("fIlE/qUiT", "blocked")]
         [TestCase("file/EXIT", "blocked")]
+        [TestCase(" File/Exit %q ", "blocked")]
+        [TestCase("File/Open Project...", "blocked")]
+        [TestCase("File/New Project\u2026", "blocked")]
         public void Execute_RefusesUnavailablePolicyWithoutInvocation(string path, string reason)
         {
             var result = ToJO(ExecuteMenuItem.HandleCommand(Request(path: path)));

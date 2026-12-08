@@ -20,9 +20,27 @@ namespace MCPForUnity.Editor.Tools
     /// </summary>
     public static class ExecuteMenuItem
     {
-        // Basic blacklist to prevent execution of disruptive menu items. The Windows and Linux
-        // Editors name the quit item File/Exit.
-        private static readonly HashSet<string> _menuPathBlacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "File/Quit", "File/Exit" };
+        // Basic blacklist to prevent execution of disruptive menu items: quitting (File/Exit on Windows
+        // and Linux, the application menu on macOS) and switching projects, which closes this Editor.
+        private static readonly HashSet<string> _menuPathBlacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "File/Quit",
+            "File/Exit",
+            "Unity/Quit",
+            "Unity/Quit Unity",
+            "File/New Project",
+            "File/Open Project",
+            "File/Open Recent Project",
+        };
+
+        // Compare without surrounding spaces, a trailing shortcut suffix such as " %q" or an ellipsis.
+        internal static bool IsBlocked(string path)
+        {
+            string normalized = System.Text.RegularExpressions.Regex.Replace(path.Trim(), @"\s+[%#&_^]\S*$", "").TrimEnd();
+            normalized = normalized.TrimEnd('.', '\u2026').TrimEnd();
+            return _menuPathBlacklist.Contains(normalized);
+        }
+
         private const string ConsolePath = "Window/General/Console";
         private static readonly HashSet<Observation> Observations = new();
         private static int _activeObserverCount;
@@ -231,7 +249,7 @@ namespace MCPForUnity.Editor.Tools
 
         private static JObject Describe(string path, string action, string condition, bool evaluateAvailability)
         {
-            bool blocked = _menuPathBlacklist.Contains(path);
+            bool blocked = IsBlocked(path);
             bool context = path.StartsWith("CONTEXT/", StringComparison.OrdinalIgnoreCase);
             bool? exists = null;
             bool? enabled = null;
