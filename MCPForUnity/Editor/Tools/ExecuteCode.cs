@@ -82,6 +82,11 @@ namespace MCPForUnity.Editor.Tools
             // Quit through the menu, the runtime or the process, which EditorApplication.Exit alone misses.
             "File/Exit",
             "File/Quit",
+            "Unity/Quit",
+            "File/New Project",
+            "File/Open Project",
+            "File/Open Recent Project",
+            "EditorApplication.OpenProject",
             "Environment.Exit",
             "Environment.FailFast",
             "GetCurrentProcess().Kill",

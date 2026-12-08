@@ -333,6 +333,8 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("EditorApplication.ExecuteMenuItem(\"File/Exit\");")]
         [TestCase("EditorApplication.ExecuteMenuItem(\"File/Quit\");")]
         [TestCase("System.Environment.Exit(0);")]
+        [TestCase("EditorApplication.OpenProject(\"C:/Other\");")]
+        [TestCase("EditorApplication.ExecuteMenuItem(\"File/Open Project...\");")]
         [TestCase("System.Environment.FailFast(\"stop\");")]
         [TestCase("System.Diagnostics.Process.GetCurrentProcess().Kill();")]
         public void Execute_SafetyChecks_BlocksEditorQuitRoutes(string code)

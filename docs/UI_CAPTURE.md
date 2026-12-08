@@ -92,8 +92,8 @@ The panel binding remains owned during warmup. Cancellation, expiry, mode change
 reload and shutdown release its temporary resources. After deferred readback, the
 previous target is restored if the panel still points to the owned target. An
 external replacement is preserved and causes that capture to fail instead of
-reading another owner's image. Existing per-frame and cached RenderTexture
-budgets apply; completed image retention remains 30 seconds.
+reading another owner's image. The per-frame dimension limits apply; no render
+target outlives its capture. Completed image retention remains 30 seconds.
 
 ## Readiness and image evidence
 

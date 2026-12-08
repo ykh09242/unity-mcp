@@ -38,7 +38,8 @@ namespace MCPForUnity.Editor.Tools
         {
             string normalized = System.Text.RegularExpressions.Regex.Replace(path.Trim(), @"\s+[%#&_^]\S*$", "").TrimEnd();
             normalized = normalized.TrimEnd('.', '\u2026').TrimEnd();
-            return _menuPathBlacklist.Contains(normalized);
+            // Recent projects can be listed as children of their menu.
+            return _menuPathBlacklist.Contains(normalized) || normalized.StartsWith("File/Open Recent Project/", StringComparison.OrdinalIgnoreCase);
         }
 
         private const string ConsolePath = "Window/General/Console";

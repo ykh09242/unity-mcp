@@ -193,6 +193,7 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("file/EXIT", "blocked")]
         [TestCase(" File/Exit %q ", "blocked")]
         [TestCase("File/Open Project...", "blocked")]
+        [TestCase("File/Open Recent Project/C:/Projects/Other", "blocked")]
         [TestCase("File/New Project\u2026", "blocked")]
         public void Execute_RefusesUnavailablePolicyWithoutInvocation(string path, string reason)
         {
