@@ -808,8 +808,9 @@ async def test_lease_is_released_when_a_worker_finishes_before_its_future_is_cha
     from services.registry import operation_invocation
     from services.registry.operation_scheduler import OperationScheduler
 
-    _, sockets = environment
+    pool, sockets = environment
     sockets["Main@deadbeef"].release.set()
+    gate = pool._connections["Main@deadbeef"]._async_admission(asyncio.get_running_loop())
     scheduler = OperationScheduler(max_participants=0, max_control_per_instance=1)
     monkeypatch.setattr(operation_invocation, "scheduler", lambda: scheduler)
     executor = _FinishedBeforeSubmitReturns(max_workers=2)
@@ -821,3 +822,4 @@ async def test_lease_is_released_when_a_worker_finishes_before_its_future_is_cha
         assert result == {"message": "pong"}
         # No loop iteration may be needed to settle the returned call's ownership.
         assert scheduler.snapshot()["retained_bytes"] == 0
+        assert not gate.in_use()

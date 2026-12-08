@@ -126,13 +126,17 @@ def own_future(future: asyncio.Future, *pins: Worker | None) -> None:
     await on it does not yield, so a callback added now would release the pins
     only after the awaiter has returned.
     """
-    for pin in pins:
-        if pin is None:
-            continue
-        if future.done():
-            pin.close()
-        else:
-            future.add_done_callback(lambda _, pin=pin: pin.close())
+    pin, *rest = pins or (None,)
+    try:
+        if pin is not None:
+            if future.done():
+                pin.close()
+            else:
+                future.add_done_callback(lambda _: pin.close())
+    finally:
+        # One failed close must not leave the other pins held.
+        if rest:
+            own_future(future, *rest)
 
 
 def observe_native_result(result: dict) -> None:

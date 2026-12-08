@@ -3635,7 +3635,12 @@ async def _async_send_command_attempt(
             gate.release()
             _consume_async_exception(future)
 
-        completion.add_done_callback(completed)
+        # A worker that finished before its future was chained leaves the future
+        # done; awaiting it does not yield, so release the gate now.
+        if completion.done():
+            completed(completion)
+        else:
+            completion.add_done_callback(completed)
         try:
             if deadline is None:
                 dispatch_result = await asyncio.shield(completion)
