@@ -109,7 +109,8 @@ def test_negotiated_cancel_uses_original_id_and_releases_partial_transfer(
 ):
     # Given a negotiated command with a partially received owned result.
     if reason == "timeout":
-        monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.5)
+        # The partial transfer must be received before this expiry is observed.
+        monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 2)
     with client.websocket_connect("/plugin", headers={"x-api-key": "alice"}) as wire:
         sid, _, ack = register(wire, capabilities=[LARGE, CANCEL])
         assert CANCEL in ack["capabilities"]

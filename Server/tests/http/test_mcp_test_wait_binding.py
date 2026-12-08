@@ -309,7 +309,9 @@ async def test_registered_wait_honors_captured_inner_deadline_without_fresh_cloc
         async def on_call_tool(self, context, call_next):
             if context.message.name != "get_test_job":
                 return await call_next(context)
-            token = test_job_wait_deadline.set(asyncio.get_running_loop().time() + 0.1)
+            # Below the 2 s poll interval: an honored captured deadline allows exactly
+            # one status read, while a fresh 60 s clock would poll a second time.
+            token = test_job_wait_deadline.set(asyncio.get_running_loop().time() + 1.0)
             try:
                 return await call_next(context)
             finally:
@@ -326,16 +328,19 @@ async def test_registered_wait_honors_captured_inner_deadline_without_fresh_cloc
     async def answer(message):
         command_hub.sent.append(message)
         if message["type"] == "execute":
+            reads = len([sent for sent in command_hub.sent if sent["type"] == "execute"])
+            status = "running" if reads == 1 else "succeeded"
             await command_hub.endpoint._handle_command_result(
                 command_hub.websocket,
                 CommandResultMessage(
                     id=message["id"],
-                    result={"success": True, "data": {"job_id": "existing", "status": "running"}},
+                    result={"success": True, "data": {"job_id": "existing", "status": status}},
                 ),
             )
 
     command_hub.websocket.send_json = answer
-    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.4)
+    # The regression is detected by read count, not by a wall-clock budget.
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", watchdog_timeout(30))
     async with Client(server, mode="legacy") as client:
         await client.call_tool("select_fixture")
         result = await client.call_tool_mcp(
@@ -343,7 +348,7 @@ async def test_registered_wait_honors_captured_inner_deadline_without_fresh_cloc
         )
     assert result.is_error is False
     assert result.structured_content["result"]["data"]["status"] == "running"
-    assert len([message for message in command_hub.sent if message["type"] == "execute"]) <= 1
+    assert len([message for message in command_hub.sent if message["type"] == "execute"]) == 1
 
 
 @pytest.mark.asyncio
@@ -1114,7 +1119,9 @@ async def test_journal_delay_cannot_refresh_original_outer_deadline_or_dispatch_
     from transport.plugin_hub import PluginHub
 
     entered, release = Event(), Event()
-    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.1)
+    # The test waits for the captured outer deadline itself; selection and capture
+    # must fit inside it, so it is not set to a scheduling-sensitive 0.1 s.
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 1)
     async with bound_http(tmp_path, monkeypatch) as (client, runtime):
         capture = runtime.capture
         captured = []
