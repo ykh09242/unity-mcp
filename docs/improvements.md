@@ -19,6 +19,7 @@
 | Installed-wheel SDK comparison | **Not run locally.** The `dependency-sdk-comparison` workflow runs it. `validate()` passed against synthetic arm results. |
 | Server suite on `d6e446f` (follow-ups) | **Executed.** 18721 passed, 59 skipped. `test_telemetry_tool_milestone_on_script_create` failed alone because it relied on another test importing the real tool; fixed in `d70b79f`. |
 | `tools/tests` for the follow-ups | **Executed.** `test_unity_windows_backend.py` 15 passed, 1 skipped (Windows only); `test_mcp_source.py` 50 passed. |
+| CLIENT-12 and MENU-02 (December 8) | **Executed:** menu, UI render and docs-reference Python tests (350 passed), changed-file formatting check, and an independent review whose confirmed findings were fixed. **Not run:** the rewritten EditMode render and menu tests. |
 | C# anchor and Tommy logic outside Unity | **Executed.** `CrLineAnchors` and the dotted-key flattening were compiled with the repository source in a throwaway .NET 10 console and matched the expected positions and output. This is not a Unity compile. |
 | Follow-up formatting and references | **Executed.** `check_changed_formatting.py` passed; `generate_docs_reference.py`, `generate_declared_action_contracts.py --check` and `generate_tool_capabilities.py --check` agree. |
 
@@ -73,9 +74,9 @@ An independent read-only reviewer checked these commits and searched unchanged c
 
 ### Remaining follow-ups
 
-- **CLIENT-12 · P3 · cleanup.** With every render releasing its target, the 60-second idle cache in `ManageUI` (`TouchPanelCache`, `CleanupIdlePanelTargets`, `s_renderCacheClock`, the `releaseCache: false` branch and the re-attach branch) is reachable only from `ManageUIRenderLifecycleTests`. Deleting it means rewriting those tests, which needs a native run to validate; left until one is available.
+- **CLIENT-12 · P3 · fixed.** The idle render cache in `ManageUI` (sweep, clock, panel budget, re-attach path and detach-time release) and the `releaseCache` parameter were deleted, and the lifecycle tests rewritten. A render releases any target an interrupted cleanup left behind and always reads a new one. `4c885fd`, `c48e0b1`. [Render tests](../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/UIRenderEvidenceTests.cs). Fixed; native unverified.
 - **SCRIPT-10 · P3 · fixed.** Python `replace_range` split lines with `str.splitlines()`, which also splits on `\v`, `\f`, `\x1c`–`\x1e`, `\x85`, U+2028 and U+2029. It now uses the shared CR/LF/CRLF splitter. [Test](../Server/tests/test_cr_line_anchors.py). Closed (Python only).
-- **MENU-02 · P3 · partly fixed.** `ExecuteCode`'s safety patterns now also block `File/Exit`, `File/Quit`, `Environment.Exit`, `Environment.FailFast` and `GetCurrentProcess().Kill`; consent and the opt-out are unchanged. Fixed; native unverified. Still unconfirmed: shortcut-suffixed menu paths, the macOS application-menu quit and project-switch items, which need a native Editor.
+- **MENU-02 · P3 · fixed.** `ExecuteMenuItem` compares blocked paths without surrounding spaces, a trailing shortcut suffix or an ellipsis, and also blocks the macOS application-menu quit (`Unity/Quit`, `Unity/Quit Unity`) and project switching (`File/New Project`, `File/Open Project`, `File/Open Recent Project` and its children). `ExecuteCode`'s safety patterns block the same menu strings, `EditorApplication.OpenProject`, `Environment.Exit`, `Environment.FailFast` and killing the current process; consent and the opt-out are unchanged. `9857b7c`, `43c51c5`, `c48e0b1`. Fixed; native unverified. Whether Unity names those items exactly so on each platform still needs a native inspect; the blocks hold either way.
 
 ### Earlier follow-ups (now fixed above)
 
