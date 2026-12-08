@@ -117,3 +117,29 @@ async def test_only_explicit_actual_task_pin_can_outlive_closed_invocation_conte
     async with scheduler.session(request()):
         pass
     assert scheduler.snapshot()["instances"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(asyncio, "eager_task_factory"), reason="needs eager tasks")
+async def test_eagerly_finished_operation_task_releases_ownership_before_its_awaiter_resumes():
+    scheduler = OperationScheduler()
+    loop = asyncio.get_running_loop()
+    previous = loop.get_task_factory()
+    loop.set_task_factory(asyncio.eager_task_factory)
+
+    async def finished_without_suspending():
+        return "done"
+
+    try:
+        async with scheduler.session(request()) as owner:
+            token = current_operation.set(owner)
+            try:
+                task = operation_task(finished_without_suspending())
+            finally:
+                current_operation.reset(token)
+            assert task.done()
+            assert await task == "done"
+        # Awaiting a finished task does not yield, so nothing may wait for a callback.
+        assert scheduler.snapshot()["active"] == 0
+    finally:
+        loop.set_task_factory(previous)

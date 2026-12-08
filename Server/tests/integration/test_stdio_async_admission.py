@@ -790,3 +790,34 @@ async def test_async_admission_preserves_public_sync_socket_serialization(enviro
             main.release.set()
     assert main.tags == ["async", "sync"]
     assert main.gettimeout() == 30.0
+
+
+class _FinishedBeforeSubmitReturns(ThreadPoolExecutor):
+    """The worker completes before run_in_executor chains its result, as a GIL stall allows."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = super().submit(fn, *args, **kwargs)
+        future.result()
+        return future
+
+
+@pytest.mark.asyncio
+async def test_lease_is_released_when_a_worker_finishes_before_its_future_is_chained(
+    environment, monkeypatch
+):
+    from services.registry import operation_invocation
+    from services.registry.operation_scheduler import OperationScheduler
+
+    _, sockets = environment
+    sockets["Main@deadbeef"].release.set()
+    scheduler = OperationScheduler(max_participants=0, max_control_per_instance=1)
+    monkeypatch.setattr(operation_invocation, "scheduler", lambda: scheduler)
+    executor = _FinishedBeforeSubmitReturns(max_workers=2)
+    asyncio.get_running_loop().set_default_executor(executor)
+    for tag in ("first", "second"):
+        result = await uc.async_send_command_with_retry(
+            "ping", {"tag": tag}, instance_id="Main@deadbeef"
+        )
+        assert result == {"message": "pong"}
+        # No loop iteration may be needed to settle the returned call's ownership.
+        assert scheduler.snapshot()["retained_bytes"] == 0
