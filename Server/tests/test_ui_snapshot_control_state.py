@@ -352,3 +352,52 @@ def replay_snapshot_sdk(snapshot_path: Path, temporary: Path):
 def test_actual_sdk_v2_publication_and_privacy_refusals(tmp_path):
     source = save(tmp_path / "synthetic-v2.json", snapshot_v2())
     assert len(replay_snapshot_sdk(source, tmp_path / "sdk")) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("native", "code"),
+    [
+        (
+            "Target is ambiguous. Use a unique full hierarchy path or instance ID: " + SECRET,
+            "target_ambiguous",
+        ),
+        (
+            "Target was not found in loaded scenes/current prefab stage: " + SECRET,
+            "target_not_found",
+        ),
+        (
+            "Target must be a loaded scene object; prefab/asset edits by asset ID are unsupported.",
+            "target_not_scene_object",
+        ),
+        ("Getter failed: " + SECRET, None),
+    ],
+)
+async def test_native_target_failures_keep_their_cause_without_echoing_text(
+    monkeypatch, native, code
+):
+    monkeypatch.setattr(
+        "services.tools.capture_ui_snapshot.preflight", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        "services.tools.capture_ui_snapshot.get_unity_instance_from_context",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "services.tools.capture_ui_snapshot.send_with_unity_instance",
+        AsyncMock(return_value={"success": False, "error": native}),
+    )
+    result = await capture_ui_snapshot(SimpleNamespace(), "ugui", "Canvas", 200)
+    assert result["success"] is False
+    assert result.get("code") == code
+    assert SECRET not in json.dumps(result)
+    if code is None:
+        assert result["error"] == contracts.GENERIC_SNAPSHOT_FAILURE
+
+
+def test_classified_native_target_prefixes_still_exist_in_the_editor():
+    # A C# rewording would silently turn these causes back into the generic failure.
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "MCPForUnity/Editor/Tools/ManageUGUI.cs").read_text(encoding="utf-8")
+    for prefix, _code, _message in contracts._NATIVE_TARGET_FAILURES:
+        assert f'"{prefix}' in source, prefix

@@ -283,3 +283,33 @@ def validate_ui_snapshot(
         return snapshot
     except (ValidationError, ValueError, TypeError):
         raise UiSnapshotError("UI snapshot schema/privacy/identity validation failed") from None
+
+
+# Fixed target-resolution prefixes that the Editor raises before any project callback runs.
+_NATIVE_TARGET_FAILURES = (
+    (
+        "Target is ambiguous.",
+        "target_ambiguous",
+        "UI snapshot target matches more than one object.",
+    ),
+    (
+        "Target was not found in loaded scenes",
+        "target_not_found",
+        "UI snapshot target was not found in loaded scenes or the current prefab stage.",
+    ),
+    (
+        "Target must be a loaded scene object",
+        "target_not_scene_object",
+        "UI snapshot target must be a loaded scene object.",
+    ),
+)
+GENERIC_SNAPSHOT_FAILURE = "UI snapshot capture failed; native evidence is unavailable."
+
+
+def snapshot_failure(error: object) -> tuple[str | None, str]:
+    """Classify a native failure without echoing its text, which project code can author."""
+    if isinstance(error, str):
+        for prefix, code, message in _NATIVE_TARGET_FAILURES:
+            if error.startswith(prefix):
+                return code, message
+    return None, GENERIC_SNAPSHOT_FAILURE

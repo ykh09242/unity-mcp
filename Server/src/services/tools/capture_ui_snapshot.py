@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from models.models import MCPResponse
-from models.ui_snapshots import validate_ui_snapshot
+from models.ui_snapshots import snapshot_failure, validate_ui_snapshot
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.preflight import preflight
@@ -167,10 +167,10 @@ async def capture_ui_snapshot(
     if isinstance(response, MCPResponse):
         response = response.model_dump(exclude_none=True)
     if not isinstance(response, dict) or response.get("success") is not True:
-        return {
-            "success": False,
-            "error": "UI snapshot capture failed; native evidence is unavailable.",
-        }
+        code, message = snapshot_failure(
+            response.get("error") if isinstance(response, dict) else None
+        )
+        return {"success": False, "error": message, **({"code": code} if code else {})}
     if isinstance(response, dict) and response.get("success") is True:
         try:
             validate_ui_snapshot(
