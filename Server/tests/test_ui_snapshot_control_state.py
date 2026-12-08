@@ -484,3 +484,59 @@ async def test_batched_captures_get_the_standalone_checks(monkeypatch):
     assert results[3] == native[3]
     assert (reply["data"]["callSuccessCount"], reply["data"]["callFailureCount"]) == (2, 2)
     assert reply["success"] is False and reply["error"] == "One or more commands failed."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "action"),
+    [
+        ("manage_ugui", "diagnose_device_profiles"),
+        ("manage_ugui", "diagnose_projection"),
+        ("manage_ugui", "diagnose_text"),
+        ("manage_ugui", "diagnose_raycast"),
+        ("manage_ui", "diagnose"),
+    ],
+)
+async def test_batch_refuses_reads_whose_replies_the_server_validates(monkeypatch, tool, action):
+    import importlib
+
+    batch = importlib.import_module("services.tools.batch_execute")
+    send = AsyncMock()
+    monkeypatch.setattr(batch, "send_with_unity_instance", send)
+    commands = [
+        {"tool": "read_console", "params": {}},
+        {"tool": tool, "params": {"action": action, "target": "Canvas"}},
+    ]
+    with pytest.raises(ValueError, match="index 1 .*call it directly"):
+        await batch.batch_execute(SimpleNamespace(), commands)
+    send.assert_not_called()
+
+
+def test_batch_member_checks_use_only_aligned_rows_and_hide_exception_text():
+    from services.batch_member_checks import check_batch_members
+
+    commands = [
+        {"tool": "read_console", "params": {}},
+        {"tool": "capture_ui_snapshot", "params": {"framework": "ugui", "target": "A"}},
+    ]
+    # A validation-failure envelope lists only failing members.
+    envelope = {
+        "success": False,
+        "data": {
+            "results": [{"tool": "read_console", "callSucceeded": False, "error": SECRET}],
+            "outcomes": [{"index": 0}, {"index": 1}],
+        },
+    }
+    assert check_batch_members(deepcopy(envelope), commands[::-1]) == envelope
+    crashed = {
+        "success": False,
+        "data": {
+            "results": [
+                {"tool": "read_console", "callSucceeded": True, "result": {"success": True}},
+                {"tool": "capture_ui_snapshot", "callSucceeded": False, "error": SECRET},
+            ],
+            "outcomes": [{"index": 0}, {"index": 1}],
+        },
+    }
+    checked = check_batch_members(crashed, commands)
+    assert checked["data"]["results"][1]["error"] == contracts.GENERIC_SNAPSHOT_FAILURE
