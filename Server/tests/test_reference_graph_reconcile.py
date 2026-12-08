@@ -3606,3 +3606,44 @@ async def test_v37_declaration_context_is_reparsed_in_a_new_store(setup):
     assert all(
         row["data"]["version"] == ANALYSIS_VERSION for row in GraphWorkspace(reopened).documents()
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drafts", [0, 100, 1000])
+async def test_idle_checks_and_unrelated_rule_writes_do_not_decode_disabled_drafts(
+    setup, monkeypatch, drafts
+):
+    store, workspace, editor, engine = setup
+    for index in range(drafts):
+        store.put_rule(
+            f"draft-{index}",
+            {"call": f"Draft{index}.Load", "scheme": "resources", "enabled": False},
+            expected_version=0,
+        )
+    assert await engine.reconcile()
+
+    decoded = []
+    actual_loads = json.loads
+
+    def counting(*args, **kwargs):
+        decoded.append(1)
+        return actual_loads(*args, **kwargs)
+
+    reads = []
+    actual_state = store.rules_state
+    monkeypatch.setattr(store, "rules_state", lambda **kw: reads.append(1) or actual_state(**kw))
+    await engine._analysis()
+    assert reads == [], "An idle check must not read saved rule bodies"
+
+    monkeypatch.setattr(json, "loads", counting)
+    store.put_rule(
+        "active", {"call": "Active.Loader.Load", "scheme": "resources"}, expected_version=0
+    )
+    assert len(decoded) <= 2, "An unrelated registration must not decode disabled drafts"
+    monkeypatch.setattr(json, "loads", actual_loads)
+
+    with pytest.raises(ValueError, match="[Dd]uplicate"):
+        store.put_rule(
+            "copy", {"call": "Active.Loader.Load", "scheme": "resources"}, expected_version=0
+        )
+    assert store.rules_revision() == store.rules_state()["revision"]

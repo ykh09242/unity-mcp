@@ -1306,14 +1306,18 @@ class Reconciler:
                 self._check_thread,
                 _cancel_event=self.stopped,
             )
-        rules = await drained_thread(self.store.rules_state)
-        rules_changed = rules["revision"] != await drained_thread(
+        analyzed_revision = await drained_thread(
             self.workspace.state, "analyzed_rules_revision", -1
         )
-        if not rules_changed and not await drained_thread(
+        # The revision alone decides an idle check, so saved rule bodies are decoded only for analysis.
+        if await drained_thread(
+            self.store.rules_revision
+        ) == analyzed_revision and not await drained_thread(
             self.workspace.state, "analysis_dirty", False
         ):
             return
+        rules = await drained_thread(self.store.rules_state)
+        rules_changed = rules["revision"] != analyzed_revision
         await self._phase("analyzing")
 
         try:
