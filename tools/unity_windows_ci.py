@@ -5,6 +5,7 @@ import base64
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 import urllib.request
@@ -45,7 +46,8 @@ def verified_installer(installer: Path, url: str, expected_size: int, integrity:
 def verify_installer_signature(installer: Path) -> None:
     """Load Windows PowerShell's own security module, without inheriting a pwsh module override."""
     # Integrity is supplied by Unity's official release API; Windows signature adds publisher proof.
-    installer_literal = str(installer).replace("'", "''")
+    # PowerShell treats the typographic single quotes as quote characters too.
+    installer_literal = re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", str(installer))
     script = (
         f"$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath '{installer_literal}'; "
         + (

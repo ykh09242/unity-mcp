@@ -34,6 +34,16 @@ namespace MCPForUnityTests.Editor
         }
 
         [Test]
+        public void WindowsInstallerPathDoublesEveryPowerShellSingleQuote()
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                Assert.Ignore("The PowerShell download stage is built only on Windows.");
+            string destination = "C:\\Temp\\O'\u2018\u2019\u201A\u201BBrien\\uv-install.ps1";
+            var (_, args) = UvInstaller.BuildInstallCommand(destination);
+            StringAssert.Contains("-OutFile 'C:\\Temp\\O''\u2018\u2018\u2019\u2019\u201A\u201A\u201B\u201BBrien\\uv-install.ps1'", args);
+        }
+
+        [Test]
         public void DescribeCommand_IncludesFileAndInstallerUrl()
         {
             var (file, _) = UvInstaller.BuildInstallCommand();

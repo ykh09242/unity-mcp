@@ -1,19 +1,27 @@
 """Tests for script_apply_edits.py local helper functions.
 
-Focuses on _apply_edits_locally, _find_best_closing_brace_match,
+Focuses on _find_best_closing_brace_match, _find_best_anchor_match
 and _is_in_string_context — especially around C# string variants
 (verbatim, interpolated, raw) that can fool brace/anchor matching.
 """
 
 import re
-import pytest
 
 from services.tools.script_apply_edits import (
-    _apply_edits_locally,
     _find_best_closing_brace_match,
     _find_best_anchor_match,
-    _is_in_string_context,
+    _iter_csharp_tokens,
 )
+
+
+def _is_in_string_context(text: str, position: int) -> bool:
+    """Classify one position with the production C# tokenizer."""
+    for pos, _, is_code, _ in _iter_csharp_tokens(text):
+        if pos == position:
+            return not is_code
+        if pos > position:
+            break
+    return False
 
 
 # ── _is_in_string_context ────────────────────────────────────────────
@@ -201,56 +209,6 @@ class TestFindBestClosingBraceMatch:
         # Should pick the class-closing brace (last one)
         best_line = code[: best.start()].count("\n")
         assert best_line == 6  # 0-indexed
-
-
-# ── _apply_edits_locally regression guards ───────────────────────────
-
-
-class TestApplyEditsLocally:
-    @pytest.mark.asyncio
-    async def test_replace_range_basic(self):
-        original = "line1\nline2\nline3\n"
-        edits = [
-            {
-                "op": "replace_range",
-                "startLine": 2,
-                "startCol": 1,
-                "endLine": 2,
-                "endCol": 6,
-                "text": "REPLACED",
-            }
-        ]
-        result = await _apply_edits_locally(original, edits)
-        assert "REPLACED" in result
-        assert "line1" in result
-        assert "line3" in result
-
-    @pytest.mark.asyncio
-    async def test_prepend_and_append(self):
-        original = "middle\n"
-        edits = [
-            {"op": "prepend", "text": "top\n"},
-            {"op": "append", "text": "bottom\n"},
-        ]
-        result = await _apply_edits_locally(original, edits)
-        assert result.startswith("top\n")
-        assert "bottom" in result
-
-    @pytest.mark.asyncio
-    async def test_regex_replace_near_interpolated_strings(self):
-        """regex_replace should work even when interpolated strings are in the code."""
-        original = 'void M() {\n    Debug.Log($"x={x}");\n    int OLD = 1;\n}\n'
-        edits = [
-            {
-                "op": "regex_replace",
-                "pattern": r"OLD",
-                "replacement": "NEW",
-                "text": "NEW",
-            }
-        ]
-        result = await _apply_edits_locally(original, edits)
-        assert "NEW" in result
-        assert "OLD" not in result
 
 
 # ── _find_best_anchor_match with string-aware filtering ──────────────

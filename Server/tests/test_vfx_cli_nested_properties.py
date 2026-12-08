@@ -168,3 +168,24 @@ def test_vfx_public_coroutine_rejects_properties_before_instance_discovery(tmp_p
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_raw_snake_case_selectors_stay_top_level():
+    from cli.commands.vfx import _normalize_vfx_params
+
+    params = _normalize_vfx_params(
+        {
+            "action": "particle_set_main",
+            "target": "Fx",
+            "search_method": "by_name",
+            "component_index": 1,
+            "duration": 2,
+        }
+    )
+    assert params == {
+        "action": "particle_set_main",
+        "target": "Fx",
+        "searchMethod": "by_name",
+        "componentIndex": 1,
+        "properties": {"duration": 2},
+    }

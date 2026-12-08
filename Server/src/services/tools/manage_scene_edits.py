@@ -329,6 +329,9 @@ async def manage_scene_edits(
                 "target": target,
                 "operations": [item.model_dump() for item in parsed_operations],
             }
+            # The Editor keeps a named Undo group for the apply that follows.
+            if undo_name != "MCP Scene Edits":
+                params["undo_name"] = undo_name
             if len(json.dumps(params, ensure_ascii=True)) > 4 * 1024 * 1024:
                 return {"success": False, "message": "Structure request exceeds 4 Mi characters."}
         except ValidationError as error:
@@ -343,7 +346,10 @@ async def manage_scene_edits(
             return {"success": False, "message": "preview_id requires apply without edits."}
         if not isinstance(preview_id, str) or not preview_id.strip() or len(preview_id) > 64:
             return {"success": False, "message": "preview_id must contain 1-64 characters."}
-        params = {"action": action, "preview_id": preview_id, "undo_name": undo_name}
+        params = {"action": action, "preview_id": preview_id}
+        # The default name lets the Editor keep the Undo group chosen at preview.
+        if undo_name != "MCP Scene Edits":
+            params["undo_name"] = undo_name
     else:
         if action == "apply_structure" or operations is not None or target is not None:
             return {"success": False, "message": "Structural apply requires preview_id only."}

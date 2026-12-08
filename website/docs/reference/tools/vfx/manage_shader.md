@@ -24,6 +24,7 @@ Manages shader source, graph structure and compiler diagnostics. The read-only t
 | `name` | `str \| None` | — | Shader name without extension; required only for CRUD. |
 | `path` | `str` | — | Shader directory for CRUD; full asset path for graph inspection, diagnostics or compilation. |
 | `contents` | `str \| None` | — | Shader code for 'create'/'update' |
+| `expected_bytes_sha256` | `str \| None` | — | update only: the bytesSha256 returned by read; refuses the update if the file changed since. |
 | `page_size` | `int \| str \| None` | — | inspect_graph page size, 1-100 (default 50). |
 | `page_number` | `int \| str \| None` | — | inspect_graph page number, 1-based. |
 | `read_offset` | `int \| str \| None` | — | read source byte offset after the BOM (default 0). |

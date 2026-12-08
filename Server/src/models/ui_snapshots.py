@@ -283,3 +283,64 @@ def validate_ui_snapshot(
         return snapshot
     except (ValidationError, ValueError, TypeError):
         raise UiSnapshotError("UI snapshot schema/privacy/identity validation failed") from None
+
+
+# Fixed target-resolution prefixes that the Editor raises before any project callback runs.
+_NATIVE_TARGET_FAILURES = (
+    (
+        "Target is ambiguous.",
+        "target_ambiguous",
+        "UI snapshot target matches more than one object.",
+    ),
+    (
+        "Target was not found in loaded scenes",
+        "target_not_found",
+        "UI snapshot target was not found in loaded scenes or the current prefab stage.",
+    ),
+    (
+        "Target must be a loaded scene object",
+        "target_not_scene_object",
+        "UI snapshot target must be a loaded scene object.",
+    ),
+    (
+        "Target is outside the current prefab stage.",
+        "target_outside_prefab_stage",
+        "UI snapshot target is outside the current prefab stage.",
+    ),
+    (
+        "Preview scene targets are unsupported.",
+        "target_in_preview_scene",
+        "UI snapshot targets in preview scenes are unsupported.",
+    ),
+)
+GENERIC_SNAPSHOT_FAILURE = "UI snapshot capture failed; native evidence is unavailable."
+
+
+def snapshot_failure(error: object) -> tuple[str | None, str]:
+    """Classify a native failure without echoing its text, which project code can author."""
+    if isinstance(error, str):
+        for prefix, code, message in _NATIVE_TARGET_FAILURES:
+            if error.startswith(prefix):
+                return code, message
+    return None, GENERIC_SNAPSHOT_FAILURE
+
+
+def checked_snapshot_reply(response, *, identity_map: bool, component_type: str | None) -> dict:
+    """Return a native capture reply only after the same checks for every route."""
+    if not isinstance(response, dict) or response.get("success") is not True:
+        code, message = snapshot_failure(
+            response.get("error") if isinstance(response, dict) else None
+        )
+        return {"success": False, "error": message, **({"code": code} if code else {})}
+    try:
+        validate_ui_snapshot(
+            response.get("data"),
+            expected_version=3 if identity_map else 2,
+            expected_component_type=component_type,
+        )
+    except ValueError:
+        return {
+            "success": False,
+            "error": "UI snapshot schema/privacy/identity validation failed for the requested capture mode.",
+        }
+    return response

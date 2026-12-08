@@ -1,6 +1,7 @@
 """Shared decoding and line-window rendering for Unity script reads."""
 
 import base64
+import re
 from typing import Any
 
 import click
@@ -44,7 +45,7 @@ def format_script_read(
     if not data.get("lineWindowApplied") and (start_line is not None or line_count is not None):
         start = (start_line or 1) - 1
         end = start + line_count if line_count is not None else None
-        contents = "".join(contents.splitlines(keepends=True)[start:end])
+        contents = "".join(re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", contents)[start:end])
     if format_type != "json":
         return contents
     data = {**data, "contents": contents}

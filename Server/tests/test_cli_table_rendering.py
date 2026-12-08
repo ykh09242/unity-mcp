@@ -336,3 +336,111 @@ def test_following_oversized_sprite_page_does_not_skip_frames(monkeypatch, outpu
     assert following.exit_code == 0, following.output
     assert all(str(-9007199254741100 - i) in following.output for i in range(14 + expected, 81))
     assert requests == [(14, expected), (14 + expected, expected)]
+
+
+def _continued_page(monkeypatch, module_name, payload):
+    module = __import__(f"cli.commands.{module_name}", fromlist=["run_command"])
+    monkeypatch.setattr(module, "run_command", lambda *_args: {"success": True, "data": payload})
+
+
+@pytest.mark.parametrize("output_format", ["text", "table"])
+@pytest.mark.parametrize(
+    ("module_name", "command", "payload", "markers"),
+    [
+        (
+            "gameobject",
+            ["gameobject", "find", "Door"],
+            {
+                "instanceIDs": [7000 + index for index in range(50)],
+                "hasMore": True,
+                "nextCursor": "c" * 32,
+            },
+            [str(7000 + index) for index in range(50)],
+        ),
+        (
+            "scene",
+            ["scene", "hierarchy"],
+            {
+                "items": [
+                    {"name": f"Node-{index:03d}", "instanceID": 8000 + index} for index in range(50)
+                ],
+                "next_cursor": 50,
+                "truncated": True,
+            },
+            [f"Node-{index:03d}" for index in range(50)],
+        ),
+        (
+            "prefab",
+            ["prefab", "hierarchy", "Assets/Door.prefab"],
+            {
+                "items": [
+                    {"name": f"Part-{index:03d}", "path": f"Root/Part-{index:03d}"}
+                    for index in range(50)
+                ],
+                "next_cursor": "a" * 32,
+            },
+            [f"Part-{index:03d}" for index in range(50)],
+        ),
+        (
+            "asset",
+            ["asset", "search", "Door*", "--metadata-only"],
+            {
+                "assets": [{"path": f"Assets/Door{index:03d}.prefab"} for index in range(50)],
+                "hasMore": True,
+                "searchSnapshot": f"mcp-as-v1_{'e' * 32}_{'f' * 32}",
+            },
+            [f"Door{index:03d}" for index in range(50)],
+        ),
+    ],
+)
+def test_a_page_with_a_printed_continuation_displays_every_row(
+    monkeypatch, output_format, module_name, command, payload, markers
+):
+    _continued_page(monkeypatch, module_name, payload)
+    page = CliRunner().invoke(cli, ["--no-project-context", "--format", output_format, *command])
+    assert page.exit_code == 0, page.output
+    missing = [marker for marker in markers if marker not in page.output]
+    assert missing == [], page.output
+    assert "more)" not in page.output and "more rows" not in page.output
+
+
+@pytest.mark.parametrize("output_format", ["text", "table"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": {"rows": "ROWS", "next_cursor": "x"}},
+        {"result_page": {"rows": "ROWS", "next_cursor": "x"}},
+        {"rows": "ROWS", "next_offset": 50},
+        {"rows": "ROWS", "offset": 0, "limit": 50, "has_more": True},
+    ],
+)
+def test_nested_and_offset_continuations_display_every_full_row(output_format, payload):
+    from cli.utils.output import format_output
+
+    rows = [
+        {"path": f"Assets/Very/Long/Folder/Structure/Item-{index:03d}.prefab"}
+        for index in range(50)
+    ]
+
+    def fill(value):
+        return {
+            key: rows if item == "ROWS" else fill(item) if isinstance(item, dict) else item
+            for key, item in value.items()
+        }
+
+    rendered = format_output({"success": True, "data": fill(payload)}, output_format)
+    missing = [row["path"] for row in rows if row["path"] not in rendered]
+    assert missing == [], rendered
+
+
+def test_scene_hierarchy_table_with_cursor_prints_each_row_once(monkeypatch):
+    payload = {
+        "items": [{"name": f"Node-{index:03d}", "instanceID": 8000 + index} for index in range(50)],
+        "next_cursor": 50,
+    }
+    _continued_page(monkeypatch, "scene", payload)
+    page = CliRunner().invoke(
+        cli, ["--no-project-context", "--format", "table", "scene", "hierarchy"]
+    )
+    assert page.exit_code == 0, page.output
+    assert page.output.count("Node-007") == 1

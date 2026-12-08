@@ -66,8 +66,19 @@ request owns the slot.
 
 The default `warmup_updates=0` retains immediate, best-effort panel RenderTexture
 readback without a capture ID. Assigning a target does not prove that UI Toolkit
-has painted it. The first immediate call retains the existing warmup binding;
-another explicitly requested immediate capture can read that cached target.
+has painted it. An immediate call restores the panel's previous target, and its
+previous clean state, before it returns, so other documents on the same
+PanelSettings keep drawing on screen and a later save cannot persist the render
+target. Every capture releases its render target when it finishes, so a later
+call never reads pixels painted for an earlier one. An immediate image is still
+not proof of the current UI. Use `warmup_updates` when the
+image must include painted content. Deferred warmup marks the panel dirty when it
+restores the target, because other commands or a save can run during warmup.
+
+The UXML `path` form renders through an unsaved copy of the first PanelSettings
+under `Assets` by path (or a new unsaved one), so no project PanelSettings or live
+UI is retargeted and its render target is never written to the project. A component target writes a render target asset under `Assets/UI`
+for the duration of the call and deletes it before the call, or the deferred capture, completes.
 
 To wait before a single readback, supply `warmup_updates` from **1 to 4** on the
 start request. It returns `capture_id`; poll or cancel that ID exactly as above.
@@ -81,8 +92,8 @@ The panel binding remains owned during warmup. Cancellation, expiry, mode change
 reload and shutdown release its temporary resources. After deferred readback, the
 previous target is restored if the panel still points to the owned target. An
 external replacement is preserved and causes that capture to fail instead of
-reading another owner's image. Existing per-frame and cached RenderTexture
-budgets apply; completed image retention remains 30 seconds.
+reading another owner's image. The per-frame dimension limits apply; no render
+target outlives its capture. Completed image retention remains 30 seconds.
 
 ## Readiness and image evidence
 
@@ -93,7 +104,7 @@ image is downscaled:
 | --- | --- |
 | `capture_source` | `panel_render_texture` in Edit mode; `game_view` in Play mode. |
 | `full_game_view` | True only for the composited Game view. Target metadata does not imply a crop. |
-| `readiness` | `target_just_assigned` or `existing_target_readback` for immediate Edit capture; `bounded_editor_updates_elapsed` for deferred Edit capture; `end_of_frame_capture` for Play capture. |
+| `readiness` | `target_just_assigned` for immediate Edit capture, which always reads a new target; `bounded_editor_updates_elapsed` for deferred Edit capture; `end_of_frame_capture` for Play capture. |
 | `warmup_updates_requested`, `warmup_updates_observed` | Bounded Edit update counts, not a count of proven repaint completions. |
 | `ui_repaint_completion` | `not_observed`; no UI Toolkit completion callback is inferred. |
 | `hasContent` | Legacy Boolean: at least one image pixel has nonzero alpha. It is not a UI-presence verdict. |

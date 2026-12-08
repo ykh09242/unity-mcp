@@ -16,7 +16,7 @@ from cli.utils.play_scenario_analysis_io import (
 )
 from cli.utils.play_scenario_ui import UiComparisonPolicy, compare_ui_snapshots
 from models.response_limits import bounded_json_text
-from models.ui_snapshots import validate_ui_snapshot
+from models.ui_snapshots import snapshot_failure, validate_ui_snapshot
 
 
 def _read_identity_map(source: Path):
@@ -94,7 +94,7 @@ def capture_ui_snapshot(
         response = run_command("capture_ui_snapshot", arguments, config)
         result = response.get("result", response)
         if result.get("success") is not True:
-            raise AnalysisError("UI snapshot capture failed; native evidence is unavailable.")
+            raise AnalysisError(snapshot_failure(result.get("error"))[1])
         snapshot = validate_ui_snapshot(
             result.get("data"),
             expected_version=3 if identity_map_file is not None else 2,

@@ -89,11 +89,41 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             if (targetToken == null && !string.IsNullOrEmpty(name) && action != "create")
             {
                 targetToken = name;
-                // We don't update @params["target"] because we use targetToken locally mostly,
-                // but some downstream methods might parse @params directly. Let's update @params too for safety.
+                // The alias selects the target; it is not also a rename, so new_name stays the only new name.
                 @params["target"] = name;
+                @params.Remove("name");
             }
             // -------------------------------------------------------------------------------
+
+            var inputs = new ToolParams(@params);
+            ErrorResponse ignored = action switch
+            {
+                "duplicate" => inputs.RefuseIgnored(
+                    "duplicate",
+                    "name",
+                    "rotation",
+                    "scale",
+                    "space",
+                    "siblingIndex",
+                    "worldPositionStays",
+                    "detach",
+                    "tag",
+                    "layer",
+                    "setActive",
+                    "isStatic",
+                    "componentsToAdd",
+                    "componentsToRemove",
+                    "componentProperties",
+                    "primitiveType",
+                    "saveAsPrefab",
+                    "prefabPath",
+                    "prefabFolder"
+                ),
+                "modify" => inputs.RefuseIgnored("modify", "offset"),
+                _ => null,
+            };
+            if (ignored != null)
+                return ignored;
 
             string searchMethod = @params["searchMethod"]?.ToString().ToLowerInvariant();
             string tag = @params["tag"]?.ToString();

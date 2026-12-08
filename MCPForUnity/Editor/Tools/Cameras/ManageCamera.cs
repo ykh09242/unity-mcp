@@ -68,6 +68,40 @@ namespace MCPForUnity.Editor.Tools.Cameras
                     case "screenshot":
                     case "screenshot_multiview":
                     {
+                        var inputs = new ToolParams(@params);
+                        ErrorResponse ignored = inputs.RefuseIgnored(action, "target", "searchMethod", "properties");
+                        if (ignored == null && action == "screenshot_multiview")
+                        {
+                            // The surround capture uses its own camera and always returns its images inline.
+                            ignored = inputs.RefuseIgnored(
+                                action,
+                                "camera",
+                                "fileName",
+                                "superSize",
+                                "viewPosition",
+                                "viewRotation",
+                                "orbitAngles",
+                                "orbitElevations",
+                                "orbitDistance",
+                                "orbitFov"
+                            );
+                            string batch = inputs.Get("batch");
+                            JToken includeImage = inputs.GetRaw("includeImage");
+                            if (ignored == null && batch != null && !string.Equals(batch, "surround", StringComparison.OrdinalIgnoreCase))
+                                ignored = new ErrorResponse($"{action} does not apply batch.", new { ignored = new[] { "batch" } });
+                            if (
+                                ignored == null
+                                && (string.Equals(includeImage?.ToString(), "false", StringComparison.OrdinalIgnoreCase) || includeImage?.ToString() == "0")
+                            )
+                                ignored = new ErrorResponse($"{action} does not apply includeImage.", new { ignored = new[] { "includeImage" } });
+                            if (ignored == null && string.Equals(inputs.Get("captureSource"), "scene_view", StringComparison.OrdinalIgnoreCase))
+                                ignored = new ErrorResponse($"{action} does not apply captureSource.", new { ignored = new[] { "captureSource" } });
+                        }
+                        else if (ignored == null && !string.Equals(inputs.Get("batch"), "orbit", StringComparison.OrdinalIgnoreCase))
+                            ignored = inputs.RefuseIgnored(action, "orbitAngles", "orbitElevations", "orbitDistance", "orbitFov");
+                        if (ignored != null)
+                            return ignored;
+
                         // Delegate to ManageScene's screenshot infrastructure
                         var shotParams = new JObject(@params);
                         shotParams["action"] = "screenshot";

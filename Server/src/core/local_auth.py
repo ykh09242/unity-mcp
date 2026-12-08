@@ -94,11 +94,24 @@ def local_auth_token_path(port: int) -> Path:
     return Path.home() / ".unity-mcp" / "auth" / f"token-{port}"
 
 
+def _tighten_default_directory(directory: Path) -> None:
+    """mkdir never narrows an existing directory; narrow only the default one this user owns."""
+    if os.name != "posix" or os.environ.get(LOCAL_AUTH_FILE_ENV):
+        return
+    try:
+        status = directory.stat()
+        if status.st_uid == os.getuid() and status.st_mode & 0o077:
+            os.chmod(directory, 0o700)
+    except OSError:
+        pass
+
+
 @contextmanager
 def local_auth_token(port: int) -> Iterator[str]:
     """Own the token file for the launch lifetime before atomically publishing it."""
     path = local_auth_token_path(port)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _tighten_default_directory(path.parent)
     # Normalize directory aliases without following an existing token-file symlink:
     # publication replaces that directory entry, matching the discovery contract.
     path = path.parent.resolve() / path.name

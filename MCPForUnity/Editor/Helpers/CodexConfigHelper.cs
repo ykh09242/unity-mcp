@@ -98,7 +98,7 @@ namespace MCPForUnity.Editor.Helpers
             root ??= new TomlTable();
 
             var mcpServers = GetOrCreateTable(root, "mcp_servers", "mcp_servers");
-            var unityMcp = GetOrCreateTable(mcpServers, "unityMCP", "mcp_servers.unityMCP");
+            var unityMcp = FlattenDottedKeys(GetOrCreateTable(mcpServers, "unityMCP", "mcp_servers.unityMCP"));
             // Refuse malformed nested settings rather than erase user configuration.
             ValidateNestedSettings(unityMcp);
 
@@ -172,7 +172,25 @@ namespace MCPForUnity.Editor.Helpers
             if (unityMcp.TryGetNode("http_headers", out headersNode) && !((TomlTable)headersNode).Keys.Any())
                 unityMcp.Delete("http_headers");
 
-            // Serialize back to TOML
+            // Rewrite only the owned entry so comments and formatting elsewhere survive, and leave
+            // an unchanged entry byte-identical. A dotted-key entry was flattened above and is
+            // rewritten as its own [mcp_servers.unityMCP] block. An inline unityMCP entry keeps the
+            // whole-document rewrite, which also normalizes it for the owned-entry preview.
+            string document = existingToml ?? "";
+            if (!unityMcp.IsInline)
+            {
+                try
+                {
+                    var current = OwnedEntry(document);
+                    if (current != null && SameToml(current, unityMcp))
+                        return document;
+                    return ReplaceOwnedEntry(document, unityMcp);
+                }
+                catch (FormatException)
+                {
+                    // Fall through to the whole-document rewrite used before owned-entry writes.
+                }
+            }
             using var writer = new StringWriter();
             root.WriteTo(writer);
             return writer.ToString();
@@ -287,7 +305,24 @@ namespace MCPForUnity.Editor.Helpers
                 throw new FormatException();
             if (!servers.TryGetNode("unityMCP", out var owned))
                 return null;
-            return owned as TomlTable ?? throw new FormatException();
+            return FlattenDottedKeys(owned as TomlTable ?? throw new FormatException());
+        }
+
+        /// <summary>
+        /// Tommy stores a dotted key's depth relative to the table that declared it, so a
+        /// table written on its own skips every dotted leaf. Reset the depth before writing it.
+        /// </summary>
+        internal static T FlattenDottedKeys<T>(T node)
+            where T : TomlNode
+        {
+            node.CollapseLevel = 0;
+            if (node is TomlTable table)
+                foreach (var child in table.RawTable.Values)
+                    FlattenDottedKeys(child);
+            else if (node is TomlArray array)
+                foreach (var child in array.RawArray)
+                    FlattenDottedKeys(child);
+            return node;
         }
 
         internal static string ReplaceOwnedEntry(string document, TomlTable desired)
@@ -307,7 +342,11 @@ namespace MCPForUnity.Editor.Helpers
             {
                 using var writer = new StringWriter();
                 desired.WriteTo(writer, "mcp_servers.unityMCP");
-                remainder = remainder.TrimEnd() + "\n" + writer.ToString();
+                // Follow the document's line endings and do not start a new file with a blank line.
+                string newline = document != null && document.Contains("\r\n") ? "\r\n" : "\n";
+                string block = writer.ToString().Replace("\r\n", "\n").Replace("\n", newline);
+                string kept = remainder.TrimEnd();
+                remainder = kept.Length == 0 ? block : kept + newline + block;
                 GetOrCreateTable(expected, "mcp_servers", "mcp_servers")["unityMCP"] = desired;
             }
             else if (expected.TryGetNode("mcp_servers", out var node) && node is TomlTable servers)

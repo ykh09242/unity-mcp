@@ -237,6 +237,44 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void Modify_NameAliasWithNewName_RenamesTheAliasedObject()
+        {
+            var p = new JObject
+            {
+                ["action"] = "modify",
+                ["name"] = "ModifyTestObject",
+                ["new_name"] = "AliasRenamed",
+            };
+
+            var resultObj = JObject.FromObject(ManageGameObject.HandleCommand(p));
+
+            Assert.IsTrue(resultObj.Value<bool>("success"), resultObj.ToString());
+            Assert.AreEqual("AliasRenamed", testObjects[0].name);
+        }
+
+        [Test]
+        public void Modify_ConflictingNameAndNewName_IsRefusedWithoutChanges()
+        {
+            int instanceID = testObjects[0].GetInstanceIDCompat();
+            var p = new JObject
+            {
+                ["action"] = "modify",
+                ["target"] = instanceID,
+                ["searchMethod"] = "by_id",
+                ["name"] = "First",
+                ["new_name"] = "Second",
+                ["position"] = new JArray { 5.0f, 0.0f, 0.0f },
+            };
+
+            var resultObj = JObject.FromObject(ManageGameObject.HandleCommand(p));
+
+            Assert.IsFalse(resultObj.Value<bool>("success"), resultObj.ToString());
+            StringAssert.Contains("new_name", resultObj.ToString());
+            Assert.AreEqual("ModifyTestObject", testObjects[0].name);
+            Assert.AreEqual(Vector3.zero, testObjects[0].transform.position);
+        }
+
+        [Test]
         public void Modify_NameToEmpty_HandlesGracefully()
         {
             int instanceID = testObjects[0].GetInstanceIDCompat();

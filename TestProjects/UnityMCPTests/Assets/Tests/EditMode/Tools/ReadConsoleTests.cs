@@ -79,10 +79,10 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase(true)]
         public void Get_InternalLogFilterRunsBeforeCount(bool includeMcpLogs)
         {
-            // Given an internal log preceding a user log with the same unique text filter.
+            // Given an internal log following a user log with the same unique text filter.
             string marker = "MCP-console-policy-" + Guid.NewGuid().ToString("N");
-            Debug.Log("MCP-FOR-UNITY: " + marker);
             Debug.Log("User mentions MCP-FOR-UNITY: " + marker);
+            Debug.Log("MCP-FOR-UNITY: " + marker);
             // When requesting just one match.
             var response = ToJObject(
                 ReadConsole.HandleCommand(

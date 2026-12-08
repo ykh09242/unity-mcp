@@ -1175,7 +1175,11 @@ class GraphStore:
                 return expected_version, False
             call = payload.get("call")
             if call is not None and payload.get("enabled", True):
-                for row in connection.execute("SELECT payload FROM rules WHERE id<>?", (identity,)):
+                # Only rules that may be enabled can conflict, so disabled drafts are not decoded.
+                for row in connection.execute(
+                    "SELECT payload FROM rules WHERE id<>? AND COALESCE(json_extract(payload,'$.enabled'),1)",
+                    (identity,),
+                ):
                     rule = json.loads(row[0])
                     if rule.get("enabled", True) and rule.get("call") == call:
                         raise InvalidGraphRequest("Duplicate enabled wrapper rule call")
@@ -1292,10 +1296,18 @@ class GraphStore:
     def rules(self) -> list[dict]:
         return self.rules_state()["rules"]
 
-    def rules_state(self, *, bounded: bool = False) -> dict:
+    def rules_revision(self) -> int:
+        with self._connect() as connection:
+            return connection.execute("SELECT rules_revision FROM graph_meta").fetchone()[0]
+
+    def rules_state(self, *, bounded: bool = False, enabled_only: bool = False) -> dict:
         with self._connect() as connection:
             revision = connection.execute("SELECT rules_revision FROM graph_meta").fetchone()[0]
-            statement = "SELECT * FROM rules ORDER BY id"
+            statement = (
+                "SELECT * FROM rules WHERE COALESCE(json_extract(payload,'$.enabled'),1) ORDER BY id"
+                if enabled_only
+                else "SELECT * FROM rules ORDER BY id"
+            )
             rows = bounded_rows(connection, statement) if bounded else connection.execute(statement)
             budget, rules = PageBudget(), []
             for row in rows:

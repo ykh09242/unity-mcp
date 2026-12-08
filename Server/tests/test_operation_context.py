@@ -117,3 +117,60 @@ async def test_only_explicit_actual_task_pin_can_outlive_closed_invocation_conte
     async with scheduler.session(request()):
         pass
     assert scheduler.snapshot()["instances"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(asyncio, "eager_task_factory"), reason="needs eager tasks")
+async def test_eagerly_finished_operation_task_releases_ownership_before_its_awaiter_resumes():
+    scheduler = OperationScheduler()
+    loop = asyncio.get_running_loop()
+    previous = loop.get_task_factory()
+    loop.set_task_factory(asyncio.eager_task_factory)
+
+    async def finished_without_suspending():
+        return "done"
+
+    try:
+        async with scheduler.session(request()) as owner:
+            token = current_operation.set(owner)
+            try:
+                task = operation_task(finished_without_suspending())
+            finally:
+                current_operation.reset(token)
+            assert task.done()
+            assert await task == "done"
+        # Awaiting a finished task does not yield, so nothing may wait for a callback.
+        assert scheduler.snapshot()["active"] == 0
+    finally:
+        loop.set_task_factory(previous)
+
+
+@pytest.mark.parametrize("done", [False, True])
+def test_owned_future_closes_every_pin_when_one_close_fails(done):
+    from services.execution_receipt_context import own_future
+
+    closed = []
+
+    class Pin:
+        def __init__(self, name, fails=False):
+            self.name, self.fails = name, fails
+
+        def close(self):
+            closed.append(self.name)
+            if self.fails:
+                raise RuntimeError("close failed")
+
+    loop = asyncio.new_event_loop()
+    try:
+        future = loop.create_future()
+        if done:
+            future.set_result(None)
+            with pytest.raises(RuntimeError):
+                own_future(future, Pin("a", fails=True), None, Pin("b"))
+        else:
+            own_future(future, Pin("a", fails=True), None, Pin("b"))
+            future.set_result(None)
+            loop.run_until_complete(asyncio.sleep(0))
+    finally:
+        loop.close()
+    assert closed == ["a", "b"]

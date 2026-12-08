@@ -34,6 +34,7 @@ def format_output(
     *,
     show_success_message: bool = False,
     detailed_lists: bool = False,
+    complete_lists: bool = False,
 ) -> str:
     """Format output based on requested format type.
 
@@ -43,6 +44,8 @@ def format_output(
         show_success_message: Opt in when the formatter owns success acknowledgements.
             Existing commands that print their own success text leave this disabled.
         detailed_lists: Render nested list fields instead of compact name/id summaries.
+        complete_lists: Render every list row. Callers set it when they print a continuation
+            cursor, so following that cursor never skips rows this page did not display.
 
     Returns:
         Formatted string
@@ -50,10 +53,13 @@ def format_output(
     if format_type == "json":
         return format_as_json(data)
     elif format_type == "table":
-        return format_as_table(data)
+        return format_as_table(data, complete_lists=complete_lists)
     else:
         return format_as_text(
-            data, show_success_message=show_success_message, detailed_lists=detailed_lists
+            data,
+            show_success_message=show_success_message,
+            detailed_lists=detailed_lists,
+            complete_lists=complete_lists,
         )
 
 
@@ -71,6 +77,7 @@ def format_as_text(
     *,
     show_success_message: bool = True,
     detailed_lists: bool = False,
+    complete_lists: bool = False,
 ) -> str:
     """Format data as human-readable text."""
     prefix = "  " * indent
@@ -102,6 +109,7 @@ def format_as_text(
                     indent,
                     show_success_message=show_success_message,
                     detailed_lists=detailed_lists,
+                    complete_lists=complete_lists,
                 )
             if (
                 show_success_message
@@ -118,10 +126,17 @@ def format_as_text(
                 continue  # Skip meta fields
             if isinstance(value, dict):
                 lines.append(f"{prefix}{key}:")
-                lines.append(format_as_text(value, indent + 1, detailed_lists=detailed_lists))
+                lines.append(
+                    format_as_text(
+                        value,
+                        indent + 1,
+                        detailed_lists=detailed_lists,
+                        complete_lists=complete_lists,
+                    )
+                )
             elif isinstance(value, list):
                 lines.append(f"{prefix}{key}: [{len(value)} items]")
-                if len(value) <= 10:
+                if complete_lists or len(value) <= 10:
                     for i, item in enumerate(value):
                         lines.append(
                             f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2)}"
@@ -144,11 +159,12 @@ def format_as_text(
         if not data:
             return f"{prefix}(empty list)"
         lines = [f"{prefix}[{len(data)} items]"]
-        for i, item in enumerate(data[:20]):
+        shown = data if complete_lists else data[:20]
+        for i, item in enumerate(shown):
             lines.append(
                 f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2)}"
             )
-        if len(data) > 20:
+        if len(data) > len(shown):
             lines.append(f"{prefix}  ... ({len(data) - 20} more)")
         return "\n".join(lines)
 
@@ -213,14 +229,43 @@ def _format_list_item(item: Any, *, detailed: bool = False, indent: int = 0) -> 
     return str(item)[:80]
 
 
-def format_as_table(data: Any) -> str:
+def format_as_table(data: Any, *, complete_lists: bool = False) -> str:
     """Format data as an ASCII table."""
+    row_limit = None if complete_lists else _TABLE_ROW_LIMIT
     if isinstance(data, dict):
         # Check for success response with data
         if "success" in data and data.get("success"):
             result = data.get("data") or data.get("result") or data.get("items")
             if isinstance(result, list):
-                return _build_table(result)
+                return _build_table(result, row_limit=row_limit)
+            if complete_lists and isinstance(result, dict) and "success" in result:
+                return format_as_table(result, complete_lists=True)
+            if complete_lists and isinstance(result, dict):
+                # A page with a continuation lists every row in full; scalars stay in a
+                # key/value table and nested objects (such as a nested page) render the same way.
+                scalars = [
+                    [str(k), str(v)] for k, v in result.items() if not isinstance(v, (list, dict))
+                ]
+                sections = (
+                    [
+                        _build_table(
+                            scalars, headers=["Key", "Value"], row_limit=None, cell_limit=None
+                        )
+                    ]
+                    if scalars
+                    else []
+                )
+                for key, value in result.items():
+                    if isinstance(value, list):
+                        sections.append(
+                            f"{key}:\n" + _build_table(value, row_limit=None, cell_limit=None)
+                        )
+                    elif isinstance(value, dict):
+                        sections.append(
+                            f"{key}:\n"
+                            + format_as_table({"success": True, "data": value}, complete_lists=True)
+                        )
+                return "\n\n".join(sections)
 
         # Single dict as key-value table
         rows = [[str(k), str(v)[:60]] for k, v in islice(data.items(), _TABLE_ROW_LIMIT)]
@@ -230,32 +275,37 @@ def format_as_table(data: Any) -> str:
         return rendered
 
     if isinstance(data, list):
-        return _build_table(data)
+        return _build_table(data, row_limit=row_limit)
 
     return str(data)
 
 
 def _build_table(
-    data: list[Any], headers: list[str] | None = None, *, total_rows: int | None = None
+    data: list[Any],
+    headers: list[str] | None = None,
+    *,
+    total_rows: int | None = None,
+    row_limit: int | None = _TABLE_ROW_LIMIT,
+    cell_limit: int | None = 40,
 ) -> str:
     """Build an ASCII table from list data."""
     if not data:
         return "(no data)"
 
     total_rows = len(data) if total_rows is None else total_rows
-    data = data[:_TABLE_ROW_LIMIT]
+    data = data if row_limit is None else data[:row_limit]
 
     # Convert list of dicts to rows
     if all(isinstance(item, dict) for item in data):
         if headers is None:
             headers = list(dict.fromkeys(key for item in data for key in item))
-        rows = [[str(item.get(h, ""))[:40] for h in headers] for item in data]
+        rows = [[str(item.get(h, ""))[:cell_limit] for h in headers] for item in data]
     elif all(isinstance(item, (list, tuple)) for item in data):
-        rows = [[str(cell)[:40] for cell in row] for row in data]
+        rows = [[str(cell)[:cell_limit] for cell in row] for row in data]
         if headers is None:
             headers = [f"Col{i}" for i in range(max(len(row) for row in data))]
     else:
-        rows = [[str(item)[:60]] for item in data]
+        rows = [[str(item)[: 60 if cell_limit is not None else None]] for item in data]
         headers = headers or ["Value"]
 
     # Calculate column widths

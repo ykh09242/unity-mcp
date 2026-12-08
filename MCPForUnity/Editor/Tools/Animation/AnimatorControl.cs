@@ -49,7 +49,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         public static object Play(JObject @params)
         {
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 
@@ -73,7 +73,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         public static object Crossfade(JObject @params)
         {
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 
@@ -98,7 +98,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         public static object SetParameter(JObject @params, bool requireRuntime = false)
         {
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 
@@ -275,7 +275,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         public static object SetSpeed(JObject @params)
         {
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 
@@ -293,7 +293,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
         public static object SetEnabled(JObject @params, bool requireRuntime = false)
         {
-            var go = ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            var go = GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
             if (go == null)
                 return new { success = false, message = "Target GameObject not found" };
 

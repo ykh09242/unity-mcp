@@ -61,7 +61,10 @@ async def test_local_literal_boundary_does_not_add_separators(op):
     source = "middle\r\n"
     payload = "inline"
     expected = payload + source if op == "prepend" else source + payload
-    assert await tools._apply_edits_locally(source, [{"op": op, "text": payload}]) == expected
+    edits = [{"op": op, "text": payload}]
+    assert (
+        tools._preview_text_spans(source, await tools._text_edit_spans(source, edits)) == expected
+    )
 
 
 @pytest.mark.asyncio
@@ -122,13 +125,6 @@ async def test_anchor_payload_is_forwarded_literally(wire, op):
     assert response["success"] is True
     edit = writer.await_args.args[3]["edits"][0]
     assert (edit["text"], edit["position"]) == (payload, "before")
-    assert (
-        await tools._apply_edits_locally(
-            "target",
-            [{"op": "anchor_insert", "anchor": "target", "text": payload, "position": "before"}],
-        )
-        == payload + "target"
-    )
 
 
 @pytest.mark.asyncio
@@ -160,8 +156,9 @@ async def test_range_literal_and_options_survive_wire(wire):
         "refresh": "none",
         "applyMode": "sequential",
     }
+    edits = [{"op": "append", "text": payload}] * 2
     assert (
-        await tools._apply_edits_locally("x", [{"op": "append", "text": payload}] * 2)
+        tools._preview_text_spans("x", await tools._text_edit_spans("x", edits))
         == "x" + payload * 2
     )
 
@@ -191,14 +188,14 @@ async def test_explicit_empty_literal_is_not_replaced_by_alias(wire):
 
 
 @pytest.mark.asyncio
-async def test_same_position_preview_uses_unity_stable_insert_order(wire):
+async def test_same_position_preview_keeps_request_order(wire):
     reader, writer = wire
     source = "middle\r\n"
     reader.return_value = {"success": True, "data": {"contents": source}}
     edits = [{"op": "append", "text": "first\n"}, {"op": "append", "text": "second\n"}]
     preview = await tools.script_apply_edits(AsyncMock(), "Foo", "Assets", edits, {"preview": True})
     assert preview["success"] is True
-    expected = source + "second\nfirst\n"
+    expected = source + "first\nsecond\n"
     assert preview["data"]["diff"] == "".join(
         difflib.unified_diff(
             source.splitlines(keepends=True),
@@ -218,7 +215,7 @@ async def test_same_position_preview_uses_unity_stable_insert_order(wire):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("insert_first", [True, False])
-async def test_preview_overlap_matches_unity_same_start_order(wire, insert_first):
+async def test_same_start_insert_precedes_replacement_in_either_order(wire, insert_first):
     reader, writer = wire
     reader.return_value = {"success": True, "data": {"contents": "abc"}}
     insert = {
@@ -240,20 +237,52 @@ async def test_preview_overlap_matches_unity_same_start_order(wire, insert_first
     edits = [insert, replace] if insert_first else [replace, insert]
     preview = await tools.script_apply_edits(AsyncMock(), "Foo", "Assets", edits, {"preview": True})
     writer.assert_not_awaited()
-    if insert_first:
-        assert preview["success"] is False
-        assert preview["code"] == "preview_failed"
-        # Unity rejects the unchanged wire batch under its stable descending-start check.
-        writer.return_value = {"success": False, "data": {"status": "overlap"}}
-    else:
-        assert preview["success"] is True
-        assert preview["data"]["diff"] == "".join(
-            difflib.unified_diff(["abc"], ["aXYc"], fromfile="before", tofile="after", n=3)
-        )
+    assert preview["success"] is True
+    assert preview["data"]["diff"] == "".join(
+        difflib.unified_diff(["abc"], ["aXYc"], fromfile="before", tofile="after", n=3)
+    )
     response = await tools.script_apply_edits(AsyncMock(), "Foo", "Assets", edits)
-    assert response["success"] is not insert_first
+    assert response["success"] is True
     params = writer.await_args.args[3]
     assert params["options"]["applyMode"] == "atomic"
     assert [(edit["startCol"], edit["endCol"], edit["newText"]) for edit in params["edits"]] == [
         (item["startCol"], item["endCol"], item["text"]) for item in edits
     ]
+
+
+def test_preview_spans_follow_request_order_around_a_replacement():
+    source = "a\nb\nc\n"
+    insert_a = {"startLine": 2, "startCol": 1, "endLine": 2, "endCol": 1, "newText": "A\n"}
+    insert_b = {"startLine": 2, "startCol": 1, "endLine": 2, "endCol": 1, "newText": "B\n"}
+    replace = {"startLine": 2, "startCol": 1, "endLine": 3, "endCol": 1, "newText": "R\n"}
+    for spans in (
+        [insert_a, replace, insert_b],
+        [replace, insert_a, insert_b],
+        [insert_a, insert_b, replace],
+    ):
+        assert tools._preview_text_spans(source, spans) == "a\nA\nB\nR\nc\n"
+
+
+@pytest.mark.asyncio
+async def test_reversed_replace_range_is_refused_before_writing(wire):
+    reader, writer = wire
+    reader.return_value = {"success": True, "data": {"contents": "a\nb\nc\nd\n"}}
+    edits = [
+        {
+            "op": "replace_range",
+            "startLine": 3,
+            "startCol": 1,
+            "endLine": 1,
+            "endCol": 1,
+            "text": "X\n",
+        }
+    ]
+    for options in (None, {"preview": True}):
+        response = await tools.script_apply_edits(AsyncMock(), "Foo", "Assets", edits, options)
+        assert response["success"] is False
+    writer.assert_not_awaited()
+
+
+def test_preview_diff_lines_follow_edit_line_rule():
+    assert tools._edit_lines("a\fb\nc\r\nd\re") == ["a\fb\n", "c\r\n", "d\r", "e"]
+    assert tools._edit_lines("") == []

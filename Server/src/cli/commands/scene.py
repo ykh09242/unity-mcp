@@ -73,8 +73,14 @@ def hierarchy(
 
     result = run_command("manage_scene", params, config)
     click.echo(format_output(result, config.format, detailed_lists=include_transform))
-    if config.format == "table" and result.get("success"):
-        data = result.get("data", result)
+    data = result.get("data", result)
+    # A page with next_cursor already prints every row in its table.
+    if (
+        config.format == "table"
+        and result.get("success")
+        and isinstance(data, dict)
+        and data.get("next_cursor") is None
+    ):
         for row in data.get("items", []):
             if isinstance(row, dict):
                 click.echo(f"{row.get('instanceID', '(unavailable)')}  {row.get('name', '')}")

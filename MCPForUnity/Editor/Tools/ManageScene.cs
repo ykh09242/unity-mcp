@@ -250,6 +250,11 @@ namespace MCPForUnity.Editor.Tools
                 )
             )
                 return new ErrorResponse("invalid_reference_diagnostics", new { reason = "Reference options require validate_references." });
+            if (
+                NormalizeAction(@params?["action"]) == "get_hierarchy"
+                && new ToolParams(@params).RefuseIgnored("get_hierarchy", "name", "path", "sceneName", "scenePath") is ErrorResponse ignored
+            )
+                return ignored;
             SceneCommand cmd;
             try
             {

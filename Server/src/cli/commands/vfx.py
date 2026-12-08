@@ -17,6 +17,10 @@ _VFX_TOP_LEVEL_KEYS = {"action", "target", "searchMethod", "properties", "compon
 
 def _normalize_vfx_params(params: dict[str, Any]) -> dict[str, Any]:
     params = dict(params)
+    # Selectors stay top-level: the Editor refuses a target or search method inside properties.
+    for alias, key in (("search_method", "searchMethod"), ("component_index", "componentIndex")):
+        if alias in params and key not in params:
+            params[key] = params.pop(alias)
     properties: dict[str, Any] = {}
     for key in list(params.keys()):
         if key in _VFX_TOP_LEVEL_KEYS:

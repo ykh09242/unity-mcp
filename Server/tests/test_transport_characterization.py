@@ -963,6 +963,49 @@ class TestAutoSelectInstance:
         # Should return None since both PluginHub failed
         assert instance is None
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [
+            (ConnectionError("hub down"), "PluginHub auto-select probe failed (ConnectionError)"),
+            (
+                RuntimeError("hub broken"),
+                "PluginHub auto-select probe failed with unexpected error (RuntimeError)",
+            ),
+        ],
+    )
+    async def test_http_probe_failure_logs_http_outcome_without_stdio_reads(
+        self, mock_context, caplog, error, expected
+    ):
+        middleware = UnityInstanceMiddleware()
+        pool = Mock()
+        pool.discover_fresh_inventory = AsyncMock()
+        with patch("transport.unity_instance_middleware.configured_default", return_value=None):
+            with patch(
+                "transport.unity_instance_middleware.PluginHub.is_configured", return_value=True
+            ):
+                with patch(
+                    "transport.unity_instance_middleware.PluginHub.get_sessions",
+                    new_callable=AsyncMock,
+                    side_effect=error,
+                ) as hub_read:
+                    with patch(
+                        "transport.legacy.unity_connection.get_unity_connection_pool",
+                        return_value=pool,
+                    ):
+                        with caplog.at_level("DEBUG"):
+                            instance = await middleware._maybe_autoselect_instance(mock_context)
+
+        assert instance is None
+        assert hub_read.await_count == 1
+        pool.discover_fresh_inventory.assert_not_awaited()
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            expected in message and "no Unity instance selected over HTTP" in message
+            for message in messages
+        ), messages
+        assert not any("stdio" in message for message in messages), messages
+
 
 # ============================================================================
 # PLUGIN REGISTRY TESTS

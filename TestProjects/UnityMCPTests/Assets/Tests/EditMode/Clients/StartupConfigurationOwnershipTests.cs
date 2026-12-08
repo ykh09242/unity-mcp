@@ -463,6 +463,52 @@ namespace MCPForUnityTests.Editor.Clients
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(client.GetConfigPath()));
         }
 
+        [TestCase("json")]
+        [TestCase("codex")]
+        [TestCase("opencode")]
+        public void StatusReportsAChangedStartupProfile(string kind)
+        {
+            StartupToolProfile.Selection = "full";
+            var client = Create(kind);
+            client.Configure();
+            Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+
+            StartupToolProfile.Selection = "core";
+
+            Assert.AreNotEqual(McpStatus.Configured, client.CheckStatus(false));
+            StartupToolProfile.Selection = "full";
+            Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+        }
+
+        [TestCase("json")]
+        [TestCase("codex")]
+        [TestCase("opencode")]
+        public void ProfileMismatchNamesAnotherProjectThatOwnsTheSharedFile(string kind)
+        {
+            var cachedRoot = typeof(ProjectIdentityUtility).GetField("_consentProjectRoot", BindingFlags.NonPublic | BindingFlags.Static);
+            object originalRoot = cachedRoot.GetValue(null);
+            try
+            {
+                cachedRoot.SetValue(null, Path.Combine(directory, "project-a"));
+                StartupToolProfile.Selection = "full";
+                var client = Create(kind);
+                client.Configure();
+                StartupToolProfile.Selection = "core";
+                Assert.AreEqual(McpStatus.VersionMismatch, client.CheckStatus(false));
+                Assert.AreEqual(StartupToolProfile.MismatchReason, ((McpClientConfiguratorBase)client).Client.configStatus);
+
+                byte[] bytes = File.ReadAllBytes(client.GetConfigPath());
+                cachedRoot.SetValue(null, Path.Combine(directory, "project-b"));
+                Assert.AreEqual(McpStatus.VersionMismatch, client.CheckStatus(false));
+                Assert.AreEqual(StartupToolProfile.SharedMismatchReason, ((McpClientConfiguratorBase)client).Client.configStatus);
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(client.GetConfigPath()));
+            }
+            finally
+            {
+                cachedRoot.SetValue(null, originalRoot);
+            }
+        }
+
         [TestCase("core", true)]
         [TestCase("minimal", true)]
         [TestCase("full", true)]

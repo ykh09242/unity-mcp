@@ -190,6 +190,11 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase(DisabledMenuPath, "disabled")]
         [TestCase("CONTEXT/Transform/Owned DEV11 9a438d", "context_required")]
         [TestCase("fIlE/qUiT", "blocked")]
+        [TestCase("file/EXIT", "blocked")]
+        [TestCase(" File/Exit %q ", "blocked")]
+        [TestCase("File/Open Project...", "blocked")]
+        [TestCase("File/Open Recent Project/C:/Projects/Other", "blocked")]
+        [TestCase("File/New Project\u2026", "blocked")]
         public void Execute_RefusesUnavailablePolicyWithoutInvocation(string path, string reason)
         {
             var result = ToJO(ExecuteMenuItem.HandleCommand(Request(path: path)));
@@ -520,10 +525,11 @@ namespace MCPForUnityTests.Editor.Tools
             StringAssert.Contains("Required parameter", (string)jo["error"]);
         }
 
-        [Test]
-        public void Execute_Blacklisted_ReturnsError()
+        [TestCase("File/Quit")]
+        [TestCase("File/Exit")]
+        public void Execute_Blacklisted_ReturnsError(string menuPath)
         {
-            var res = ExecuteMenuItem.HandleCommand(new JObject { ["menuPath"] = "File/Quit" });
+            var res = ExecuteMenuItem.HandleCommand(new JObject { ["menuPath"] = menuPath });
             var jo = ToJO(res);
             Assert.IsFalse((bool)jo["success"], "Expected success false for blacklisted menu");
             StringAssert.Contains("blocked for safety", (string)jo["error"], "Expected blacklist message");

@@ -7,6 +7,7 @@ from functools import wraps
 from typing import TypeVar
 from weakref import WeakKeyDictionary
 
+from services.execution_receipt_context import own_future
 from services.registry.operation_scheduler import (
     OperationLease,
     OperationScheduler,
@@ -85,6 +86,5 @@ def operation_task(coroutine: Coroutine[None, None, T]) -> asyncio.Task[T]:
             pin.close()
         coroutine.close()
         raise
-    if pin is not None:
-        task.add_done_callback(lambda _: pin.close())
+    own_future(task, pin)
     return task

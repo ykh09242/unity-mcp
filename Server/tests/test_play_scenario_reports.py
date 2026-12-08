@@ -311,3 +311,31 @@ def test_junit_does_not_duplicate_parent_outcome_when_suite_persistence_already_
     assert xml.attrib["tests"] == "2"
     assert xml.attrib["errors"] == "1"
     assert xml.find("testcase/error").text == "disk full"
+
+
+def _embedded_suite(**evidence):
+    report = {"job_id": "run-1", "status": "succeeded", "steps": [{"name": "a"}], **evidence}
+    return {
+        "suite": {"name": "s"},
+        "scenarios": [{"name": "c", "job_id": "run-1", "status": "succeeded", "report": report}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("evidence", "expected"),
+    [
+        ({"omitted_passed_step_details": 9852}, "9852"),
+        ({"omitted_passed_step_details": 0}, None),
+        ({}, None),
+    ],
+)
+def test_junit_states_how_many_passed_step_details_were_omitted(evidence, expected):
+    case = ElementTree.fromstring(junit_xml(_embedded_suite(**evidence))).find("testcase")
+    found = case.find("properties/property[@name='omitted_passed_step_details']")
+    assert (found.get("value") if found is not None else None) == expected
+
+
+@pytest.mark.parametrize("value", [-1, "3", True, 10**9])
+def test_junit_rejects_an_invalid_omission_count(value):
+    with pytest.raises(ValueError):
+        junit_xml(_embedded_suite(omitted_passed_step_details=value))

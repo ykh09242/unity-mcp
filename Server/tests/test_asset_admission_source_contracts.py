@@ -44,11 +44,15 @@ def test_archive_inventory_is_admitted_before_extraction_and_recursive_import():
 
 
 def test_local_single_and_bundle_copy_share_project_ledger_before_creating_files():
-    single = (ROOT / "MCPForUnity/Editor/Tools/AssetGen/ImportModelFile.cs").read_text()
+    tool = (ROOT / "MCPForUnity/Editor/Tools/AssetGen/ImportModelFile.cs").read_text()
+    assert "File.Copy(" not in tool
+    assert "LocalModelPreparation.Prepare" in tool
+    single = source("Import/LocalModelPreparation.cs")
     bundle = source("Import/ModelDependencyBundle.cs")
+    assert "new LocalAssetCopy(Path.GetDirectoryName(assetsRoot)" in single
+    assert "new LocalAssetCopy(Path.GetDirectoryName(Application.dataPath)" in bundle
     for text in (single, bundle):
         assert "File.Copy(" not in text
-        assert "new LocalAssetCopy(Path.GetDirectoryName(Application.dataPath)" in text
         assert text.index("new LocalAssetCopy(") < text.index("copying.Copy(")
     copy = source("Http/LocalAssetCopy.cs")
     assert "AssetDiskBudget.ReserveExtraction" in copy

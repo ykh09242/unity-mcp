@@ -260,6 +260,33 @@ async def manage_physics(
             "message": f"Unknown action '{action}'. Valid: {', '.join(ALL_ACTIONS)}",
         }
 
+    if action_lower == "apply_force":
+        explosion = str(force_type or "normal").lower() == "explosion"
+        fields = (
+            (("force", force), ("torque", torque), ("position", position))
+            if explosion
+            else (
+                ("explosion_position", explosion_position),
+                ("explosion_radius", explosion_radius),
+                ("explosion_force", explosion_force),
+                ("upwards_modifier", upwards_modifier),
+            )
+        )
+        ignored = [field for field, value in fields if value is not None]
+        # A normal force places its point of application; torque alone has none.
+        if not explosion and position is not None and force is None:
+            ignored.append("position")
+        if component_index is not None:
+            ignored.append("component_index")
+        if ignored:
+            kind = "explosion" if explosion else "normal"
+            return {
+                "success": False,
+                "message": f"apply_force with force_type={kind} does not apply "
+                + ", ".join(ignored)
+                + ".",
+            }
+
     unity_instance = await get_unity_instance_from_context(ctx)
 
     params_dict: dict[str, Any] = {"action": action_lower}

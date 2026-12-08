@@ -53,7 +53,7 @@ probe before the locked test suite, covering the published dependency metadata.
 
 ## Tool registration
 
-The reviewed SDK set contains FastMCP 4.2.6, MCP 2.3.0 and MCP Types 2.3.0. The Python Tests server matrix
+The reviewed SDK set contains FastMCP 4.2.7, MCP 2.3.0 and MCP Types 2.3.0. The Python Tests server matrix
 installs the lock on Python 3.11 through 3.15. Its registration regression uses
 both `legacy` and `2026-07-28` clients on each interpreter. It registers the
 original handlers on one server first, then discovers and calls the derived
@@ -78,22 +78,23 @@ validates Windows UNC overrides. [FastMCP 4.2.3 release](https://github.com/Pref
 
 The workflow builds one server wheel per interpreter and installs that wheel twice.
 Both environments use the same hash-verified lock export. The previous arm
-substitutes FastMCP and FastMCP-Slim 4.2.3 and installs their Authlib 1.9.10
-dependency. The reviewed arm uses 4.2.6. The comparison checks every shared
+substitutes FastMCP and FastMCP-Slim 4.2.6. The reviewed arm uses 4.2.7.
+Neither arm installs Authlib. The comparison checks every shared
 dependency version and records each installed inventory, the wheel hash and the
 packaged manifest. [Installed SDK workflow](../.github/workflows/dependency-sdk-comparison.yml) · [Authlib removal](https://github.com/PrefectHQ/fastmcp/pull/6794)
 
 Both clients list and call a tool whose result includes a typed positional array.
 The complete and short forms must hydrate correctly over both protocols.
-On a negotiated modern session, the reviewed SDK also advertises a native tools
-listener and delivers a tools-list change. The Unity server uses its scoped
+On a negotiated modern session, both SDKs also advertise a native tools
+listener and deliver a tools-list change. The Unity server uses its scoped
 publisher to direct changes to the appropriate Editor and caller. Setting
 `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=false` before startup turns off the modern
 listener and its worker. Discovery and ordinary reads remain available.
 [Native listener release](https://github.com/PrefectHQ/fastmcp/releases/tag/v4.2.5) · [Unity wire contracts](../Server/tests/http/test_mcp_catalog_subscriptions.py)
 
 The same probes construct the installed application and check the execution
-receipt and Tasks stores under private temporary paths. The previous SDK must
+receipt and Tasks stores under private temporary paths. The adapters require the
+exact reviewed set, so the previous SDK must
 report `sdk_unsupported` and leave both paths absent. The reviewed SDK must open
 both stores and report them active. Run the comparison with uv 0.13.10, an
 unused output directory and Python 3.11 or 3.14.

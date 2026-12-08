@@ -42,7 +42,7 @@ namespace MCPForUnity.Editor.Tools
                         return AssignMaterialToRenderer(@params);
 
                     case "set_renderer_color":
-                        return SetRendererColor(@params);
+                        return new ToolParams(@params).RefuseIgnored("set_renderer_color", "property") ?? SetRendererColor(@params);
 
                     case "get_material_info":
                         return GetMaterialInfo(@params);

@@ -398,6 +398,46 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void StructuralApplyKeepsThePreviewUndoNameUnlessItNamesOne()
+        {
+            var operation = new JObject
+            {
+                ["op"] = "create",
+                ["temp_id"] = "$named",
+                ["name"] = "Named",
+                ["parent"] = root.GetInstanceIDCompat(),
+            };
+            JObject Named(string undoName) =>
+                Scene(
+                    new JObject
+                    {
+                        ["action"] = "preview_structure",
+                        ["target"] = root.GetInstanceIDCompat(),
+                        ["operations"] = new JArray(operation.DeepClone()),
+                        ["undo_name"] = undoName,
+                    }
+                );
+
+            JObject kept = Apply(Token(Named("Build room")));
+            Assert.IsTrue(kept.Value<bool>("success"), kept.ToString());
+            Assert.AreEqual("Build room", kept["data"].Value<string>("undo_name"));
+
+            JObject renamed = Scene(
+                new JObject
+                {
+                    ["action"] = "apply_structure",
+                    ["preview_id"] = Token(Named("Build room")),
+                    ["undo_name"] = "Rename",
+                }
+            );
+            Assert.IsTrue(renamed.Value<bool>("success"), renamed.ToString());
+            Assert.AreEqual("Rename", renamed["data"].Value<string>("undo_name"));
+
+            JObject tooLong = Named(new string('u', 81));
+            Assert.IsFalse(tooLong.Value<bool>("success"), "An over-long Undo name is refused before a preview token exists.");
+        }
+
+        [Test]
         public void StructuralDeleteRejectsChangedStaticFlags()
         {
             var child = new GameObject("Child");

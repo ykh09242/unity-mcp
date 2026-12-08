@@ -179,10 +179,13 @@ def test_physics_registered_sdk_payloads_schema_and_diagnostics(tmp_path):
                             raw = {"status":"success","result":copy.deepcopy(expected)} if wrapped else copy.deepcopy(expected)
                             for action in ALL_ACTIONS:
                                 action_fields = {**fields, **(pair_fields if action == "diagnose_pair" else {})}
+                                if action == "apply_force":
+                                    # A normal force refuses explosion fields and a component index it would ignore.
+                                    action_fields = {key: value for key, value in action_fields.items() if key not in {"explosion_position","explosion_radius","explosion_force","upwards_modifier","component_index"}}
                                 payload = {"action":action,**copy.deepcopy(action_fields)}
                                 before = len(requests)
                                 result = await client.call_tool("manage_physics",payload)
-                                wire = {"action":action,**{key:value for key,value in action_fields.items() if key not in {"component_index","other_component_index"}},"componentIndex":0}
+                                wire = {"action":action,**{key:value for key,value in action_fields.items() if key not in {"component_index","other_component_index"}},**({} if action == "apply_force" else {"componentIndex":0})}
                                 if action == "diagnose_pair":
                                     wire["otherComponentIndex"] = 0
                                 label = action+mode+str(failed)+str(wrapped)

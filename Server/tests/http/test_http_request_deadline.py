@@ -82,7 +82,6 @@ async def test_job_wait_can_span_multiple_rpc_budgets(command_hub, monkeypatch, 
 
     target = "Fixture@99a6a4da94b65b84"
     await command_hub.registry.register("session", "Fixture", target.split("@")[1], "6000")
-    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 1)
     statuses = []
 
     async def reply(message):
@@ -106,6 +105,8 @@ async def test_job_wait_can_span_multiple_rpc_budgets(command_hub, monkeypatch, 
     command_hub.websocket.send_json = reply
     async with Client(request_server(), mode="legacy") as client:
         await client.call_tool("select_fixture", {"instance": target})
+        # Shorten the per-RPC budget only for the call under test, not for selection.
+        monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 1)
         result = await client.call_tool(
             "get_test_job",
             {

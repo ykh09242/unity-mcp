@@ -43,7 +43,7 @@ namespace MCPForUnity.Editor.Dependencies
         {
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                string path = destination.Replace("'", "''");
+                string path = LocalHttpAuth.EscapePowerShellSingleQuoted(destination);
                 return (
                     "powershell",
                     "-NoProfile -NonInteractive -Command \"try { Invoke-WebRequest -UseBasicParsing -Uri 'https://astral.sh/uv/install.ps1' -OutFile '"

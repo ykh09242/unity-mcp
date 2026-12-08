@@ -1,6 +1,7 @@
 """Shader CLI commands for managing Unity shaders."""
 
 import os
+import re
 import sys
 from typing import Optional
 
@@ -197,8 +198,16 @@ def create_shader(name: str, path: str, contents: Optional[str], file_path: Opti
     type=click.Path(dir_okay=False, readable=False),
     help="Read shader code from file.",
 )
+@click.option(
+    "--expected-sha256",
+    "expected_sha256",
+    default=None,
+    help="SHA-256 of the file bytes you read; the update is refused if the file changed since.",
+)
 @handle_unity_errors
-def update_shader(path: str, contents: Optional[str], file_path: Optional[str]):
+def update_shader(
+    path: str, contents: Optional[str], file_path: Optional[str], expected_sha256: Optional[str]
+):
     """Update an existing shader.
 
     \b
@@ -226,16 +235,17 @@ def update_shader(path: str, contents: Optional[str], file_path: Optional[str]):
                 "No shader contents provided. Use --contents, --file, or pipe via stdin.",
             )
 
-    result = run_command(
-        "manage_shader",
-        {
-            "action": "update",
-            "name": name,
-            "path": directory or "Assets/",
-            "contents": shader_contents,
-        },
-        config,
-    )
+    if expected_sha256 is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
+        raise CLIInputError("invalid_expected_sha256", "--expected-sha256 must be a 64-hex digest.")
+    params = {
+        "action": "update",
+        "name": name,
+        "path": directory or "Assets/",
+        "contents": shader_contents,
+    }
+    if expected_sha256 is not None:
+        params["expectedBytesSha256"] = expected_sha256
+    result = run_command("manage_shader", params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
         print_success(f"Updated shader: {path}")

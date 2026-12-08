@@ -59,6 +59,28 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void NonPagedCountReturnsTheNewestMatchesInOrder()
+        {
+            string marker = "ConsoleNewest_" + Guid.NewGuid().ToString("N");
+            for (int i = 0; i < 5; i++)
+                Debug.Log(marker + " #" + i);
+            var response = JObject.FromObject(
+                ReadConsole.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "get",
+                        ["types"] = new JArray("all"),
+                        ["format"] = "plain",
+                        ["filterText"] = marker,
+                        ["count"] = 2,
+                    }
+                )
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            CollectionAssert.AreEqual(new[] { marker + " #3", marker + " #4" }, ((JArray)response["data"]).Select(entry => entry.Value<string>()).ToArray());
+        }
+
+        [Test]
         public void OmittedProjection_PreservesStructuredSchema()
         {
             // Given a uniquely owned entry and no projection parameter.

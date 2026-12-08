@@ -119,7 +119,7 @@ def run_switch(repo, manifest, choice=None, *, input=None):
 
 
 def assert_source(manifest, source, package="com.ykh09242.unity-mcp"):
-    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data = json.loads(manifest.read_text(encoding="utf-8-sig"))
     assert data["dependencies"][package] == source
     other = (
         "com.coplaydev.unity-mcp"
@@ -476,3 +476,26 @@ def test_unpublished_local_revision_preserves_manifest(repo, manifest, detached)
     assert result.returncode == 1
     assert "cannot determine the selected package identity" in result.stderr
     assert manifest.read_bytes() == original
+
+
+def test_manifest_with_utf8_bom_is_switched_and_replaced_atomically(repo, manifest):
+    manifest.write_bytes(b"\xef\xbb\xbf" + manifest.read_bytes().removeprefix(b"\xef\xbb\xbf"))
+
+    result = run_switch(repo, manifest, "4")
+
+    assert result.returncode == 0, result.stderr
+    assert_source(manifest, f"file:{(repo / 'MCPForUnity').as_posix()}")
+    assert manifest.read_bytes().startswith(b"\xef\xbb\xbf"), "The rewrite keeps the BOM."
+    assert [
+        path.name for path in manifest.parent.iterdir() if path.name.startswith(".manifest-")
+    ] == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_manifest_switch_keeps_file_permissions(repo, manifest):
+    manifest.chmod(0o644)
+
+    result = run_switch(repo, manifest, "4")
+
+    assert result.returncode == 0, result.stderr
+    assert manifest.stat().st_mode & 0o777 == 0o644

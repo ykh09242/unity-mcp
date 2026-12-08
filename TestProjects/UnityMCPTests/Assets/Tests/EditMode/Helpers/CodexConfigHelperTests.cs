@@ -169,6 +169,56 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
+        public void UpsertKeepsTextOutsideTheOwnedEntryAndIsStableOnRepeat()
+        {
+            string prefix =
+                "# user comment\r\nmodel = \"synthetic-model\" # trailing comment\r\n"
+                + "list = [\r\n  1, # first\r\n  2,\r\n]\r\n[mcp_servers.other]\r\ncommand = \"other\"   # aligned\r\n";
+            string first = CodexConfigHelper.UpsertCodexServerBlock(prefix + "[mcp_servers.unityMCP]\r\ncommand = \"old\"\r\nargs = []\r\n", null);
+
+            StringAssert.StartsWith(prefix.TrimEnd(), first);
+            using (var reader = new StringReader(first))
+                Assert.IsTrue(TOML.Parse(reader)["mcp_servers"]["unityMCP"].HasKey("args"));
+            Assert.AreEqual(first, CodexConfigHelper.UpsertCodexServerBlock(first, null), "An unchanged entry is returned byte-identical.");
+        }
+
+        [TestCase("[mcp_servers]\nunityMCP = { command = \"old\", args = [] }\n")]
+        [TestCase("mcp_servers.unityMCP.command = \"old\"\n")]
+        [TestCase("[mcp_servers.unityMCP]\ncommand = \"old\"\nenv.CUSTOM = \"kept\"\n")]
+        [TestCase("[mcp_servers]\nunityMCP.command = \"old\"\nunityMCP.startup_timeout_sec = 300\n")]
+        [TestCase("mcp_servers.unityMCP.command = \"old\"\nmcp_servers.unityMCP.enabled = true\n")]
+        public void UpsertNormalizesInlineAndDottedOwnedEntries(string document)
+        {
+            string result = CodexConfigHelper.UpsertCodexServerBlock(document, null);
+            using var reader = new StringReader(result);
+            var server = (TomlTable)TOML.Parse(reader)["mcp_servers"]["unityMCP"];
+            Assert.IsTrue(server.HasKey("command") && server.HasKey("args"), result);
+            if (document.Contains("enabled"))
+                Assert.IsTrue(server.HasKey("enabled"), result);
+            Assert.IsNotNull(CodexConfigHelper.ReplaceOwnedEntry(result, CodexConfigHelper.OwnedEntry(result)));
+        }
+
+        [TestCase("[mcp_servers]\nunityMCP.command = \"old\"\nunityMCP.args = [\"a\"]\n")]
+        [TestCase("mcp_servers.unityMCP.command = \"old\"\nmcp_servers.unityMCP.args = [\"a\"]\n")]
+        public void OwnedEntrySnapshotKeepsDottedKeys(string document)
+        {
+            var owned = CodexConfigHelper.OwnedEntry(document);
+            using var writer = new StringWriter();
+            owned.WriteTo(writer);
+            StringAssert.Contains("command = \"old\"", writer.ToString());
+            StringAssert.Contains("args", writer.ToString());
+        }
+
+        [Test]
+        public void UpsertFollowsLineEndingsAndStartsNewFilesWithTheEntry()
+        {
+            string fresh = CodexConfigHelper.UpsertCodexServerBlock("", null);
+            Assert.IsFalse(fresh.StartsWith("\n") || fresh.StartsWith("\r"), fresh);
+            string crlf = CodexConfigHelper.UpsertCodexServerBlock("model = \"m\"\r\n", null);
+            Assert.IsFalse(crlf.Replace("\r\n", "").Contains("\n"), "Every line ending is CRLF.");
+        }
+
+        [Test]
         public void UpsertCodexServerBlock_StdioRefusesCustomHttpHeaders()
         {
             var error = Assert.Throws<System.FormatException>(() =>
@@ -311,6 +361,19 @@ namespace MCPForUnityTests.Editor.Helpers
             StringAssert.Contains("ReadAllText", script);
             StringAssert.Contains("ConvertTo-Json", script);
             StringAssert.DoesNotContain("ExecutionPolicy Bypass", command);
+        }
+
+        [TestCase('\u0027')]
+        [TestCase('\u2018')]
+        [TestCase('\u2019')]
+        [TestCase('\u201A')]
+        [TestCase('\u201B')]
+        public void WindowsTokenHelperDoublesEveryPowerShellSingleQuote(char quote)
+        {
+            string path = "C:\\synthetic dir\\O" + quote + "Brien\\token-8080";
+            string command = LocalHttpAuth.BuildCommand(path, true);
+            string script = System.Text.Encoding.Unicode.GetString(System.Convert.FromBase64String(command.Substring(command.LastIndexOf(' ') + 1)));
+            StringAssert.Contains("'C:\\synthetic dir\\O" + quote + quote + "Brien\\token-8080'", script);
         }
 
         [TestCase("https://synthetic.example.test/mcp")]

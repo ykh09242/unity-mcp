@@ -35,7 +35,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
         }
 
         public static GameObject FindTargetGameObject(JObject @params) =>
-            ObjectResolver.ResolveGameObject(@params["target"], @params["searchMethod"]?.ToString());
+            GameObjectLookup.FindMutationTarget(@params["target"], @params["searchMethod"]?.ToString());
 
         public static Material FindMaterialByPath(string path) => ObjectResolver.ResolveMaterial(path);
 

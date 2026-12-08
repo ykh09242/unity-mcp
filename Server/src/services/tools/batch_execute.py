@@ -15,6 +15,7 @@ from models.response_limits import ResponseOwner, response_limit_error, response
 from services.credential_lease import CredentialLeaseError, require_credential_lease
 from services.command_progress import claim_command_progress
 from services.animator_actions import guarded_animator_batch_member
+from services.batch_member_checks import check_batch_members, direct_only_member
 from services.batch_preview_receipt import preview_reply_is_exact as _preview_reply_is_exact
 from services.operation_permissions import (
     authorize_remote_operation,
@@ -258,6 +259,13 @@ async def batch_execute(
 
         require_script_verification_capacity(normalized_commands)
     await authorize_remote_operation("batch_execute", {"commands": normalized_commands}, ctx=ctx)
+    # After authorization, so a denied batch still reports its permission error.
+    for index, command in enumerate(normalized_commands):
+        direct = direct_only_member(command["tool"], command["params"])
+        if direct is not None:
+            raise ValueError(
+                f"Command at index {index} ({direct}) returns server-validated evidence; call it directly"
+            )
     unity_instance = await get_unity_instance_from_context(ctx)
     try:
         max_commands = await _get_max_commands_from_editor_state(ctx, unity_instance)
@@ -321,6 +329,8 @@ async def batch_execute(
             "message": "The selected peer did not provide the requested dedicated batch validation contract; no execution fallback was attempted.",
             "data": {"reason": "batch_validation_unavailable"},
         }
+    if not validate_only:
+        check_batch_members(reply, normalized_commands)
     if verification == "scripts":
         from services.verification.batch import complete_batch
 

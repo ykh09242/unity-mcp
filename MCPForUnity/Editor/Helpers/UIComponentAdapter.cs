@@ -77,22 +77,27 @@ namespace MCPForUnity.Editor.Helpers
         internal VisualTreeAsset SourceAsset =>
             Component is UIDocument document ? document.visualTreeAsset : (VisualTreeAsset)Property("visualTreeAsset").GetValue(Component);
 
+        internal object SortOrder => Component is UIDocument document ? document.sortingOrder : Property("sortingOrder").GetValue(Component);
+
         internal PanelSettings PanelSettings =>
             Component is UIDocument document ? document.panelSettings : (PanelSettings)Property("panelSettings").GetValue(Component);
 
-        internal void Configure(VisualTreeAsset source, PanelSettings settings, int sortOrder)
+        // A null sortOrder keeps the component's current order.
+        internal void Configure(VisualTreeAsset source, PanelSettings settings, int? sortOrder)
         {
             if (Component is UIDocument document)
             {
                 document.panelSettings = settings;
                 document.visualTreeAsset = source;
-                document.sortingOrder = sortOrder;
+                if (sortOrder.HasValue)
+                    document.sortingOrder = sortOrder.Value;
             }
             else
             {
                 Property("panelSettings").SetValue(Component, settings);
                 Property("visualTreeAsset").SetValue(Component, source);
-                Property("sortingOrder").SetValue(Component, sortOrder);
+                if (sortOrder.HasValue)
+                    Property("sortingOrder").SetValue(Component, sortOrder.Value);
             }
             if (PrefabUtility.IsPartOfPrefabInstance(Component))
                 PrefabUtility.RecordPrefabInstancePropertyModifications(Component);

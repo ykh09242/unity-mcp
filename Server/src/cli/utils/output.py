@@ -11,16 +11,38 @@ from unity_mcp_evidence.formatting import (
 )
 
 
+_CONTINUATION_KEYS = ("next_cursor", "nextCursor", "next_offset", "nextOffset")
+
+
+def _has_continuation(value: Any, depth: int = 0) -> bool:
+    """Detect a cursor, offset or has-more continuation in a payload or its nested pages."""
+    if not isinstance(value, dict) or depth > 3:
+        return False
+    if any(value.get(key) is not None for key in _CONTINUATION_KEYS):
+        return True
+    if value.get("has_more") is True or value.get("hasMore") is True:
+        return True
+    return any(_has_continuation(item, depth + 1) for item in value.values())
+
+
 def format_output(
     data: Any,
     format_type: str = "text",
     *,
     show_success_message: bool = False,
     detailed_lists: bool = False,
+    complete_lists: bool = False,
 ) -> str:
     """Render a bounded summary and keep reusable identifiers outside truncated cells."""
+    # A printed continuation must not skip rows that the bounded summary would elide.
+    if _has_continuation(data):
+        complete_lists = True
     summary = _format_output(
-        data, format_type, show_success_message=show_success_message, detailed_lists=detailed_lists
+        data,
+        format_type,
+        show_success_message=show_success_message,
+        detailed_lists=detailed_lists,
+        complete_lists=complete_lists,
     )
     if format_type == "json" or not isinstance(data, dict):
         return summary
@@ -61,7 +83,7 @@ def format_search_output(
         )
     if token is not None:
         lines.append(f"{continuation}: {token}")
-    summary = format_output({**result, "data": data}, format_type)
+    summary = format_output({**result, "data": data}, format_type, complete_lists=token is not None)
     return "\n".join([summary, *lines])
 
 

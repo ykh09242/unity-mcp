@@ -107,24 +107,6 @@ async def test_invalid_option_rejected_before_transport(script_wire, option, val
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["ignore_case", "allow_noop", "prefer_last"])
-async def test_local_edit_false_string_preserves_boolean_semantics(field):
-    # Given options whose false values affect anchor selection or no-op behavior.
-    edit = {"op": "anchor_insert", "anchor": "x", "text": "!", field: "false"}
-    original = "X" if field == "ignore_case" else "x\nx"
-    if field == "allow_noop":
-        edit["anchor"] = "missing"
-    # When local editing consumes the legacy option.
-    if field == "allow_noop":
-        with pytest.raises(RuntimeError):
-            await edits_tool._apply_edits_locally(original, [edit])
-        return
-    result = await edits_tool._apply_edits_locally(original, [edit])
-    # Then false is honored rather than treated as a truthy string.
-    assert result == ("X" if field == "ignore_case" else "!x\nx")
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("value", [True, 1.0, 1.9])
 async def test_script_range_rejects_noninteger_before_transport(script_wire, value):
     # Given a text edit whose line would otherwise be silently truncated.

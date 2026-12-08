@@ -507,6 +507,54 @@ def _normalize_import_settings(value: Any) -> tuple[dict | None, str | None]:
     return finalize_import_settings(value, result)
 
 
+_TEXTURE_CONSUMED = {
+    "create": {"width", "height", "fill_color", "pattern", "palette", "pattern_size", "pixels"},
+    "modify": {"set_pixels"},
+    "delete": set(),
+    "apply_gradient": {"width", "height", "gradient_type", "gradient_angle", "palette"},
+    "apply_noise": {"width", "height", "noise_scale", "octaves", "palette"},
+    "set_import_settings": set(),
+}
+_TEXTURE_CONSUMED["create_sprite"] = _TEXTURE_CONSUMED["apply_pattern"] = _TEXTURE_CONSUMED[
+    "create"
+]
+# The Editor reads sprite settings everywhere but delete, and import settings only where it reimports.
+_TEXTURE_IMPORT_ACTIONS = {
+    "create",
+    "create_sprite",
+    "apply_pattern",
+    "modify",
+    "set_import_settings",
+}
+
+
+def _ignored_texture_inputs(
+    action: str, supplied: set[str], image_path: str | None, gradient_type: str | None
+) -> str | None:
+    """Name inputs the Editor would not apply for this action, or None."""
+    consumed = set(_TEXTURE_CONSUMED.get(action, supplied))
+    if action != "delete":
+        consumed.add("as_sprite")
+    if action in _TEXTURE_IMPORT_ACTIONS:
+        consumed.add("import_settings")
+    if action in {"create", "create_sprite", "apply_pattern"}:
+        if "pattern" not in supplied:
+            consumed -= {"palette", "pattern_size"}
+        if image_path is not None:
+            consumed -= {"width", "height"}
+    if action == "apply_gradient" and gradient_type == "radial":
+        consumed.discard("gradient_angle")
+    ignored = sorted(supplied - consumed)
+    if ignored:
+        return f"{action} does not apply " + ", ".join(ignored) + "."
+    # A pattern repaints every pixel and pixels replace the whole texture.
+    if "pixels" in supplied and supplied & {"fill_color", "pattern"}:
+        return "pixels replace the whole texture; omit fill_color and pattern."
+    if {"fill_color", "pattern"} <= supplied:
+        return "a pattern repaints every pixel; omit fill_color."
+    return None
+
+
 TextureAction = Literal[
     "create",
     "modify",
@@ -632,6 +680,29 @@ async def manage_texture(
     # --- Normalize parameters ---
     if not path:
         return {"success": False, "message": "path is required."}
+    supplied = {
+        name
+        for name, value in (
+            ("width", width),
+            ("height", height),
+            ("fill_color", fill_color),
+            ("pattern", pattern),
+            ("palette", palette),
+            ("pattern_size", pattern_size),
+            ("pixels", pixels),
+            ("gradient_type", gradient_type),
+            ("gradient_angle", gradient_angle),
+            ("noise_scale", noise_scale),
+            ("octaves", octaves),
+            ("set_pixels", set_pixels),
+            ("as_sprite", as_sprite),
+            ("import_settings", import_settings),
+        )
+        if value is not None
+    }
+    ignored_error = _ignored_texture_inputs(action.lower(), supplied, image_path, gradient_type)
+    if ignored_error:
+        return {"success": False, "message": ignored_error}
     try:
         gradient_angle = coerce_float(gradient_angle)
         noise_scale = coerce_float(noise_scale)
@@ -795,6 +866,9 @@ async def manage_texture(
         "importSettings": import_settings_normalized,
     }
 
+    if "width" not in _TEXTURE_CONSUMED.get(action_lower, {"width"}):
+        # The default size is for generated pixels; other actions keep the existing texture.
+        params_dict["width"] = params_dict["height"] = None
     # Remove None values
     params_dict = {k: v for k, v in params_dict.items() if v is not None}
     if config.http_remote_hosted:

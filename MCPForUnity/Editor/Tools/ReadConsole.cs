@@ -368,7 +368,6 @@ namespace MCPForUnity.Editor.Tools
         )
         {
             List<object> formattedEntries = new List<object>();
-            int retrievedCount = 0;
             int totalMatches = 0;
             bool usePaging = pageSize.HasValue || cursor.HasValue;
             if (!usePaging && count.HasValue && count.Value <= 0)
@@ -405,132 +404,137 @@ namespace MCPForUnity.Editor.Tools
                     throw new Exception("Could not find internal type UnityEditor.LogEntry during GetConsoleEntries.");
                 object logEntryInstance = Activator.CreateInstance(logEntryType);
 
-                for (int i = 0; i < totalEntries; i++)
+                // A counted read keeps the newest matches. The first pass only filters and remembers
+                // the last `count` matching indices; the second formats just those, oldest first.
+                bool selectNewest = !usePaging && count.HasValue;
+                Queue<int> newest = selectNewest ? new Queue<int>() : null;
+                HashSet<int> selected = null;
+                for (int pass = selectNewest ? 0 : 1; pass < 2; pass++)
                 {
-                    // Get the entry data into our instance using reflection
-                    if (metrics != null)
-                        metrics.EntryReads++;
-                    object entryResult = _getEntryMethod.Invoke(null, new object[] { i, logEntryInstance });
-                    if (entryResult is bool entryAvailable && !entryAvailable)
-                        continue;
-
-                    // Extract data using reflection
-                    int mode = (int)_modeField.GetValue(logEntryInstance);
-                    string message = (string)_messageField.GetValue(logEntryInstance);
-                    if (string.IsNullOrEmpty(message))
+                    if (pass == 1 && selectNewest)
+                        selected = new HashSet<int>(newest);
+                    for (int i = 0; i < totalEntries; i++)
                     {
-                        continue; // Skip empty messages
-                    }
-
-                    // (Calibration removed)
-
-                    // --- Filtering ---
-                    // Severity comes from Unity, not words or API names in the user's message.
-                    LogType unityType = GetLogTypeFromMode(mode);
-
-                    bool want;
-                    // Treat Exception/Assert as errors for filtering convenience
-                    if (unityType == LogType.Exception)
-                    {
-                        want = types.Contains("error") || types.Contains("exception");
-                    }
-                    else if (unityType == LogType.Assert)
-                    {
-                        want = types.Contains("error") || types.Contains("assert");
-                    }
-                    else
-                    {
-                        want = types.Contains(unityType.ToString().ToLowerInvariant());
-                    }
-
-                    if (!want)
-                        continue;
-
-                    // Only an anchored logger prefix identifies package output. A user's
-                    // message or stack trace mentioning the package remains visible.
-                    if (!includeMcpLogs && IsMcpLogMessage(message))
-                        continue;
-
-                    // Filter by text (case-insensitive)
-                    if (!string.IsNullOrEmpty(filterText) && message.IndexOf(filterText, StringComparison.OrdinalIgnoreCase) < 0)
-                    {
-                        continue;
-                    }
-
-                    totalMatches++;
-                    // Filtering/counting does not need a formatted entry. Only
-                    // materialize the requested page; the lookahead match still
-                    // determines truncated/nextCursor exactly as before.
-                    if (usePaging)
-                    {
-                        if (totalMatches <= resolvedCursor)
+                        if (selected != null && !selected.Contains(i))
                             continue;
-                        if (totalMatches > pageEndExclusive)
-                            break;
-                    }
+                        // Get the entry data into our instance using reflection
+                        if (metrics != null)
+                            metrics.EntryReads++;
+                        object entryResult = _getEntryMethod.Invoke(null, new object[] { i, logEntryInstance });
+                        if (entryResult is bool entryAvailable && !entryAvailable)
+                            continue;
 
-                    int? callstackStart = _callstackTextStartField?.GetValue(logEntryInstance) as int?;
-                    string messageOnly;
-                    string stackTrace = null;
-                    if (includeStacktrace && (fields == null || fields.Contains("stackTrace")) && format != "plain")
-                    {
-                        (messageOnly, stackTrace) = SplitMessageAndStackTrace(message, callstackStart);
-                    }
-                    else
-                        messageOnly = GetMessageBody(message, callstackStart);
-
-                    object formattedEntry = null;
-                    switch (format)
-                    {
-                        case "plain":
-                            formattedEntry = messageOnly;
-                            break;
-                        case "json":
-                        case "detailed": // Treat detailed as json for structured return
-                        default:
-                            if (fields != null)
-                            {
-                                var projected = new Dictionary<string, object> { ["type"] = unityType.ToString(), ["message"] = messageOnly };
-                                if (fields.Contains("file"))
-                                    projected["file"] = (string)_fileField.GetValue(logEntryInstance);
-                                if (fields.Contains("line"))
-                                    projected["line"] = (int)_lineField.GetValue(logEntryInstance);
-                                if (fields.Contains("stackTrace"))
-                                    projected["stackTrace"] = stackTrace;
-                                formattedEntry = projected;
-                            }
-                            else
-                            {
-                                string file = (string)_fileField.GetValue(logEntryInstance);
-                                int line = (int)_lineField.GetValue(logEntryInstance);
-                                formattedEntry = new
-                                {
-                                    type = unityType.ToString(),
-                                    message = messageOnly,
-                                    file,
-                                    line,
-                                    stackTrace = stackTrace, // null if not requested or unavailable
-                                    diagnostics = SourceDiagnostics(message, callstackStart, file, line, includeStacktrace, stackTrace),
-                                };
-                            }
-                            break;
-                    }
-
-                    if (usePaging)
-                    {
-                        formattedEntries.Add(formattedEntry);
-                        retrievedCount++;
-                    }
-                    else
-                    {
-                        formattedEntries.Add(formattedEntry);
-                        retrievedCount++;
-
-                        // Apply count limit (after filtering)
-                        if (count.HasValue && retrievedCount >= count.Value)
+                        // Extract data using reflection
+                        int mode = (int)_modeField.GetValue(logEntryInstance);
+                        string message = (string)_messageField.GetValue(logEntryInstance);
+                        if (string.IsNullOrEmpty(message))
                         {
-                            break;
+                            continue; // Skip empty messages
                         }
+
+                        // (Calibration removed)
+
+                        // --- Filtering ---
+                        // Severity comes from Unity, not words or API names in the user's message.
+                        LogType unityType = GetLogTypeFromMode(mode);
+
+                        bool want;
+                        // Treat Exception/Assert as errors for filtering convenience
+                        if (unityType == LogType.Exception)
+                        {
+                            want = types.Contains("error") || types.Contains("exception");
+                        }
+                        else if (unityType == LogType.Assert)
+                        {
+                            want = types.Contains("error") || types.Contains("assert");
+                        }
+                        else
+                        {
+                            want = types.Contains(unityType.ToString().ToLowerInvariant());
+                        }
+
+                        if (!want)
+                            continue;
+
+                        // Only an anchored logger prefix identifies package output. A user's
+                        // message or stack trace mentioning the package remains visible.
+                        if (!includeMcpLogs && IsMcpLogMessage(message))
+                            continue;
+
+                        // Filter by text (case-insensitive)
+                        if (!string.IsNullOrEmpty(filterText) && message.IndexOf(filterText, StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            continue;
+                        }
+
+                        if (pass == 0)
+                        {
+                            newest.Enqueue(i);
+                            if (newest.Count > count.Value)
+                                newest.Dequeue();
+                            continue;
+                        }
+
+                        totalMatches++;
+                        // Filtering/counting does not need a formatted entry. Only
+                        // materialize the requested page; the lookahead match still
+                        // determines truncated/nextCursor exactly as before.
+                        if (usePaging)
+                        {
+                            if (totalMatches <= resolvedCursor)
+                                continue;
+                            if (totalMatches > pageEndExclusive)
+                                break;
+                        }
+
+                        int? callstackStart = _callstackTextStartField?.GetValue(logEntryInstance) as int?;
+                        string messageOnly;
+                        string stackTrace = null;
+                        if (includeStacktrace && (fields == null || fields.Contains("stackTrace")) && format != "plain")
+                        {
+                            (messageOnly, stackTrace) = SplitMessageAndStackTrace(message, callstackStart);
+                        }
+                        else
+                            messageOnly = GetMessageBody(message, callstackStart);
+
+                        object formattedEntry = null;
+                        switch (format)
+                        {
+                            case "plain":
+                                formattedEntry = messageOnly;
+                                break;
+                            case "json":
+                            case "detailed": // Treat detailed as json for structured return
+                            default:
+                                if (fields != null)
+                                {
+                                    var projected = new Dictionary<string, object> { ["type"] = unityType.ToString(), ["message"] = messageOnly };
+                                    if (fields.Contains("file"))
+                                        projected["file"] = (string)_fileField.GetValue(logEntryInstance);
+                                    if (fields.Contains("line"))
+                                        projected["line"] = (int)_lineField.GetValue(logEntryInstance);
+                                    if (fields.Contains("stackTrace"))
+                                        projected["stackTrace"] = stackTrace;
+                                    formattedEntry = projected;
+                                }
+                                else
+                                {
+                                    string file = (string)_fileField.GetValue(logEntryInstance);
+                                    int line = (int)_lineField.GetValue(logEntryInstance);
+                                    formattedEntry = new
+                                    {
+                                        type = unityType.ToString(),
+                                        message = messageOnly,
+                                        file,
+                                        line,
+                                        stackTrace = stackTrace, // null if not requested or unavailable
+                                        diagnostics = SourceDiagnostics(message, callstackStart, file, line, includeStacktrace, stackTrace),
+                                    };
+                                }
+                                break;
+                        }
+
+                        formattedEntries.Add(formattedEntry);
                     }
                 }
             }

@@ -15,6 +15,19 @@ namespace MCPForUnity.Editor.Helpers
             return BuildCommand(HttpEndpointUtility.GetLocalAuthTokenPath(endpoint), RuntimeInformation.IsOSPlatform(OSPlatform.Windows));
         }
 
+        // PowerShell closes a single-quoted string at U+0027 and at U+2018-U+201B; doubling each keeps it literal.
+        internal static string EscapePowerShellSingleQuoted(string value)
+        {
+            var escaped = new StringBuilder(value.Length);
+            foreach (char c in value)
+            {
+                escaped.Append(c);
+                if (c == '\'' || (c >= '\u2018' && c <= '\u201B'))
+                    escaped.Append(c);
+            }
+            return escaped.ToString();
+        }
+
         internal static string BuildCommand(string path, bool windows)
         {
             if (string.IsNullOrWhiteSpace(path))
@@ -26,7 +39,7 @@ namespace MCPForUnity.Editor.Helpers
                 string script =
                     "$ErrorActionPreference='Stop'; "
                     + "$token=[IO.File]::ReadAllText('"
-                    + path.Replace("'", "''")
+                    + EscapePowerShellSingleQuoted(path)
                     + "').Trim(); "
                     + "if ($token -notmatch '^[A-Za-z0-9_-]+$') { throw 'Invalid local MCP token file' }; "
                     + "@{'X-Unity-MCP-Token'=$token}|ConvertTo-Json -Compress";

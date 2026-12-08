@@ -1,6 +1,7 @@
 from services.execution_receipt_context import (
     execution_owner,
     observe_native_result,
+    own_future,
     submit_owned_executor,
 )
 from uuid import uuid4
@@ -3030,10 +3031,7 @@ class _SharedConnectionSelection:
             if receipt_pin is not None:
                 receipt_pin.close()
             raise
-        if operation_pin is not None:
-            self.task.add_done_callback(lambda _: operation_pin.close())
-        if receipt_pin is not None:
-            self.task.add_done_callback(lambda _: receipt_pin.close())
+        own_future(self.task, operation_pin, receipt_pin)
         self.task.add_done_callback(self.completed)
 
     def join(self, deadline):
@@ -3637,7 +3635,12 @@ async def _async_send_command_attempt(
             gate.release()
             _consume_async_exception(future)
 
-        completion.add_done_callback(completed)
+        # A worker that finished before its future was chained leaves the future
+        # done; awaiting it does not yield, so release the gate now.
+        if completion.done():
+            completed(completion)
+        else:
+            completion.add_done_callback(completed)
         try:
             if deadline is None:
                 dispatch_result = await asyncio.shield(completion)

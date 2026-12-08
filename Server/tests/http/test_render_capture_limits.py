@@ -89,20 +89,31 @@ def _capture_cases() -> list[CaptureCase]:
         {"tool": "manage_ui", "arguments": {"action": "render_ui", **values}, "allowed": True}
         for values in ui_controls
     )
-    camera_controls = [
-        {},
-        {"screenshot_super_size": 1},
-        {"screenshot_super_size": "4"},
-        {"max_resolution": 8192},
-        {"include_image": False},
-        {"capture_source": "scene_view", "screenshot_super_size": 1},
+    camera_controls = {
+        "screenshot": [
+            {},
+            {"screenshot_super_size": 1},
+            {"screenshot_super_size": "4"},
+            {"max_resolution": 8192},
+            {"include_image": False},
+            {"capture_source": "scene_view", "screenshot_super_size": 1},
+        ],
+        "screenshot_multiview": [{}, {"max_resolution": 8192}, {"include_image": True}],
+    }
+    cases.extend(
+        {"tool": "manage_camera", "arguments": {"action": action, **values}, "allowed": True}
+        for action, controls in camera_controls.items()
+        for values in controls
+    )
+    # Capture ignores nested properties, and the surround capture ignores orbit settings.
+    ignored_capture_inputs = [
         {"properties": {"superSize": 2147483647, "orbitElevations": [0.0] * 17}},
         {"properties": '{"superSize":2147483647,"maxResolution":2147483647}'},
     ]
     cases.extend(
-        {"tool": "manage_camera", "arguments": {"action": action, **values}, "allowed": True}
+        {"tool": "manage_camera", "arguments": {"action": action, **values}, "allowed": False}
         for action in ("screenshot", "screenshot_multiview")
-        for values in camera_controls
+        for values in ignored_capture_inputs
     )
     orbit_controls = [
         {},
@@ -128,7 +139,7 @@ def _capture_cases() -> list[CaptureCase]:
                     "orbit_angles": 37,
                     "orbit_elevations": [0.0] * 17,
                 },
-                "allowed": True,
+                "allowed": False,
             },
             {
                 "tool": "manage_camera",
@@ -254,7 +265,11 @@ async def _exercise_registered_sdk(owned: Path) -> None:
                 }:
                     passed = False
                 properties = case["arguments"].get("properties")
-                if properties is not None and (not sent or sent[0].get("properties") != properties):
+                if (
+                    case["allowed"]
+                    and properties is not None
+                    and (not sent or sent[0].get("properties") != properties)
+                ):
                     passed = False
                 if not passed:
                     failures.append(

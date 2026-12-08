@@ -352,3 +352,191 @@ def replay_snapshot_sdk(snapshot_path: Path, temporary: Path):
 def test_actual_sdk_v2_publication_and_privacy_refusals(tmp_path):
     source = save(tmp_path / "synthetic-v2.json", snapshot_v2())
     assert len(replay_snapshot_sdk(source, tmp_path / "sdk")) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("native", "code"),
+    [
+        (
+            "Target is ambiguous. Use a unique full hierarchy path or instance ID: " + SECRET,
+            "target_ambiguous",
+        ),
+        (
+            "Target was not found in loaded scenes/current prefab stage: " + SECRET,
+            "target_not_found",
+        ),
+        (
+            "Target must be a loaded scene object; prefab/asset edits by asset ID are unsupported.",
+            "target_not_scene_object",
+        ),
+        ("Target is outside the current prefab stage.", "target_outside_prefab_stage"),
+        ("Preview scene targets are unsupported.", "target_in_preview_scene"),
+        ("Getter failed: " + SECRET, None),
+    ],
+)
+async def test_native_target_failures_keep_their_cause_without_echoing_text(
+    monkeypatch, native, code
+):
+    monkeypatch.setattr(
+        "services.tools.capture_ui_snapshot.preflight", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        "services.tools.capture_ui_snapshot.get_unity_instance_from_context",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "services.tools.capture_ui_snapshot.send_with_unity_instance",
+        AsyncMock(return_value={"success": False, "error": native}),
+    )
+    result = await capture_ui_snapshot(SimpleNamespace(), "ugui", "Canvas", 200)
+    assert result["success"] is False
+    assert result.get("code") == code
+    assert SECRET not in json.dumps(result)
+    if code is None:
+        assert result["error"] == contracts.GENERIC_SNAPSHOT_FAILURE
+
+
+def test_classified_native_target_prefixes_still_exist_in_the_editor():
+    # A C# rewording would silently turn these causes back into the generic failure.
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "MCPForUnity/Editor/Tools/ManageUGUI.cs").read_text(encoding="utf-8")
+    for prefix, _code, _message in contracts._NATIVE_TARGET_FAILURES:
+        assert f'"{prefix}' in source, prefix
+
+
+@pytest.mark.asyncio
+async def test_batched_captures_get_the_standalone_checks(monkeypatch):
+    import importlib
+
+    batch = importlib.import_module("services.tools.batch_execute")
+    batch.invalidate_cached_max_commands()
+    monkeypatch.setattr(batch.config, "transport_mode", "http")
+    monkeypatch.setattr(batch.config, "http_remote_hosted", False)
+    monkeypatch.setattr(batch, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(batch, "authorize_remote_operation", AsyncMock(return_value=None))
+    leaked = snapshot_v2()
+    leaked["nodes"][0].update(
+        text=SECRET, state={"input": {"redacted": True, "read_only": False, "password": True}}
+    )
+    good = snapshot_v2()
+    native = [
+        {
+            "tool": "capture_ui_snapshot",
+            "callSucceeded": True,
+            "result": {"success": True, "data": good},
+        },
+        {
+            "tool": "capture_ui_snapshot",
+            "callSucceeded": True,
+            "result": {"success": True, "data": leaked},
+        },
+        {
+            "tool": "capture_ui_snapshot",
+            "callSucceeded": False,
+            "result": {
+                "success": False,
+                "error": "Target is ambiguous. Use a unique path: " + SECRET,
+            },
+        },
+        {
+            "tool": "read_console",
+            "callSucceeded": True,
+            "result": {"success": True, "data": SECRET},
+        },
+    ]
+
+    async def send(_send_fn, _instance, command, params):
+        if command == "get_editor_state":
+            return {"success": True, "data": {"settings": {}}}
+        return {
+            "success": True,
+            "message": "Batch execution completed.",
+            "data": {
+                "results": deepcopy(native),
+                "outcomes": [
+                    {"index": i, "state": "succeeded" if row["callSucceeded"] else "failed"}
+                    for i, row in enumerate(native)
+                ],
+                "callSuccessCount": 3,
+                "callFailureCount": 1,
+            },
+        }
+
+    monkeypatch.setattr(batch, "send_with_unity_instance", send)
+    commands = [
+        {"tool": "capture_ui_snapshot", "params": {"framework": "ugui", "target": "Canvas"}}
+        for _ in range(3)
+    ] + [{"tool": "read_console", "params": {}}]
+    reply = await batch.batch_execute(SimpleNamespace(), commands)
+    batch.invalidate_cached_max_commands()
+    results, outcomes = reply["data"]["results"], reply["data"]["outcomes"]
+    assert results[0]["result"]["data"] == good
+    assert results[1]["callSucceeded"] is False
+    assert outcomes[1] == {"index": 1, "state": "failed", "reason": "result_validation_failed"}
+    assert results[2]["result"] == {
+        "success": False,
+        "error": "UI snapshot target matches more than one object.",
+        "code": "target_ambiguous",
+    }
+    assert SECRET not in json.dumps(results[:3])
+    # Other tools keep their native result untouched.
+    assert results[3] == native[3]
+    assert (reply["data"]["callSuccessCount"], reply["data"]["callFailureCount"]) == (2, 2)
+    assert reply["success"] is False and reply["error"] == "One or more commands failed."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "action"),
+    [
+        ("manage_ugui", "diagnose_device_profiles"),
+        ("manage_ugui", "diagnose_projection"),
+        ("manage_ugui", "diagnose_text"),
+        ("manage_ugui", "diagnose_raycast"),
+        ("manage_ui", "diagnose"),
+    ],
+)
+async def test_batch_refuses_reads_whose_replies_the_server_validates(monkeypatch, tool, action):
+    import importlib
+
+    batch = importlib.import_module("services.tools.batch_execute")
+    send = AsyncMock()
+    monkeypatch.setattr(batch, "send_with_unity_instance", send)
+    commands = [
+        {"tool": "read_console", "params": {}},
+        {"tool": tool, "params": {"action": action, "target": "Canvas"}},
+    ]
+    with pytest.raises(ValueError, match="index 1 .*call it directly"):
+        await batch.batch_execute(SimpleNamespace(), commands)
+    send.assert_not_called()
+
+
+def test_batch_member_checks_use_only_aligned_rows_and_hide_exception_text():
+    from services.batch_member_checks import check_batch_members
+
+    commands = [
+        {"tool": "read_console", "params": {}},
+        {"tool": "capture_ui_snapshot", "params": {"framework": "ugui", "target": "A"}},
+    ]
+    # A validation-failure envelope lists only failing members.
+    envelope = {
+        "success": False,
+        "data": {
+            "results": [{"tool": "read_console", "callSucceeded": False, "error": SECRET}],
+            "outcomes": [{"index": 0}, {"index": 1}],
+        },
+    }
+    assert check_batch_members(deepcopy(envelope), commands[::-1]) == envelope
+    crashed = {
+        "success": False,
+        "data": {
+            "results": [
+                {"tool": "read_console", "callSucceeded": True, "result": {"success": True}},
+                {"tool": "capture_ui_snapshot", "callSucceeded": False, "error": SECRET},
+            ],
+            "outcomes": [{"index": 0}, {"index": 1}],
+        },
+    }
+    checked = check_batch_members(crashed, commands)
+    assert checked["data"]["results"][1]["error"] == contracts.GENERIC_SNAPSHOT_FAILURE

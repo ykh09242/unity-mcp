@@ -182,7 +182,7 @@ async def manage_profiler(
     ] = None,
     targets: Annotated[
         Optional[list[str]],
-        Field(min_length=1, max_length=32),
+        Field(min_length=1, max_length=256),
         "Loaded GameObject session ID strings for memory_aggregate; duplicate roots deduplicate.",
     ] = None,
     max_objects: Annotated[

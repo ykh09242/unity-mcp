@@ -139,8 +139,9 @@ async def manage_components(
                 "success": False,
                 "message": "Use either component_index or component_instance_id, not both.",
             }
-        if action == "add" and (component_index is not None or component_instance_id is not None):
-            return {"success": False, "message": "add cannot select an existing component."}
+
+    if action == "add" and (component_index is not None or component_instance_id is not None):
+        return {"success": False, "message": "add cannot select an existing component."}
 
     if action not in {"add", "remove", "set_property"}:
         return {
@@ -171,6 +172,15 @@ async def manage_components(
             "success": False,
             "message": f"value received invalid input: '{value}'. Expected an actual value.",
         }
+
+    value_supplied = value is not _VALUE_DEFAULT and value is not _VALUE_OMITTED
+    if action != "set_property" and (property is not None or value_supplied):
+        return {
+            "success": False,
+            "message": f"{action} does not accept property/value; use properties with add, or set_property.",
+        }
+    if action == "remove" and properties is not None:
+        return {"success": False, "message": "remove does not accept properties."}
 
     if action == "set_property" and property is not None and property and not property.strip():
         return {"success": False, "message": "property must be a nonblank property name."}

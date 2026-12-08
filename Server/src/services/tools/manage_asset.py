@@ -596,6 +596,12 @@ async def manage_asset(
 
         # If the caller used `asset_type` to mean a search filter, map it to filter_type.
         # (In Unity, filterType becomes `t:<filterType>`.)
+        if filter_type and asset_type and asset_type != filter_type:
+            return {
+                "success": False,
+                "message": "search filters by filter_type; asset_type is only its alias. "
+                "Supply one of them, or the same value for both.",
+            }
         if (not filter_type) and asset_type and isinstance(asset_type, str):
             filter_type = asset_type
             logger.info(

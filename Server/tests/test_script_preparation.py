@@ -53,8 +53,9 @@ def wire(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_local_text_edits_accept_hundreds_before_native_preparation():
-    result = await tools._apply_edits_locally(
-        "class Foo {}", [{"op": "append", "text": "\n"}] * 100
+    edits = [{"op": "append", "text": "\n"}] * 100
+    result = tools._preview_text_spans(
+        "class Foo {}", await tools._text_edit_spans("class Foo {}", edits)
     )
     assert result == "class Foo {}" + "\n" * 100
 

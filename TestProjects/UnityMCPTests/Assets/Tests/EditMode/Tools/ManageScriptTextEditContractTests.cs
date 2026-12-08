@@ -120,6 +120,150 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(Original, File.ReadAllText(_path));
         }
 
+        [TestCase("\u2028")]
+        [TestCase("\u0085")]
+        [TestCase("\f")]
+        public void ReadWindow_UsesEditLineNumbers(string separator)
+        {
+            File.WriteAllText(_path, "using System;\n// a" + separator + "b\npublic class ContractEditProbe\n{\n}\n", new UTF8Encoding(false));
+            var read = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "read",
+                        ["name"] = "ContractEditProbe",
+                        ["path"] = _folder,
+                        ["start_line"] = 3,
+                        ["line_count"] = 1,
+                    }
+                )
+            );
+
+            Assert.IsTrue(read.Value<bool>("success"), read.ToString());
+            Assert.AreEqual("public class ContractEditProbe\n", read["data"].Value<string>("contents"));
+        }
+
+        [Test]
+        public void CarriageReturnOnlySource_EndsCommentsForBraceBalance()
+        {
+            string source = "using System;\r// note\rpublic class ContractEditProbe\r{\r    public void A() { }\r}\r";
+            File.WriteAllText(_path, source, new UTF8Encoding(false));
+            string hash;
+            using (var sha = SHA256.Create())
+                hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(source))).Replace("-", string.Empty).ToLowerInvariant();
+            var response = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "apply_text_edits",
+                        ["name"] = "ContractEditProbe",
+                        ["path"] = _folder,
+                        ["precondition_sha256"] = hash,
+                        ["edits"] = new JArray(
+                            new JObject
+                            {
+                                ["startLine"] = 5,
+                                ["startCol"] = 1,
+                                ["endLine"] = 5,
+                                ["endCol"] = 1,
+                                ["newText"] = "    // B\r",
+                            }
+                        ),
+                        ["options"] = new JObject { ["refresh"] = "deferred", ["validate"] = "syntax" },
+                    }
+                )
+            );
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(source.Replace("{\r    public", "{\r    // B\r    public"), File.ReadAllText(_path));
+        }
+
+        [TestCase("apply_text_edits")]
+        [TestCase("edit")]
+        public void Utf16Source_IsRefusedWithoutConversion(string action)
+        {
+            File.WriteAllText(_path, Original, new UnicodeEncoding(false, true));
+            byte[] before = File.ReadAllBytes(_path);
+
+            var response = JObject.FromObject(ManageScript.HandleCommand(BoundaryRequest(action)));
+
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(_path));
+        }
+
+        [Test]
+        public void ReversedRange_RejectsWithoutWriting()
+        {
+            var response = Apply(
+                new JArray(
+                    new JObject
+                    {
+                        ["startLine"] = 5,
+                        ["startCol"] = 1,
+                        ["endLine"] = 4,
+                        ["endCol"] = 1,
+                        ["newText"] = "    int X;\n",
+                    }
+                )
+            );
+
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(Original, File.ReadAllText(_path));
+        }
+
+        [Test]
+        public void SamePositionInserts_FollowRequestOrderAroundReplacement()
+        {
+            JObject Insert(string text) =>
+                new JObject
+                {
+                    ["startLine"] = 4,
+                    ["startCol"] = 1,
+                    ["endLine"] = 4,
+                    ["endCol"] = 1,
+                    ["newText"] = text,
+                };
+            var replace = new JObject
+            {
+                ["startLine"] = 4,
+                ["startCol"] = 1,
+                ["endLine"] = 5,
+                ["endCol"] = 1,
+                ["newText"] = "    public void R() { }\n",
+            };
+
+            var response = Apply(new JArray(Insert("    // A\n"), replace, Insert("    // B\n")));
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(
+                "using System;\npublic class ContractEditProbe\n{\n    // A\n    // B\n    public void R() { }\n    public void B() { }\n}\n",
+                File.ReadAllText(_path)
+            );
+        }
+
+        [Test]
+        public void AnchorInsert_AppliesTextAlreadyPresentInClass()
+        {
+            var response = Apply(
+                new JArray(
+                    new JObject
+                    {
+                        ["op"] = "anchor_insert",
+                        ["anchor"] = @"public void A\(\) \{ \}",
+                        ["position"] = "after",
+                        ["text"] = "\n",
+                    }
+                ),
+                "edit"
+            );
+
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(
+                "using System;\npublic class ContractEditProbe\n{\n    public void A() { }\n\n    public void B() { }\n}\n",
+                File.ReadAllText(_path)
+            );
+        }
+
         private JObject Apply(string newText, int endLine)
         {
             return Apply(

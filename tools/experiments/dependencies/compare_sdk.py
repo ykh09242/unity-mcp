@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SDK_PAIR = ("fastmcp", "fastmcp-slim")
-ARMS = {"previous": "4.2.3", "reviewed": "4.2.6"}
+ARMS = {"previous": "4.2.6", "reviewed": "4.2.7"}
 
 
 def run(*command, **kwargs):
@@ -24,12 +24,14 @@ def validate(previous, reviewed):
     assert previous["python"] == reviewed["python"]
     manifest = {"fastmcp": ARMS["reviewed"], "mcp": "2.3.0", "mcp-types": "2.3.0"}
     for name, result in (("previous", previous), ("reviewed", reviewed)):
-        active = name == "reviewed"
         assert all(result["packages"].get(pkg) == ARMS[name] for pkg in SDK_PAIR)
+        assert "authlib" not in result["packages"]
         adapters = result["adapters"]
         runtime = adapters["runtime"]
         assert runtime["sdk"]["reviewed"] == manifest
         assert runtime["sdk"]["resolved"] == {**manifest, "fastmcp": ARMS[name]}
+        # Only the locked SDK set is supported; the previous patch keeps the adapters off.
+        active = name == "reviewed"
         assert runtime["sdk"]["supported"] is active
         assert adapters["tasks_installed"] is active
         assert adapters["store_paths_present"] == [active, active]
@@ -38,15 +40,10 @@ def validate(previous, reviewed):
         expected_state = "active" if active else "sdk_unsupported"
         for feature in ("execution_receipts", "wait_tasks"):
             assert runtime["features"][feature] == {"configured": True, "state": expected_state}
-    assert previous["packages"]["authlib"] == "1.9.10"
-    assert "authlib" not in reviewed["packages"]
-    assert previous["modern_tools_changed"] is False
-    assert reviewed["modern_tools_changed"] is True
-    assert {
-        pkg: version
-        for pkg, version in previous["packages"].items()
-        if pkg not in (*SDK_PAIR, "authlib")
-    } == {pkg: version for pkg, version in reviewed["packages"].items() if pkg not in SDK_PAIR}
+        assert result["modern_tools_changed"] is True
+    assert {pkg: v for pkg, v in previous["packages"].items() if pkg not in SDK_PAIR} == {
+        pkg: v for pkg, v in reviewed["packages"].items() if pkg not in SDK_PAIR
+    }
 
     for mode in ("legacy", "2026-07-28"):
         old = previous["results"][mode]
@@ -83,7 +80,7 @@ def compare(scratch: Path, output: Path):
         inputs = [requirements]
         if arm == "previous":
             omit = [part for pkg in SDK_PAIR for part in ("--no-emit-package", pkg)]
-            inputs.append(HERE / "fastmcp-4.2.3.txt")
+            inputs.append(HERE / "fastmcp-4.2.6.txt")
         run(
             "uv",
             "export",
@@ -126,7 +123,7 @@ def compare(scratch: Path, output: Path):
         ).stdout.strip(),
         "same_server_wheel_sha256": wheel_hash,
         "uv": uv_version,
-        "results": "Both SDKs hydrated both result shapes. Only the reviewed SDK delivered a native modern catalog notification and activated the optional adapters.",
+        "results": "Both SDKs hydrated both result shapes and delivered a native modern catalog notification. Only the reviewed SDK activated the optional adapters.",
     }
     (output / "comparison.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

@@ -406,7 +406,7 @@ async def test_invalid_index_ranges_do_not_write(monkeypatch, span):
     [
         ("a\r\nb", [1, 1], (1, 2, 1, 2)),
         ("a\r\nb", [3, 4], (2, 1, 2, 2)),
-        ("\U0001f600x", [2, 1], (1, 2, 1, 3)),
+        ("\U0001f600x", [1, 2], (1, 2, 1, 3)),
         ("", [0, 0], (1, 1, 1, 1)),
     ],
 )

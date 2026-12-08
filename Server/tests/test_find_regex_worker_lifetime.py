@@ -170,9 +170,9 @@ async def test_running_search_and_edit_keep_shared_admission_until_exit(
     tasks = [
         asyncio.create_task(search.find_in_file(None, "Assets/Test.cs", "needle")),
         asyncio.create_task(
-            selection._apply_edits_locally(
+            selection._text_edit_spans(
                 "class C {\n marker;\n}",
-                [{"op": "anchor_insert", "anchor": "marker", "text": "new"}],
+                [{"op": "regex_replace", "pattern": "marker", "replacement": "new"}],
             )
         ),
     ]
@@ -206,7 +206,10 @@ async def test_running_search_and_edit_keep_shared_admission_until_exit(
     assert not errors
     monkeypatch.setattr(bounded_regex, "find_matches", actual)
     assert (await search.find_in_file(None, "Assets/Test.cs", "needle"))["success"] is True
-    assert await selection._apply_edits_locally("x", [{"op": "append", "text": "y"}]) == "xy"
+    spans = await selection._text_edit_spans(
+        "x", [{"op": "regex_replace", "pattern": "x", "replacement": "xy"}]
+    )
+    assert selection._preview_text_spans("x", spans) == "xy"
 
 
 @pytest.mark.asyncio
@@ -273,8 +276,8 @@ async def test_search_preserves_to_thread_context_without_changing_edit_context(
     token = marker.set("request")
     try:
         assert (await search.find_in_file(None, "Assets/Test.cs", "needle"))["success"] is True
-        await selection._apply_edits_locally(
-            "marker", [{"op": "anchor_insert", "anchor": "marker", "text": "new"}]
+        await selection._text_edit_spans(
+            "marker", [{"op": "regex_replace", "pattern": "marker", "replacement": "new"}]
         )
     finally:
         marker.reset(token)

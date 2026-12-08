@@ -569,7 +569,7 @@ namespace MCPForUnity.Editor.Tools
                 textSha.TransformBlock(utf8, 0, encoded, null, 0);
                 int first = -1;
                 int last = -1;
-                // Match Python splitlines(keepends=True), including CRLF across read boundaries.
+                // Count CR, LF and CRLF like the edit coordinates, including CRLF across read boundaries.
                 for (int i = 0; i < count && (line < endLine || previousCr && line == endLine); i++)
                 {
                     char value = chars[i];
@@ -581,7 +581,7 @@ namespace MCPForUnity.Editor.Tools
                             first = i;
                         last = i;
                     }
-                    if (!crlf && (value is '\n' or '\r' or '\v' or '\f' or '\u0085' or '\u2028' or '\u2029' || value >= '\u001c' && value <= '\u001e'))
+                    if (!crlf && (value is '\n' or '\r'))
                         line++;
                     previousCr = value == '\r';
                 }
@@ -611,11 +611,14 @@ namespace MCPForUnity.Editor.Tools
             return ReadScriptContentsWithDigest(fullPath, out _);
         }
 
-        private static string ReadScriptContentsWithDigest(string fullPath, out string rawDigest)
+        private static string ReadScriptContentsWithDigest(string fullPath, out string rawDigest, bool requireUtf8 = false)
         {
             byte[] bytes = File.ReadAllBytes(fullPath);
             rawDigest = AtomicAssetFile.Digest(bytes);
             var (encoding, offset) = ScriptEncoding(bytes, bytes.Length);
+            // Edits write UTF-8; refuse instead of silently converting a UTF-16/32 file.
+            if (requireUtf8 && !ReferenceEquals(encoding, StrictFileUtf8))
+                throw new NotSupportedException("UTF-16/32 sources are not rewritten by script edits; convert the file to UTF-8 first.");
             return encoding.GetString(bytes, offset, bytes.Length - offset);
         }
 
@@ -745,7 +748,7 @@ namespace MCPForUnity.Editor.Tools
             string originalDigest = null;
             try
             {
-                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest);
+                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest, requireUtf8: true);
             }
             catch (Exception ex)
             {
@@ -794,7 +797,7 @@ namespace MCPForUnity.Editor.Tools
                     if (!TryIndexFromLineCol(original, el, ec, out int eidx))
                         return new ErrorResponse($"apply_text_edits: end out of range (line {el}, col {ec})");
                     if (eidx < sidx)
-                        (sidx, eidx) = (eidx, sidx);
+                        return new ErrorResponse($"apply_text_edits: end (line {el}, col {ec}) precedes start (line {sl}, col {sc})");
 
                     spans.Add((sidx, eidx, newText));
                     checked
@@ -813,7 +816,7 @@ namespace MCPForUnity.Editor.Tools
             // Find first top-level using (supports alias, static, and dotted namespaces)
             var mUsing = System.Text.RegularExpressions.Regex.Match(
                 original,
-                @"(?m)^\s*using\s+(?:static\s+)?(?:[A-Za-z_]\w*\s*=\s*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*;",
+                CrLineAnchors(@"(?m)^\s*using\s+(?:static\s+)?(?:[A-Za-z_]\w*\s*=\s*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*;"),
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant,
                 TimeSpan.FromSeconds(2)
             );
@@ -850,7 +853,15 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Ensure non-overlap and apply from back to front
-            spans = spans.OrderByDescending(t => t.start).ToList();
+            // At one position the replacement applies first, then inserts in reverse request order,
+            // so the resulting text reads in request order.
+            spans = spans
+                .Select((span, index) => (span, index))
+                .OrderByDescending(item => item.span.start)
+                .ThenByDescending(item => item.span.end > item.span.start)
+                .ThenByDescending(item => item.index)
+                .Select(item => item.span)
+                .ToList();
             for (int i = 1; i < spans.Count; i++)
             {
                 if (spans[i].end > spans[i - 1].start)
@@ -1632,12 +1643,18 @@ namespace MCPForUnity.Editor.Tools
                 _line = 1;
                 // count newlines before start
                 for (int i = 0; i < start && i < text.Length; i++)
-                    if (text[i] == '\n')
+                    if (BreaksLine(text, i))
                         _line++;
                 _inSingleComment = false;
                 _inMultiComment = false;
                 InNonCode = false;
             }
+
+            // Lines are counted by CR, LF and CRLF, the rule every caller-visible coordinate uses.
+            private static bool BreaksLine(string text, int index) =>
+                text[index] == '\n' || text[index] == '\r' && (index + 1 >= text.Length || text[index + 1] != '\n');
+
+            private static bool IsLineTerminator(char value) => value is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029';
 
             public bool InNonCode { get; private set; }
             public int Position => _pos;
@@ -1647,7 +1664,7 @@ namespace MCPForUnity.Editor.Tools
             // Only the validation view calls this after observing a code '#' at line start.
             public void SkipDirectiveLine()
             {
-                while (_pos < _end && _text[_pos] != '\n' && _text[_pos] != '\r')
+                while (_pos < _end && !IsLineTerminator(_text[_pos]))
                     _pos++;
             }
 
@@ -1668,12 +1685,11 @@ namespace MCPForUnity.Editor.Tools
                 c = _text[_pos];
                 char next = _pos + 1 < _end ? _text[_pos + 1] : '\0';
 
-                if (c == '\n')
-                {
+                if (BreaksLine(_text, _pos))
                     _line++;
-                    if (_inSingleComment)
-                        _inSingleComment = false;
-                }
+                // Every C# line terminator ends a single-line comment, not only LF.
+                if (_inSingleComment && IsLineTerminator(c))
+                    _inSingleComment = false;
 
                 // Inside single-line comment
                 if (_inSingleComment)
@@ -1745,7 +1761,7 @@ namespace MCPForUnity.Editor.Tools
                     int closeCount = 0;
                     while (_pos < _end)
                     {
-                        if (_text[_pos] == '\n')
+                        if (BreaksLine(_text, _pos))
                             _line++;
                         if (_text[_pos] == '"')
                         {
@@ -1784,7 +1800,7 @@ namespace MCPForUnity.Editor.Tools
                     _pos += 2;
                     while (_pos < _end)
                     {
-                        if (_text[_pos] == '\n')
+                        if (BreaksLine(_text, _pos))
                             _line++;
                         if (_text[_pos] == '"')
                         {
@@ -1818,7 +1834,7 @@ namespace MCPForUnity.Editor.Tools
                             _pos++;
                             break;
                         }
-                        if (_text[_pos] == '\n')
+                        if (BreaksLine(_text, _pos))
                             _line++;
                         _pos++;
                     }
@@ -1863,7 +1879,7 @@ namespace MCPForUnity.Editor.Tools
                 while (_pos < _end)
                 {
                     char ch = _text[_pos];
-                    if (ch == '\n')
+                    if (BreaksLine(_text, _pos))
                         _line++;
 
                     if (interpDepth > 0)
@@ -1888,7 +1904,7 @@ namespace MCPForUnity.Editor.Tools
                             if (_text[_pos + 1] == '/')
                             {
                                 _pos += 2;
-                                while (_pos < _end && _text[_pos] != '\n')
+                                while (_pos < _end && !IsLineTerminator(_text[_pos]))
                                     _pos++;
                                 continue;
                             }
@@ -1897,7 +1913,7 @@ namespace MCPForUnity.Editor.Tools
                                 _pos += 2;
                                 while (_pos + 1 < _end && !(_text[_pos] == '*' && _text[_pos + 1] == '/'))
                                 {
-                                    if (_text[_pos] == '\n')
+                                    if (BreaksLine(_text, _pos))
                                         _line++;
                                     _pos++;
                                 }
@@ -1983,7 +1999,7 @@ namespace MCPForUnity.Editor.Tools
                 while (_pos < _end)
                 {
                     char ch = _text[_pos];
-                    if (ch == '\n')
+                    if (BreaksLine(_text, _pos))
                         _line++;
 
                     if (interpDepth > 0)
@@ -2008,7 +2024,7 @@ namespace MCPForUnity.Editor.Tools
                             if (_text[_pos + 1] == '/')
                             {
                                 _pos += 2;
-                                while (_pos < _end && _text[_pos] != '\n')
+                                while (_pos < _end && !IsLineTerminator(_text[_pos]))
                                     _pos++;
                                 continue;
                             }
@@ -2017,7 +2033,7 @@ namespace MCPForUnity.Editor.Tools
                                 _pos += 2;
                                 while (_pos + 1 < _end && !(_text[_pos] == '*' && _text[_pos + 1] == '/'))
                                 {
-                                    if (_text[_pos] == '\n')
+                                    if (BreaksLine(_text, _pos))
                                         _line++;
                                     _pos++;
                                 }
@@ -2099,7 +2115,7 @@ namespace MCPForUnity.Editor.Tools
                 int end = Math.Min(_end, nested.Position);
                 while (_pos < end)
                 {
-                    if (_text[_pos] == '\n')
+                    if (BreaksLine(_text, _pos))
                         _line++;
                     _pos++;
                 }
@@ -2319,7 +2335,7 @@ namespace MCPForUnity.Editor.Tools
                             return new ErrorResponse("invalid_edit", $"{mode} requires 'anchor' (regex).");
                         try
                         {
-                            _ = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                            _ = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                         }
                         catch (ArgumentException ex)
                         {
@@ -2372,7 +2388,7 @@ namespace MCPForUnity.Editor.Tools
             string originalDigest = null;
             try
             {
-                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest);
+                original = computeOnly ? sourceBuffer : ReadScriptContentsWithDigest(fullPath, out originalDigest, requireUtf8: true);
             }
             catch (Exception ex)
             {
@@ -2687,7 +2703,7 @@ namespace MCPForUnity.Editor.Tools
 
                             try
                             {
-                                var rx = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                                 var allMatches = rx.Matches(working);
                                 if (allMatches.Count == 0)
                                     return new ErrorResponse($"anchor_insert: anchor not found: {anchor}");
@@ -2696,17 +2712,6 @@ namespace MCPForUnity.Editor.Tools
                                     return new ErrorResponse($"anchor_insert: anchor not found (filtered): {anchor}");
                                 int insAt = position == "after" ? m.Index + m.Length : m.Index;
                                 string norm = text;
-
-                                // Duplicate guard: if identical snippet already exists within this class, skip insert
-                                if (TryComputeClassSpan(ActiveBuffer(), name, null, out var clsStartDG, out var clsLenDG, out _))
-                                {
-                                    string classSlice = working.Substring(clsStartDG, Math.Min(clsLenDG, working.Length - clsStartDG));
-                                    if (classSlice.IndexOf(norm, StringComparison.Ordinal) >= 0)
-                                    {
-                                        // Do not insert duplicate; treat as no-op
-                                        break;
-                                    }
-                                }
                                 if (applySequentially)
                                 {
                                     working = working.Insert(insAt, norm);
@@ -2731,7 +2736,7 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse("anchor_delete requires 'anchor' (regex).");
                             try
                             {
-                                var rx = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                                 var allDelMatches = rx.Matches(working);
                                 if (allDelMatches.Count == 0)
                                     return new ErrorResponse($"anchor_delete: anchor not found: {anchor}");
@@ -2765,7 +2770,7 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse("anchor_replace requires 'anchor' (regex).");
                             try
                             {
-                                var rx = new Regex(anchor, RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
                                 var allReplMatches = rx.Matches(working);
                                 if (allReplMatches.Count == 0)
                                     return new ErrorResponse($"anchor_replace: anchor not found: {anchor}");
@@ -2803,7 +2808,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     if (HasOverlaps(replacements))
                     {
-                        var ordered = replacements.OrderByDescending(r => r.start).ToList();
+                        var ordered = replacements.OrderByDescending(r => r.start).ThenByDescending(r => r.length > 0).ToList();
                         for (int i = 1; i < ordered.Count; i++)
                         {
                             if (ordered[i].start + ordered[i].length > ordered[i - 1].start)
@@ -2832,7 +2837,14 @@ namespace MCPForUnity.Editor.Tools
                         return new ErrorResponse("overlap", new { status = "overlap" });
                     }
 
-                    foreach (var r in replacements.OrderByDescending(r => r.start))
+                    // Same tie order as ApplyTextEdits: equal-position inserts read in request order.
+                    var applyOrder = replacements
+                        .Select((replacement, index) => (replacement, index))
+                        .OrderByDescending(item => item.replacement.start)
+                        .ThenByDescending(item => item.replacement.length > 0)
+                        .ThenByDescending(item => item.index)
+                        .Select(item => item.replacement);
+                    foreach (var r in applyOrder)
                         working = working.Remove(r.start, r.length).Insert(r.start, r.text);
                     appliedCount = replacements.Count;
                 }
@@ -2970,7 +2982,8 @@ namespace MCPForUnity.Editor.Tools
 
         private static bool HasOverlaps(IEnumerable<(int start, int length, string text)> list)
         {
-            var arr = list.OrderBy(x => x.start).ToArray();
+            // At one start an insert precedes the replacement, matching the apply order.
+            var arr = list.OrderBy(x => x.start).ThenBy(x => x.length > 0).ToArray();
             for (int i = 1; i < arr.Length; i++)
             {
                 if (arr[i - 1].start + arr[i - 1].length > arr[i].start)
@@ -3237,19 +3250,19 @@ namespace MCPForUnity.Editor.Tools
             string text
         )
         {
-            // Equal-position inserts keep the existing stable order (last edit appears first).
-            // A line break needed against the original prefix belongs only to that first final snippet.
-            for (int i = 0; i < replacements.Count; i++)
-                if (structuralInsertions.Contains(i) && replacements[i].start == position)
-                {
-                    var previous = replacements[i];
-                    int prefix =
-                        previous.text.StartsWith("\r\n", StringComparison.Ordinal) ? 2
-                        : previous.text.StartsWith("\r", StringComparison.Ordinal) || previous.text.StartsWith("\n", StringComparison.Ordinal) ? 1
-                        : 0;
-                    if (prefix > 0)
-                        replacements[i] = (previous.start, previous.length, previous.text.Substring(prefix));
-                }
+            // Equal-position inserts appear in request order. A line break needed against the original
+            // prefix belongs only to the first snippet, so a later snippet at that position drops its own.
+            bool follows = false;
+            for (int i = 0; i < replacements.Count && !follows; i++)
+                follows = structuralInsertions.Contains(i) && replacements[i].start == position;
+            if (follows)
+            {
+                int prefix =
+                    text.StartsWith("\r\n", StringComparison.Ordinal) ? 2
+                    : text.StartsWith("\r", StringComparison.Ordinal) || text.StartsWith("\n", StringComparison.Ordinal) ? 1
+                    : 0;
+                text = text.Substring(prefix);
+            }
             structuralInsertions.Add(replacements.Count);
             replacements.Add((position, 0, text));
         }
@@ -3838,6 +3851,62 @@ namespace MCPForUnity.Editor.Tools
             insertAt = classStart + (position == "start" ? open + 1 : end - 1);
             why = end <= code.Length ? null : "could not find class closing brace";
             return why == null;
+        }
+
+        /// <summary>
+        /// Lets multiline ^ and $ meet CR, LF and CRLF line endings alike.
+        /// </summary>
+        internal static string CrLineAnchors(string pattern)
+        {
+            var output = new StringBuilder(pattern.Length);
+            bool inClass = false;
+            for (int i = 0; i < pattern.Length; i++)
+            {
+                char c = pattern[i];
+                if (c == '\\')
+                {
+                    output.Append(c);
+                    if (i + 1 < pattern.Length)
+                        output.Append(pattern[++i]);
+                    continue;
+                }
+                if (inClass)
+                    inClass = c != ']';
+                else if (string.CompareOrdinal(pattern, i, "(?#", 0, 3) == 0)
+                {
+                    // A comment ends at the first ')' and its anchors are text.
+                    int close = pattern.IndexOf(')', i);
+                    int end = close < 0 ? pattern.Length : close + 1;
+                    output.Append(pattern, i, end - i);
+                    i = end - 1;
+                    continue;
+                }
+                else if (c == '[')
+                {
+                    inClass = true;
+                    // A leading ']' (after an optional '^') is a literal member of the class.
+                    int end = i + 1 + (i + 1 < pattern.Length && pattern[i + 1] == '^' ? 1 : 0);
+                    if (end < pattern.Length && pattern[end] == ']')
+                    {
+                        output.Append(pattern, i, end - i + 1);
+                        i = end;
+                        continue;
+                    }
+                }
+                else if (c == '^')
+                {
+                    output.Append(@"(?:^|(?<=\r)(?!\n))");
+                    continue;
+                }
+                else if (c == '$')
+                {
+                    // Before any CR, or at a native end that is not the LF of a CRLF.
+                    output.Append(@"(?:(?=\r)|(?!(?<=\r)\n)$)");
+                    continue;
+                }
+                output.Append(c);
+            }
+            return output.ToString();
         }
 
         /// <summary>
@@ -4906,8 +4975,9 @@ namespace MCPForUnity.Editor.Tools
         {
             int line = 1,
                 lineStart = 0;
+            // CR, LF and CRLF end a line, as in every other caller-visible coordinate.
             for (int i = 0; i < index; i++)
-                if (source[i] == '\n')
+                if (source[i] == '\n' || source[i] == '\r' && (i + 1 >= source.Length || source[i + 1] != '\n'))
                 {
                     line++;
                     lineStart = i + 1;

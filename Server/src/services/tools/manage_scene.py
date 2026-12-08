@@ -279,6 +279,14 @@ async def manage_scene(
             "code": "invalid_reference_diagnostics",
             "message": "Reference options require validate_references.",
         }
+    if action == "get_hierarchy" and any(
+        value is not None for value in (scene_name, scene_path, name, path)
+    ):
+        return {
+            "success": False,
+            "message": "get_hierarchy reads the open Prefab Stage or the active scene and does not accept "
+            "name/path/scene_name/scene_path; use set_active_scene first.",
+        }
     validation_options: dict[str, int | str] = {}
     try:
         if action == "validate":

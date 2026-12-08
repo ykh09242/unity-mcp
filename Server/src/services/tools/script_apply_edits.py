@@ -30,10 +30,9 @@ from services.tools.manage_script import (
     _script_lines_and_starts,
     _split_uri,
     _validate_script_name,
-    _validate_text_edit_shape,
 )
 from services.tools.refresh_unity import prepare_edit_recovery, send_mutation, verify_edit_by_sha
-from services.tools.utils import coerce_int, parse_json_payload
+from services.tools.utils import parse_json_payload
 from services.verification.edits import complete_edit
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.plugin_hub import capture_http_request_budget
@@ -413,120 +412,6 @@ def _iter_csharp_tokens(text: str):
         i += 1
 
 
-def _is_in_string_context(text: str, position: int) -> bool:
-    """Check if a position in C# source text is inside a string literal or comment."""
-    for pos, _, is_code, _ in _iter_csharp_tokens(text):
-        if pos == position:
-            return not is_code
-        if pos > position:
-            break
-    return False
-
-
-async def _apply_edits_locally(original_text: str, edits: list[dict[str, Any]]) -> str:
-    if len(edits or []) > 256:
-        raise ValueError("At most 256 edits are permitted per request")
-    text = original_text
-    budget = bounded_regex.WorkBudget()
-    for raw_edit in edits or []:
-        edit = _normalize_edit_scalars(raw_edit)
-        budget.consume(len(text))
-        op = (
-            (edit.get("op") or edit.get("operation") or edit.get("type") or edit.get("mode") or "")
-            .strip()
-            .lower()
-        )
-
-        if not op:
-            allowed = "anchor_insert, prepend, append, replace_range, regex_replace"
-            raise RuntimeError(
-                f"op is required; allowed: {allowed}. Use 'op' (aliases accepted: type/mode/operation)."
-            )
-
-        if op == "prepend":
-            prepend_text = edit.get("text", "")
-            budget.consume(len(prepend_text))
-            text = prepend_text + text
-        elif op == "append":
-            append_text = edit.get("text", "")
-            budget.consume(len(append_text))
-            text += append_text
-        elif op == "anchor_insert":
-            anchor = edit.get("anchor", "")
-            position = (edit.get("position") or "before").lower()
-            insert_text = edit.get("text", "")
-            flags = re.MULTILINE | (re.IGNORECASE if edit.get("ignore_case") else 0)
-
-            # Find the best match using improved heuristics
-            match = await _run_regex_work(
-                budget,
-                partial(
-                    _find_best_anchor_match,
-                    anchor,
-                    text,
-                    flags,
-                    edit.get("prefer_last", True),
-                    budget=budget,
-                ),
-            )
-            if not match:
-                if edit.get("allow_noop", True):
-                    continue
-                raise RuntimeError(f"anchor not found: {anchor}")
-            idx = match.start() if position == "before" else match.end()
-            budget.consume(len(text) + len(insert_text))
-            text = text[:idx] + insert_text + text[idx:]
-        elif op == "replace_range":
-            start_line = _edit_integer(edit.get("startLine", 1), "startLine")
-            start_col = _edit_integer(edit.get("startCol", 1), "startCol")
-            end_line = _edit_integer(edit.get("endLine", start_line), "endLine")
-            end_col = _edit_integer(edit.get("endCol", 1), "endCol")
-            replacement = edit.get("text", "")
-            budget.consume(len(replacement))
-            lines = text.splitlines(keepends=True)
-            max_line = len(lines) + 1  # 1-based, exclusive end
-            if (
-                start_line < 1
-                or end_line < start_line
-                or end_line > max_line
-                or start_col < 1
-                or end_col < 1
-            ):
-                raise RuntimeError("replace_range out of bounds")
-
-            def index_of(line: int, col: int, source_lines: list[str]) -> int:
-                if line <= len(source_lines):
-                    return sum(len(l) for l in source_lines[: line - 1]) + (col - 1)
-                return sum(len(l) for l in source_lines)
-
-            a = index_of(start_line, start_col, lines)
-            b = index_of(end_line, end_col, lines)
-            text = text[:a] + replacement + text[b:]
-        elif op == "regex_replace":
-            pattern = edit.get("pattern", "")
-            repl = edit.get("replacement", "")
-            budget.consume(len(repl))
-            # Translate $n backrefs (our input) to Python \g<n>
-            repl_py = re.sub(r"\$(\d+)", r"\\g<\1>", repl)
-            count = coerce_int(edit.get("count"), default=0)  # 0 = replace all
-            flags = re.MULTILINE
-            if edit.get("ignore_case"):
-                flags |= re.IGNORECASE
-            text = await _run_regex_work(
-                budget,
-                partial(
-                    bounded_regex.substitute, pattern, repl_py, text, count, flags, budget=budget
-                ),
-            )
-        else:
-            allowed = "anchor_insert, prepend, append, replace_range, regex_replace"
-            raise RuntimeError(
-                f"unknown edit op: {op}; allowed: {allowed}. Use 'op' (aliases accepted: type/mode/operation)."
-            )
-    budget.consume(len(text))
-    return text
-
-
 class _TextEditError(ValueError):
     def __init__(self, code: str, message: str, *, edit_index: int | None = None):
         super().__init__(message)
@@ -630,6 +515,8 @@ async def _text_edit_spans(
                     "missing_field", "replace_range requires startLine/startCol/endLine/endCol"
                 )
             span = {field: _edit_integer(edit[field], field) for field in fields}
+            if (span["endLine"], span["endCol"]) < (span["startLine"], span["startCol"]):
+                raise _TextEditError("invalid_range", "replace_range end precedes start")
         elif op in ("prepend", "append"):
             line, col = line_col(0 if op == "prepend" else len(contents))
             span = {"startLine": line, "startCol": col, "endLine": line, "endCol": col}
@@ -686,6 +573,11 @@ async def _text_edit_spans(
     return spans
 
 
+def _edit_lines(text: str) -> list[str]:
+    """Split like edit coordinates: only CR, LF and CRLF end a line."""
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
+
+
 def _preview_text_spans(
     contents: str,
     spans: list[dict[str, Any]],
@@ -702,21 +594,23 @@ def _preview_text_spans(
         return offsets[line - 1] + col - 1
 
     replacements = []
-    for span in spans:
+    for request_index, span in enumerate(spans):
         start = index(span["startLine"], span["startCol"])
         end = index(span["endLine"], span["endCol"])
         if end < start:
             raise ValueError("replace_range end precedes start")
-        replacements.append((start, end, span["newText"]))
-    ordered = sorted(replacements, key=lambda item: item[0], reverse=True)
+        replacements.append((start, end, span["newText"], request_index))
+    # Mirror Unity: at one position, the replacement applies first and inserts
+    # follow in reverse request order, so the result reads in request order.
+    ordered = sorted(
+        replacements, key=lambda item: (item[0], item[1] > item[0], item[3]), reverse=True
+    )
     for previous, current in zip(ordered, ordered[1:]):
         if current[1] > previous[0]:
             raise ValueError("Text edit spans overlap")
     pieces = []
     cursor = 0
-    # Unity's stable descending-start ordering processes same-position inserts
-    # in input order, so each subsequent insert appears before its predecessor.
-    for start, end, payload in reversed(ordered):
+    for start, end, payload, _ in reversed(ordered):
         pieces.extend((contents[cursor:start], payload))
         cursor = end
     pieces.append(contents[cursor:])
@@ -855,22 +749,6 @@ def _find_best_closing_brace_match(
     return best_match
 
 
-def _infer_class_name(script_name: str) -> str:
-    # Default to script name as class name (common Unity pattern)
-    return (script_name or "").strip()
-
-
-def _extract_code_after(keyword: str, request: str) -> str:
-    # Deprecated with NL removal; retained as no-op for compatibility
-    idx = request.lower().find(keyword)
-    if idx >= 0:
-        return request[idx + len(keyword) :].strip()
-    return ""
-
-
-# Removed _is_structurally_balanced - validation now handled by C# side using Unity's compiler services
-
-
 def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
     """Best-effort normalization of script "name" and "path".
 
@@ -1005,8 +883,8 @@ def _prepared_handoff(
         diff = list(
             islice(
                 difflib.unified_diff(
-                    original.splitlines(keepends=True),
-                    candidate.splitlines(keepends=True),
+                    _edit_lines(original),
+                    _edit_lines(candidate),
                     fromfile="before",
                     tofile="after",
                     n=3,

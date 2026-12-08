@@ -166,7 +166,7 @@ def warn_if_remote_host(config: CLIConfig) -> None:
     """
     import click
 
-    local_hosts = ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+    local_hosts = ("127.0.0.1", "localhost", "::1")
     if config.host.lower() not in local_hosts:
         state = _REMOTE_HOST_WARNING.get()
         if state is not None:

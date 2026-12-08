@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
@@ -375,6 +376,33 @@ namespace MCPForUnity.Editor.Helpers
             if (IsGroupSelection(selection))
                 return new[] { "--tool-groups", selection.Substring(GroupPrefix.Length) };
             throw new ArgumentException("Select a startup preset or one or more registered tool groups.", nameof(selection));
+        }
+
+        internal const string MismatchReason = "Configured tool profile doesn't match the selected startup profile. Re-configure to update.";
+
+        internal const string SharedMismatchReason =
+            "Another project last configured this shared client file with its own startup profile. Configure here to switch it to this project's profile; the other project will then differ.";
+
+        // A user-level client file is shared by every project; name the other owner instead of a plain mismatch.
+        internal static string MismatchReasonFor(string format, string path)
+        {
+            string receipt = GeneratedClientConfigOwnership.Receipt(format, path);
+            return receipt != null && !GeneratedClientConfigOwnership.IsCurrentProjectReceipt(receipt) ? SharedMismatchReason : MismatchReason;
+        }
+
+        // Generated stdio arguments carry the startup profile; status compares it like the server source.
+        internal static bool MatchesSelection(IReadOnlyList<string> args)
+        {
+            var configured = new List<string>();
+            for (int i = 0; args != null && i < args.Count; i++)
+            {
+                if (args[i] != "--tool-profile" && args[i] != "--tool-groups")
+                    continue;
+                configured.Add(args[i]);
+                if (i + 1 < args.Count)
+                    configured.Add(args[++i]);
+            }
+            return configured.SequenceEqual(Arguments(Selection));
         }
 
         internal static string CommandSuffix(string selection) => string.IsNullOrEmpty(selection) ? "" : " " + string.Join(" ", Arguments(selection));

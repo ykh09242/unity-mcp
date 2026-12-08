@@ -191,8 +191,17 @@ namespace MCPForUnity.Editor.Helpers
                 beforeComparison += () => automatic.ValidateProposal(endpoint);
             }
 
-            EnsureConfigDirectoryExists(configPath);
-            WriteGuardedConfiguration(configPath, updatedToml, snapshot, beforeComparison);
+            if (snapshot != null && string.Equals(updatedToml, existingToml, StringComparison.Ordinal))
+            {
+                // An unchanged entry leaves the file, its timestamps and its bytes untouched.
+                CheckUnchangedConfiguration(configPath, snapshot, beforeComparison);
+            }
+            else
+            {
+                EnsureConfigDirectoryExists(configPath);
+                bool bom = snapshot != null && snapshot.Length >= 3 && snapshot[0] == 0xEF && snapshot[1] == 0xBB && snapshot[2] == 0xBF;
+                WriteGuardedConfiguration(configPath, updatedToml, snapshot, beforeComparison, new UTF8Encoding(bom));
+            }
             if (recordOwnership)
                 GeneratedClientConfigOwnership.Record("Codex", configPath, CodexMcpConfigurator.GeneratedStdioEntry(updatedToml));
 
@@ -328,7 +337,8 @@ namespace MCPForUnity.Editor.Helpers
                 WriteAtomicFileCore(path, contents, expected, true, beforeComparison, encoding);
         }
 
-        public static void WriteAtomicFile(string path, string contents) => WriteAtomicFileCore(path, contents, null, false, null);
+        public static void WriteAtomicFile(string path, string contents, Encoding encoding = null) =>
+            WriteAtomicFileCore(path, contents, null, false, null, encoding);
 
         private static void WriteAtomicFileCore(string path, string contents, byte[] expected, bool compare, Action beforeComparison, Encoding encoding = null)
         {

@@ -4205,6 +4205,7 @@ Update an existing shader. Examples: unity-mcp shader update "Assets/Shaders/MyS
 | path | text | required | nargs=1 | — | — |  |
 | --contents / -c | text | optional | nargs=1 | — | — | New shader code. |
 | --file / -f | text | optional | nargs=1 | — | — | Read shader code from file. |
+| --expected-sha256 | text | optional | nargs=1 | — | — | SHA-256 of the file bytes you read; the update is refused if the file changed since. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp sprite`

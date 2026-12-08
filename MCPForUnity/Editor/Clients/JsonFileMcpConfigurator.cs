@@ -179,6 +179,12 @@ namespace MCPForUnity.Editor.Clients
                         )
                         {
                             matches = !expectsHttp && string.IsNullOrEmpty(configuredUrl);
+                            if (matches && !StartupToolProfile.MatchesSelection(args))
+                            {
+                                matches = false;
+                                hasVersionMismatch = true;
+                                mismatchReason = StartupToolProfile.MismatchReasonFor("Json", path);
+                            }
                         }
                         else
                         {

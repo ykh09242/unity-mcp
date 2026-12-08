@@ -197,11 +197,16 @@ def _split_uri(uri: str) -> tuple[str, str]:
     # Strip leading slash only for Windows drive-letter forms like "/C:/..."
     if re.match(r"^/[A-Za-z]:/", raw_path):
         raw_path = raw_path[1:]
+    # Normalizing '..' away would silently re-root the request onto another file.
+    if ".." in raw_path.split("/"):
+        raise ValueError("Script URIs must not contain '..' segments.")
     # Use wire separators independently of the server host's operating system.
     # Never truncate at an Assets segment: it may belong to another project.
     norm = posixpath.normpath(raw_path)
     name = script_name_from_filename(posixpath.basename(norm))
     directory = posixpath.dirname(norm)
+    if not _is_script_directory(directory):
+        raise ValueError("Script URIs must resolve under 'Assets/' or an absolute project path.")
     return name, directory
 
 
@@ -249,7 +254,8 @@ async def apply_text_edits(
         "List of edits to apply to the script, i.e. a list of {startLine,startCol,endLine,endCol,newText} (1-indexed!)",
     ],
     precondition_sha256: Annotated[
-        str, "Optional SHA256 of the script to edit, used to prevent concurrent edits"
+        str,
+        "SHA256 from get_sha or a read; required by the Editor. Without it the call writes nothing and returns precondition_required with current_sha256.",
     ]
     | None = None,
     strict: Annotated[bool, "Optional strict flag, used to enforce strict mode"] | None = None,
@@ -390,7 +396,7 @@ async def apply_text_edits(
                 try:
                     a, b = rng
                     if b < a:
-                        a, b = b, a
+                        raise ValueError("Text edit end precedes its start.")
                     sl, sc = line_col_from_index(a)
                     el, ec = line_col_from_index(b)
                     e2["startLine"] = sl
@@ -454,6 +460,12 @@ async def apply_text_edits(
         try:
             s = _pos_tuple(e, True)
             t = _pos_tuple(e, False)
+            if t < s:
+                return {
+                    "success": False,
+                    "code": "invalid_range",
+                    "message": "Text edit end precedes its start.",
+                }
             if s != t:
                 spans.append((s, t))
         except Exception:
@@ -759,12 +771,6 @@ async def delete_script(
         name, directory = _split_uri(uri)
     except ValueError as exc:
         return {"success": False, "code": "invalid_uri", "message": str(exc)}
-    if not _is_script_directory(directory):
-        return {
-            "success": False,
-            "code": "path_outside_assets",
-            "message": "URI must resolve under 'Assets/'.",
-        }
     name_error = _validate_script_name(name)
     if name_error:
         return {"success": False, "code": "bad_name", "message": name_error}
@@ -822,12 +828,6 @@ async def validate_script(
         name, directory = _split_uri(uri)
     except ValueError as exc:
         return {"success": False, "code": "invalid_uri", "message": str(exc)}
-    if not _is_script_directory(directory):
-        return {
-            "success": False,
-            "code": "path_outside_assets",
-            "message": "URI must resolve under 'Assets/'.",
-        }
     if level not in ("basic", "standard"):
         return {
             "success": False,

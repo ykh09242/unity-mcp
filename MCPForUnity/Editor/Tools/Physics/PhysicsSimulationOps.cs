@@ -37,6 +37,10 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (stepSize <= 0f || float.IsNaN(stepSize) || float.IsInfinity(stepSize))
                 return new ErrorResponse("'step_size' must be a positive finite float.");
 
+            // Resolve the reported target before stepping: an ambiguous selector must fail before bodies move.
+            if (!string.IsNullOrEmpty(targetStr))
+                CollectTargetRigidbody(targetStr, searchMethod, dimension);
+
             int stepsExecuted = 0;
             if (dimension == "2d")
             {
@@ -196,11 +200,11 @@ namespace MCPForUnity.Editor.Tools.Physics
             var results = new List<object>();
             GameObject go;
             if (!string.IsNullOrEmpty(searchMethod))
-                go = GameObjectLookup.FindByTarget(JToken.FromObject(targetStr), searchMethod);
+                go = GameObjectLookup.FindMutationTarget(JToken.FromObject(targetStr), searchMethod);
             else if (int.TryParse(targetStr, out int instanceId) && GameObjectLookup.FindById(instanceId) is GameObject byId)
                 go = byId.activeInHierarchy ? byId : null;
             else
-                go = GameObjectLookup.FindByTarget(JToken.FromObject(targetStr), "by_name");
+                go = GameObjectLookup.FindMutationTarget(JToken.FromObject(targetStr), "by_name");
             if (go == null)
                 return results;
 

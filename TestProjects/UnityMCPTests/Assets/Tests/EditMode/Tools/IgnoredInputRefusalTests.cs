@@ -1,0 +1,207 @@
+using MCPForUnity.Editor.Tools;
+using MCPForUnity.Editor.Tools.Cameras;
+using MCPForUnity.Editor.Tools.GameObjects;
+using MCPForUnity.Editor.Tools.Physics;
+using MCPForUnity.Runtime.Helpers;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace MCPForUnityTests.Editor.Tools
+{
+    /// <summary>
+    /// Batch members and raw calls reach the Editor handlers without the server adapters' checks,
+    /// so each handler refuses inputs its action would ignore before changing anything.
+    /// </summary>
+    public class IgnoredInputRefusalTests
+    {
+        private GameObject _subject;
+
+        [SetUp]
+        public void SetUp()
+        {
+            _subject = new GameObject("IgnoredInputSubject");
+            _subject.AddComponent<Rigidbody>();
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (_subject != null)
+                Object.DestroyImmediate(_subject);
+        }
+
+        private static JObject Refused(object response, string key)
+        {
+            var result = JObject.FromObject(response);
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(key, result.Value<string>("error"), result.ToString());
+            return result;
+        }
+
+        private string Target => _subject.GetInstanceIDCompat().ToString();
+
+        [Test]
+        public void ComponentAddWithPropertyValue_AddsNothing()
+        {
+            Refused(
+                ManageComponents.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "add",
+                        ["target"] = Target,
+                        ["searchMethod"] = "by_id",
+                        ["componentType"] = "BoxCollider",
+                        ["property"] = "isTrigger",
+                        ["value"] = true,
+                    }
+                ),
+                "property"
+            );
+            Assert.IsNull(_subject.GetComponent<BoxCollider>());
+        }
+
+        [Test]
+        public void ComponentRemoveWithProperties_KeepsComponent()
+        {
+            Refused(
+                ManageComponents.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "remove",
+                        ["target"] = Target,
+                        ["searchMethod"] = "by_id",
+                        ["componentType"] = "Rigidbody",
+                        ["properties"] = new JObject { ["mass"] = 2 },
+                    }
+                ),
+                "properties"
+            );
+            Assert.IsNotNull(_subject.GetComponent<Rigidbody>());
+        }
+
+        [Test]
+        public void DuplicateWithModifyFields_CreatesNoCopy()
+        {
+            int before = _subject.scene.rootCount;
+            Refused(
+                ManageGameObject.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "duplicate",
+                        ["target"] = Target,
+                        ["searchMethod"] = "by_id",
+                        ["rotation"] = new JArray(0, 90, 0),
+                        ["sibling_index"] = 0,
+                    }
+                ),
+                "rotation"
+            );
+            Assert.AreEqual(before, _subject.scene.rootCount);
+        }
+
+        [Test]
+        public void ModifyWithOffset_LeavesPosition()
+        {
+            Refused(
+                ManageGameObject.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "modify",
+                        ["target"] = Target,
+                        ["searchMethod"] = "by_id",
+                        ["offset"] = new JArray(1, 0, 0),
+                    }
+                ),
+                "offset"
+            );
+            Assert.AreEqual(Vector3.zero, _subject.transform.position);
+        }
+
+        [Test]
+        public void RendererColorWithProperty_IsRefused()
+        {
+            Refused(
+                ManageMaterial.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "set_renderer_color",
+                        ["target"] = Target,
+                        ["color"] = new JArray(1, 0, 0, 1),
+                        ["property"] = "_EmissionColor",
+                    }
+                ),
+                "property"
+            );
+        }
+
+        [Test]
+        public void HierarchyWithSceneSelector_IsRefused()
+        {
+            Refused(ManageScene.HandleCommand(new JObject { ["action"] = "get_hierarchy", ["scene_name"] = "Other" }), "sceneName");
+        }
+
+        [TestCase("{batch:'orbit'}", "batch")]
+        [TestCase("{includeImage:false}", "includeImage")]
+        [TestCase("{camera:'Main'}", "camera")]
+        [TestCase("{captureSource:'scene_view'}", "captureSource")]
+        [TestCase("{target:'Main'}", "target")]
+        public void MultiviewIgnoredInputs_AreRefusedBeforeCapture(string input, string key)
+        {
+            var parameters = JObject.Parse(input);
+            parameters["action"] = "screenshot_multiview";
+            Refused(ManageCamera.HandleCommand(parameters), key);
+        }
+
+        [Test]
+        public void ScreenshotOrbitFieldsWithoutOrbitBatch_AreRefused()
+        {
+            Refused(ManageCamera.HandleCommand(new JObject { ["action"] = "screenshot", ["orbitAngles"] = 4 }), "orbitAngles");
+        }
+
+        [TestCase("{action:'create',noiseScale:0.2}", "noiseScale")]
+        [TestCase("{action:'modify',fillColor:[0,0,0,255]}", "fillColor")]
+        [TestCase("{action:'delete',width:8}", "width")]
+        [TestCase("{action:'apply_noise',importSettings:{isReadable:false}}", "importSettings")]
+        [TestCase("{action:'set_import_settings',octaves:2}", "octaves")]
+        public void TextureIgnoredInputs_AreRefusedBeforeWriting(string input, string key)
+        {
+            var parameters = JObject.Parse(input);
+            parameters["path"] = "Assets/IgnoredInputSubject.png";
+            Refused(ManageTexture.HandleCommand(parameters), key);
+            Assert.IsFalse(System.IO.File.Exists(System.IO.Path.Combine(Application.dataPath, "IgnoredInputSubject.png")));
+        }
+
+        [Test]
+        public void AssetSearchWithConflictingAlias_IsRefused()
+        {
+            Refused(
+                ManageAsset.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "search",
+                        ["path"] = "Assets",
+                        ["assetType"] = "Material",
+                        ["filterType"] = "Prefab",
+                    }
+                ),
+                "assetType"
+            );
+        }
+
+        [TestCase("{force:[0,1,0],explosion_radius:2}", "explosion_radius")]
+        [TestCase("{torque:[0,1,0],position:[0,0,0]}", "position")]
+        [TestCase("{force_type:'explosion',explosion_force:5,explosion_radius:2,explosion_position:[0,0,0],force:[0,1,0]}", "force")]
+        [TestCase("{force:[0,1,0],componentIndex:1}", "componentIndex")]
+        public void ApplyForceIgnoredInputs_QueueNoForce(string input, string key)
+        {
+            var parameters = JObject.Parse(input);
+            parameters["action"] = "apply_force";
+            parameters["target"] = Target;
+            Refused(ManagePhysics.HandleCommand(parameters), key);
+#if UNITY_2022_2_OR_NEWER
+            Assert.AreEqual(Vector3.zero, _subject.GetComponent<Rigidbody>().GetAccumulatedForce());
+#endif
+        }
+    }
+}

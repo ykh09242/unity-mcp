@@ -102,10 +102,7 @@ def submit_owned_executor(loop, executor, function: Callable[..., T], *args) -> 
         if operation_pin is not None:
             operation_pin.close()
         raise
-    if pin is not None:
-        future.add_done_callback(lambda _: pin.close())
-    if operation_pin is not None:
-        future.add_done_callback(lambda _: operation_pin.close())
+    own_future(future, pin, operation_pin)
     return future
 
 
@@ -121,9 +118,25 @@ async def owned_to_thread(function: Callable[..., T], /, *args, **kwargs) -> T:
     return await asyncio.shield(future)
 
 
-def own_future(future: asyncio.Future, pin: Worker) -> None:
-    """Transfer a pre-scheduling pin to an independently shielded flight."""
-    future.add_done_callback(lambda _: pin.close())
+def own_future(future: asyncio.Future, *pins: Worker | None) -> None:
+    """Hold pins until the future settles, released before any awaiter resumes.
+
+    A worker can finish before run_in_executor chains its result, and an eager
+    task can finish inside create_task. Such a future is already done, and an
+    await on it does not yield, so a callback added now would release the pins
+    only after the awaiter has returned.
+    """
+    pin, *rest = pins or (None,)
+    try:
+        if pin is not None:
+            if future.done():
+                pin.close()
+            else:
+                future.add_done_callback(lambda _: pin.close())
+    finally:
+        # One failed close must not leave the other pins held.
+        if rest:
+            own_future(future, *rest)
 
 
 def observe_native_result(result: dict) -> None:

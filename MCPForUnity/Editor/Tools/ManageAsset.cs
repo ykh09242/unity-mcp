@@ -776,6 +776,12 @@ namespace MCPForUnity.Editor.Tools
         {
             string searchPattern = @params["searchPattern"]?.ToString();
             string filterType = @params["filterType"]?.ToString();
+            string assetType = new ToolParams(@params).Get("assetType");
+            if (!string.IsNullOrEmpty(assetType) && !string.Equals(assetType, filterType, StringComparison.Ordinal))
+                return new ErrorResponse(
+                    "search filters by filterType; assetType is only its alias. Supply one of them, or the same value for both.",
+                    new { ignored = new[] { "assetType" } }
+                );
             string pathScope = @params["path"]?.ToString(); // Use path as folder scope
             string filterDateAfterStr = @params["filterDateAfter"]?.ToString();
             bool generatePreview = @params["generatePreview"]?.ReadScalar<bool?>() ?? false;

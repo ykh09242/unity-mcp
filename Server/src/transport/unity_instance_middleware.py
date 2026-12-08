@@ -533,9 +533,9 @@ class UnityInstanceMiddleware(Middleware):
                         )
                 except SessionStateCapacityError:
                     raise
-                except (ConnectionError, ValueError, KeyError, TimeoutError, AttributeError) as exc:
+                except (ConnectionError, ValueError, KeyError, TimeoutError) as exc:
                     logger.debug(
-                        "PluginHub auto-select probe failed (%s); falling back to stdio",
+                        "PluginHub auto-select probe failed (%s); no Unity instance selected over HTTP",
                         type(exc).__name__,
                         exc_info=True,
                     )
@@ -543,7 +543,7 @@ class UnityInstanceMiddleware(Middleware):
                     if isinstance(exc, (SystemExit, KeyboardInterrupt)):
                         raise
                     logger.debug(
-                        "PluginHub auto-select probe failed with unexpected error (%s); falling back to stdio",
+                        "PluginHub auto-select probe failed with unexpected error (%s); no Unity instance selected over HTTP",
                         type(exc).__name__,
                         exc_info=True,
                     )

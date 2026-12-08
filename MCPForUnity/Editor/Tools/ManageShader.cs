@@ -139,7 +139,7 @@ namespace MCPForUnity.Editor.Tools
                 case "read":
                     return ReadShader(fullPath, relativePath, @params);
                 case "update":
-                    return UpdateShader(fullPath, relativePath, name, contents);
+                    return UpdateShader(fullPath, relativePath, name, contents, @params["expectedBytesSha256"]?.ToString());
                 case "delete":
                     return DeleteShader(fullPath, relativePath);
                 default:
@@ -231,6 +231,8 @@ namespace MCPForUnity.Editor.Tools
                     : null;
                 if (outputEncoding != "text" && outputEncoding != "base64" && outputEncoding != "legacy")
                     throw new ArgumentException("readEncoding must be text, base64, or legacy.");
+                // Digest first: a later change makes this value stale for update, never newer than the page.
+                string bytesSha256 = AtomicAssetFile.DigestFile(fullPath);
                 var page = ShaderSourceReader.Read(fullPath, offset, limit);
                 bool encoded = outputEncoding == "base64" || (outputEncoding == "legacy" && page.Text.Length > 10000);
                 var responseData = new
@@ -246,6 +248,7 @@ namespace MCPForUnity.Editor.Tools
                     returnedBytes = page.Next - offset,
                     hasMore = page.Next < page.Size,
                     nextOffset = page.Next < page.Size ? (long?)page.Next : null,
+                    bytesSha256,
                 };
                 return new SuccessResponse($"Shader '{Path.GetFileName(relativePath)}' page read successfully.", responseData);
             }
@@ -270,7 +273,7 @@ namespace MCPForUnity.Editor.Tools
             return parsed;
         }
 
-        private static object UpdateShader(string fullPath, string relativePath, string name, string contents)
+        private static object UpdateShader(string fullPath, string relativePath, string name, string contents, string expectedBytesSha256)
         {
             if (!File.Exists(fullPath))
             {
@@ -286,6 +289,17 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 string expected = AtomicAssetFile.DigestFile(fullPath);
+                if (expectedBytesSha256 != null && !string.Equals(expected, expectedBytesSha256, StringComparison.OrdinalIgnoreCase))
+                    return new ErrorResponse(
+                        "stale_file",
+                        new
+                        {
+                            status = "stale_file",
+                            path = relativePath,
+                            expected_bytes_sha256 = expectedBytesSha256,
+                            current_bytes_sha256 = expected,
+                        }
+                    );
                 AtomicAssetFile.Replace(fullPath, StrictUtf8.GetBytes(contents), expected);
                 saved = true;
                 AssetDatabase.ImportAsset(relativePath, ImportAssetOptions.ForceSynchronousImport);

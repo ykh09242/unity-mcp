@@ -414,6 +414,106 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void AttachUIDocument_DuplicateNameIsRefusedAndInstanceIdSelects()
+        {
+            string uxmlPath = $"{TempRoot}/AttachDuplicate_{Guid.NewGuid():N}.uxml";
+            ManageUI.HandleCommand(
+                new JObject
+                {
+                    ["action"] = "create",
+                    ["path"] = uxmlPath,
+                    ["contents"] = "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Test\" /></ui:UXML>",
+                }
+            );
+            AssetDatabase.Refresh();
+            string name = "UITestObject_Duplicate_" + Guid.NewGuid().ToString("N");
+            var first = new GameObject(name);
+            var second = new GameObject(name);
+            try
+            {
+                JObject Attach(JToken target) =>
+                    ToJObject(
+                        ManageUI.HandleCommand(
+                            new JObject
+                            {
+                                ["action"] = "attach_ui_document",
+                                ["component_type"] = "ui_document",
+                                ["target"] = target,
+                                ["source_asset"] = uxmlPath,
+                            }
+                        )
+                    );
+
+                var ambiguous = Attach(name);
+                Assert.IsFalse(ambiguous.Value<bool>("success"), ambiguous.ToString());
+                Assert.IsNull(first.GetComponent<UIDocument>());
+                Assert.IsNull(second.GetComponent<UIDocument>());
+
+                var exact = Attach(second.GetInstanceIDCompat().ToString());
+                Assert.IsTrue(exact.Value<bool>("success"), exact.ToString());
+                Assert.IsNull(first.GetComponent<UIDocument>());
+                Assert.IsNotNull(second.GetComponent<UIDocument>());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(first);
+                UnityEngine.Object.DestroyImmediate(second);
+            }
+        }
+
+        [Test]
+        public void AttachUIDocument_ReattachKeepsPanelSettingsAndSortOrderUnlessSupplied()
+        {
+            string uxmlPath = $"{TempRoot}/Reattach_{Guid.NewGuid():N}.uxml";
+            ManageUI.HandleCommand(
+                new JObject
+                {
+                    ["action"] = "create",
+                    ["path"] = uxmlPath,
+                    ["contents"] = "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Test\" /></ui:UXML>",
+                }
+            );
+            string firstPanel = $"{TempRoot}/A_{Guid.NewGuid():N}.asset";
+            string chosenPanel = $"{TempRoot}/B_{Guid.NewGuid():N}.asset";
+            AssetDatabase.CreateAsset(ScriptableObject.CreateInstance<PanelSettings>(), firstPanel);
+            AssetDatabase.CreateAsset(ScriptableObject.CreateInstance<PanelSettings>(), chosenPanel);
+            AssetDatabase.Refresh();
+            var go = new GameObject("UITestObject_Reattach_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                JObject Attach(JObject extra)
+                {
+                    var request = new JObject
+                    {
+                        ["action"] = "attach_ui_document",
+                        ["component_type"] = "ui_document",
+                        ["target"] = go.GetInstanceIDCompat().ToString(),
+                        ["source_asset"] = uxmlPath,
+                    };
+                    request.Merge(extra);
+                    return ToJObject(ManageUI.HandleCommand(request));
+                }
+
+                var first = Attach(new JObject { ["panel_settings"] = chosenPanel, ["sort_order"] = 5 });
+                Assert.IsTrue(first.Value<bool>("success"), first.ToString());
+                var reattach = Attach(new JObject());
+                Assert.IsTrue(reattach.Value<bool>("success"), reattach.ToString());
+                var document = go.GetComponent<UIDocument>();
+                Assert.AreEqual(chosenPanel, AssetDatabase.GetAssetPath(document.panelSettings));
+                Assert.AreEqual(5f, (float)document.sortingOrder);
+
+                var reorder = Attach(new JObject { ["sort_order"] = 2 });
+                Assert.IsTrue(reorder.Value<bool>("success"), reorder.ToString());
+                Assert.AreEqual(chosenPanel, AssetDatabase.GetAssetPath(document.panelSettings));
+                Assert.AreEqual(2f, (float)document.sortingOrder);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
         public void AttachUIDocument_MissingTarget_ReturnsError()
         {
             var result = ToJObject(ManageUI.HandleCommand(new JObject { ["action"] = "attach_ui_document", ["source_asset"] = "Assets/UI/Test.uxml" }));
