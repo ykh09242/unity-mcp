@@ -1789,6 +1789,18 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [Test]
+        public void StructuredDetailsExplainOmittedPassedStepDetailsOnlyWhenPresent()
+        {
+            var lines = new System.Collections.Generic.List<string>();
+            PlayScenarioHistoryEditor.AppendStructuredDetails(new JObject { ["omitted_passed_step_details"] = 9852 }, lines.Add);
+            CollectionAssert.Contains(lines, "Passed-step details omitted by the report size budget: 9852");
+            lines.Clear();
+            PlayScenarioHistoryEditor.AppendStructuredDetails(new JObject(), lines.Add);
+            PlayScenarioHistoryEditor.AppendStructuredDetails(new JObject { ["omitted_passed_step_details"] = 0 }, lines.Add);
+            Assert.IsFalse(lines.Any(line => line.Contains("Passed-step details omitted")));
+        }
+
+        [Test]
         public void SavedReportDetailsShowQueryCountsRetainedOwnerCallsiteAndTimelineWithoutPolling()
         {
             OpenSaved();

@@ -10,8 +10,18 @@ import re
 from services.tools.script_apply_edits import (
     _find_best_closing_brace_match,
     _find_best_anchor_match,
-    _is_in_string_context,
+    _iter_csharp_tokens,
 )
+
+
+def _is_in_string_context(text: str, position: int) -> bool:
+    """Classify one position with the production C# tokenizer."""
+    for pos, _, is_code, _ in _iter_csharp_tokens(text):
+        if pos == position:
+            return not is_code
+        if pos > position:
+            break
+    return False
 
 
 # ── _is_in_string_context ────────────────────────────────────────────

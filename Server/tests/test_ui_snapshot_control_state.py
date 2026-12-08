@@ -370,6 +370,8 @@ def test_actual_sdk_v2_publication_and_privacy_refusals(tmp_path):
             "Target must be a loaded scene object; prefab/asset edits by asset ID are unsupported.",
             "target_not_scene_object",
         ),
+        ("Target is outside the current prefab stage.", "target_outside_prefab_stage"),
+        ("Preview scene targets are unsupported.", "target_in_preview_scene"),
         ("Getter failed: " + SECRET, None),
     ],
 )

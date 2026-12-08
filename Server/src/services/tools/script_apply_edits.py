@@ -412,16 +412,6 @@ def _iter_csharp_tokens(text: str):
         i += 1
 
 
-def _is_in_string_context(text: str, position: int) -> bool:
-    """Check if a position in C# source text is inside a string literal or comment."""
-    for pos, _, is_code, _ in _iter_csharp_tokens(text):
-        if pos == position:
-            return not is_code
-        if pos > position:
-            break
-    return False
-
-
 class _TextEditError(ValueError):
     def __init__(self, code: str, message: str, *, edit_index: int | None = None):
         super().__init__(message)
@@ -757,22 +747,6 @@ def _find_best_closing_brace_match(
 
     budget.check()
     return best_match
-
-
-def _infer_class_name(script_name: str) -> str:
-    # Default to script name as class name (common Unity pattern)
-    return (script_name or "").strip()
-
-
-def _extract_code_after(keyword: str, request: str) -> str:
-    # Deprecated with NL removal; retained as no-op for compatibility
-    idx = request.lower().find(keyword)
-    if idx >= 0:
-        return request[idx + len(keyword) :].strip()
-    return ""
-
-
-# Removed _is_structurally_balanced - validation now handled by C# side using Unity's compiler services
 
 
 def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:

@@ -126,6 +126,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             }
             if ((long?)data["dropped_timeline_count"] > 0)
                 add("Earlier timeline events omitted: " + data["dropped_timeline_count"]);
+            if ((long?)data["omitted_passed_step_details"] > 0)
+                add("Passed-step details omitted by the report size budget: " + data["omitted_passed_step_details"]);
             if (data["failure"] is JObject failure)
                 AppendFailure("Failure", failure, add);
             if (data["cleanup_failures"] is JArray cleanup)

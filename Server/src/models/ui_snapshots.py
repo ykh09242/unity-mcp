@@ -302,6 +302,16 @@ _NATIVE_TARGET_FAILURES = (
         "target_not_scene_object",
         "UI snapshot target must be a loaded scene object.",
     ),
+    (
+        "Target is outside the current prefab stage.",
+        "target_outside_prefab_stage",
+        "UI snapshot target is outside the current prefab stage.",
+    ),
+    (
+        "Preview scene targets are unsupported.",
+        "target_in_preview_scene",
+        "UI snapshot targets in preview scenes are unsupported.",
+    ),
 )
 GENERIC_SNAPSHOT_FAILURE = "UI snapshot capture failed; native evidence is unavailable."
 

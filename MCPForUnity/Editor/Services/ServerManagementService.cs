@@ -1214,11 +1214,6 @@ namespace MCPForUnity.Editor.Services
             return (false, "The server did not acknowledge atomic shutdown. Its shutdown outcome is unknown; check server status before retrying.");
         }
 
-        private bool TryGetUnixProcessArgs(int pid, out string argsLower)
-        {
-            return _processDetector.TryGetProcessCommandLine(pid, out argsLower);
-        }
-
         private bool TryGetPortFromPidFilePath(string pidFilePath, out int port)
         {
             return _pidFileManager.TryGetPortFromPidFilePath(pidFilePath, out port);
