@@ -323,3 +323,24 @@ def snapshot_failure(error: object) -> tuple[str | None, str]:
             if error.startswith(prefix):
                 return code, message
     return None, GENERIC_SNAPSHOT_FAILURE
+
+
+def checked_snapshot_reply(response, *, identity_map: bool, component_type: str | None) -> dict:
+    """Return a native capture reply only after the same checks for every route."""
+    if not isinstance(response, dict) or response.get("success") is not True:
+        code, message = snapshot_failure(
+            response.get("error") if isinstance(response, dict) else None
+        )
+        return {"success": False, "error": message, **({"code": code} if code else {})}
+    try:
+        validate_ui_snapshot(
+            response.get("data"),
+            expected_version=3 if identity_map else 2,
+            expected_component_type=component_type,
+        )
+    except ValueError:
+        return {
+            "success": False,
+            "error": "UI snapshot schema/privacy/identity validation failed for the requested capture mode.",
+        }
+    return response

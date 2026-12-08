@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 
 from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
 from core.config import config
+from models.ui_snapshots import checked_snapshot_reply
 from models.response_limits import ResponseOwner, response_limit_error, response_owner
 from services.credential_lease import CredentialLeaseError, require_credential_lease
 from services.command_progress import claim_command_progress
@@ -321,8 +322,54 @@ async def batch_execute(
             "message": "The selected peer did not provide the requested dedicated batch validation contract; no execution fallback was attempted.",
             "data": {"reason": "batch_validation_unavailable"},
         }
+    if not validate_only:
+        _check_snapshot_members(reply, normalized_commands)
     if verification == "scripts":
         from services.verification.batch import complete_batch
 
         return await complete_batch(ctx, unity_instance, reply, normalized_commands)
     return reply
+
+
+def _check_snapshot_members(reply: Any, commands: list[dict[str, Any]]) -> None:
+    """Apply the standalone capture_ui_snapshot checks to each batched capture."""
+    data = reply.get("data") if isinstance(reply, dict) else None
+    results = data.get("results") if isinstance(data, dict) else None
+    outcomes = data.get("outcomes") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return
+    for index, command in enumerate(commands[: len(results)]):
+        item = results[index]
+        if (
+            command["tool"].casefold() != "capture_ui_snapshot"
+            or not isinstance(item, dict)
+            or item.get("notExecuted") is True
+            or "result" not in item
+        ):
+            continue
+        params = command["params"]
+        component_type = params.get("component_type", params.get("componentType"))
+        checked = checked_snapshot_reply(
+            item["result"],
+            identity_map=params.get("identity_map", params.get("identityMap")) is not None,
+            component_type=component_type if isinstance(component_type, str) else None,
+        )
+        item["result"] = checked
+        if checked.get("success") is True or item.get("callSucceeded") is not True:
+            continue
+        # The Editor counted this capture as succeeded before the server checks.
+        item["callSucceeded"] = False
+        if (
+            isinstance(outcomes, list)
+            and index < len(outcomes)
+            and isinstance(outcomes[index], dict)
+        ):
+            outcomes[index]["state"] = "failed"
+            outcomes[index]["reason"] = "result_validation_failed"
+        for key, change in (("callSuccessCount", -1), ("callFailureCount", 1)):
+            if isinstance(data.get(key), int):
+                data[key] += change
+        if reply.get("success") is True:
+            reply["success"] = False
+            reply.pop("message", None)
+            reply["error"] = "One or more commands failed."

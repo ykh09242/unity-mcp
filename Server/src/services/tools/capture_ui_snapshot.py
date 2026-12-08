@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from models.models import MCPResponse
-from models.ui_snapshots import snapshot_failure, validate_ui_snapshot
+from models.ui_snapshots import checked_snapshot_reply
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.preflight import preflight
@@ -166,21 +166,8 @@ async def capture_ui_snapshot(
     )
     if isinstance(response, MCPResponse):
         response = response.model_dump(exclude_none=True)
-    if not isinstance(response, dict) or response.get("success") is not True:
-        code, message = snapshot_failure(
-            response.get("error") if isinstance(response, dict) else None
-        )
-        return {"success": False, "error": message, **({"code": code} if code else {})}
-    if isinstance(response, dict) and response.get("success") is True:
-        try:
-            validate_ui_snapshot(
-                response.get("data"),
-                expected_version=3 if identity_map is not None else 2,
-                expected_component_type=request.component_type,
-            )
-        except ValueError:
-            return {
-                "success": False,
-                "error": "UI snapshot schema/privacy/identity validation failed for the requested capture mode.",
-            }
-    return response
+    return checked_snapshot_reply(
+        response,
+        identity_map=identity_map is not None,
+        component_type=request.component_type,
+    )

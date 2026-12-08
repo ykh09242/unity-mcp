@@ -403,3 +403,84 @@ def test_classified_native_target_prefixes_still_exist_in_the_editor():
     source = (root / "MCPForUnity/Editor/Tools/ManageUGUI.cs").read_text(encoding="utf-8")
     for prefix, _code, _message in contracts._NATIVE_TARGET_FAILURES:
         assert f'"{prefix}' in source, prefix
+
+
+@pytest.mark.asyncio
+async def test_batched_captures_get_the_standalone_checks(monkeypatch):
+    import importlib
+
+    batch = importlib.import_module("services.tools.batch_execute")
+    batch.invalidate_cached_max_commands()
+    monkeypatch.setattr(batch.config, "transport_mode", "http")
+    monkeypatch.setattr(batch.config, "http_remote_hosted", False)
+    monkeypatch.setattr(batch, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(batch, "authorize_remote_operation", AsyncMock(return_value=None))
+    leaked = snapshot_v2()
+    leaked["nodes"][0].update(
+        text=SECRET, state={"input": {"redacted": True, "read_only": False, "password": True}}
+    )
+    good = snapshot_v2()
+    native = [
+        {
+            "tool": "capture_ui_snapshot",
+            "callSucceeded": True,
+            "result": {"success": True, "data": good},
+        },
+        {
+            "tool": "capture_ui_snapshot",
+            "callSucceeded": True,
+            "result": {"success": True, "data": leaked},
+        },
+        {
+            "tool": "capture_ui_snapshot",
+            "callSucceeded": False,
+            "result": {
+                "success": False,
+                "error": "Target is ambiguous. Use a unique path: " + SECRET,
+            },
+        },
+        {
+            "tool": "read_console",
+            "callSucceeded": True,
+            "result": {"success": True, "data": SECRET},
+        },
+    ]
+
+    async def send(_send_fn, _instance, command, params):
+        if command == "get_editor_state":
+            return {"success": True, "data": {"settings": {}}}
+        return {
+            "success": True,
+            "message": "Batch execution completed.",
+            "data": {
+                "results": deepcopy(native),
+                "outcomes": [
+                    {"index": i, "state": "succeeded" if row["callSucceeded"] else "failed"}
+                    for i, row in enumerate(native)
+                ],
+                "callSuccessCount": 3,
+                "callFailureCount": 1,
+            },
+        }
+
+    monkeypatch.setattr(batch, "send_with_unity_instance", send)
+    commands = [
+        {"tool": "capture_ui_snapshot", "params": {"framework": "ugui", "target": "Canvas"}}
+        for _ in range(3)
+    ] + [{"tool": "read_console", "params": {}}]
+    reply = await batch.batch_execute(SimpleNamespace(), commands)
+    batch.invalidate_cached_max_commands()
+    results, outcomes = reply["data"]["results"], reply["data"]["outcomes"]
+    assert results[0]["result"]["data"] == good
+    assert results[1]["callSucceeded"] is False
+    assert outcomes[1] == {"index": 1, "state": "failed", "reason": "result_validation_failed"}
+    assert results[2]["result"] == {
+        "success": False,
+        "error": "UI snapshot target matches more than one object.",
+        "code": "target_ambiguous",
+    }
+    assert SECRET not in json.dumps(results[:3])
+    # Other tools keep their native result untouched.
+    assert results[3] == native[3]
+    assert (reply["data"]["callSuccessCount"], reply["data"]["callFailureCount"]) == (2, 2)
+    assert reply["success"] is False and reply["error"] == "One or more commands failed."
