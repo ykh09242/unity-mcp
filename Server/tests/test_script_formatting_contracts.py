@@ -61,7 +61,10 @@ async def test_local_literal_boundary_does_not_add_separators(op):
     source = "middle\r\n"
     payload = "inline"
     expected = payload + source if op == "prepend" else source + payload
-    assert await tools._apply_edits_locally(source, [{"op": op, "text": payload}]) == expected
+    edits = [{"op": op, "text": payload}]
+    assert (
+        tools._preview_text_spans(source, await tools._text_edit_spans(source, edits)) == expected
+    )
 
 
 @pytest.mark.asyncio
@@ -122,13 +125,6 @@ async def test_anchor_payload_is_forwarded_literally(wire, op):
     assert response["success"] is True
     edit = writer.await_args.args[3]["edits"][0]
     assert (edit["text"], edit["position"]) == (payload, "before")
-    assert (
-        await tools._apply_edits_locally(
-            "target",
-            [{"op": "anchor_insert", "anchor": "target", "text": payload, "position": "before"}],
-        )
-        == payload + "target"
-    )
 
 
 @pytest.mark.asyncio
@@ -160,8 +156,9 @@ async def test_range_literal_and_options_survive_wire(wire):
         "refresh": "none",
         "applyMode": "sequential",
     }
+    edits = [{"op": "append", "text": payload}] * 2
     assert (
-        await tools._apply_edits_locally("x", [{"op": "append", "text": payload}] * 2)
+        tools._preview_text_spans("x", await tools._text_edit_spans("x", edits))
         == "x" + payload * 2
     )
 

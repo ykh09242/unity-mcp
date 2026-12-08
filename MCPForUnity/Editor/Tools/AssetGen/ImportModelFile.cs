@@ -208,49 +208,5 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             // Contained absolute paths retain the same contract as Assets-relative paths.
             return AssetGenPaths.ToAbsolute(relative);
         }
-
-        internal static string StageUnderAssets(string srcAbs, string baseName, string ext, string outputFolder, CancellationToken cancellationToken = default)
-        {
-            string root = AssetGenPaths.ResolveOutputFolder(outputFolder, "Imported");
-
-            long length = new FileInfo(srcAbs).Length;
-            if (length <= 0 || length > AssetDownloadTransport.MaxDownloadBytes)
-                throw new IOException("Local model exceeds the 8 GiB artifact limit or is empty.");
-            using var folders = new AssetFolderScope();
-            using var copying = new LocalAssetCopy(Path.GetDirectoryName(Application.dataPath), length, cancellationToken);
-            folders.EnsureFolder(root);
-
-            string safe = SanitizeName(baseName);
-            string fileName = safe + ext;
-            string abs = AssetGenPaths.ToAbsolute(root.TrimEnd('/') + "/" + fileName);
-            int n = 1;
-            while (
-                File.Exists(abs)
-                || Directory.Exists(abs)
-                || File.Exists(abs + ".meta")
-                || Directory.Exists(abs + ".meta")
-                || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(AssetGenPaths.ToProjectRelative(abs), AssetPathToGUIDOptions.OnlyExistingAssets))
-            )
-            {
-                if (n > 1000)
-                    throw new IOException("Could not allocate a fresh local asset destination within the collision limit.");
-                fileName = safe + "_" + n++ + ext;
-                abs = AssetGenPaths.ToAbsolute(root.TrimEnd('/') + "/" + fileName);
-            }
-
-            copying.Copy(AssetGenPaths.ToAbsolute(srcAbs), AssetGenPaths.ToAbsolute(abs), length);
-            folders.Complete();
-            copying.Complete();
-            return (root.TrimEnd('/') + "/" + fileName).Replace('\\', '/');
-        }
-
-        private static string SanitizeName(string raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-                return "model";
-            foreach (char c in Path.GetInvalidFileNameChars())
-                raw = raw.Replace(c, '_');
-            return raw.Trim();
-        }
     }
 }

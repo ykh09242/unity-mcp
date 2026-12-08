@@ -3,7 +3,12 @@ import re
 import pytest
 
 from services.tools import bounded_regex
-from services.tools.script_apply_edits import _apply_edits_locally
+from services.tools.script_apply_edits import _preview_text_spans, _text_edit_spans
+
+
+async def _edit(text, edits):
+    # The production path: spans from the original buffer, replayed for the preview.
+    return _preview_text_spans(text, await _text_edit_spans(text, edits))
 
 
 @pytest.mark.parametrize(
@@ -36,7 +41,7 @@ def test_anchors_without_multiline_are_unchanged():
 @pytest.mark.asyncio
 async def test_lone_cr_file_accepts_line_anchored_replacement():
     text = "int a;\rint b;\r"
-    edited = await _apply_edits_locally(
+    edited = await _edit(
         text, [{"op": "regex_replace", "pattern": r"^int b;$", "replacement": "int c;"}]
     )
     assert edited == "int a;\rint c;\r"
@@ -46,7 +51,7 @@ async def test_lone_cr_file_accepts_line_anchored_replacement():
 @pytest.mark.parametrize("newline", ["\r", "\n", "\r\n"])
 async def test_line_anchored_replacement_meets_every_line_ending(newline):
     text = f"int a;{newline}int b;{newline}"
-    edited = await _apply_edits_locally(
+    edited = await _edit(
         text, [{"op": "regex_replace", "pattern": r"^int b;$", "replacement": "int c;"}]
     )
     assert edited == f"int a;{newline}int c;{newline}"
@@ -56,7 +61,7 @@ async def test_line_anchored_replacement_meets_every_line_ending(newline):
 async def test_replace_range_counts_only_cr_lf_and_crlf_lines():
     # Form feed and U+2028 are text, not line ends, for edit coordinates.
     text = "a\fb c\nd\n"
-    edited = await _apply_edits_locally(
+    edited = await _edit(
         text,
         [
             {

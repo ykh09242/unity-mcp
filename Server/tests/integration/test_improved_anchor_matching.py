@@ -4,7 +4,6 @@ Test the improved anchor matching logic.
 
 import re
 
-import pytest
 
 import services.tools.script_apply_edits as script_apply_edits_module
 
@@ -94,45 +93,3 @@ public class TestClass : MonoBehaviour
     assert new_line >= total_lines - 2, (
         f"expected class-end match near end (>= {total_lines - 2}), got {new_line}"
     )
-
-
-@pytest.mark.asyncio
-async def test_apply_edits_with_improved_matching():
-    """Test that _apply_edits_locally uses improved matching."""
-
-    original_code = """using UnityEngine;
-
-public class TestClass : MonoBehaviour
-{
-    public string message = "Hello World";
-    
-    void Start()
-    {
-        Debug.Log(message);
-    }
-}"""
-
-    # Test anchor_insert with the problematic pattern
-    edits = [
-        {
-            "op": "anchor_insert",
-            "anchor": r"\s*}\s*$",  # This should now find the class end
-            "position": "before",
-            "text": '\n    public void NewMethod() { Debug.Log("Added at class end"); }\n',
-        }
-    ]
-
-    result = await script_apply_edits_module._apply_edits_locally(original_code, edits)
-    lines = result.split("\n")
-    try:
-        idx = next(i for i, line in enumerate(lines) if "NewMethod" in line)
-    except StopIteration:
-        assert False, "NewMethod not found in result"
-    total_lines = len(lines)
-    assert idx >= total_lines - 5, (
-        f"method inserted too early (idx={idx}, total_lines={total_lines})"
-    )
-
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v", "-W", "error"]))

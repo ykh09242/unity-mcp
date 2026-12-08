@@ -1311,11 +1311,6 @@ namespace MCPForUnity.Editor.Services
             return HttpEndpointUtility.IsHttpLocalUrlAllowedForLaunch(httpUrl, out _);
         }
 
-        private System.Diagnostics.ProcessStartInfo CreateTerminalProcessStartInfo(string command)
-        {
-            return _terminalLauncher.CreateTerminalProcessStartInfo(command);
-        }
-
         private System.Diagnostics.ProcessStartInfo CreateHeadlessProcessStartInfo(string command, string logFilePath)
         {
             return _terminalLauncher.CreateHeadlessProcessStartInfo(command, logFilePath);

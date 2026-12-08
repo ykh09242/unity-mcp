@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from services.tools import bounded_regex
-from services.tools.script_apply_edits import _apply_edits_locally
+from services.tools.script_apply_edits import _preview_text_spans, _text_edit_spans
 from tests.regex_probe import run_probe
 
 
@@ -65,13 +65,8 @@ def test_empty_pattern_does_not_materialize_unbounded_matches():
 
 @pytest.mark.asyncio
 async def test_local_replacement_preserves_backreferences():
-    assert (
-        await _apply_edits_locally(
-            "name=abc",
-            [{"op": "regex_replace", "pattern": r"name=(\w+)", "replacement": "$1=value"}],
-        )
-        == "abc=value"
-    )
+    edits = [{"op": "regex_replace", "pattern": r"name=(\w+)", "replacement": "$1=value"}]
+    assert _preview_text_spans("name=abc", await _text_edit_spans("name=abc", edits)) == "abc=value"
 
 
 @pytest.mark.asyncio

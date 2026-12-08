@@ -30,10 +30,9 @@ from services.tools.manage_script import (
     _script_lines_and_starts,
     _split_uri,
     _validate_script_name,
-    _validate_text_edit_shape,
 )
 from services.tools.refresh_unity import prepare_edit_recovery, send_mutation, verify_edit_by_sha
-from services.tools.utils import coerce_int, parse_json_payload
+from services.tools.utils import parse_json_payload
 from services.verification.edits import complete_edit
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.plugin_hub import capture_http_request_budget
@@ -421,110 +420,6 @@ def _is_in_string_context(text: str, position: int) -> bool:
         if pos > position:
             break
     return False
-
-
-async def _apply_edits_locally(original_text: str, edits: list[dict[str, Any]]) -> str:
-    if len(edits or []) > 256:
-        raise ValueError("At most 256 edits are permitted per request")
-    text = original_text
-    budget = bounded_regex.WorkBudget()
-    for raw_edit in edits or []:
-        edit = _normalize_edit_scalars(raw_edit)
-        budget.consume(len(text))
-        op = (
-            (edit.get("op") or edit.get("operation") or edit.get("type") or edit.get("mode") or "")
-            .strip()
-            .lower()
-        )
-
-        if not op:
-            allowed = "anchor_insert, prepend, append, replace_range, regex_replace"
-            raise RuntimeError(
-                f"op is required; allowed: {allowed}. Use 'op' (aliases accepted: type/mode/operation)."
-            )
-
-        if op == "prepend":
-            prepend_text = edit.get("text", "")
-            budget.consume(len(prepend_text))
-            text = prepend_text + text
-        elif op == "append":
-            append_text = edit.get("text", "")
-            budget.consume(len(append_text))
-            text += append_text
-        elif op == "anchor_insert":
-            anchor = edit.get("anchor", "")
-            position = (edit.get("position") or "before").lower()
-            insert_text = edit.get("text", "")
-            flags = re.MULTILINE | (re.IGNORECASE if edit.get("ignore_case") else 0)
-
-            # Find the best match using improved heuristics
-            match = await _run_regex_work(
-                budget,
-                partial(
-                    _find_best_anchor_match,
-                    anchor,
-                    text,
-                    flags,
-                    edit.get("prefer_last", True),
-                    budget=budget,
-                ),
-            )
-            if not match:
-                if edit.get("allow_noop", True):
-                    continue
-                raise RuntimeError(f"anchor not found: {anchor}")
-            idx = match.start() if position == "before" else match.end()
-            budget.consume(len(text) + len(insert_text))
-            text = text[:idx] + insert_text + text[idx:]
-        elif op == "replace_range":
-            start_line = _edit_integer(edit.get("startLine", 1), "startLine")
-            start_col = _edit_integer(edit.get("startCol", 1), "startCol")
-            end_line = _edit_integer(edit.get("endLine", start_line), "endLine")
-            end_col = _edit_integer(edit.get("endCol", 1), "endCol")
-            replacement = edit.get("text", "")
-            budget.consume(len(replacement))
-            lines = _edit_lines(text)
-            max_line = len(lines) + 1  # 1-based, exclusive end
-            if (
-                start_line < 1
-                or end_line < start_line
-                or end_line > max_line
-                or start_col < 1
-                or end_col < 1
-            ):
-                raise RuntimeError("replace_range out of bounds")
-
-            def index_of(line: int, col: int, source_lines: list[str]) -> int:
-                if line <= len(source_lines):
-                    return sum(len(l) for l in source_lines[: line - 1]) + (col - 1)
-                return sum(len(l) for l in source_lines)
-
-            a = index_of(start_line, start_col, lines)
-            b = index_of(end_line, end_col, lines)
-            text = text[:a] + replacement + text[b:]
-        elif op == "regex_replace":
-            pattern = edit.get("pattern", "")
-            repl = edit.get("replacement", "")
-            budget.consume(len(repl))
-            # Translate $n backrefs (our input) to Python \g<n>
-            repl_py = re.sub(r"\$(\d+)", r"\\g<\1>", repl)
-            count = coerce_int(edit.get("count"), default=0)  # 0 = replace all
-            flags = re.MULTILINE
-            if edit.get("ignore_case"):
-                flags |= re.IGNORECASE
-            text = await _run_regex_work(
-                budget,
-                partial(
-                    bounded_regex.substitute, pattern, repl_py, text, count, flags, budget=budget
-                ),
-            )
-        else:
-            allowed = "anchor_insert, prepend, append, replace_range, regex_replace"
-            raise RuntimeError(
-                f"unknown edit op: {op}; allowed: {allowed}. Use 'op' (aliases accepted: type/mode/operation)."
-            )
-    budget.consume(len(text))
-    return text
 
 
 class _TextEditError(ValueError):
