@@ -52,6 +52,7 @@ class ReportEvidence(BaseModel):
         default_factory=list, max_length=MAX_REPEATS
     )
     steps: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=MAX_STEP_RESULTS)
+    omitted_passed_step_details: Annotated[int, Field(strict=True, ge=0, le=MAX_STEP_RESULTS)] = 0
 
 
 class RetainedSummary(ReportEvidence):
@@ -359,6 +360,8 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
             properties.update({f"iteration.{key}": value for key, value in counted.items()})
         if evidence.report_path:
             properties["report_path"] = evidence.report_path
+        if evidence.omitted_passed_step_details:
+            properties["omitted_passed_step_details"] = evidence.omitted_passed_step_details
         if evidence.failure_diagnostics:
             properties["screenshot_path"] = evidence.failure_diagnostics.get("screenshot_path")
         if evidence.failure:

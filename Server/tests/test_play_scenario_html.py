@@ -433,3 +433,13 @@ def test_html_export_rejects_mismatched_retained_child_identity(tmp_path, large)
     with pytest.raises(HtmlReportError, match="does not match"):
         export_html(source, output)
     assert not output.exists()
+
+
+def test_html_explains_omitted_passed_step_details_and_keeps_every_step():
+    raw = report()
+    raw["omitted_passed_step_details"] = 9853
+    html = render_html(raw)
+    assert "9853 passed-step details omitted by the report size budget" in html
+    assert html.count("<tr><td>Start</td>") == 1
+    for older in (report(), {**report(), "omitted_passed_step_details": 0}):
+        assert "omitted by the report size budget" not in render_html(older)

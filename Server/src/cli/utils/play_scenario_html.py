@@ -199,7 +199,13 @@ def _run(raw: dict[str, JsonValue], name: str, attachments: _Attachments) -> str
     result += _details("Failure details", run.failure)
     result += _details("Cleanup failures", raw.get("cleanup_failures"))
     if run.steps:
-        result += '<h3>Steps</h3><div class="table-wrap"><table><thead><tr><th scope="col">Step</th><th scope="col">Position</th><th scope="col">Status</th><th scope="col">Duration</th><th scope="col">Evidence</th></tr></thead><tbody>'
+        result += "<h3>Steps</h3>"
+        if run.omitted_passed_step_details:
+            result += (
+                f'<p class="muted">{run.omitted_passed_step_details} passed-step details '
+                "omitted by the report size budget</p>"
+            )
+        result += '<div class="table-wrap"><table><thead><tr><th scope="col">Step</th><th scope="col">Position</th><th scope="col">Status</th><th scope="col">Duration</th><th scope="col">Evidence</th></tr></thead><tbody>'
         for step in run.steps:
             details = _text(step.get("detail", ""))
             details += _details("Performance", step.get("performance"))
