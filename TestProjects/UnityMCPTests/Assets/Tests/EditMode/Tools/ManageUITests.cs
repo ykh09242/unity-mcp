@@ -506,6 +506,15 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsTrue(reorder.Value<bool>("success"), reorder.ToString());
                 Assert.AreEqual(chosenPanel, AssetDatabase.GetAssetPath(document.panelSettings));
                 Assert.AreEqual(2f, (float)document.sortingOrder);
+                document.panelSettings = null;
+                Assert.IsTrue(Attach(new JObject()).Value<bool>("success"));
+                Assert.IsNull(document.panelSettings);
+                string prefabPath = $"{TempRoot}/NullPanel_{Guid.NewGuid():N}.prefab";
+                Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(go, prefabPath));
+                AssetDatabase.ImportAsset(prefabPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                var saved = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath).GetComponent<UIDocument>();
+                Assert.IsNull(saved.panelSettings);
+                Assert.AreEqual(2f, saved.sortingOrder);
             }
             finally
             {

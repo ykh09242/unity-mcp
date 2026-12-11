@@ -139,14 +139,14 @@ namespace MCPForUnityTests.EditMode.Tools
                 Assert.IsTrue(started.Value<bool>("success"), started.ToString());
                 var pendingTarget = cache[panelId];
                 string pendingPath = AssetDatabase.GetAssetPath(pendingTarget);
-                Assert.That(pendingPath, Does.StartWith("Assets/UI/"));
+                Assert.IsEmpty(pendingPath);
                 Assert.AreNotEqual(sentinelPath, pendingPath);
                 warmup["capture_id"] = started["data"]["capture_id"];
                 warmup["cancel_capture"] = true;
                 Assert.IsTrue(Send(warmup).Value<bool>("success"));
                 Assert.IsFalse(cache.ContainsKey(panelId));
                 Assert.IsTrue(pendingTarget == null);
-                Assert.IsNull(AssetDatabase.LoadMainAssetAtPath(pendingPath));
+                Assert.IsEmpty(pendingPath);
                 AssertSentinel();
 
                 Assert.IsTrue(Send(fixture.Request("collision-global.png")).Value<bool>("success"));
@@ -155,7 +155,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 Invoke("CleanupRenderTextures");
                 Assert.IsTrue(globalTarget == null);
                 Assert.IsFalse(cache.ContainsKey(panelId));
-                Assert.IsNull(AssetDatabase.LoadMainAssetAtPath(globalPath));
+                Assert.IsEmpty(globalPath);
                 AssertSentinel();
             }
             finally
@@ -216,7 +216,11 @@ namespace MCPForUnityTests.EditMode.Tools
                 int panelId = fixture.Panel.GetInstanceIDCompat();
                 var cache = (Dictionary<int, RenderTexture>)typeof(ManageUI).GetField("s_panelRTs", StaticPrivate).GetValue(null);
                 var previous = cache[panelId];
-                path = AssetDatabase.GetAssetPath(previous);
+                previous.hideFlags = HideFlags.None;
+                path = "Assets/OwnedRenderReplacement_" + Guid.NewGuid().ToString("N") + ".renderTexture";
+                AssetDatabase.CreateAsset(previous, path);
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(previous, out string ownedGuid, out long ownedId));
+                Read<Dictionary<int, (RenderTexture, string, string, long)>>("s_panelRTAssets")[panelId] = (previous, path, ownedGuid, ownedId);
                 var replacement = new RenderTexture(7, 9, 0) { name = "ExternalReplacement" };
                 AssetDatabase.CreateAsset(replacement, path);
                 AssetDatabase.SaveAssetIfDirty(replacement);
@@ -331,6 +335,52 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.AreEqual(1, Directory.GetFiles(fixture.FullFolder, "*.png").Length);
         }
 
+        [Test]
+        public void DeferredWorldSpacePanelRefusesBeforeWritingAnEmptyImage()
+        {
+            var mode = typeof(PanelSettings).GetProperty("renderMode");
+            if (mode == null)
+                Assert.Ignore("This Unity version does not have world-space panels.");
+            fixture = new Fixture(Color.clear);
+            mode.SetValue(fixture.Panel, Enum.Parse(mode.PropertyType, "WorldSpace"));
+            var result = Send(fixture.Request("world-space.png"));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.IsFalse(File.Exists(Path.Combine(fixture.FullFolder, "world-space.png")));
+            Assert.IsNull(fixture.Panel.targetTexture);
+        }
+
+        [UnityTest]
+        public IEnumerator SmallerCaptureReflowsRelativeElementAgainstRequestedSize()
+        {
+            fixture = new Fixture(Color.clear);
+            var original = new RenderTexture(128, 128, 24);
+            original.Create();
+            fixture.Panel.targetTexture = original;
+            try
+            {
+                var root = fixture.Document.rootVisualElement;
+                root.style.width = Length.Percent(100);
+                root.style.height = Length.Percent(100);
+                var mark = new VisualElement();
+                mark.style.position = Position.Absolute;
+                mark.style.right = 0;
+                mark.style.top = 0;
+                mark.style.width = mark.style.height = 8;
+                mark.style.backgroundColor = Color.red;
+                root.Add(mark);
+                JObject result = null;
+                yield return Capture(fixture.Request("scaled.png"), value => result = value);
+                AssertEvidence(result, false, 64, 64, 64);
+                Assert.AreSame(original, fixture.Panel.targetTexture);
+            }
+            finally
+            {
+                fixture.Panel.targetTexture = null;
+                original.Release();
+                UnityEngine.Object.DestroyImmediate(original);
+            }
+        }
+
         [UnityTest]
         public IEnumerator OpaquePanelBackgroundDoesNotClaimUIPresence()
         {
@@ -367,7 +417,8 @@ namespace MCPForUnityTests.EditMode.Tools
             fixture = new Fixture(Color.clear);
             var start = Send(fixture.Request("cancelled.png"));
             Assert.IsTrue(start.Value<bool>("success"), start.ToString());
-            var target = fixture.Panel.targetTexture;
+            Assert.IsNull(fixture.Panel.targetTexture, "Warmup keeps the persisted panel target unchanged.");
+            var target = Read<Dictionary<int, RenderTexture>>("s_panelRTs")[fixture.Panel.GetInstanceIDCompat()];
             Assert.IsNotNull(target);
             Assert.IsFalse(Send(fixture.Request("foreign.png")).Value<bool>("success"));
             var foreign = Poll(start);
@@ -377,7 +428,7 @@ namespace MCPForUnityTests.EditMode.Tools
             var changed = Poll(start);
             changed["warmup_updates"] = 1;
             Assert.IsFalse(Send(changed).Value<bool>("success"));
-            Assert.AreSame(target, fixture.Panel.targetTexture);
+            Assert.IsNull(fixture.Panel.targetTexture);
             var cancel = Poll(start);
             cancel["cancel_capture"] = true;
             Assert.IsTrue(Send(cancel).Value<bool>("success"));
@@ -431,7 +482,8 @@ namespace MCPForUnityTests.EditMode.Tools
         {
             fixture = new Fixture(Color.clear);
             var started = Send(fixture.Request("resized.png"));
-            var target = fixture.Panel.targetTexture;
+            Assert.IsNull(fixture.Panel.targetTexture, "Warmup keeps the persisted panel target unchanged.");
+            var target = Read<Dictionary<int, RenderTexture>>("s_panelRTs")[fixture.Panel.GetInstanceIDCompat()];
             Assert.IsNotNull(target);
             target.Release();
             target.width = 65;
@@ -554,8 +606,8 @@ namespace MCPForUnityTests.EditMode.Tools
             return pixels;
         }
 
-        [Test]
-        public void ImmediateRenderRestoresProjectPanelTargetAndCleanState()
+        [UnityTest]
+        public IEnumerator ImmediateRenderRestoresProjectPanelTargetAndCleanState()
         {
             string folder = "Assets/Temp/UIRenderRestore-" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(folder);
@@ -597,6 +649,31 @@ namespace MCPForUnityTests.EditMode.Tools
                 Assert.IsEmpty(AssetDatabase.FindAssets($"RT_MCP_UI_Render_{panel.GetInstanceIDCompat()}"), "No render target asset outlives the call.");
                 Assert.AreEqual(hadUIFolder, AssetDatabase.IsValidFolder("Assets/UI"), "A folder made only for the render target is removed with it.");
                 Assert.IsFalse(EditorUtility.IsDirty(panel), "Render-only retargeting leaves no unsaved change.");
+                var deferred = new JObject
+                {
+                    ["action"] = "render_ui",
+                    ["target"] = go.GetInstanceIDCompat().ToString(),
+                    ["component_type"] = "ui_document",
+                    ["width"] = 32,
+                    ["height"] = 32,
+                    ["warmup_updates"] = 2,
+                    ["file_name"] = "deferred.png",
+                    ["output_folder"] = output,
+                };
+                var start = Send(deferred);
+                Assert.IsTrue(start.Value<bool>("success"), start.ToString());
+                Assert.IsNull(panel.targetTexture);
+                Assert.IsFalse(EditorUtility.IsDirty(panel));
+                AssetDatabase.SaveAssetIfDirty(panel);
+                CollectionAssert.AreEqual(panelBytes, File.ReadAllBytes(panelPath));
+                panel.scale = 2;
+                EditorUtility.SetDirty(panel);
+                deferred["capture_id"] = start["data"]["capture_id"];
+                deferred["cancel_capture"] = true;
+                Assert.IsTrue(Send(deferred).Value<bool>("success"));
+                Assert.IsTrue(EditorUtility.IsDirty(panel), "Cleanup retained the independent user edit.");
+                panel.scale = 1;
+                AssetDatabase.SaveAssetIfDirty(panel);
 
                 var pathForm = Send(
                     new JObject
@@ -615,6 +692,46 @@ namespace MCPForUnityTests.EditMode.Tools
 
                 AssetDatabase.SaveAssetIfDirty(panel);
                 CollectionAssert.AreEqual(panelBytes, File.ReadAllBytes(panelPath), "Saving persists no render target reference.");
+
+                foreach (bool expire in new[] { false, true })
+                {
+                    deferred.Remove("capture_id");
+                    deferred.Remove("cancel_capture");
+                    deferred["file_name"] = expire ? "expired.png" : "completed.png";
+                    start = Send(deferred);
+                    Assert.IsTrue(start.Value<bool>("success"), start.ToString());
+                    if (expire)
+                    {
+                        typeof(ManageUI).GetField("s_pendingCaptureExpiresAt", StaticPrivate).SetValue(null, EditorApplication.timeSinceStartup - 1);
+                        Invoke("ExpirePendingCapture");
+                        Assert.IsFalse(Send(Poll(start)).Value<bool>("success"));
+                    }
+                    else
+                    {
+                        JObject captured = null;
+                        yield return PollUntilComplete(start, response => captured = response);
+                        Assert.IsTrue(captured.Value<bool>("success"), captured.ToString());
+                    }
+                    Assert.IsNull(panel.targetTexture);
+                    Assert.AreSame(panel, other.GetComponent<UIDocument>().panelSettings);
+                    Assert.IsFalse(EditorUtility.IsDirty(panel));
+                    int order = expire ? 5 : 3;
+                    var update = Send(
+                        new JObject
+                        {
+                            ["action"] = "update_panel_settings",
+                            ["path"] = panelPath,
+                            ["settings"] = new JObject { ["sortingOrder"] = order },
+                        }
+                    );
+                    Assert.IsTrue(update.Value<bool>("success"), update.ToString());
+                    string coldPath = folder + "/Cold" + order + ".asset";
+                    File.Copy(panelPath, coldPath);
+                    AssetDatabase.ImportAsset(coldPath, ImportAssetOptions.ForceSynchronousImport);
+                    var cold = AssetDatabase.LoadAssetAtPath<PanelSettings>(coldPath);
+                    Assert.AreEqual(order, cold.sortingOrder);
+                    Assert.IsNull(cold.targetTexture);
+                }
             }
             finally
             {

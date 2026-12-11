@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Xml;
 using MCPForUnity.Editor.Helpers;
@@ -543,7 +544,7 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse($"Could not load PanelSettings at: {panelSettingsPath}");
                 }
             }
-            else if (existing?.PanelSettings != null)
+            else if (existing != null)
             {
                 panelSettings = existing.PanelSettings;
             }
@@ -585,7 +586,7 @@ namespace MCPForUnity.Editor.Tools
                     gameObject = go.name,
                     componentType = ui.Kind,
                     sourceAsset = sourceAssetPath,
-                    panelSettings = AssetDatabase.GetAssetPath(panelSettings),
+                    panelSettings = panelSettings == null ? null : AssetDatabase.GetAssetPath(panelSettings),
                     sortOrder = ui.SortOrder,
                     verification = ObserveDocument(ui),
                 }
@@ -1560,6 +1561,73 @@ namespace MCPForUnity.Editor.Tools
             capture?.Dispose();
         }
 
+        private static Texture2D RenderLivePanel(UIComponentAdapter ui, RenderTexture target)
+        {
+            var panel = ui.Root?.panel;
+            if (panel == null)
+                throw new InvalidOperationException("The live UI panel is unavailable after warmup.");
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            T FindMember<T>(Func<Type, T> find)
+                where T : MemberInfo
+            {
+                for (Type type = panel.GetType(); type != null; type = type.BaseType)
+                    if (find(type) is T member)
+                        return member;
+                return null;
+            }
+            var settings = ui.PanelSettings;
+            if (typeof(PanelSettings).GetProperty("renderMode", flags)?.GetValue(settings)?.ToString() == "WorldSpace")
+                throw new InvalidOperationException("World-space panels require a camera capture.");
+            var targetField = FindMember(type => type.GetField("targetTexture", flags | BindingFlags.DeclaredOnly));
+            var scale = FindMember(type => type.GetProperty("scale", flags | BindingFlags.DeclaredOnly));
+            var resolveScale = typeof(PanelSettings).GetMethod("ResolveScale", flags, null, new[] { typeof(Rect), typeof(float) }, null);
+#if UNITY_6000_0_OR_NEWER
+            var update = FindMember(type => type.GetMethod("UpdateForRepaint", flags | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null));
+            var render = FindMember(type => type.GetMethod("Render", flags | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null));
+            if (update == null)
+                throw new InvalidOperationException("The runtime panel layout pass is unavailable.");
+            object[] args = null;
+#else
+            var render = FindMember(type => type.GetMethod("Repaint", flags | BindingFlags.DeclaredOnly, null, new[] { typeof(Event) }, null));
+            object[] args = new object[] { Event.current };
+#endif
+            if (targetField == null || scale == null || resolveScale == null || render == null)
+                throw new InvalidOperationException("This Editor does not expose the runtime panel render pass for deferred capture.");
+            var root = panel.visualTree;
+            var previousWidth = root.style.width;
+            var previousHeight = root.style.height;
+            var previousScale = scale.GetValue(panel);
+            var previousTarget = targetField.GetValue(panel);
+            var previousActive = RenderTexture.active;
+            var previousCamera = Camera.current;
+            float scaling = (float)resolveScale.Invoke(settings, new object[] { new Rect(0, 0, target.width, target.height), Screen.dpi });
+            try
+            {
+                targetField.SetValue(panel, target);
+                scale.SetValue(panel, scaling == 0f ? 0f : 1f / scaling);
+                root.style.width = target.width * scaling;
+                root.style.height = target.height * scaling;
+                root.MarkDirtyRepaint();
+#if UNITY_6000_0_OR_NEWER
+                update.Invoke(panel, null);
+#endif
+                RenderTexture.active = target;
+                GL.Clear(true, true, settings.clearColor ? settings.colorClearValue : Color.clear);
+                render.Invoke(panel, args);
+                return ReadPanelTexture(target);
+            }
+            finally
+            {
+                targetField.SetValue(panel, previousTarget);
+                root.style.width = previousWidth;
+                root.style.height = previousHeight;
+                scale.SetValue(panel, previousScale);
+                root.MarkDirtyRepaint();
+                RenderTexture.active = previousActive;
+                Camera.SetupCurrent(previousCamera);
+            }
+        }
+
         private static Texture2D ReadPanelTexture(RenderTexture target)
         {
             ScreenshotUtility.ValidateFrameDimensions(target.width, target.height);
@@ -1600,7 +1668,8 @@ namespace MCPForUnity.Editor.Tools
                     || capture.Panel == null
                     || capture.Target == null
                     || capture.UI.PanelSettings != capture.Panel
-                    || capture.Panel.targetTexture != capture.Target
+                    || !s_panelBindings.TryGetValue(capture.PanelId, out var binding)
+                    || capture.Panel.targetTexture != binding.previousTarget
                     || capture.Target.width != request.Width
                     || capture.Target.height != request.Height
                     || !capture.Target.IsCreated()
@@ -1615,7 +1684,7 @@ namespace MCPForUnity.Editor.Tools
                     EditorApplication.QueuePlayerLoopUpdate();
                     return;
                 }
-                texture = ReadPanelTexture(capture.Target);
+                texture = RenderLivePanel(capture.UI, capture.Target);
             }
             catch (Exception ex)
             {
@@ -1976,6 +2045,8 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse($"{ui.DisplayName} has no PanelSettings assigned.");
 
                 var panelSettings = ui.PanelSettings;
+                if (warmupUpdates > 0 && typeof(PanelSettings).GetProperty("renderMode")?.GetValue(panelSettings)?.ToString() == "WorldSpace")
+                    return new ErrorResponse("World-space panels require a camera capture.");
                 renderPanel = panelSettings;
                 int psId = panelSettings.GetInstanceIDCompat();
                 renderPanelId = psId;
@@ -1993,7 +2064,7 @@ namespace MCPForUnity.Editor.Tools
 
                 // A project PanelSettings serializes its target, so that target is an owned asset;
                 // the unsaved render-only PanelSettings of the UXML path form uses an unsaved target.
-                bool persistTarget = ReferenceEquals(tempPs, null);
+                bool persistTarget = warmupUpdates == 0 && ReferenceEquals(tempPs, null);
                 bool adopted = false;
                 try
                 {
@@ -2026,7 +2097,8 @@ namespace MCPForUnity.Editor.Tools
                     renderTarget = rt;
                     s_panelBindings[psId] = (panelSettings, previousTarget);
                     adopted = true;
-                    panelSettings.targetTexture = rt;
+                    if (warmupUpdates == 0)
+                        panelSettings.targetTexture = rt;
                 }
                 finally
                 {
@@ -2040,7 +2112,8 @@ namespace MCPForUnity.Editor.Tools
                 }
                 // Mark dirty and force editor repaint so the panel renders into the RT
                 ui.Root?.MarkDirtyRepaint();
-                EditorUtility.SetDirty(panelSettings);
+                if (warmupUpdates == 0)
+                    EditorUtility.SetDirty(panelSettings);
                 UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
 
                 // Force a synchronous layout + repaint pass
@@ -2048,7 +2121,7 @@ namespace MCPForUnity.Editor.Tools
 
                 if (warmupUpdates > 0)
                 {
-                    // Other commands or a save can run during warmup, so its restore must not hide dirt.
+                    // Warmup never changes the serialized panel or assigns a project RT.
                     s_panelsCleanBeforeRender.Remove(renderPanelId);
                     var request = new PendingUICapture(@params, ui, renderComponentType, resolvedFolderSpec);
                     int generation = BeginPendingCapture();
