@@ -170,4 +170,6 @@ async def capture_ui_snapshot(
         response,
         identity_map=identity_map is not None,
         component_type=request.component_type,
+        framework=request.framework,
+        max_nodes=request.max_nodes,
     )

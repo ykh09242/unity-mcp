@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from models.ui_snapshots import checked_snapshot_reply, snapshot_failure
+from services.registry.capability_catalog import CAPABILITIES
 
 # These reads publish only what their MCP wrapper validates against the request
 # (error allowlists, schema/privacy validators and budget echoes). Their batched
@@ -23,7 +25,15 @@ DIRECT_ONLY_READS = frozenset(
 def direct_only_member(tool: object, params: object) -> str | None:
     """Name a batch member that must be called on its own, if any."""
     action = params.get("action") if isinstance(params, dict) else None
-    if isinstance(tool, str) and (tool, action) in DIRECT_ONLY_READS:
+    if not isinstance(tool, str) or not isinstance(action, str):
+        return None
+    action = action.lower()
+    if (tool, action) in DIRECT_ONLY_READS or any(
+        tool == feature.name
+        and action in feature.native_actions
+        and (feature.source, action) in DIRECT_ONLY_READS
+        for feature in CAPABILITIES
+    ):
         return f"{tool} {action}"
     return None
 
@@ -33,21 +43,35 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
     data = reply.get("data") if isinstance(reply, dict) else None
     results = data.get("results") if isinstance(data, dict) else None
     outcomes = data.get("outcomes") if isinstance(data, dict) else None
-    if not isinstance(results, list) or not isinstance(outcomes, list):
+    if not isinstance(results, list):
         return reply
-    for index, command in enumerate(commands[: len(results)]):
-        item = results[index]
-        outcome = outcomes[index] if index < len(outcomes) else None
+    legacy_aligned = (
+        outcomes is None
+        and len(results) <= len(commands)
+        and (
+            len(results) == len(commands)
+            or (
+                results
+                and isinstance(results[-1], dict)
+                and results[-1].get("callSucceeded") is False
+                and (
+                    "result" in results[-1]
+                    or reply.get("error") == "One or more commands failed."
+                    or any(isinstance(prior, dict) and "result" in prior for prior in results[:-1])
+                )
+            )
+        )
+        and all(
+            isinstance(row, dict) and row.get("tool") == member.get("tool")
+            for row, member in zip(results, commands)
+        )
+    )
+    for index, item in enumerate(results):
+        command = commands[index] if index < len(commands) else {}
+        outcome = outcomes[index] if isinstance(outcomes, list) and index < len(outcomes) else None
         # Validation-failure envelopes list only failing members, so a row is
         # used only when its tool and outcome index match this command.
-        if (
-            command.get("tool") != "capture_ui_snapshot"
-            or not isinstance(item, dict)
-            or item.get("tool") != "capture_ui_snapshot"
-            or not isinstance(outcome, dict)
-            or outcome.get("index") != index
-            or item.get("notExecuted") is True
-        ):
+        if not isinstance(item, dict) or item.get("tool") != "capture_ui_snapshot":
             continue
         params = command.get("params") or {}
         if "result" not in item:
@@ -57,8 +81,43 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
             continue
         # The Editor reads only these exact spellings for this tool.
         component_type = params.get("component_type")
+        aligned = command.get("tool") == "capture_ui_snapshot" and (
+            legacy_aligned or isinstance(outcome, dict) and outcome.get("index") == index
+        )
+        if aligned and item.get("notExecuted") is True and item.get("callSucceeded") is False:
+            reason = outcome.get("reason") if isinstance(outcome, dict) else None
+            if (
+                isinstance(outcome, dict)
+                and outcome.get("state") == "not_run"
+                and reason
+                in (
+                    "editor_compiling",
+                    "editor_importing",
+                    "operation_busy",
+                    "stale_parent",
+                    "recovery_required",
+                    "native_job_active",
+                )
+            ):
+                item["result"] = {
+                    "success": False,
+                    "error": f"Native command was not started: {reason}",
+                }
+                continue
+        budget = params.get("maxNodes", params.get("max_nodes"))
+        if budget is None:
+            budget = 200
+        elif isinstance(budget, str):
+            digits = budget.rstrip("\0").strip(" \t\n\v\f\r")
+            if re.fullmatch(r"[+-]?[0-9]+", digits):
+                significant = digits.lstrip("+-").lstrip("0") or "0"
+                budget = (
+                    int(significant) if len(significant) <= 4 and not digits.startswith("-") else 0
+                )
         checked = checked_snapshot_reply(
-            item["result"],
+            item["result"] if aligned and item.get("notExecuted") is not True else None,
+            framework=params.get("framework") or "",
+            max_nodes=budget,
             identity_map=params.get("identity_map") is not None,
             component_type=component_type if isinstance(component_type, str) else None,
         )
@@ -68,8 +127,9 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         # The Editor counted this capture as succeeded before the server checks.
         # Later members already ran, even with fail_fast.
         item["callSucceeded"] = False
-        outcome["state"] = "failed"
-        outcome["reason"] = "result_validation_failed"
+        if isinstance(outcome, dict) and aligned:
+            outcome["state"] = "failed"
+            outcome["reason"] = "result_validation_failed"
         for key, change in (("callSuccessCount", -1), ("callFailureCount", 1)):
             if isinstance(data.get(key), int):
                 data[key] += change

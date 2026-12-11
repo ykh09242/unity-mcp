@@ -54,6 +54,19 @@ class ReportEvidence(BaseModel):
     steps: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=MAX_STEP_RESULTS)
     omitted_passed_step_details: Annotated[int, Field(strict=True, ge=0, le=MAX_STEP_RESULTS)] = 0
 
+    @model_validator(mode="after")
+    def check_omitted_details(self) -> Self:
+        if self.omitted_passed_step_details and (
+            not isinstance(self, RetainedSummary) or "steps" in self.model_fields_set
+        ):
+            eligible = sum(
+                row.get("status") == "passed" and "detail" in row and row["detail"] is None
+                for row in self.steps
+            )
+            if self.omitted_passed_step_details > eligible:
+                raise ValueError("Omitted detail count exceeds passed steps with null detail")
+        return self
+
 
 class RetainedSummary(ReportEvidence):
     """The native suite keeps the scenario identity along with its bounded child evidence."""

@@ -99,6 +99,8 @@ def capture_ui_snapshot(
             result.get("data"),
             expected_version=3 if identity_map_file is not None else 2,
             expected_component_type=request.component_type,
+            expected_framework=request.framework,
+            expected_max_nodes=request.max_nodes,
         )
         content = snapshot.model_dump_json(indent=2).encode("utf-8")
         if len(content) > 2 * 1024 * 1024:

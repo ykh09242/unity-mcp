@@ -13,7 +13,13 @@ from typing import Final
 from pydantic import Field, JsonValue, ValidationError
 
 from cli.utils.play_scenario_html_assets import TOTAL_IMAGE_LIMIT, screenshot_html, unlinked
-from cli.utils.play_scenario_reports import ReportEvidence, SuiteCase, SuiteReport, replay_context
+from cli.utils.play_scenario_reports import (
+    ReportEvidence,
+    RetainedSummary,
+    SuiteCase,
+    SuiteReport,
+    replay_context,
+)
 from cli.utils.play_scenario_analysis_io import open_artifact
 from cli.utils.play_scenario_suite_json import SUITE_BYTES, read_suite
 from cli.utils.play_scenario_soak import read_soak_json
@@ -70,6 +76,10 @@ class HtmlReportError(ValueError):
 class _RunReport(ReportEvidence):
     scenario: dict[str, JsonValue] = Field(default_factory=dict)
     metrics: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=1000)
+
+
+class _RetainedRunReport(_RunReport, RetainedSummary):
+    """Render a bounded child summary whose full step rows can be absent."""
 
 
 @dataclass
@@ -166,8 +176,10 @@ def _chart(
     )
 
 
-def _run(raw: dict[str, JsonValue], name: str, attachments: _Attachments) -> str:
-    run = _RunReport.model_validate(raw)
+def _run(
+    raw: dict[str, JsonValue], name: str, attachments: _Attachments, *, retained: bool = False
+) -> str:
+    run = (_RetainedRunReport if retained else _RunReport).model_validate(raw)
     soak = raw.get("soak")
     outcome = soak.get("status") if isinstance(soak, dict) else run.status
     infrastructure = [
@@ -336,7 +348,12 @@ def render_html(
                     detail = source.get("report_summary")
                 if isinstance(detail, dict):
                     attachments.root = _case_artifact_root(artifact_root, source, detail)
-                    rendered = _run(detail, "Execution details", attachments)
+                    rendered = _run(
+                        detail,
+                        "Execution details",
+                        attachments,
+                        retained=case.report_summary is not None,
+                    )
                     size = len(rendered.encode("utf-8"))
                     if size <= remaining_detail:
                         body += rendered

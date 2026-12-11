@@ -437,9 +437,33 @@ def test_html_export_rejects_mismatched_retained_child_identity(tmp_path, large)
 
 def test_html_explains_omitted_passed_step_details_and_keeps_every_step():
     raw = report()
-    raw["omitted_passed_step_details"] = 9853
+    raw["steps"].append({"name": "Next", "status": "passed", "detail": None})
+    raw["omitted_passed_step_details"] = 1
     html = render_html(raw)
-    assert "9853 passed-step details omitted by the report size budget" in html
+    assert "1 passed-step details omitted by the report size budget" in html
     assert html.count("<tr><td>Start</td>") == 1
     for older in (report(), {**report(), "omitted_passed_step_details": 0}):
         assert "omitted by the report size budget" not in render_html(older)
+
+
+def test_retained_omission_count_does_not_require_full_child_steps():
+    from cli.utils.play_scenario_reports import junit_xml
+
+    suite_id, job_id, digest = "a" * 32, "b" * 32, "c" * 64
+    child = {
+        "name": "child",
+        "status": "succeeded",
+        "job_id": job_id,
+        "definition_hash": digest,
+        "report_ref": f"Library/MCPForUnity/PlayScenarioSuiteRuns/{suite_id}/{job_id}.json",
+        "report_summary": {
+            "scenario": {"name": "child"},
+            "status": "succeeded",
+            "job_id": job_id,
+            "reproduction": {"definition_hash": digest},
+            "omitted_passed_step_details": 1,
+        },
+    }
+    suite = {"suite_id": suite_id, "scenarios": [child]}
+    assert "Execution details" in render_html(suite)
+    assert b"omitted_passed_step_details" in junit_xml(suite)

@@ -254,6 +254,8 @@ def validate_ui_snapshot(
     *,
     expected_version: Literal[2, 3] | None = None,
     expected_component_type: Literal["auto", "ui_document", "panel_renderer"] | None = None,
+    expected_framework: str | None = None,
+    expected_max_nodes: int | None = None,
 ) -> UiSnapshot | UiSnapshotV2 | UiSnapshotV3:
     """Dispatch exact versions without echoing native/file payloads in validation errors."""
     try:
@@ -268,6 +270,12 @@ def validate_ui_snapshot(
             )
         model = {1: UiSnapshot, 2: UiSnapshotV2, 3: UiSnapshotV3}[version]
         snapshot = model.model_validate_json(json.dumps(value, allow_nan=False))
+        if expected_framework is not None and snapshot.framework != expected_framework:
+            raise UiSnapshotError("Snapshot framework differs from the request")
+        if expected_max_nodes is not None and (
+            type(expected_max_nodes) is not int or snapshot.max_nodes != expected_max_nodes
+        ):
+            raise UiSnapshotError("Snapshot node budget differs from the request")
         if expected_component_type is not None:
             if not isinstance(snapshot, UiSnapshotV2) or snapshot.evidence.component_type is None:
                 raise UiSnapshotError(
@@ -325,7 +333,9 @@ def snapshot_failure(error: object) -> tuple[str | None, str]:
     return None, GENERIC_SNAPSHOT_FAILURE
 
 
-def checked_snapshot_reply(response, *, identity_map: bool, component_type: str | None) -> dict:
+def checked_snapshot_reply(
+    response, *, identity_map: bool, component_type: str | None, framework: str, max_nodes: int
+) -> dict:
     """Return a native capture reply only after the same checks for every route."""
     if not isinstance(response, dict) or response.get("success") is not True:
         code, message = snapshot_failure(
@@ -337,6 +347,8 @@ def checked_snapshot_reply(response, *, identity_map: bool, component_type: str 
             response.get("data"),
             expected_version=3 if identity_map else 2,
             expected_component_type=component_type,
+            expected_framework=framework,
+            expected_max_nodes=max_nodes,
         )
     except ValueError:
         return {

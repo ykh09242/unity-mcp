@@ -1,5 +1,13 @@
 # Unity MCP improvement record
 
+## December 11 remediation of the review at `549fdbba3`
+
+The audit was recorded in `931d82412`. The rows below give the latest disposition of each implemented family. The audit underneath retains the failing inputs, earlier passing controls and remaining acceptance cases.
+
+| Items | Implemented behavior and candidate disposition | Verification and outstanding coverage |
+| --- | --- | --- |
+| FOLLOW-04, FOLLOW-08, CLIENT-13, REPORT-06 | The direct-only gate includes functional aliases and lets custom action payloads through. Standalone MCP, MCP batch and the live CLI bind valid snapshot evidence to the requested framework and node budget. Indexed replies, historical fail-fast prefixes, handler exceptions and native admission refusals have separate decoding contracts. Offline files have no original request. HTML, streaming HTML and JUnit check omitted passing details against full rows and accept retained summaries without rows. | Executed 232 regression cases on Windows, Python 3.14.10 and the frozen FastMCP 4.2.7 stack. Independent review replayed the six native admission reasons and historical exception prefixes. Native peer replies in these regressions were fixtures. Cross-version live Editor transport remains unverified. |
+
 ## December 11 review of beta `549fdbba3`
 
 **Decision on December 11, 2026 (Asia/Seoul).** Prioritize the stdio selection race, wrong-target mutations and writes outside the selected asset. A newly admitted request reached an earlier Editor in a framed transport test. In Unity, a batch changed the wrong component, localization rollback and prefab copying saved unrelated edits, and a successful cross-file Bloom update disappeared when its owner was loaded from disk. Valid texture updates were also refused. This review changes documentation only. [Transport results](#transport-and-job-ownership) · [Editor and asset results](#editor-ownership-and-tool-input) · [Related callers](#related-callers-that-must-move-together)

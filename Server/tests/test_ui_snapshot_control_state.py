@@ -495,6 +495,7 @@ async def test_batched_captures_get_the_standalone_checks(monkeypatch):
         ("manage_ugui", "diagnose_text"),
         ("manage_ugui", "diagnose_raycast"),
         ("manage_ui", "diagnose"),
+        ("ui_inspect", "DIAGNOSE"),
     ],
 )
 async def test_batch_refuses_reads_whose_replies_the_server_validates(monkeypatch, tool, action):
@@ -540,3 +541,119 @@ def test_batch_member_checks_use_only_aligned_rows_and_hide_exception_text():
     }
     checked = check_batch_members(crashed, commands)
     assert checked["data"]["results"][1]["error"] == contracts.GENERIC_SNAPSHOT_FAILURE
+
+
+def test_legacy_batch_uses_request_bound_capture_checks():
+    from services.batch_member_checks import check_batch_members, direct_only_member
+
+    assert direct_only_member("custom_inspection", {"action": {"name": "custom"}}) is None
+    snapshot = snapshot_v2()
+    for framework, limit, valid in (
+        ("ugui", 200, True),
+        ("uitoolkit", 200, False),
+        ("ugui", 1, False),
+    ):
+        member = {
+            "tool": "capture_ui_snapshot",
+            "params": {"framework": framework, "max_nodes": limit},
+        }
+        row = {
+            "tool": member["tool"],
+            "callSucceeded": True,
+            "result": {"success": True, "data": snapshot},
+        }
+        reply = check_batch_members({"success": True, "data": {"results": [row]}}, [member])
+        assert reply["success"] is valid
+        assert row["result"]["success"] is valid
+        assert ("data" in row["result"]) is valid
+
+    row = {
+        "tool": "capture_ui_snapshot",
+        "callSucceeded": True,
+        "result": {"success": True, "data": snapshot},
+    }
+    reply = check_batch_members(
+        {"success": True, "data": {"results": [row]}}, [{"tool": "read_console"}, member]
+    )
+    assert not reply["success"] and "data" not in row["result"]
+
+
+def test_legacy_fail_fast_prefix_and_native_capture_budget():
+    from services.batch_member_checks import check_batch_members
+
+    member = {"tool": "capture_ui_snapshot", "params": {"framework": "ugui"}}
+    row = {
+        "tool": member["tool"],
+        "callSucceeded": False,
+        "result": {"success": False, "error": "Target is ambiguous."},
+    }
+    check_batch_members(
+        {"success": False, "data": {"results": [row]}}, [member, {"tool": "read_console"}]
+    )
+    assert row["result"]["code"] == "target_ambiguous"
+    for requested, observed, valid in [
+        (None, 100, False),
+        (None, 200, True),
+        (" +200 ", 200, True),
+        ("1_0", 10, False),
+        ("200\0", 200, True),
+        ("\u00a0200", 200, False),
+    ]:
+        member["params"]["maxNodes"] = requested
+        snapshot = snapshot_v2()
+        snapshot["max_nodes"] = observed
+        row = {
+            "tool": member["tool"],
+            "callSucceeded": True,
+            "result": {"success": True, "data": snapshot},
+        }
+        check_batch_members({"success": True, "data": {"results": [row]}}, [member])
+        assert row["result"]["success"] is valid
+
+
+def test_legacy_fail_fast_exception_retains_previous_capture_and_counts():
+    from services.batch_member_checks import check_batch_members
+
+    commands = [
+        {"tool": "capture_ui_snapshot", "params": {"framework": "ugui"}},
+        {"tool": "custom"},
+        {"tool": "read_console"},
+    ]
+    capture = {"success": True, "data": snapshot_v2()}
+    rows = [
+        {"tool": "capture_ui_snapshot", "callSucceeded": True, "result": capture},
+        {"tool": "custom", "callSucceeded": False, "error": "handler exception"},
+    ]
+    reply = {
+        "success": False,
+        "error": "One or more commands failed.",
+        "data": {"results": rows, "callSuccessCount": 1, "callFailureCount": 1},
+    }
+    check_batch_members(reply, commands)
+    assert rows[0]["result"]["data"] == capture["data"]
+    assert (reply["data"]["callSuccessCount"], reply["data"]["callFailureCount"]) == (1, 1)
+
+
+def test_aligned_not_executed_capture_preserves_native_admission_explanation():
+    from services.batch_member_checks import check_batch_members
+
+    row = {
+        "tool": "capture_ui_snapshot",
+        "callSucceeded": False,
+        "notExecuted": True,
+        "result": {"success": False, "error": "blocked during compilation"},
+    }
+    check_batch_members(
+        {
+            "success": False,
+            "data": {
+                "results": [row],
+                "outcomes": [{"index": 0, "state": "not_run", "reason": "editor_compiling"}],
+            },
+        },
+        [{"tool": "capture_ui_snapshot"}],
+    )
+    assert row["result"] == {
+        "success": False,
+        "error": "Native command was not started: editor_compiling",
+    }

@@ -34,21 +34,23 @@ async def test_capture_dispatches_one_read_when_request_is_valid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Given
-    transport = AsyncMock(return_value={"success": True, "data": snapshot_v2()})
+    evidence = snapshot_v2()
+    evidence["max_nodes"] = 17
+    transport = AsyncMock(return_value={"success": True, "data": evidence})
     monkeypatch.setattr("services.tools.capture_ui_snapshot.send_with_unity_instance", transport)
     monkeypatch.setattr(
         "services.tools.capture_ui_snapshot.get_unity_instance_from_context",
         AsyncMock(return_value="Editor@fixture"),
     )
     # When
-    result = await capture_ui_snapshot(SimpleNamespace(), "uitoolkit", "Canvas/Menu", 17)
+    result = await capture_ui_snapshot(SimpleNamespace(), "ugui", "Canvas/Menu", 17)
     # Then
     assert result["success"] is True
     assert transport.await_count == 1
     assert transport.await_args.args[1:] == (
         "Editor@fixture",
         "capture_ui_snapshot",
-        {"framework": "uitoolkit", "target": "Canvas/Menu", "max_nodes": 17},
+        {"framework": "ugui", "target": "Canvas/Menu", "max_nodes": 17},
     )
 
 

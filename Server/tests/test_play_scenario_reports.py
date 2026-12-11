@@ -324,7 +324,7 @@ def _embedded_suite(**evidence):
 @pytest.mark.parametrize(
     ("evidence", "expected"),
     [
-        ({"omitted_passed_step_details": 9852}, "9852"),
+        ({"steps": [{"status": "passed", "detail": None}], "omitted_passed_step_details": 1}, "1"),
         ({"omitted_passed_step_details": 0}, None),
         ({}, None),
     ],
@@ -335,7 +335,7 @@ def test_junit_states_how_many_passed_step_details_were_omitted(evidence, expect
     assert (found.get("value") if found is not None else None) == expected
 
 
-@pytest.mark.parametrize("value", [-1, "3", True, 10**9])
+@pytest.mark.parametrize("value", [-1, 1, "3", True, 10**9])
 def test_junit_rejects_an_invalid_omission_count(value):
     with pytest.raises(ValueError):
         junit_xml(_embedded_suite(omitted_passed_step_details=value))
