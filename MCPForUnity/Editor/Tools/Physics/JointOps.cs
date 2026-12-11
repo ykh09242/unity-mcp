@@ -95,9 +95,9 @@ namespace MCPForUnity.Editor.Tools.Physics
             }
 
             // Validate connected body before mutating the scene
-            string connectedBodyTarget = p.Get("connected_body");
+            JToken connectedBodyTarget = p.GetRaw("connected_body");
             GameObject connectedGo = null;
-            if (!string.IsNullOrEmpty(connectedBodyTarget))
+            if (connectedBodyTarget != null && connectedBodyTarget.Type != JTokenType.Null && !string.IsNullOrEmpty(connectedBodyTarget.ToString()))
             {
                 var connectedError = GameObjectLookup.ResolveMutationTarget(
                     connectedBodyTarget,

@@ -81,7 +81,7 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 // Include inactive objects so stop can address sources that were disabled after playback.
-                var selectionError = GameObjectLookup.ResolveMutationTarget(target.ToString(), searchMethod, includeInactive: true, out var gameObject);
+                var selectionError = GameObjectLookup.ResolveMutationTarget(target, searchMethod, includeInactive: true, out var gameObject);
                 if (selectionError != null)
                     return selectionError;
                 if (EditorUtility.IsPersistent(gameObject) || !gameObject.scene.IsValid() || !gameObject.scene.isLoaded)

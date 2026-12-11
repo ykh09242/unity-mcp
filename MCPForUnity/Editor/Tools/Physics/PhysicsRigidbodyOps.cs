@@ -50,7 +50,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             string searchMethod = p.Get("search_method");
             string dimensionParam = p.Get("dimension")?.ToLowerInvariant();
 
-            var go = FindTarget(targetToken, searchMethod);
+            var go = FindReportedTarget(targetToken, searchMethod);
             if (go == null)
                 return new ErrorResponse($"GameObject not found: '{targetToken}'.");
 
@@ -189,7 +189,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             string searchMethod = p.Get("search_method");
             string dimensionParam = p.Get("dimension")?.ToLowerInvariant();
 
-            var selectionError = GameObjectLookup.ResolveMutationTarget(targetToken.ToString(), searchMethod, includeInactive: false, out var go);
+            var selectionError = GameObjectLookup.ResolveMutationTarget(targetToken, searchMethod, includeInactive: false, out var go);
             if (selectionError != null)
                 return selectionError;
 
@@ -212,19 +212,13 @@ namespace MCPForUnity.Editor.Tools.Physics
             return ConfigureRigidbody3D(go, properties);
         }
 
-        private static GameObject FindTarget(JToken target, string searchMethod)
+        internal static GameObject FindReportedTarget(JToken target, string searchMethod)
         {
-            // Reads report the same object a later write would select: ambiguity is refused.
-            if (!string.IsNullOrEmpty(searchMethod))
+            if (!string.IsNullOrEmpty(searchMethod) || target.Type != JTokenType.String)
                 return GameObjectLookup.FindMutationTarget(target, searchMethod);
-
-            if (int.TryParse(target.ToString(), out int instanceId))
-            {
-                var byId = GameObjectLookup.FindById(instanceId);
-                if (byId != null)
-                    return byId.activeInHierarchy ? byId : null;
-            }
-
+            // Historical string IDs may fall back to a unique literal name if the ID is absent.
+            if (int.TryParse(target.ToString(), out int id) && GameObjectLookup.FindById(id) is GameObject exact)
+                return GameObjectLookup.EligibleSceneObject(exact, includeInactive: false);
             return GameObjectLookup.FindMutationTarget(target, "by_name");
         }
 

@@ -12,7 +12,10 @@ namespace MCPForUnity.Editor.Tools.Vfx
         public static object Create(JObject @params)
         {
             var targetInstruction = @params["target"] as JObject;
-            string target = (targetInstruction != null ? targetInstruction["find"] : @params["target"])?.ToString();
+            JToken selector = targetInstruction != null ? targetInstruction["find"] : @params["target"];
+            if (selector == null || (selector.Type != JTokenType.String && selector.Type != JTokenType.Integer))
+                return new { success = false, message = "Particle target must be a string or integer selector." };
+            string target = selector.ToString();
             if (string.IsNullOrWhiteSpace(target))
             {
                 return new { success = false, message = "target is required for particle_create" };
@@ -24,18 +27,15 @@ namespace MCPForUnity.Editor.Tools.Vfx
             bool? playOnAwake = @params["playOnAwake"] != null ? @params["playOnAwake"].ReadScalar<bool>() : null;
             bool? looping = @params["looping"] != null ? @params["looping"].ReadScalar<bool>() : null;
 
-            string searchMethod = (targetInstruction != null ? targetInstruction["method"] : @params["searchMethod"])?.ToString();
+            string searchMethod = GameObjectLookup.InstructionSearchMethod(targetInstruction, @params["searchMethod"]?.ToString());
             if (string.IsNullOrEmpty(searchMethod) || string.Equals(searchMethod, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase))
-                searchMethod =
-                    int.TryParse(target, out _) ? "by_id"
-                    : target.Contains("/") ? "by_path"
-                    : "by_name";
+                searchMethod = GameObjectLookup.InferTargetMethod(selector);
             // Inactive objects count, so an inactive namesake receives the system instead of a duplicate root.
             // Ambiguous selectors and unknown methods are refused before anything is created.
             // Active objects first, across every loaded scene; then inactive ones in the edited scene.
-            GameObject go = GameObjectLookup.FindMutationTarget(new JValue(target), searchMethod);
+            GameObject go = GameObjectLookup.FindMutationTarget(selector, searchMethod);
             if (go == null)
-                go = GameObjectLookup.FindMutationTarget(new JValue(target), searchMethod, includeInactive: true);
+                go = GameObjectLookup.FindMutationTarget(selector, searchMethod, includeInactive: true);
             // Explicit identity must never turn a failed lookup into a new root object.
             if (go == null && !string.Equals(searchMethod, "by_name", StringComparison.OrdinalIgnoreCase))
                 return new { success = false, message = $"Target '{target}' not found for particle_create ({searchMethod})." };
@@ -53,19 +53,12 @@ namespace MCPForUnity.Editor.Tools.Vfx
 
             if (go == null)
             {
-                string objectName = target;
-                int slashIndex = target.LastIndexOf('/');
-                if (slashIndex >= 0 && slashIndex < target.Length - 1)
-                {
-                    objectName = target.Substring(slashIndex + 1);
-                }
-
-                go = new GameObject(objectName);
+                go = new GameObject(target);
                 createdGameObject = true;
 
                 if (recordUndo)
                 {
-                    Undo.RegisterCreatedObjectUndo(go, $"Create {objectName}");
+                    Undo.RegisterCreatedObjectUndo(go, $"Create {target}");
                 }
             }
 

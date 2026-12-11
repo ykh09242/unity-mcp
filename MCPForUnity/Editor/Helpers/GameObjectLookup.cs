@@ -104,6 +104,21 @@ namespace MCPForUnity.Editor.Helpers
             string parameter = "target"
         )
         {
+            target = null;
+            if (targetToken is JObject instruction)
+            {
+                try
+                {
+                    searchMethod = InstructionSearchMethod(instruction, searchMethod);
+                }
+                catch (ArgumentException conflict)
+                {
+                    return new ErrorResponse(conflict.Message);
+                }
+                targetToken = instruction["find"];
+            }
+            if (targetToken?.Type != JTokenType.String && targetToken?.Type != JTokenType.Integer)
+                return new ErrorResponse($"'{parameter}' must be a GameObject name, hierarchy path or instance ID.");
             string selector = targetToken.ToString();
             var specified = KnownSearchMethod(searchMethod);
             if (!specified.HasValue)
@@ -130,11 +145,33 @@ namespace MCPForUnity.Editor.Helpers
         /// ambiguous selectors throw; a missing, persistent or preview-scene object returns null.
         /// Instruction objects ({"find", "method"}) are unwrapped but never load assets.
         /// </summary>
+        internal static string InstructionSearchMethod(JObject instruction, string outer)
+        {
+            string inner = instruction?["method"]?.ToString();
+            if (string.IsNullOrEmpty(inner))
+                return outer;
+            if (
+                !string.IsNullOrEmpty(outer)
+                && !string.Equals(outer, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(inner, outer, StringComparison.OrdinalIgnoreCase)
+            )
+                throw new ArgumentException($"Conflicting target search methods '{outer}' and '{inner}'.");
+            return inner;
+        }
+
+        internal static string InferTargetMethod(JToken selector)
+        {
+            string text = selector.ToString();
+            if (selector.Type == JTokenType.Integer || int.TryParse(text, out _))
+                return "by_id";
+            return text.Contains("/") ? "by_path" : "by_name";
+        }
+
         internal static GameObject FindMutationTarget(JToken targetToken, string searchMethod, bool includeInactive = false)
         {
             if (targetToken is JObject instruction)
             {
-                searchMethod = instruction["method"]?.ToString() ?? searchMethod;
+                searchMethod = InstructionSearchMethod(instruction, searchMethod);
                 targetToken = instruction["find"];
             }
             if (targetToken == null || targetToken.Type == JTokenType.Null || string.IsNullOrWhiteSpace(targetToken.ToString()))
@@ -143,13 +180,7 @@ namespace MCPForUnity.Editor.Helpers
                 throw new ArgumentException("Target must be a GameObject name, hierarchy path or instance ID.");
             // Keep the legacy default inference: an integer is an ID and a '/' selects a hierarchy path.
             if (string.IsNullOrEmpty(searchMethod) || string.Equals(searchMethod, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase))
-            {
-                string selector = targetToken.ToString();
-                searchMethod =
-                    int.TryParse(selector, out _) ? "by_id"
-                    : selector.Contains("/") ? "by_path"
-                    : "by_name";
-            }
+                searchMethod = InferTargetMethod(targetToken);
             if (!KnownSearchMethod(searchMethod).HasValue)
                 throw new ArgumentException($"Unknown search method '{searchMethod}'.");
             var error = ResolveMutationTarget(targetToken, searchMethod, includeInactive, out var target);
@@ -164,30 +195,22 @@ namespace MCPForUnity.Editor.Helpers
         internal static ErrorResponse ResolveActiveHierarchyTarget(string selector, out GameObject target, string parameter = "target")
         {
             target = EligibleSceneObject(GameObject.Find(selector), false);
-            if (target == null)
-                return new ErrorResponse($"GameObject '{selector}' for '{parameter}' not found.");
-
-            bool rooted = selector.StartsWith("/", StringComparison.Ordinal);
-            string[] segments = (rooted ? selector.Substring(1) : selector).Split('/');
+            if (!MatchesPath(target, selector))
+                target = null;
             foreach (var candidate in UnityFindObjectsCompat.FindAll<GameObject>())
             {
-                if (candidate == target || EligibleSceneObject(candidate, false) == null)
+                if (candidate == target || EligibleSceneObject(candidate, false) == null || !MatchesPath(candidate, selector))
                     continue;
-                Transform current = candidate.transform;
-                int index = segments.Length - 1;
-                while (index >= 0 && current != null && current.name == segments[index])
+                if (target == null)
                 {
-                    current = current.parent;
-                    index--;
+                    target = candidate;
+                    continue;
                 }
-                if (index < 0 && (!rooted || current == null))
-                {
-                    var error = AmbiguousMutationTarget(selector, parameter, target.GetInstanceIDCompat(), candidate.GetInstanceIDCompat());
-                    target = null;
-                    return error;
-                }
+                var error = AmbiguousMutationTarget(selector, parameter, target.GetInstanceIDCompat(), candidate.GetInstanceIDCompat());
+                target = null;
+                return error;
             }
-            return null;
+            return target == null ? new ErrorResponse($"GameObject '{selector}' for '{parameter}' not found.") : null;
         }
 
         private static ErrorResponse AmbiguousMutationTarget(string selector, string parameter, int first, int second) =>
@@ -326,12 +349,12 @@ namespace MCPForUnity.Editor.Helpers
             {
                 // Use GameObject.Find for active objects only (Unity API limitation)
                 var found = GameObject.Find(path);
-                if (found != null)
+                if (found != null && MatchesPath(found, path))
                 {
                     yield return found.GetInstanceIDCompat();
+                    if (maxResults == 1)
+                        yield break;
                 }
-                if (maxResults == 1)
-                    yield break;
 
                 // Preserve Unity's first match for single-target callers. Multi-result
                 // searches also collect active matches in other loaded scenes.
@@ -498,10 +521,21 @@ namespace MCPForUnity.Editor.Helpers
             if (go == null || string.IsNullOrEmpty(path))
                 return false;
 
-            var goPath = GetGameObjectPath(go);
-            if (path.StartsWith("/", StringComparison.Ordinal))
-                return goPath == path.Substring(1);
-            return goPath == path || goPath.EndsWith("/" + path, StringComparison.Ordinal);
+            int end = path.Length;
+            Transform current = go.transform;
+            while (end > 0 && current != null)
+            {
+                int slash = path.LastIndexOf('/', end - 1);
+                int length = end - slash - 1;
+                string name = current.name;
+                if (length == 0 || name.Length != length || string.CompareOrdinal(name, 0, path, slash + 1, length) != 0)
+                    return false;
+                current = current.parent;
+                if (slash <= 0)
+                    return slash < 0 || current == null;
+                end = slash;
+            }
+            return false;
         }
 
         /// <summary>

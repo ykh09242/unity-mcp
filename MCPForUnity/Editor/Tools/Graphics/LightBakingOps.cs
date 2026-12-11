@@ -113,7 +113,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(target))
                 return new ErrorResponse("'target' parameter is required (name or instanceID of a GameObject with ReflectionProbe).");
 
-            var selectionError = GraphicsHelpers.ResolveSceneTarget(target, out var go);
+            var selectionError = GraphicsHelpers.ResolveSceneTarget(p.GetRaw("target"), out var go);
             if (selectionError != null)
                 return selectionError;
 
@@ -456,7 +456,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(target))
                 return new ErrorResponse("'target' parameter is required (name or instanceID of a GameObject with LightProbeGroup).");
 
-            var selectionError = GraphicsHelpers.ResolveSceneTarget(target, out var go);
+            var selectionError = GraphicsHelpers.ResolveSceneTarget(p.GetRaw("target"), out var go);
             if (selectionError != null)
                 return selectionError;
 

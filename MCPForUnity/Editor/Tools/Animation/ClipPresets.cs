@@ -62,8 +62,9 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 string searchMethod = @params["searchMethod"]?.ToString();
                 var go = GameObjectLookup.FindMutationTarget(targetToken, searchMethod);
-                if (go != null)
-                    offset = go.transform.localPosition;
+                if (go == null)
+                    return new { success = false, message = "The supplied animation preset target was not found." };
+                offset = go.transform.localPosition;
             }
             var offsetToken = @params["offset"];
             if (offsetToken is JArray offsetArray && offsetArray.Count >= 3)

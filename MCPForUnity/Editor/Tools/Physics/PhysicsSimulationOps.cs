@@ -26,7 +26,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             }
             if (!PhysicsValidationOps.OptionalFloat(p, "step_size", Time.fixedDeltaTime, out float stepSize))
                 return new ErrorResponse("'step_size' must be a positive finite float.");
-            string targetStr = p.Get("target");
+            JToken target = p.GetRaw("target");
+            bool hasTarget = target != null && target.Type != JTokenType.Null && !string.IsNullOrEmpty(target.ToString());
             string searchMethod = p.Get("search_method");
             if (!GameObjectLookup.KnownSearchMethod(searchMethod).HasValue)
                 return new ErrorResponse($"Unknown search method '{searchMethod}'.");
@@ -38,8 +39,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                 return new ErrorResponse("'step_size' must be a positive finite float.");
 
             // Resolve the reported target before stepping: an ambiguous selector must fail before bodies move.
-            if (!string.IsNullOrEmpty(targetStr))
-                CollectTargetRigidbody(targetStr, searchMethod, dimension);
+            if (hasTarget)
+                CollectTargetRigidbody(target, searchMethod, dimension);
 
             int stepsExecuted = 0;
             if (dimension == "2d")
@@ -137,9 +138,9 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             // Collect rigidbody states after simulation
             List<object> rigidbodies;
-            if (!string.IsNullOrEmpty(targetStr))
+            if (hasTarget)
             {
-                rigidbodies = CollectTargetRigidbody(targetStr, searchMethod, dimension);
+                rigidbodies = CollectTargetRigidbody(target, searchMethod, dimension);
             }
             else
             {
@@ -195,16 +196,10 @@ namespace MCPForUnity.Editor.Tools.Physics
             }
         }
 
-        private static List<object> CollectTargetRigidbody(string targetStr, string searchMethod, string dimension)
+        private static List<object> CollectTargetRigidbody(JToken target, string searchMethod, string dimension)
         {
             var results = new List<object>();
-            GameObject go;
-            if (!string.IsNullOrEmpty(searchMethod))
-                go = GameObjectLookup.FindMutationTarget(JToken.FromObject(targetStr), searchMethod);
-            else if (int.TryParse(targetStr, out int instanceId) && GameObjectLookup.FindById(instanceId) is GameObject byId)
-                go = byId.activeInHierarchy ? byId : null;
-            else
-                go = GameObjectLookup.FindMutationTarget(JToken.FromObject(targetStr), "by_name");
+            GameObject go = PhysicsRigidbodyOps.FindReportedTarget(target, searchMethod);
             if (go == null)
                 return results;
 

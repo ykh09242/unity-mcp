@@ -105,15 +105,26 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return derivedTypes.Where(t => !t.IsAbstract && !t.IsGenericType).OrderBy(t => t.Name).ToList();
         }
 
-        internal static ErrorResponse ResolveSceneTarget(string selector, out GameObject target) =>
-            int.TryParse(selector, out _)
+        internal static ErrorResponse ResolveSceneTarget(JToken selector, out GameObject target) =>
+            selector?.Type == JTokenType.Integer || int.TryParse(selector?.ToString(), out _)
                 ? GameObjectLookup.ResolveMutationTarget(selector, "by_id", includeInactive: true, out target)
                 : GameObjectLookup.ResolveMutationTarget(selector, "by_path", includeInactive: false, out target);
 
         internal static Component FindVolume(JObject parameters, out ErrorResponse error, bool requireUnique = true)
         {
             error = null;
-            string target = new ToolParams(parameters).Get("target");
+            JToken selector = new ToolParams(parameters).GetRaw("target");
+            string target = selector?.Type == JTokenType.Null ? null : selector?.ToString();
+            if (
+                selector != null
+                && selector.Type != JTokenType.Null
+                && selector.Type != JTokenType.String
+                && (selector.Type != JTokenType.Integer || !int.TryParse(target, out _))
+            )
+            {
+                error = new ErrorResponse("'target' must be a volume path or a valid instance ID.");
+                return null;
+            }
             Component[] matches;
             if (int.TryParse(target, out int id))
             {

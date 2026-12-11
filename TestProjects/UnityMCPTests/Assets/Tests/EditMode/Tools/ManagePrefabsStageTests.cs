@@ -145,6 +145,53 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void StageComponentRemovalKeepsLiteralSlashNamesake()
+        {
+            var ordinary = new GameObject("MainSceneBody");
+            ordinary.AddComponent<Rigidbody>();
+            string path = CreateTestPrefab("StageSegments");
+            var opened = ToJObject(ManagePrefabs.HandleCommand(new JObject { ["action"] = "open_prefab_stage", ["prefabPath"] = path }));
+            Assert.IsTrue(opened.Value<bool>("success"), opened.ToString());
+            var root = PrefabStageUtility.GetCurrentPrefabStage().prefabContentsRoot;
+            try
+            {
+                foreach (bool explicitId in new[] { false, true })
+                {
+                    var request = new JObject { ["action"] = "get_rigidbody", ["target"] = ordinary.GetInstanceIDCompat() };
+                    if (explicitId)
+                        request["search_method"] = "by_id";
+                    var read = ToJObject(MCPForUnity.Editor.Tools.Physics.ManagePhysics.HandleCommand(request));
+                    Assert.IsFalse(read.Value<bool>("success"), read.ToString());
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(ordinary);
+            }
+            GameObject Child(GameObject parent, string name)
+            {
+                var child = new GameObject(name);
+                StageUtility.PlaceGameObjectInCurrentStage(child);
+                child.transform.SetParent(parent.transform);
+                return child;
+            }
+            var decoy = Child(root, "Rig/Arm").AddComponent<BoxCollider>();
+            var intended = Child(Child(root, "Rig"), "Arm").AddComponent<BoxCollider>();
+            var removed = ToJObject(
+                ManageComponents.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "remove",
+                        ["componentType"] = "UnityEngine.BoxCollider",
+                        ["target"] = new JObject { ["find"] = "Rig/Arm", ["method"] = "by_path" },
+                    }
+                )
+            );
+            Assert.IsTrue(removed.Value<bool>("success"), removed.ToString());
+            Assert.IsTrue(intended == null && decoy != null);
+        }
+
+        [Test]
         public void OpenPrefabStage_AcceptsPathAlias()
         {
             string prefabPath = CreateTestPrefab("AliasRoot");

@@ -207,7 +207,11 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             if (!string.IsNullOrEmpty(targetStr))
             {
-                GameObject go = GameObjectLookup.FindMutationTarget(@params["target"], searchMethod ?? "by_name", true);
+                GameObject go = GameObjectLookup.FindMutationTarget(
+                    @params["target"],
+                    searchMethod ?? (@params["target"].Type == JTokenType.String ? "by_name" : null),
+                    true
+                );
                 if (go == null)
                     return new ErrorResponse($"Target GameObject '{targetStr}' not found.");
 

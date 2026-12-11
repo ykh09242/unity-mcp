@@ -53,10 +53,26 @@ namespace MCPForUnity.Editor.Tools.Animation
                 GameObject root = null;
                 if (request["target"] != null)
                 {
-                    string rootMethod = (string)request["searchMethod"];
-                    if (!string.IsNullOrEmpty(rootMethod) && rootMethod != "by_id_or_name_or_path" && !GameObjectLookup.KnownSearchMethod(rootMethod).HasValue)
-                        throw new ArgumentException($"Unknown search method '{rootMethod}'.");
-                    root = ObjectResolver.ResolveGameObject(request["target"], rootMethod);
+                    var selector = request["target"];
+                    string method = GameObjectLookup.InstructionSearchMethod(selector as JObject, (string)request["searchMethod"]);
+                    if (
+                        !string.IsNullOrEmpty(method)
+                        && !string.Equals(method, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase)
+                        && !GameObjectLookup.KnownSearchMethod(method).HasValue
+                    )
+                        throw new ArgumentException($"Unknown search method '{method}'.");
+                    string find = (selector as JObject)?["find"]?.ToString();
+                    string asset = find == null ? null : AssetPathUtility.NormalizeSeparators(find);
+                    root =
+                        asset != null
+                        && asset.StartsWith("Assets/", StringComparison.Ordinal)
+                        && (
+                            string.IsNullOrEmpty(method)
+                            || method.Equals("by_path", StringComparison.OrdinalIgnoreCase)
+                            || method.Equals("by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase)
+                        )
+                            ? AssetDatabase.LoadAssetAtPath<GameObject>(AssetPathUtility.GetContainedAssetPath(asset))
+                            : GameObjectLookup.FindMutationTarget(selector, method, includeInactive: true);
                     if (root == null)
                         throw new ArgumentException("Animation binding root was not found.");
                 }

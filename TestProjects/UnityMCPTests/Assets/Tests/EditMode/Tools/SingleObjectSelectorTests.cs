@@ -1,8 +1,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Tools.Animation;
 using MCPForUnity.Editor.Tools.Capabilities;
 using MCPForUnity.Editor.Tools.Graphics;
+using MCPForUnity.Editor.Tools.Vfx;
 using MCPForUnity.Runtime.Helpers;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json;
@@ -28,6 +31,269 @@ namespace MCPForUnityTests.Editor.Tools
         private string root;
         private string folder;
         private string folderGuid;
+
+        [TestCase("2147483648")]
+        [TestCase("{find:2147483648}")]
+        [TestCase("{find:false}")]
+        [TestCase("{find:[]}")]
+        [TestCase("[]")]
+        public void ParticleCreateRefusesNonscalarSelectorsBeforeCreatingRoots(string json)
+        {
+            int roots = scene.rootCount;
+            bool dirty = scene.isDirty;
+            var result = JObject.FromObject(ManageVFX.HandleCommand(new JObject { ["action"] = "particle_create", ["target"] = JToken.Parse(json) }));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(roots, scene.rootCount);
+            Assert.AreEqual(dirty, scene.isDirty);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OutOfRangeIntegersRequireAnExplicitNameMethod(bool nested)
+        {
+            var named = new GameObject("2147483648");
+            try
+            {
+                JToken selector = nested ? (JToken)new JObject { ["find"] = 2147483648L } : new JValue(2147483648L);
+                Assert.IsNull(GameObjectLookup.FindMutationTarget(selector, null));
+                Assert.AreSame(named, GameObjectLookup.FindMutationTarget(selector, "by_name"));
+                var call = new JObject { ["action"] = "particle_create", ["target"] = selector };
+                Assert.IsFalse(JObject.FromObject(ManageVFX.HandleCommand(call)).Value<bool>("success"));
+                Assert.IsNull(named.GetComponent<ParticleSystem>());
+                call["searchMethod"] = "by_name";
+                Assert.IsTrue(JObject.FromObject(ManageVFX.HandleCommand(call)).Value<bool>("success"));
+                Assert.IsNotNull(named.GetComponent<ParticleSystem>());
+            }
+            finally
+            {
+                Object.DestroyImmediate(named);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ParticleOuterMethod(bool objectShaped)
+        {
+            var named = new GameObject("Player");
+            var tagged = new GameObject("DecemberTagged");
+            tagged.tag = "Player";
+            try
+            {
+                JToken selector = objectShaped ? (JToken)new JObject { ["find"] = "Player" } : new JValue("Player");
+                var result = JObject.FromObject(
+                    ManageVFX.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "particle_create",
+                            ["target"] = selector,
+                            ["searchMethod"] = "by_tag",
+                        }
+                    )
+                );
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.IsTrue(
+                    tagged.GetComponent<ParticleSystem>() != null && named.GetComponent<ParticleSystem>() == null,
+                    "named=" + (named.GetComponent<ParticleSystem>() != null) + ",tagged=" + (tagged.GetComponent<ParticleSystem>() != null)
+                );
+            }
+            finally
+            {
+                Object.DestroyImmediate(named);
+                Object.DestroyImmediate(tagged);
+            }
+        }
+
+        [Test]
+        public void ComponentAndRigidbodyWritesPreserveSelectorTypes()
+        {
+            var literal = new GameObject("False");
+            var numeric = new GameObject("2147483648");
+            try
+            {
+                var collider = literal.AddComponent<BoxCollider>();
+                var body = numeric.AddComponent<Rigidbody>();
+                var remove = new JObject
+                {
+                    ["action"] = "remove",
+                    ["componentType"] = "UnityEngine.BoxCollider",
+                    ["target"] = new JObject { ["find"] = false, ["method"] = "by_path" },
+                };
+                Assert.IsFalse(JObject.FromObject(MCPForUnity.Editor.Tools.ManageComponents.HandleCommand(remove)).Value<bool>("success"));
+                Assert.IsNotNull(collider);
+                remove["target"]["find"] = "False";
+                Assert.IsTrue(JObject.FromObject(MCPForUnity.Editor.Tools.ManageComponents.HandleCommand(remove)).Value<bool>("success"));
+                Assert.IsTrue(collider == null);
+                var config = new JObject
+                {
+                    ["action"] = "configure_rigidbody",
+                    ["target"] = 2147483648L,
+                    ["properties"] = new JObject { ["mass"] = 13 },
+                };
+                Assert.IsFalse(JObject.FromObject(MCPForUnity.Editor.Tools.Physics.ManagePhysics.HandleCommand(config)).Value<bool>("success"));
+                Assert.AreEqual(1, body.mass);
+                config["search_method"] = "by_name";
+                Assert.IsTrue(JObject.FromObject(MCPForUnity.Editor.Tools.Physics.ManagePhysics.HandleCommand(config)).Value<bool>("success"));
+                Assert.AreEqual(13, body.mass);
+                var check = new JObject { ["action"] = "validate", ["target"] = 2147483648L };
+                Assert.IsFalse(JObject.FromObject(MCPForUnity.Editor.Tools.Physics.ManagePhysics.HandleCommand(check)).Value<bool>("success"));
+                check["target"] = "2147483648";
+                Assert.IsTrue(JObject.FromObject(MCPForUnity.Editor.Tools.Physics.ManagePhysics.HandleCommand(check)).Value<bool>("success"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(literal);
+                Object.DestroyImmediate(numeric);
+            }
+        }
+
+        [TestCase("by_tag", true)]
+        [TestCase("by_name", false)]
+        [TestCase("unknown", false)]
+        public void ParticleBatchBindsBothSelectorMethods(string inner, bool success)
+        {
+            MCPForUnity.Editor.Tools.CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_vfx");
+            var named = new GameObject("Player");
+            var discovery = MCPForUnity.Editor.Services.MCPServiceLocator.ToolDiscovery;
+            bool wasEnabled = discovery.IsToolEnabled("manage_vfx");
+            discovery.SetToolEnabled("manage_vfx", true);
+            var tagged = new GameObject("TaggedBatchTarget") { tag = "Player" };
+            try
+            {
+                var parameters = new JObject
+                {
+                    ["action"] = "particle_create",
+                    ["target"] = new JObject { ["find"] = "Player", ["method"] = inner },
+                    ["search_method"] = "by_tag",
+                };
+                var result = JObject.FromObject(
+                    MCPForUnity
+                        .Editor.Tools.BatchExecute.HandleCommand(
+                            new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_vfx", ["params"] = parameters }) }
+                        )
+                        .GetAwaiter()
+                        .GetResult()
+                );
+                Assert.AreEqual(success, result.SelectToken("data.results[0].result.success")?.Value<bool>(), result.ToString());
+                Assert.IsNull(named.GetComponent<ParticleSystem>());
+                Assert.AreEqual(success, tagged.GetComponent<ParticleSystem>() != null);
+            }
+            finally
+            {
+                Object.DestroyImmediate(named);
+                Object.DestroyImmediate(tagged);
+                discovery.SetToolEnabled("manage_vfx", wasEnabled);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ClipPresetUsesExplicitOffsetAndRefusesPersistentTarget(bool prefab)
+        {
+            CreateFolder();
+            var path = folder + "/ScopedBounce.anim";
+            var p = new JObject
+            {
+                ["action"] = "clip_create_preset",
+                ["preset"] = "bounce",
+                ["clipPath"] = path,
+                ["offset"] = new JArray(2, 7, 11),
+            };
+            if (prefab)
+            {
+                var saved = PrefabUtility.SaveAsPrefabAsset(first, folder + "/Owned.prefab");
+                p["target"] = saved.GetInstanceIDCompat();
+                p["searchMethod"] = "by_id";
+            }
+            var response = JObject.FromObject(ManageAnimation.HandleCommand(p));
+            Assert.AreEqual(!prefab, response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(!prefab, File.Exists(path));
+            if (!prefab)
+            {
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+                var curve = AnimationUtility.GetEditorCurve(clip, AnimationUtility.GetCurveBindings(clip).Single(b => b.propertyName.EndsWith(".y")));
+                Assert.AreEqual(7, curve.Evaluate(0));
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ClipTargets(bool supplyMissing)
+        {
+            CreateFolder();
+            var path = folder + "/Bounce.anim";
+            var pr = new JObject
+            {
+                ["action"] = "clip_create_preset",
+                ["preset"] = "bounce",
+                ["clipPath"] = path,
+            };
+            if (supplyMissing)
+                pr["target"] = "Missing" + Guid.NewGuid().ToString("N");
+            var rep = JObject.FromObject(ManageAnimation.HandleCommand(pr));
+            bool saved = File.Exists(path);
+            Assert.IsTrue(
+                rep.Value<bool>("success") == !supplyMissing && saved == !supplyMissing,
+                "success=" + rep.Value<bool>("success") + ",clip on disk=" + saved + ",message=" + rep.Value<string>("message")
+            );
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ExplicitPathRequiresRealTransformSegments(bool active)
+        {
+            string parentName = root + "Segments";
+            var flat = new GameObject(parentName + "/Leaf");
+            var parent = new GameObject(parentName);
+            try
+            {
+                flat.SetActive(active);
+                string path = "/" + flat.name;
+                Assert.IsFalse(GameObjectLookup.MatchesPath(flat, path));
+                var child = Child(parent, "Leaf");
+                child.SetActive(active);
+                Assert.IsTrue(GameObjectLookup.MatchesPath(child, path));
+                Assert.AreSame(child, GameObjectLookup.FindMutationTarget(new JValue(path), "by_path", includeInactive: !active));
+                Assert.AreSame(flat, GameObjectLookup.FindMutationTarget(new JValue(flat.name), "by_name", includeInactive: !active));
+                var decoy = flat.AddComponent<BoxCollider>();
+                var intended = child.AddComponent<BoxCollider>();
+                child.SetActive(true);
+                var removed = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ManageComponents.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "remove",
+                            ["componentType"] = "UnityEngine.BoxCollider",
+                            ["target"] = new JObject { ["find"] = flat.name, ["method"] = "by_path" },
+                        }
+                    )
+                );
+                Assert.IsTrue(removed.Value<bool>("success"), removed.ToString());
+                Assert.IsTrue(intended == null && decoy != null);
+                Assert.AreEqual(decoy.GetInstanceIDCompat(), flat.GetComponent<BoxCollider>().GetInstanceIDCompat());
+                int id = child.GetInstanceIDCompat();
+                child.SetActive(active);
+                var deleted = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.GameObjects.ManageGameObject.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "delete",
+                            ["target"] = path,
+                            ["searchMethod"] = "by_path",
+                        }
+                    )
+                );
+                Assert.IsTrue(deleted.Value<bool>("success"), deleted.ToString());
+                Assert.IsTrue(child == null && flat != null && decoy != null);
+                StringAssert.Contains(id.ToString(), deleted.ToString());
+            }
+            finally
+            {
+                Object.DestroyImmediate(flat);
+                Object.DestroyImmediate(parent);
+            }
+        }
 
         [OneTimeSetUp]
         public void PrepareRunner() => fixture.PrepareRunnerBootstrap();

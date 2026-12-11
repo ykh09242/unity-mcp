@@ -204,7 +204,10 @@ namespace MCPForUnity.Editor.Tools.GameObjects
         )
         {
             List<GameObject> results = new List<GameObject>();
-            string searchTerm = findParams?["searchTerm"]?.ToString() ?? targetToken?.ToString();
+            JToken termToken = findParams?["searchTerm"] ?? targetToken;
+            if (termToken != null && termToken.Type != JTokenType.Null && termToken.Type != JTokenType.String && termToken.Type != JTokenType.Integer)
+                return results;
+            string searchTerm = termToken?.ToString();
             bool searchInChildren = findParams?["searchInChildren"]?.ReadScalar<bool?>() ?? false;
             bool searchInactive = findParams?["searchInactive"]?.ReadScalar<bool?>() ?? false;
 
@@ -338,6 +341,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         }
                     }
 
+                    if (termToken?.Type == JTokenType.Integer)
+                        break;
                     // Legacy mixed lookups prefer the first path; single edits need all competing paths before choosing a target.
                     var paths = GetAllSceneObjects(true).Where(go => GameObjectLookup.MatchesPath(go, searchTerm));
                     AddMatches(results, paths, requireUniqueTarget, limit);

@@ -751,7 +751,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     .SelectMany(root => root.GetComponentsInChildren<Transform>(includeInactive))
                     .Select(transform => transform.gameObject)
                     .Where(go => includeInactive || go.activeInHierarchy)
-                    .Where(go => isPath ? GameObjectLookup.GetGameObjectPath(go) == path : go.name == target)
+                    .Where(go => isPath ? GameObjectLookup.MatchesPath(go, "/" + path) : go.name == target)
                     .Distinct()
                     .Take(2)
                     .ToList();

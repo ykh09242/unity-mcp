@@ -679,6 +679,15 @@ namespace MCPForUnity.Editor.Tools
             if (targetToken == null)
                 return null;
 
+            if (targetToken is JObject instruction)
+            {
+                searchMethod = GameObjectLookup.InstructionSearchMethod(instruction, searchMethod);
+                targetToken = instruction["find"];
+                if (targetToken == null || targetToken.Type == JTokenType.Null)
+                    return null;
+            }
+            if (targetToken.Type != JTokenType.String && targetToken.Type != JTokenType.Integer)
+                throw new ArgumentException("Target must be a GameObject name, hierarchy path or instance ID.");
             if (string.Equals(searchMethod, "by_path", StringComparison.OrdinalIgnoreCase))
             {
                 var paths = FindHierarchyPaths(targetToken.ToString(), 2);
@@ -688,15 +697,15 @@ namespace MCPForUnity.Editor.Tools
             }
             // An explicit instance ID is unambiguous; every other method must name exactly one object.
             if (string.Equals(searchMethod, "by_id", StringComparison.OrdinalIgnoreCase))
-                return GameObjectLookup.FindByTarget(targetToken, searchMethod, true);
+                return int.TryParse(targetToken.ToString(), out int id) ? GameObjectLookup.FindById(id) : null;
             if (!string.IsNullOrEmpty(searchMethod))
                 return GameObjectLookup.FindMutationTarget(targetToken, searchMethod, true);
 
             // Try instance ID first
             if (targetToken.Type == JTokenType.Integer)
             {
-                int instanceId = targetToken.ReadScalar<int>();
-                return GameObjectLookup.FindById(instanceId);
+                // Each operation calls EnsureTarget on the resolved object so an ineligible ID keeps its invalid_target response.
+                return int.TryParse(targetToken.ToString(), out int implicitId) ? GameObjectLookup.FindById(implicitId) : null;
             }
 
             string targetStr = targetToken.ToString();

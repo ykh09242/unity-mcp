@@ -19,11 +19,6 @@ FIRST_MATCH_CALL = re.compile(
 # Relative path -> (call count, reason the contract differs from a unique write target).
 CLASSIFIED = {
     "Helpers/ObjectResolver.cs": (2, "the resolver's own implementation"),
-    "Tools/ManageComponents.cs": (1, "explicit by_id branch; an instance ID cannot be ambiguous"),
-    "Tools/Animation/ClipRoundTrip.cs": (
-        1,
-        "read-only curve binding root; asset roots are valid, unknown methods refused",
-    ),
     "Tools/Terrain/TerrainState.cs": (
         1,
         "methods restricted; writes bound to a revision holding the IDs",
@@ -61,3 +56,14 @@ def test_first_match_resolver_callers_are_classified():
         "Classify each new first-match resolver caller or route it through FindMutationTarget: "
         f"found {callers}, expected {expected}"
     )
+
+
+def test_mutation_resolver_receives_the_original_selector_type():
+    bad = []
+    for path in EDITOR.rglob("*.cs"):
+        if re.search(
+            r"GameObjectLookup\.ResolveMutationTarget\(\s*\w+\.ToString\(",
+            path.read_text(encoding="utf-8-sig"),
+        ):
+            bad.append(path.relative_to(EDITOR).as_posix())
+    assert not bad, f"Pass the original JToken before selecting a mutation target: {bad}"

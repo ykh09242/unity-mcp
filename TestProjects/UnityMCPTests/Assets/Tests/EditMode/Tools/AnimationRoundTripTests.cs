@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Tools.Animation;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -64,6 +65,48 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         private JObject Curves() => Data(Send("clip_get_curves", new JObject { ["page_size"] = 100 }, clipPath));
+
+        [Test]
+        public void ClipReadResolvesExplicitSceneNamesAndExactPrefabWithNamesake()
+        {
+            string path = folder + "/Binding.prefab";
+            var named = new GameObject(path);
+            var duplicate = new GameObject(path);
+            try
+            {
+                var firstChild = new GameObject("Link").transform;
+                var secondChild = new GameObject("Link").transform;
+                firstChild.SetParent(named.transform);
+                secondChild.SetParent(duplicate.transform);
+                var binding = EditorCurveBinding.FloatCurve("Link", typeof(Transform), "m_LocalPosition.x");
+                AnimationUtility.SetEditorCurve(clip, binding, new AnimationCurve(new Keyframe(0, 1)));
+                AssetDatabase.SaveAssetIfDirty(clip);
+                var prefab = PrefabUtility.SaveAsPrefabAsset(named, path);
+                JObject ReadRoot(JToken selector, string method = null)
+                {
+                    var options = new JObject { ["target"] = selector };
+                    if (method != null)
+                        options["searchMethod"] = method;
+                    return Send("clip_get_curves", options, clipPath);
+                }
+                Assert.IsFalse(ReadRoot(new JObject { ["find"] = path }, "by_name").Value<bool>("success"));
+                var asset = Data(ReadRoot(new JObject { ["find"] = path }));
+                Assert.AreEqual(prefab.GetInstanceIDCompat(), asset.SelectTokens("$..binding_root_instance_id").First().Value<int>());
+                var exact = Data(ReadRoot(new JValue(duplicate.GetInstanceIDCompat()), "by_id"));
+                Assert.AreEqual(duplicate.GetInstanceIDCompat(), exact.SelectTokens("$..binding_root_instance_id").First().Value<int>());
+                int ChildId(JObject data) =>
+                    data.SelectTokens("$..animated_object_instance_id").First(id => (string)id.Parent.Parent["path"] == "Link").Value<int>();
+                Assert.AreEqual(prefab.transform.Find("Link").GetInstanceIDCompat(), ChildId(asset));
+                Assert.AreEqual(secondChild.GetInstanceIDCompat(), ChildId(exact));
+                Assert.AreEqual(firstChild.GetInstanceIDCompat(), ChildId(Data(ReadRoot(named.GetInstanceIDCompat(), "by_id"))));
+                Assert.IsFalse(ReadRoot(new JObject { ["find"] = path, ["method"] = "invalid" }).Value<bool>("success"));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(named);
+                UnityEngine.Object.DestroyImmediate(duplicate);
+            }
+        }
 
         [TestCase("clip_set_curve")]
         [TestCase("clip_set_vector_curve")]

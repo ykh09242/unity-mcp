@@ -404,7 +404,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(target))
                 return new ErrorResponse("'target' (light GameObject name or instance ID) is required.");
 
-            var selectionError = GraphicsHelpers.ResolveSceneTarget(target, out var go);
+            var selectionError = GraphicsHelpers.ResolveSceneTarget(targetToken, out var go);
             if (selectionError != null)
                 return selectionError;
 

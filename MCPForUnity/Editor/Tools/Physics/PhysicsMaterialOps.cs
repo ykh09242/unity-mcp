@@ -92,7 +92,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             string colliderType = p.Get("collider_type");
             int? componentIndex = ParamCoercion.CoerceIntNullable(p.GetRaw("componentIndex") ?? p.GetRaw("component_index"));
 
-            var selectionError = GameObjectLookup.ResolveMutationTarget(targetToken.ToString(), searchMethod, includeInactive: false, out var go);
+            var selectionError = GameObjectLookup.ResolveMutationTarget(targetToken, searchMethod, includeInactive: false, out var go);
             if (selectionError != null)
                 return selectionError;
 

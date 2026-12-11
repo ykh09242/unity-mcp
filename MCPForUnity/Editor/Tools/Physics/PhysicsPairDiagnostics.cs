@@ -125,7 +125,7 @@ namespace MCPForUnity.Editor.Tools.Physics
                 throw new ArgumentException("Pair search methods must be by_id, by_name or by_path.");
             string term = token.ToString();
             GameObject go;
-            if (method == "by_id" || method == null && int.TryParse(term, out _))
+            if (method == "by_id" || method == null && (token.Type == JTokenType.Integer || int.TryParse(term, out _)))
             {
                 go = int.TryParse(term, out int id) ? GameObjectLookup.FindById(id) : null;
                 if (go == null || EditorUtility.IsPersistent(go) || !go.scene.IsValid() || !go.scene.isLoaded)
