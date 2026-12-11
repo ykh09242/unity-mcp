@@ -26,7 +26,12 @@ from services.tools.preflight import RefreshIfDirty, preflight
 from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import lost_test_job_read, unobserved_test_job, wait_for_test_job
-from services.test_selectors import native_run_mode, validate_test_selectors
+from services.test_selectors import (
+    TERMINAL_TEST_STATUSES,
+    checked_test_job_observation,
+    native_run_mode,
+    validate_test_selectors,
+)
 import transport.unity_transport as unity_transport
 from transport.legacy.unity_connection import (
     async_send_command_with_retry,
@@ -38,7 +43,6 @@ from utils import focus_nudge
 from utils.focus_nudge import nudge_unity_focus, should_nudge
 
 logger = logging.getLogger(__name__)
-TERMINAL_TEST_STATUSES = frozenset({"succeeded", "failed", "cancelled", "inconclusive"})
 
 # Strong references to background fire-and-forget tasks to prevent premature GC.
 _background_tasks: set[asyncio.Task] = set()
@@ -773,8 +777,10 @@ async def get_test_job(
             params,
             **({"user_id": user_id} if config.http_remote_hosted else {}),
         )
-        if wait_timeout and isinstance(response, MCPResponse):
+        if isinstance(response, MCPResponse):
             response = response.model_dump()
+        if isinstance(response, dict):
+            response = checked_test_job_observation(response, job_id)
         return response, observation_order
 
     # Both ordinary execution and Tasks use this same existing wait loop.

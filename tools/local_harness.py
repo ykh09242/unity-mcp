@@ -167,6 +167,7 @@ class LegOutcome:
     detail: str = ""
     exit_code: int = 0
     junit_suite: JUnitSuite | None = None
+    terminal_status: str | None = None
 
 
 # ===========================================================================
@@ -1611,6 +1612,7 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             max_retries=max_retries,
             retry_ms=retry_ms,
             retry_on_reload=False,
+            deadline=deadline,
         )
         reply = send("get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts)
         if hasattr(reply, "model_dump"):
@@ -1680,6 +1682,8 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
         }
         if imports:
             params.update(force_recompile=True, compile_id=compile_id)
+        if time.monotonic() >= deadline:
+            return {"status": "unavailable", "reason": "source_admission_deadline"}
         answer = send("refresh_unity", params, **{**opts, "max_retries": 0})
         if hasattr(answer, "model_dump"):
             answer = answer.model_dump()
@@ -1699,6 +1703,8 @@ def _start_utf(
     deadline: float | None = None,
 ) -> tuple[str | None, dict[str, Any] | Any]:
     """Issue run_tests; return (job_id, raw_start_response). Gates on result.success."""
+    if deadline is None:
+        deadline = time.monotonic() + 300
     params: dict[str, Any] = {"mode": mode, "includeFailedTests": True}
     if init_timeout_ms is not None:
         params["initTimeout"] = init_timeout_ms
@@ -1709,7 +1715,7 @@ def _start_utf(
             instance_id,
             max_retries,
             retry_ms,
-            deadline if deadline is not None else time.monotonic() + 300,
+            deadline,
         )
     except Exception as exc:
         return None, {"error": f"Test source observation unavailable: {exc}"}
@@ -1727,6 +1733,8 @@ def _start_utf(
     # tests_running back-off: a "tests already running" reply is an ErrorResponse
     # (success:false), so it must be detected BEFORE the _ok() gate, not after.
     for _ in range(5):
+        if time.monotonic() >= deadline:
+            return None, {"error": "test_start_deadline", "dispatch": "not_dispatched"}
         try:
             start = send(
                 "run_tests",
@@ -1735,6 +1743,7 @@ def _start_utf(
                 max_retries=0,
                 retry_ms=retry_ms,
                 retry_on_reload=False,
+                deadline=deadline,
             )
         except Exception as exc:
             return identity, {
@@ -1756,7 +1765,7 @@ def _start_utf(
             err = start.get("error") or start.get("code") or _dig(start, "error")
         if err == "tests_running" and _dig(start, "test_job_created") is False:
             back = _dig(start, "retry_after_ms") or 1000
-            time.sleep(min(float(back) / 1000.0, 5.0))
+            time.sleep(max(0.0, min(float(back) / 1000.0, 5.0, deadline - time.monotonic())))
             continue
         if not _ok(start):
             refused = (
@@ -1807,6 +1816,9 @@ def _poll_utf(
     non-terminal (keep polling). Returns the last response (terminal or a wedge
     marker dict when the deadline expires).
     """
+    _ensure_src_on_path()
+    from services.test_selectors import checked_test_job_observation, TERMINAL_TEST_STATUSES
+
     while time.monotonic() < deadline:
         try:
             # Running jobs have no result payload. Request complete rows for the terminal
@@ -1814,6 +1826,7 @@ def _poll_utf(
             poll = send(
                 "get_test_job",
                 {"job_id": job_id, "includeDetails": True},
+                deadline=deadline,
                 instance_id=instance_id,
                 max_retries=max_retries,
                 retry_ms=retry_ms,
@@ -1823,20 +1836,42 @@ def _poll_utf(
             # Unity blocks its main thread while running tests, so get_test_job can
             # time out mid-run. That is NOT terminal -- keep polling until the editor
             # frees up or the deadline expires (rather than crashing the harness).
-            time.sleep(2)
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
             continue
+        if hasattr(poll, "model_dump"):
+            poll = poll.model_dump()
         if not isinstance(poll, dict):
-            time.sleep(2)
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
             continue
         reason = _dig(poll, "reason")
         hint = _dig(poll, "hint")
-        if reason == "reloading" or hint == "retry":
-            time.sleep(2)
+        lost = poll.get("data")
+        lost_read = (
+            poll.get("success") is False
+            and isinstance(lost, dict)
+            and lost.get("reason") == "outcome_unknown"
+            and lost.get("command") == "get_test_job"
+        )
+        if reason == "reloading" or hint == "retry" or lost_read:
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
             continue
-        status = _dig(poll, "status")
-        if status in ("succeeded", "failed", "inconclusive"):
-            return poll
-        time.sleep(2)
+        inner = _result(poll) if poll.get("status") == "success" else poll
+        if (
+            not _ok(poll)
+            or not _completed_probe_envelope(poll)
+            or not _completed_probe_envelope(inner)
+        ):
+            return {
+                "success": False,
+                "error": "Test job observation was not confirmed.",
+                "data": {"job_id": job_id},
+            }
+        checked = checked_test_job_observation(inner, job_id)
+        if checked.get("success") is False:
+            return checked
+        if checked["data"].get("status") in TERMINAL_TEST_STATUSES:
+            return checked
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
     return {"_wedge": True}
 
 
@@ -1844,8 +1879,16 @@ def _outcome_from_terminal(
     name: str, mode: str, terminal: dict[str, Any] | Any, blocking: bool
 ) -> LegOutcome:
     """Map a terminal get_test_job response into a LegOutcome + JUnit suite."""
-    status = _dig(terminal, "status")
     suite = JUnitSuite(name=name)
+    if isinstance(terminal, dict) and terminal.get("success") is False:
+        detail = terminal.get("error") or "Test job observation failed."
+        suite.cases.append(JUnitCase(name=f"{mode}.observation", failure=detail))
+        return LegOutcome(
+            name, "fail", blocking=blocking, detail=detail, exit_code=1, junit_suite=suite
+        )
+    data = terminal.get("data", {}) if isinstance(terminal, dict) else {}
+    data = data if isinstance(data, dict) else {}
+    status = data.get("status")
 
     if isinstance(terminal, dict) and terminal.get("_wedge"):
         suite.cases.append(
@@ -1860,7 +1903,7 @@ def _outcome_from_terminal(
             junit_suite=suite,
         )
 
-    result = _dig(terminal, "result")
+    result = data.get("result")
     if status == "succeeded" or (status in ("failed", "inconclusive") and isinstance(result, dict)):
         summary = (result.get("summary") if isinstance(result, dict) else None) or {}
 
@@ -1921,7 +1964,7 @@ def _outcome_from_terminal(
                 junit_suite=suite,
             )
         if status == "failed":
-            return invalid_results(str(_dig(terminal, "error") or "test job failed"))
+            return invalid_results(str(data.get("error") or "test job failed"))
         if counts["inconclusive"] or status == "inconclusive":
             return LegOutcome(
                 name,
@@ -1943,8 +1986,11 @@ def _outcome_from_terminal(
         )
 
     # Initialization/runtime failures may have no result: surface error + capped failures.
-    error = _dig(terminal, "error") or "test job failed"
-    failures = _dig(terminal, "failures_so_far") or []
+    error = data.get("error") or (
+        "test job cancelled" if status == "cancelled" else "test job failed"
+    )
+    progress = data.get("progress")
+    failures = progress.get("failures_so_far", []) if isinstance(progress, dict) else []
     detail = str(error)
     fail_text = detail
     if isinstance(failures, list) and failures:
@@ -1955,7 +2001,13 @@ def _outcome_from_terminal(
                 )
     suite.cases.append(JUnitCase(name=f"{mode}.job", failure=fail_text))
     return LegOutcome(
-        name, "fail", blocking=blocking, detail=detail, exit_code=1, junit_suite=suite
+        name,
+        "fail",
+        blocking=blocking,
+        detail=detail,
+        exit_code=1,
+        junit_suite=suite,
+        terminal_status=status,
     )
 
 
@@ -2003,8 +2055,9 @@ def _ensure_clean_editmode(
     while time.monotonic() < end:
         try:
             resp = send(
-                "get_test_job",
-                {"job_id": ""},
+                "get_editor_state",
+                {},
+                deadline=deadline,
                 instance_id=instance_id,
                 max_retries=max_retries,
                 retry_ms=retry_ms,
@@ -2014,9 +2067,32 @@ def _ensure_clean_editmode(
             # Editor busy/unresponsive; best-effort wait, treat as still settling.
             time.sleep(min(2, max(0, end - time.monotonic())))
             continue
-        status = _dig(resp, "status")
-        if status not in ("running",):
-            return time.monotonic() < end
+        if hasattr(resp, "model_dump"):
+            resp = resp.model_dump()
+        inner = (
+            _result(resp) if isinstance(resp, dict) and resp.get("status") == "success" else resp
+        )
+        data = (
+            inner.get("data")
+            if _ok(resp) and _completed_probe_envelope(resp) and _completed_probe_envelope(inner)
+            else None
+        )
+        if isinstance(data, dict):
+            activity = data.get("activity")
+            editor = data.get("editor")
+            play = editor.get("play_mode") if isinstance(editor, dict) else None
+            tests = data.get("tests")
+            if (
+                isinstance(activity, dict)
+                and activity.get("phase") == "idle"
+                and isinstance(play, dict)
+                and play.get("is_playing") is False
+                and play.get("is_changing") is False
+                and isinstance(tests, dict)
+                and tests.get("is_running") is False
+                and tests.get("native_control_unreleased", False) is False
+            ):
+                return time.monotonic() < end
         time.sleep(min(2, max(0, end - time.monotonic())))
     return False
 
@@ -2081,7 +2157,7 @@ def run_playmode_with_retry(
 
     error_text = (first.detail or "").lower()
     can_rerun = ("failed to initialize" in error_text) or ("wedge" in error_text)
-    if not can_rerun:
+    if first.terminal_status == "cancelled" or not can_rerun or time.monotonic() >= deadline:
         return first
 
     if before_retry is not None:
@@ -2090,7 +2166,9 @@ def run_playmode_with_retry(
     # A wedge may need the editor relaunched (respecting the socket-release delay).
     inst = instance_id
     if "wedge" in error_text and relaunch is not None:
-        time.sleep(SOCKET_RELEASE_MS / 1000.0)
+        time.sleep(min(SOCKET_RELEASE_MS / 1000.0, max(0, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            return first
         inst = relaunch()
 
     second = attempt(inst)

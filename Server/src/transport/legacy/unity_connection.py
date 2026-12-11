@@ -1388,6 +1388,17 @@ class UnityConnection:
                             observed=True,
                             cause="observed",
                         )
+                    if (
+                        wire_reply.payload.get("status") == "success"
+                        and command_type in {"get_test_job", "get_editor_state", "get_compile_job"}
+                        and any(
+                            key in wire_reply.payload for key in ("_mcp_status", "error", "success")
+                        )
+                    ):
+                        from services.test_selectors import _capability_envelope_ok
+
+                        if not _capability_envelope_ok(wire_reply.payload):
+                            return {"success": False, "error": "invalid_job_observation_response"}
                     if reply is not wire_reply:
                         return resp
                     if resp.get("status") == "error":
@@ -2621,6 +2632,7 @@ def send_command_with_retry(
     retry_ms: int | None = None,
     retry_on_reload: bool = True,
     _progress: ProgressSink | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any] | MCPResponse:
     """Send a command to a Unity instance, waiting politely through Unity reloads.
 
@@ -2639,7 +2651,9 @@ def send_command_with_retry(
     Uses config.reload_retry_ms and config.reload_max_retries by default. Preserves the
     structured failure if retries are exhausted.
     """
-    deadline = _command_deadline(command_type, params)
+    policy_deadline = _command_deadline(command_type, params)
+    if policy_deadline is not None:
+        deadline = policy_deadline if deadline is None else min(deadline, policy_deadline)
     connection = None
     expected_generation = None
     resume_owner = CommandResumeOwner(deadline)

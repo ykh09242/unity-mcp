@@ -294,7 +294,12 @@ def project_observation(kind: JobKind, job_id: str, response) -> dict:
         response = response.model_dump(exclude_none=True)
     # Direct HTTP reads retain the transport envelope; its success only
     # acknowledges the query, never completion of the enclosed native job.
-    response = normalize_unity_response(response)
+    if kind == "test":
+        from services.test_selectors import normalize_job_probe
+
+        response = normalize_job_probe(response)
+    else:
+        response = normalize_unity_response(response)
     if not isinstance(response, dict):
         return unavailable("invalid_job_observation")
     data = response.get("data")

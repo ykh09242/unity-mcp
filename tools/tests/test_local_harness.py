@@ -848,7 +848,11 @@ class TestUtfTransportResilience:
                 raise TimeoutError("Timeout receiving Unity response")
             return {
                 "success": True,
-                "data": {"status": "succeeded", "result": {"summary": {"total": 2, "passed": 2}}},
+                "data": {
+                    "job_id": "J1",
+                    "status": "succeeded",
+                    "result": {"summary": {"total": 2, "passed": 2}},
+                },
             }
 
         terminal = lh._poll_utf(fake_send, "J1", "inst@hash", lh.time.monotonic() + 1000, 8, 50)
@@ -1003,6 +1007,7 @@ class TestTerminalJUnit:
         return {
             "success": True,
             "data": {
+                "job_id": "job",
                 "status": status,
                 "result": {
                     "summary": {
@@ -1102,7 +1107,9 @@ class TestTerminalJUnit:
                 "failures_so_far": [{"full_name": "Suite.Start", "message": "callback error"}]
             },
         }
-        outcome = lh._outcome_from_terminal("editmode", "EditMode", response, True)
+        outcome = lh._outcome_from_terminal(
+            "editmode", "EditMode", {"success": True, "data": response}, True
+        )
         assert outcome.status == "fail"
         assert "callback error" in outcome.junit_suite.cases[0].failure
 
@@ -1131,7 +1138,15 @@ def test_editmode_settling_uses_elapsed_budget_beyond_thirty_seconds(monkeypatch
 
     def send(*args, **kwargs):
         calls.append(now[0])
-        return {"data": {"status": "running" if now[0] < 50 else "succeeded"}}
+        assert args[0] == "get_editor_state"
+        return {
+            "success": True,
+            "data": {
+                "activity": {"phase": "idle"},
+                "editor": {"play_mode": {"is_playing": False, "is_changing": False}},
+                "tests": {"is_running": now[0] < 50},
+            },
+        }
 
     lh._ensure_clean_editmode(send, "owned", 1, 50, 90)
     assert calls and calls[-1] == 50
@@ -1144,7 +1159,14 @@ def test_utf_poll_ignores_wall_clock_adjustment(monkeypatch):
     monkeypatch.setattr(
         lh, "time", SimpleNamespace(monotonic=lambda: 5, time=lambda: 999999, sleep=lambda _: None)
     )
-    expected = {"data": {"status": "succeeded", "result": {"summary": {"total": 1, "passed": 1}}}}
+    expected = {
+        "success": True,
+        "data": {
+            "job_id": "job",
+            "status": "succeeded",
+            "result": {"summary": {"total": 1, "passed": 1}},
+        },
+    }
     result = lh._poll_utf(lambda *args, **kwargs: expected, "job", "owned", 60, 1, 50)
     assert result == expected
 
@@ -1295,3 +1317,159 @@ def test_ambiguous_harness_capability_never_starts_utf(reply):
 
     job, _ = lh._start_utf(send, "EditMode", "project", None, 1, 1)
     assert job is None and calls == ["get_compile_job"]
+
+
+@pytest.mark.parametrize("observed", [None, "B", "A"])
+def test_bound_harness_cancellation_is_terminal_and_foreign_success_is_discarded(observed):
+    calls = []
+
+    def send(*args, **kwargs):
+        calls.append(args)
+        return {
+            "success": True,
+            "data": {
+                "job_id": observed,
+                "status": "cancelled" if observed == "A" else "succeeded",
+                "error": "wedge in callback",
+            },
+        }
+
+    terminal = lh._poll_utf(send, "A", "editor", lh.time.monotonic() + 10, 0, 1)
+    outcome = lh._outcome_from_terminal("playmode", "PlayMode", terminal, True)
+    assert len(calls) == 1 and outcome.status == "fail"
+    if observed == "A":
+        assert outcome.terminal_status == "cancelled"
+    else:
+        assert (
+            terminal["code"] == "job_observation_identity_mismatch"
+            and terminal["data"]["job_id"] == "A"
+        )
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_overall_deadline_stops_first_or_retry_start(monkeypatch, busy):
+    from types import SimpleNamespace
+
+    now = [0.0]
+    calls = []
+    monkeypatch.setattr(
+        lh,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: now[0], sleep=lambda sec: now.__setitem__(0, now[0] + sec)
+        ),
+    )
+
+    def send(command, params, **kwargs):
+        calls.append(command)
+        assert kwargs["deadline"] == 1.0
+        if command == "get_compile_job":
+            if not busy:
+                now[0] = 1.5
+            return {"success": True, "data": {}}
+        return {
+            "success": False,
+            "error": "tests_running",
+            "data": {"test_job_created": False, "retry_after_ms": 1500},
+        }
+
+    job, _ = lh._start_utf(send, "EditMode", "editor", None, 2, 100, 1.0)
+    assert job is None
+    assert calls == ["get_compile_job"] + (["run_tests"] if busy else [])
+
+
+@pytest.mark.parametrize("shape", ["rejected_outer", "pending", "rejected_inner"])
+def test_readiness_requires_completed_success_at_every_envelope(monkeypatch, shape):
+    from types import SimpleNamespace
+
+    now = [0.0]
+    monkeypatch.setattr(
+        lh,
+        "time",
+        SimpleNamespace(monotonic=lambda: now[0], sleep=lambda n: now.__setitem__(0, now[0] + n)),
+    )
+    ready = {
+        "success": True,
+        "data": {
+            "activity": {"phase": "idle"},
+            "editor": {"play_mode": {"is_playing": False, "is_changing": False}},
+            "tests": {"is_running": False},
+        },
+    }
+    reply = {"status": "success", "result": ready}
+    if shape == "rejected_outer":
+        reply["success"] = False
+    elif shape == "pending":
+        reply["_mcp_status"] = "pending"
+    else:
+        ready["success"] = False
+    assert not lh._ensure_clean_editmode(lambda *a, **kw: reply, "editor", 0, 0, 1.0)
+
+
+def test_rejected_observation_cannot_publish_foreign_junit():
+    foreign = {
+        "success": False,
+        "data": {
+            "job_id": "B",
+            "status": "succeeded",
+            "result": {
+                "summary": {"total": 1, "passed": 1},
+                "results": [{"fullName": "Foreign", "state": "Passed"}],
+            },
+        },
+    }
+    response = lh._poll_utf(lambda *a, **kw: foreign, "A", "editor", lh.time.monotonic() + 1, 0, 0)
+    for value in (response, foreign):
+        outcome = lh._outcome_from_terminal("leg", "EditMode", value, True)
+        assert outcome.status == "fail" and all(
+            case.name != "Foreign" for case in outcome.junit_suite.cases
+        )
+
+
+def test_harness_recovers_lost_observation_without_restarting_the_owned_job(monkeypatch):
+    from types import SimpleNamespace
+
+    now = [0.0]
+    monkeypatch.setattr(
+        lh,
+        "time",
+        SimpleNamespace(monotonic=lambda: now[0], sleep=lambda n: now.__setitem__(0, now[0] + n)),
+    )
+    replies = iter(
+        [
+            {
+                "success": False,
+                "hint": "inspect_state_before_retry",
+                "data": {"reason": "outcome_unknown", "command": "get_test_job"},
+            },
+            {"success": True, "data": {"job_id": "A", "status": "succeeded"}},
+        ]
+    )
+    calls = []
+
+    def send(command, params, **opts):
+        calls.append((command, params["job_id"]))
+        return next(replies)
+
+    terminal = lh._poll_utf(send, "A", "editor", 5, 0, 0)
+    assert terminal["data"]["status"] == "succeeded"
+    assert calls == [("get_test_job", "A")] * 2
+
+
+def test_cancelled_bound_job_ignores_supplementary_result_from_another_job():
+    reply = {
+        "success": True,
+        "data": {"job_id": "A", "status": "cancelled"},
+        "result": {
+            "job_id": "B",
+            "status": "succeeded",
+            "summary": {"total": 1, "passed": 1},
+            "results": [{"fullName": "Foreign", "state": "Passed"}],
+        },
+    }
+    terminal = lh._poll_utf(
+        lambda *_args, **_kwargs: reply, "A", "editor", lh.time.monotonic() + 1, 0, 0
+    )
+    outcome = lh._outcome_from_terminal("leg", "EditMode", terminal, True)
+    assert outcome.exit_code == 1 and "cancelled" in outcome.detail
+    assert [case.name for case in outcome.junit_suite.cases] == ["EditMode.job"]

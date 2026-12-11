@@ -206,6 +206,10 @@ async def send_with_unity_instance(
             transport_returned = True
             if config.http_remote_hosted:
                 await lease.check()
+            if command_type == "get_test_job":
+                from services.test_selectors import normalize_requested_job
+
+                raw = normalize_requested_job(_public_response_value(raw), params)
             return _observed_unity_response(raw, _response_adapter)
         except CredentialLeaseError:
             if transport_returned:
@@ -263,6 +267,11 @@ async def send_with_unity_instance(
         kwargs.setdefault("instance_id", unity_instance)
     result = await send_fn(*args, **kwargs)
     public = _public_response_value(result)
+    if args and args[0] == "get_test_job":
+        from services.test_selectors import normalize_requested_job
+
+        params = args[1] if len(args) > 1 else kwargs.get("params", {})
+        public = normalize_requested_job(public, params)
     observe_native_result(public)
     # Internal mutation recovery needs the in-process preflight type as proof
     # of zero dispatch. Public callers still receive the normalized dictionary.

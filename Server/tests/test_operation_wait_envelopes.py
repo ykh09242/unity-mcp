@@ -382,3 +382,12 @@ async def test_status_disconnect_retains_only_the_requested_job(kind, when):
         when == "after",
     )
     assert data["next_read"]["arguments"] == {"kind": kind, "job_id": JOB_ID, "wait_timeout": 0}
+
+
+def test_test_observation_rejects_contradictory_outer_metadata():
+    from services.tools.wait_for_operation import project_observation
+
+    row = {"success": True, "data": {"job_id": "A", "status": "succeeded"}}
+    for outer in ({"status": "error"}, {"status": "success", "_mcp_status": "pending"}):
+        assert not project_observation("test", "A", {**outer, "result": row})["success"]
+    assert project_observation("test", "A", {"status": "success", "result": row})["success"]

@@ -12,7 +12,11 @@ from typing import Optional, Any, assert_never
 
 from pydantic import ValidationError
 from models.editor_readiness import PlayReadinessJob
-from services.test_selectors import native_run_mode
+from services.test_selectors import (
+    TERMINAL_TEST_STATUSES,
+    checked_test_job_observation,
+    native_run_mode,
+)
 
 from cli.utils.followup import followup_command
 from cli.utils.config import CLIConfig, get_config
@@ -518,6 +522,8 @@ def _run_test_job_command(
                 "data": result,
             }
         )
+    if command == "get_test_job":
+        return checked_test_job_observation(result, params["job_id"])
     return result
 
 
@@ -731,7 +737,7 @@ def _poll_test_job(
                 break
             data = result.get("data")
             if isinstance(data, dict):
-                last_data = {**data, "job_id": job_id}
+                last_data = dict(data)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 continue
@@ -744,7 +750,7 @@ def _poll_test_job(
                     "data": data,
                 }
                 break
-            if status in ("succeeded", "failed", "cancelled", "inconclusive"):
+            if status in TERMINAL_TEST_STATUSES:
                 exit_code = 0 if status == "succeeded" else 1
                 break
             time.sleep(min(2.0, remaining))

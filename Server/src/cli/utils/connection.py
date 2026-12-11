@@ -416,6 +416,10 @@ async def send_command(
                 from services.test_selectors import normalize_capability_probe
 
                 result = normalize_capability_probe(raw_result)
+            elif native_command == "get_test_job":
+                from services.test_selectors import normalize_requested_job
+
+                result = normalize_requested_job(raw_result, params)
             else:
                 result = normalize_unity_response(raw_result)
             if starting_tests and (

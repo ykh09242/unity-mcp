@@ -4,6 +4,23 @@ import json
 import re
 
 
+TERMINAL_TEST_STATUSES = frozenset({"succeeded", "failed", "cancelled", "inconclusive"})
+
+
+def checked_test_job_observation(response: dict, requested: str) -> dict:
+    """Bind a successful read to its requested job before consuming any evidence."""
+    if response.get("success") is not False:
+        data = response.get("data")
+        if not isinstance(data, dict) or data.get("job_id") != requested:
+            return {
+                "success": False,
+                "code": "job_observation_identity_mismatch",
+                "error": "The Editor did not confirm the requested test job identity.",
+                "data": {"job_id": requested, "reason": "job_observation_identity_mismatch"},
+            }
+    return response
+
+
 _SELECTOR_KEYS = (
     ("testNames", "test_names"),
     ("groupNames", "group_names"),
@@ -67,7 +84,7 @@ def _capability_envelope_ok(reply):
     )
 
 
-def normalize_capability_probe(reply):
+def _normalize_completed_probe(reply, error):
     """Keep a rejected outer or inner envelope from becoming a successful legacy observation."""
     from models.unity_response import normalize_unity_response
 
@@ -82,7 +99,23 @@ def normalize_capability_probe(reply):
         and normalized.get("success") is True
     ):
         return normalized
-    return {"success": False, "error": "invalid_test_capability_response"}
+    return {"success": False, "error": error}
+
+
+def normalize_capability_probe(reply):
+    return _normalize_completed_probe(reply, "invalid_test_capability_response")
+
+
+def normalize_job_probe(reply):
+    return _normalize_completed_probe(reply, "invalid_job_observation_response")
+
+
+def normalize_requested_job(reply, params):
+    requested = params.get("job_id", params.get("jobId"))
+    result = normalize_job_probe(reply)
+    if result.get("success") is True and (not isinstance(requested, str) or not requested.strip()):
+        return {"success": False, "error": "invalid_requested_job_id"}
+    return checked_test_job_observation(result, requested)
 
 
 def legacy_test_capability(data, compile_id):

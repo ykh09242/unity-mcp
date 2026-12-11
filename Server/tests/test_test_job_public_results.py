@@ -63,7 +63,10 @@ def respond(request):
         return httpx.Response(200, json={"success": True, "data": {
             "job_id": "owned-job", "status": "running"}})
     assert body["type"] == "get_test_job"
-    assert body["params"] == {"job_id": "owned-job", "includeDetails": True, "includeFailedTests": True}
+    if "jobId" in body["params"]:
+        assert body["params"] == {"jobId":"owned-job"}
+    else:
+        assert body["params"] == {"job_id": "owned-job", "includeDetails": True, "includeFailedTests": True}
     return httpx.Response(200, json=copy.deepcopy(reply))
 connection.httpx.AsyncClient = lambda **_options: client_type(transport=httpx.MockTransport(respond), trust_env=False)
 cases = [
@@ -102,6 +105,18 @@ for label, reply, expected in cases:
                 failures.append({"label": label, "format": output_format, "command": command, "exit": result.exit_code,
                     "exception": repr(result.exception), "stdout": result.stdout, "stderr": result.stderr})
             count += 1
+for wait in (0, 1):
+    for outer in ({"status": "error"}, {"status": "success", "_mcp_status": "pending"}):
+        reply = {**outer, "result": {"success": True, "data": {"job_id":"owned-job","status":"succeeded"}}}
+        requests.clear()
+        cli_result = CliRunner().invoke(cli, ["--instance","Selected@0123456789abcdef","--format","json","editor","poll-test","owned-job","--wait",str(wait),"--details","--failed-only"])
+        assert cli_result.exit_code == 1 and len(requests) == 1 and "succeeded" not in cli_result.output
+        count += 1
+for peer_id in ("owned-job","foreign"):
+    reply = {"success":True,"data":{"job_id":peer_id,"status":"succeeded"}}
+    cli_result = CliRunner().invoke(cli, ["--instance","Selected@0123456789abcdef","--format","json","raw","get_test_job",'{"jobId":"owned-job"}'])
+    assert cli_result.exit_code == (0 if peer_id == "owned-job" else 1), cli_result.output
+    assert ("succeeded" in cli_result.output) == (peer_id == "owned-job")
 print(json.dumps({"calls": count, "failures": failures}))
 assert not failures, failures
 """
@@ -159,6 +174,20 @@ async def main():
                         assert payload["data"]["result"]["summary"] == reply["data"]["result"]["summary"]
                 else:
                     assert payload["error"] == reply["error"] and payload["hint"] == "retry" and payload["data"] == reply["data"]
+                count += 1
+        for wait in (0, 1):
+            for case in ("missing", "foreign", "outer_error", "outer_pending"):
+                inner = {"success": True, "data": {"job_id": "owned-job", "status": "succeeded"}}
+                if case == "missing": del inner["data"]["job_id"]
+                if case == "foreign": inner["data"]["job_id"] = "foreign"
+                raw = {"status": "error", "result": inner} if case == "outer_error" else {"status":"success", "_mcp_status":"pending", "result":inner} if case == "outer_pending" else inner
+                async def send_invalid(instance, command, params, **kwargs):
+                    assert instance == "Selected@owned" and command == "get_test_job" and params["job_id"] == "owned-job"
+                    return raw
+                PluginHub.send_command_for_instance = send_invalid
+                result = await client.call_tool("get_test_job", {"job_id": "owned-job", "wait_timeout": wait})
+                payload = json.loads(result.content[0].text)
+                assert payload["success"] is False and "succeeded" not in str(payload), (case, payload)
                 count += 1
     print(json.dumps({"protocol": sys.argv[1], "calls": count}))
 anyio.run(main)

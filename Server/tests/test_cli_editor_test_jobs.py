@@ -126,7 +126,7 @@ def test_http_read_timeout_uses_cli_deadline(
 
     now = [0.0]
     requests = []
-    last_data = {"status": "running", "progress": {"completed": 2, "total": 3}}
+    last_data = {"job_id": "job-1", "status": "running", "progress": {"completed": 2, "total": 3}}
 
     def respond(request):
         requests.append(json.loads(request.content))
@@ -250,12 +250,16 @@ def test_cli_wait_does_not_poll_malformed_job_status(editor_module, monkeypatch,
     monkeypatch.setattr(editor_module, "run_command", send)
     result = CliRunner().invoke(editor_module.editor, ["poll-test", "job-1", "--wait", "3"])
     assert result.exit_code == 1, result.output
-    assert json.loads(result.output)["code"] == "invalid_test_job_response"
+    assert json.loads(result.output)["code"] == (
+        "invalid_test_job_response"
+        if isinstance(data, dict)
+        else "job_observation_identity_mismatch"
+    )
     send.assert_called_once()
 
 
 def test_cli_no_wait_keeps_the_default_request_timeout(editor_module, monkeypatch):
-    send = Mock(return_value={"success": True, "data": {"status": "running"}})
+    send = Mock(return_value={"success": True, "data": {"job_id": "job-1", "status": "running"}})
     monkeypatch.setattr(editor_module, "run_command", send)
     result = CliRunner().invoke(editor_module.editor, ["poll-test", "job-1", "--wait", "0"])
     assert result.exit_code == 0, result.output
@@ -414,7 +418,9 @@ def test_wait_malformed_response_is_explicit_failure(editor_module, monkeypatch,
 def test_wait_whitespace_status_is_invalid_without_sleep(editor_module, monkeypatch):
     # Given an observation without a meaningful status.
     monkeypatch.setattr(
-        editor_module, "run_command", lambda *a, **kw: {"success": True, "data": {"status": " "}}
+        editor_module,
+        "run_command",
+        lambda *a, **kw: {"success": True, "data": {"job_id": "job-1", "status": " "}},
     )
     clock = Mock(monotonic=lambda: 0, sleep=Mock(side_effect=AssertionError("must not wait")))
     monkeypatch.setattr(editor_module, "time", clock)
@@ -466,6 +472,7 @@ def test_completed_assertion_failure_keeps_failure_count(editor_module, monkeypa
     payload = {
         "success": True,
         "data": {
+            "job_id": "job-1",
             "status": "failed",
             "completion_kind": "completed",
             "result": {"summary": {"failed": 2, "total": 82, "resultState": "Failed"}},
@@ -475,3 +482,43 @@ def test_completed_assertion_failure_keeps_failure_count(editor_module, monkeypa
     result = CliRunner().invoke(editor_module.editor, ["poll-test", "job-1", "--wait", "5"])
     assert result.exit_code == 1
     assert "2 failures" in result.output
+
+
+@pytest.mark.parametrize("wait", ["0", "3"])
+@pytest.mark.parametrize("observed", [None, "foreign"])
+def test_cli_job_identity_mismatch_never_publishes_peer_results(
+    editor_module, monkeypatch, wait, observed
+):
+    send = Mock(
+        return_value={
+            "success": True,
+            "data": {"job_id": observed, "status": "succeeded", "result": "foreign data"},
+        }
+    )
+    monkeypatch.setattr(editor_module, "run_command", send)
+    result = CliRunner().invoke(editor_module.editor, ["poll-test", "job-1", "--wait", wait])
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["code"] == "job_observation_identity_mismatch"
+    assert payload["data"]["job_id"] == "job-1" and "foreign data" not in result.output
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "outer",
+    [
+        {"status": "error"},
+        {"status": "success", "_mcp_status": "pending"},
+        {"status": "success", "error": "refused"},
+    ],
+)
+def test_job_probe_requires_agreement_before_unwrapping(outer):
+    from services.test_selectors import normalize_job_probe, checked_test_job_observation
+
+    inner = {"success": True, "data": {"job_id": "owned", "status": "succeeded"}}
+    assert not checked_test_job_observation(
+        normalize_job_probe({**outer, "result": inner}), "owned"
+    )["success"]
+    assert checked_test_job_observation(
+        normalize_job_probe({"status": "success", "result": inner}), "owned"
+    )["success"]
