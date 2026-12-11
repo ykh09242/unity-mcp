@@ -1504,6 +1504,12 @@ class UnityConnection:
 # -----------------------------
 
 
+async def _after_pool_publication(published, operation, *args):
+    """Start owned I/O only after registration and release of the pool lock."""
+    await published
+    return await operation(*args)
+
+
 class UnityConnectionPool:
     """Manages connections to multiple Unity Editor instances"""
 
@@ -2073,6 +2079,11 @@ class UnityConnectionPool:
         if self._retired or epoch != self._selection_epoch:
             raise ConnectionError("Unity connection pool generation was retired")
 
+    def _track_resync_worker(self, future):
+        if not future.done():
+            self._resync_workers.add(future)
+            future.add_done_callback(self._resync_workers.discard)
+
     def schedule_tool_resync(self, connection: UnityConnection) -> bool:
         """Own reconnect metadata in the selected pool's event-loop lifetime."""
         import asyncio  # noqa: ANYIO_OK -- transport task ownership uses the existing loop.
@@ -2082,10 +2093,15 @@ class UnityConnectionPool:
                 return False
             context = Context()
             context.run(_resync_pool.set, self)
+            published = asyncio.get_running_loop().create_future()
             task = asyncio.create_task(
-                _resync_tools_after_reconnect(connection.instance_id), context=context
+                _after_pool_publication(
+                    published, _resync_tools_after_reconnect, connection.instance_id
+                ),
+                context=context,
             )
             self._resync_tasks.add(task)
+        published.set_result(None)
 
         def completed(future):
             with self._async_selection_lock:
@@ -2100,12 +2116,18 @@ class UnityConnectionPool:
         import asyncio  # noqa: ANYIO_OK -- retire the existing asyncio transport generation.
         from services.reference_graph.reconcile import drained_task
 
+        published = None
         with self._async_selection_lock:
             self._retired = True
             self._control_cancelled.set()
             if self._close_task is None:
-                self._close_task = asyncio.create_task(self._close_generation(), context=Context())
+                published = asyncio.get_running_loop().create_future()
+                self._close_task = asyncio.create_task(
+                    _after_pool_publication(published, self._close_generation), context=Context()
+                )
             close_task = self._close_task
+        if published is not None:
+            published.set_result(None)
         for connection in tuple(self._connections.values()):
             # Never wait on a threading lock in the loop. Final disposal seals
             # any publication that passed its final check before retirement.
@@ -3023,7 +3045,8 @@ class _SharedConnectionSelection:
             with pool._async_selection_lock:
                 pool._check_selection_epoch(key[0])
                 self.task = asyncio.create_task(coroutine, context=context)
-                pool._async_selection_owners.add(self)
+                if not self.task.done():
+                    pool._async_selection_owners.add(self)
         except BaseException:
             coroutine.close()
             if operation_pin is not None:
@@ -3032,7 +3055,10 @@ class _SharedConnectionSelection:
                 receipt_pin.close()
             raise
         own_future(self.task, operation_pin, receipt_pin)
-        self.task.add_done_callback(self.completed)
+        if not self.task.done():
+            self.task.add_done_callback(self.completed)
+        else:
+            _consume_async_exception(self.task)
 
     def join(self, deadline):
         """Extend only physical selection; the caller still awaits its own deadline."""
@@ -3067,9 +3093,9 @@ class _SharedConnectionSelection:
             self.worker = submit_owned_executor(
                 asyncio.get_running_loop(), None, self.observe, getter, self.instance_id
             )
-            self.pool._resync_workers.add(self.worker)
-            self.worker.add_done_callback(self.pool._resync_workers.discard)
-            self.worker.add_done_callback(_consume_async_exception)
+            self.pool._track_resync_worker(self.worker)
+            if not self.worker.done():
+                self.worker.add_done_callback(_consume_async_exception)
             return await asyncio.shield(self.worker)
 
     def observe(self, getter, instance_id):
@@ -3122,11 +3148,10 @@ async def _shared_selection(
         while True:
             pool._check_selection_epoch(epoch)
             owner = group.owners.get(key)
-            if metadata and owner is not None and owner.finished:
-                # Drain delivery before reusing the bounded slot for a fresh observation.
-                await asyncio.wait((owner.task,))
-                owner.completed(owner.task)
-                continue
+            if owner is not None and (owner.finished or owner.task.done()):
+                # Original waiters still own delivery. A new caller needs a fresh observation.
+                del group.owners[key]
+                owner = None
             if owner is not None and owner.selection.cancelled.is_set():
                 # A running abandoned owner retains its slot until actual exit;
                 # a fresh caller must not accumulate replacement executor jobs.
@@ -3143,11 +3168,16 @@ async def _shared_selection(
                 continue
             if owner is None:
                 if len(group.owners) >= pool.MAX_CONNECTIONS:
+                    for existing_key, existing in tuple(group.owners.items()):
+                        if existing.finished or existing.task.done():
+                            del group.owners[existing_key]
+                if len(group.owners) >= pool.MAX_CONNECTIONS:
                     raise _StdioTargetUnavailable(
                         "Unity connection selection capacity reached", "operation_capacity"
                     )
                 owner = _SharedConnectionSelection(group, pool, getter, key, deadline, instance_id)
-                group.owners[key] = owner
+                if not owner.task.done():
+                    group.owners[key] = owner
             owner.join(deadline)
             try:
                 result = await asyncio.shield(owner.task)
@@ -3480,8 +3510,7 @@ async def _cancel_stdio_resume(
         except BaseException:
             pool._control_capacity.release()
             raise
-        pool._resync_workers.add(worker)
-        worker.add_done_callback(pool._resync_workers.discard)
+        pool._track_resync_worker(worker)
     worker.add_done_callback(_consume_async_exception)
     with anyio.move_on_after(max(0.0, control_deadline - time.monotonic()), shield=True):
         await asyncio.shield(worker)
@@ -3550,8 +3579,7 @@ async def _async_send_command_attempt(
         def submit(function, *args):
             future = submit_owned_executor(loop, None, function, *args)
             if resync_pool is not None:
-                resync_pool._resync_workers.add(future)
-                future.add_done_callback(resync_pool._resync_workers.discard)
+                resync_pool._track_resync_worker(future)
             return future
 
         if _connection is not None:

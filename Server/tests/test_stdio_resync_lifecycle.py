@@ -342,3 +342,41 @@ async def test_late_published_connection_is_sealed_before_final_disposal(
     assert connection.connect() is False
     attempted_connections.assert_not_called()
     assert connection._retired
+
+
+@pytest.mark.asyncio
+async def test_eager_close_and_resync_publish_before_running(pool_connection, monkeypatch):
+    factory = getattr(asyncio, "eager_task_factory", None)
+    if factory is None:
+        pytest.skip("standard eager task factory requires Python 3.12")
+    pool, conn = pool_connection
+    original_lock = pool._async_selection_lock
+
+    class CheckedLock:
+        def __enter__(self):
+            assert original_lock.acquire(timeout=0.2), "re-entered the pool publication lock"
+
+        def __exit__(self, *exc):
+            original_lock.release()
+
+    monkeypatch.setattr(pool, "_async_selection_lock", CheckedLock())
+    called = []
+
+    async def resync(instance_id):
+        with pool._async_selection_lock:
+            called.append(instance_id)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(uc, "_resync_tools_after_reconnect", resync)
+    loop = asyncio.get_running_loop()
+    previous = loop.get_task_factory()
+    try:
+        loop.set_task_factory(factory)
+        assert pool.schedule_tool_resync(conn)
+        await asyncio.sleep(0)
+        assert called == [conn.instance_id]
+        await asyncio.gather(pool.aclose(), pool.aclose())
+        assert not pool._resync_tasks
+        assert not pool.schedule_tool_resync(conn)
+    finally:
+        loop.set_task_factory(previous)

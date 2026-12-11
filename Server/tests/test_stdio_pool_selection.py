@@ -964,3 +964,83 @@ async def test_cancelled_selection_fanout_retains_bounded_submitted_work(
             if "closing" in locals():
                 await closing
     assert pool._resync_workers == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [False, True])
+@pytest.mark.parametrize("late_selector", [None, "B"])
+async def test_finished_selection_does_not_admit_late_waiters(
+    selection_pool, monkeypatch, metadata, late_selector
+):
+    pool, _ = selection_pool
+    monkeypatch.setattr(pool, "MAX_CONNECTIONS", 1)
+    loop = asyncio.get_running_loop()
+    deliveries = []
+    observed = []
+
+    def submit(_, executor, observe, getter, selector):
+        future = loop.create_future()
+        try:
+            value = observe(getter, selector)
+        except ConnectionError as error:
+            future.set_exception(error)
+        else:
+            deliveries.append((future, value))
+        return future
+
+    def select(selector):
+        observed.append(selector)
+        if len(observed) > 1 and selector is None:
+            raise ConnectionError("ambiguous")
+        return selector or "A"
+
+    monkeypatch.setattr(uc, "submit_owned_executor", submit)
+    first = asyncio.create_task(uc._shared_selection(pool, select, None, None, metadata=metadata))
+    for _ in range(8):
+        await asyncio.sleep(0)
+    assert len(deliveries) == 1
+    late = asyncio.create_task(
+        uc._shared_selection(pool, select, late_selector, None, metadata=metadata)
+    )
+    for _ in range(8):
+        await asyncio.sleep(0)
+    for future, value in deliveries:
+        future.set_result(value)
+    assert await first == "A"
+    if late_selector is None:
+        with pytest.raises(ConnectionError, match="ambiguous"):
+            await late
+    else:
+        assert await late == "B"
+    assert observed == [None, late_selector]
+
+
+@pytest.mark.asyncio
+async def test_eager_completed_selectors_leave_no_pending_owners_or_workers(
+    selection_pool, monkeypatch
+):
+    factory = getattr(asyncio, "eager_task_factory", None)
+    if factory is None:
+        pytest.skip("standard eager task factory requires Python 3.12")
+    pool, _ = selection_pool
+    loop = asyncio.get_running_loop()
+
+    def submit(_, executor, observe, getter, selector):
+        result = loop.create_future()
+        result.set_result(observe(getter, selector))
+        return result
+
+    monkeypatch.setattr(uc, "submit_owned_executor", submit)
+    previous = loop.get_task_factory()
+    try:
+        loop.set_task_factory(factory)
+        for n in range(pool.MAX_CONNECTIONS * 4 + 1):
+            name = str(n)
+            assert (
+                await uc._shared_selection(pool, lambda value: value, name, None, metadata=True)
+                == name
+            )
+        assert not pool._resync_workers
+        assert not pool._async_selection_owners
+    finally:
+        loop.set_task_factory(previous)
