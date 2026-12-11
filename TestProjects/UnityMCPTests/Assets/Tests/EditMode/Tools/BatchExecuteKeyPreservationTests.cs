@@ -125,7 +125,7 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void CameraBatchPreservesPublicCaptureOptions()
         {
-            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_camera");
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_camera", "manage_cameras");
             string folder = "Temp/CameraBatch_" + System.Guid.NewGuid().ToString("N");
             try
             {
@@ -136,7 +136,10 @@ namespace MCPForUnityTests.Editor.Tools
                         new JObject { ["action"] = "ping", [option] = option.EndsWith("size") ? (JToken)2 : "named" }
                     );
                     Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+                    CollectionAssert.AreEqual(new[] { option }, refused.SelectToken("data.ignored").ToObject<string[]>());
                 }
+                var functional = SendMediaBatch("manage_cameras", new JObject { ["action"] = "list_cameras", ["include_image"] = false });
+                CollectionAssert.AreEqual(new[] { "include_image" }, functional.SelectToken("data.ignored").ToObject<string[]>());
                 var invalidTimeout = SendMediaBatch(
                     "manage_camera",
                     new JObject

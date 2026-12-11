@@ -583,3 +583,10 @@ def test_action_uppercase(mock_unity):
     result = asyncio.run(manage_camera(SimpleNamespace(), action="PING"))
     assert result["success"] is True
     assert mock_unity["params"]["action"] == "ping"
+
+
+@pytest.mark.parametrize("action", ["ping", "screenshot", "screenshot_multiview"])
+def test_explicit_scene_timeout_is_refused_outside_scene_view(mock_unity, action):
+    result = asyncio.run(manage_camera(SimpleNamespace(), action=action, timeout_seconds=300))
+    assert result["success"] is False and "timeout_seconds" in result["message"]
+    assert "params" not in mock_unity

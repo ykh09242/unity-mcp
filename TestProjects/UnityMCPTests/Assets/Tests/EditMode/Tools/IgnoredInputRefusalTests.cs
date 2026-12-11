@@ -230,7 +230,17 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [TestCase("filename")]
+        [TestCase("fileName")]
+        [TestCase("file_name")]
+        [TestCase("screenshotFileName")]
+        [TestCase("screenshot_file_name")]
         [TestCase("supersize")]
+        [TestCase("superSize")]
+        [TestCase("super_size")]
+        [TestCase("screenshotSuperSize")]
+        [TestCase("screenshot_super_size")]
+        [TestCase("include_image")]
+        [TestCase("timeout_seconds")]
         public void CameraPingRefusesLiteralScreenshotAliases(string key)
         {
             Refused(ManageCamera.HandleCommand(new JObject { ["action"] = "ping", [key] = "unused" }), key);

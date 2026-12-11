@@ -2234,10 +2234,17 @@
                 "default": null
               },
               "timeout_seconds": {
-                "default": 300,
-                "maximum": 86400,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 86400,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [
@@ -10065,10 +10072,17 @@
                 "default": null
               },
               "timeout_seconds": {
-                "default": 300,
-                "maximum": 86400,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 86400,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [
@@ -34900,10 +34914,17 @@
                 "default": null
               },
               "timeout_seconds": {
-                "default": 300,
-                "maximum": 86400,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 86400,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [
@@ -42731,10 +42752,17 @@
                 "default": null
               },
               "timeout_seconds": {
-                "default": 300,
-                "maximum": 86400,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 86400,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [

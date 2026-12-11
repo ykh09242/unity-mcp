@@ -18,7 +18,8 @@ def test_camera_rejects_invalid_explicit_inputs_at_sdk_boundary():
         async def instance(ctx):
             routed.append(True)
             return None
-        async def send(fn, instance, command, params):
+        async def send(fn, instance, command, params, **delivery):
+            assert delivery == ({"retry_on_reload": False} if params.get("captureSource") == "scene_view" else {})
             sent.append(params)
             return {"success": False, "message": "fixture failure"}
         module.get_unity_instance_from_context = instance
@@ -64,6 +65,14 @@ def test_camera_rejects_invalid_explicit_inputs_at_sdk_boundary():
                     assert (len(sent), len(routed)) == before
                     await client.call_tool("manage_camera", {"action": "ping"})
                     assert sent[-1] == {"action": "ping"}
+                    for action in ("ping", "screenshot", "screenshot_multiview"):
+                        before = (len(sent), len(routed))
+                        result = await client.call_tool("manage_camera", {"action": action, "timeout_seconds": 300})
+                        assert "timeout_seconds" in result.structured_content["message"]
+                        assert (len(sent), len(routed)) == before
+                    for options, expected in (({}, 300), ({"timeout_seconds": 300}, 300), ({"timeout_seconds": 1}, 1)):
+                        await client.call_tool("manage_camera", {"action": "screenshot", "capture_source": "scene_view", **options})
+                        assert sent[-1]["timeout_seconds"] == expected
             print("real SDK camera input contracts passed")
         asyncio.run(main())
     """)

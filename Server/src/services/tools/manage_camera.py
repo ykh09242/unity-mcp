@@ -227,10 +227,10 @@ async def manage_camera(
         "If omitted, falls back to the Editor preference, then to the built-in default (Assets/Screenshots).",
     ] = None,
     timeout_seconds: Annotated[
-        int,
+        int | None,
         Field(ge=1, le=86400, strict=True),
-        "Scene View repaint wait budget in seconds; returns as soon as a matching frame finishes.",
-    ] = 300,
+        "Scene View repaint wait budget in seconds. The default for Scene View is 300.",
+    ] = None,
 ) -> dict[str, Any] | ToolResult:
     """Unified camera management tool (Unity Camera + Cinemachine)."""
 
@@ -360,12 +360,14 @@ async def manage_camera(
         action_normalized in CAPTURE_ACTIONS
         and params_dict.get("captureSource", "").strip().lower() == "scene_view"
     )
-    if not scene_capture and timeout_seconds != 300:
+    if not scene_capture and timeout_seconds is not None:
         return {
             "success": False,
             "message": "timeout_seconds applies only to a Scene View capture.",
         }
     if scene_capture:
+        if timeout_seconds is None:
+            timeout_seconds = 300
         if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 86400:
             return {
                 "success": False,

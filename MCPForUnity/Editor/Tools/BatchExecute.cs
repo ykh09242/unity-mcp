@@ -643,8 +643,18 @@ namespace MCPForUnity.Editor.Tools
             // Preserve historical camelCase reader compatibility for the other legacy built-ins.
             var normalized = new JObject();
             var aliasValues = new Dictionary<string, JToken>(StringComparer.Ordinal);
+            bool cameraRefusal =
+                (toolName == "manage_camera" || Capabilities.ToolCapabilityCatalog.GetSource(toolName) == "manage_camera")
+                && source["action"]?.Type == JTokenType.String
+                && !Cameras.ManageCamera.IsCaptureAction((string)source["action"]);
             foreach (var property in source.Properties())
             {
+                if (cameraRefusal && Cameras.ManageCamera.IsCaptureField(property.Name))
+                {
+                    // An inapplicable input is reported to the caller with its literal wire spelling.
+                    normalized[property.Name] = property.Value.DeepClone();
+                    continue;
+                }
                 // These otherwise legacy handlers also have exact readers for selected fields.
                 bool exactKey =
                     toolName == "get_test_job" && property.Name == "page_size"

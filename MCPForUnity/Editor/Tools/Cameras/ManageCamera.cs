@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
@@ -30,45 +32,12 @@ namespace MCPForUnity.Editor.Tools.Cameras
             ("super_size", "superSize"),
         };
 
-        private static object HandleCommandCore(JObject @params, CancellationToken cancellationToken)
-        {
-            if (@params == null)
-                return new ErrorResponse("Parameters cannot be null.");
-
-            // Public batch members can arrive in either their schema spelling or legacy camel case.
-            JObject normalized = null;
-            foreach (var (alias, key) in CaptureAliases)
-            {
-                if (!@params.TryGetValue(alias, out _))
-                    continue;
-                normalized ??= (JObject)@params.DeepClone();
-                try
-                {
-                    GameObjects.ManageGameObject.ResolveParameterAlias(normalized, key, alias);
-                }
-                catch (ArgumentException conflict)
-                {
-                    return new ErrorResponse(conflict.Message);
-                }
-            }
-            @params = normalized ?? @params;
-            var p = new ToolParams(@params);
-            string action = p.Get("action")?.ToLowerInvariant();
-
-            if (string.IsNullOrEmpty(action))
-                return new ErrorResponse("'action' parameter is required.");
-
-            try
-            {
-                if (
-                    action != "screenshot"
-                    && action != "screenshot_multiview"
-                    && new ToolParams(@params).RefuseIgnored(
-                        action,
-                        "fileName",
-                        "filename",
-                        "superSize",
-                        "supersize",
+        private static readonly HashSet<string> CaptureFields = new HashSet<string>(
+            CaptureAliases
+                .SelectMany(pair => new[] { StringCaseUtility.ToCamelCase(pair.alias), pair.key })
+                .Concat(
+                    new[]
+                    {
                         "camera",
                         "includeImage",
                         "maxResolution",
@@ -82,11 +51,36 @@ namespace MCPForUnity.Editor.Tools.Cameras
                         "orbitDistance",
                         "orbitFov",
                         "outputFolder",
-                        "timeoutSeconds"
-                    )
-                        is ErrorResponse ignoredCapture
-                )
-                    return ignoredCapture;
+                        "timeoutSeconds",
+                    }
+                ),
+            StringComparer.Ordinal
+        );
+
+        internal static bool IsCaptureAction(string action) =>
+            string.Equals(action, "screenshot", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(action, "screenshot_multiview", StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsCaptureField(string name) => CaptureFields.Contains(StringCaseUtility.ToCamelCase(name));
+
+        private static object HandleCommandCore(JObject @params, CancellationToken cancellationToken)
+        {
+            if (@params == null)
+                return new ErrorResponse("Parameters cannot be null.");
+
+            var p = new ToolParams(@params);
+            string action = p.Get("action")?.ToLowerInvariant();
+            if (string.IsNullOrEmpty(action))
+                return new ErrorResponse("'action' parameter is required.");
+
+            try
+            {
+                if (!IsCaptureAction(action))
+                {
+                    string[] supplied = @params.Properties().Select(property => property.Name).Where(IsCaptureField).ToArray();
+                    if (p.RefuseIgnored(action, supplied) is ErrorResponse ignoredCapture)
+                        return ignoredCapture;
+                }
                 // Tier 1: Always-available actions (basic Camera fallback)
                 switch (action)
                 {
@@ -124,6 +118,23 @@ namespace MCPForUnity.Editor.Tools.Cameras
                     case "screenshot":
                     case "screenshot_multiview":
                     {
+                        // Preserve the caller's spelling in refusals above. Only capture dispatch needs normalized aliases.
+                        JObject normalized = null;
+                        foreach (var (alias, key) in CaptureAliases)
+                        {
+                            if (!@params.TryGetValue(alias, out _))
+                                continue;
+                            normalized ??= (JObject)@params.DeepClone();
+                            try
+                            {
+                                GameObjects.ManageGameObject.ResolveParameterAlias(normalized, key, alias);
+                            }
+                            catch (ArgumentException conflict)
+                            {
+                                return new ErrorResponse(conflict.Message);
+                            }
+                        }
+                        @params = normalized ?? @params;
                         var inputs = new ToolParams(@params);
                         var ignored = inputs.RefuseIgnored(action, "target", "searchMethod", "properties")
                             ?? ManageScene.RefuseIgnoredCaptureInputs(inputs, action);
