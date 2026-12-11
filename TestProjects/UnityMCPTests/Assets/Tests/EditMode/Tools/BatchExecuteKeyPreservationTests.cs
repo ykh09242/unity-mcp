@@ -17,6 +17,175 @@ namespace MCPForUnityTests.Editor.Tools
     /// </summary>
     public class BatchExecuteKeyPreservationTests
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SelectedComponentProperty(bool batch)
+        {
+            CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_components");
+            var go = new GameObject("DecemberSelection");
+            try
+            {
+                var first = go.AddComponent<BoxCollider>();
+                var second = go.AddComponent<BoxCollider>();
+                var pr = new JObject
+                {
+                    ["action"] = "set_property",
+                    ["target"] = go.GetInstanceIDCompat().ToString(),
+                    ["searchMethod"] = "by_id",
+                    ["property"] = "isTrigger",
+                    ["value"] = true,
+                };
+                pr[batch ? "component_type" : "componentType"] = "UnityEngine.BoxCollider";
+                pr[batch ? "component_instance_id" : "componentInstanceID"] = second.GetInstanceIDCompat();
+                object response = batch
+                    ? BatchExecute
+                        .HandleCommand(new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_components", ["params"] = pr }) })
+                        .GetAwaiter()
+                        .GetResult()
+                    : ManageComponents.HandleCommand(pr);
+                var result = JObject.FromObject(response);
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.IsTrue(!first.isTrigger && second.isTrigger, "first=" + first.isTrigger + ",second=" + second.isTrigger);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void AddressablesBatchKeepsEntryAndRevisionKeys()
+        {
+            var original = new JObject
+            {
+                ["entry_guid"] = "guid",
+                ["expected_revision"] = "revision",
+                ["page_size"] = 2,
+            };
+            Assert.IsTrue(JToken.DeepEquals(original, BatchExecute.NormalizeParameterKeys(original, "manage_addressables")));
+        }
+
+        private static JObject SendMediaBatch(string tool, JObject parameters)
+        {
+            var result = JObject.FromObject(
+                BatchExecute
+                    .HandleCommand(new JObject { ["commands"] = new JArray(new JObject { ["tool"] = tool, ["params"] = parameters }) })
+                    .GetAwaiter()
+                    .GetResult()
+            );
+            var member = result.SelectToken("data.results[0].result") as JObject;
+            Assert.IsNotNull(member, result.ToString());
+            return member;
+        }
+
+        [Test]
+        public void BatchSpriteOptInCannotBeIgnoredByDelete()
+        {
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_texture");
+            string path = "Assets/__SpriteAlias_" + System.Guid.NewGuid().ToString("N") + ".png";
+            var texture = new Texture2D(2, 2);
+            try
+            {
+                File.WriteAllBytes(path, texture.EncodeToPNG());
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var refused = SendMediaBatch(
+                    "manage_texture",
+                    new JObject
+                    {
+                        ["action"] = "delete",
+                        ["path"] = path,
+                        ["as_sprite"] = true,
+                    }
+                );
+                Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+                Assert.IsTrue(File.Exists(path));
+                var applied = SendMediaBatch(
+                    "manage_texture",
+                    new JObject
+                    {
+                        ["action"] = "set_import_settings",
+                        ["path"] = path,
+                        ["as_sprite"] = new JObject { ["pixels_per_unit"] = 37 },
+                    }
+                );
+                Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                var importer = (TextureImporter)AssetImporter.GetAtPath(path);
+                Assert.AreEqual(TextureImporterType.Sprite, importer.textureType);
+                Assert.AreEqual(37, importer.spritePixelsPerUnit);
+            }
+            finally
+            {
+                Object.DestroyImmediate(texture);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void CameraBatchPreservesPublicCaptureOptions()
+        {
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_camera");
+            string folder = "Temp/CameraBatch_" + System.Guid.NewGuid().ToString("N");
+            try
+            {
+                foreach (var option in new[] { "screenshot_file_name", "screenshot_super_size" })
+                {
+                    var refused = SendMediaBatch(
+                        "manage_camera",
+                        new JObject { ["action"] = "ping", [option] = option.EndsWith("size") ? (JToken)2 : "named" }
+                    );
+                    Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+                }
+                var invalidTimeout = SendMediaBatch(
+                    "manage_camera",
+                    new JObject
+                    {
+                        ["action"] = "screenshot",
+                        ["capture_source"] = "scene_view",
+                        ["timeout_seconds"] = 0,
+                    }
+                );
+                var conflicting = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.Cameras.ManageCamera.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "screenshot",
+                            ["captureSource"] = "scene_view",
+                            ["timeout_seconds"] = 1,
+                            ["timeoutSeconds"] = 0,
+                        }
+                    )
+                );
+                StringAssert.Contains("Conflicting", conflicting.ToString());
+                Assert.IsFalse(invalidTimeout.Value<bool>("success"), invalidTimeout.ToString());
+                StringAssert.Contains("timeout_seconds", invalidTimeout.ToString());
+                testGo.AddComponent<Camera>();
+                var captured = SendMediaBatch(
+                    "manage_camera",
+                    new JObject
+                    {
+                        ["action"] = "screenshot",
+                        ["camera"] = testGo.GetInstanceIDCompat().ToString(),
+                        ["screenshot_file_name"] = "named.png",
+                        ["screenshot_super_size"] = 2,
+                        ["output_folder"] = folder,
+                        ["max_resolution"] = 32,
+                    }
+                );
+                Assert.IsTrue(captured.Value<bool>("success"), captured.ToString());
+                Assert.AreEqual(2, (int)captured.SelectToken("data.superSize"));
+                string output = (string)captured.SelectToken("data.fullPath");
+                Assert.AreEqual("named.png", Path.GetFileName(output));
+                Assert.IsTrue(File.Exists(output));
+            }
+            finally
+            {
+                if (Directory.Exists(folder))
+                    Directory.Delete(folder, true);
+            }
+        }
+
         private GameObject testGo;
         private MCPForUnityTests.Editor.Services.ScopedConsentTestState scopedConsent;
 

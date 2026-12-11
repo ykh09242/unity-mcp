@@ -18,11 +18,40 @@ namespace MCPForUnity.Editor.Tools.Cameras
             return result as Task<object> ?? Task.FromResult(result);
         }
 
+        private static readonly (string alias, string key)[] CaptureAliases =
+        {
+            ("screenshot_file_name", "fileName"),
+            ("screenshotFileName", "fileName"),
+            ("filename", "fileName"),
+            ("file_name", "fileName"),
+            ("screenshot_super_size", "superSize"),
+            ("screenshotSuperSize", "superSize"),
+            ("supersize", "superSize"),
+            ("super_size", "superSize"),
+        };
+
         private static object HandleCommandCore(JObject @params, CancellationToken cancellationToken)
         {
             if (@params == null)
                 return new ErrorResponse("Parameters cannot be null.");
 
+            // Public batch members can arrive in either their schema spelling or legacy camel case.
+            JObject normalized = null;
+            foreach (var (alias, key) in CaptureAliases)
+            {
+                if (!@params.TryGetValue(alias, out _))
+                    continue;
+                normalized ??= (JObject)@params.DeepClone();
+                try
+                {
+                    GameObjects.ManageGameObject.ResolveParameterAlias(normalized, key, alias);
+                }
+                catch (ArgumentException conflict)
+                {
+                    return new ErrorResponse(conflict.Message);
+                }
+            }
+            @params = normalized ?? @params;
             var p = new ToolParams(@params);
             string action = p.Get("action")?.ToLowerInvariant();
 
@@ -31,6 +60,33 @@ namespace MCPForUnity.Editor.Tools.Cameras
 
             try
             {
+                if (
+                    action != "screenshot"
+                    && action != "screenshot_multiview"
+                    && new ToolParams(@params).RefuseIgnored(
+                        action,
+                        "fileName",
+                        "filename",
+                        "superSize",
+                        "supersize",
+                        "camera",
+                        "includeImage",
+                        "maxResolution",
+                        "captureSource",
+                        "batch",
+                        "viewTarget",
+                        "viewPosition",
+                        "viewRotation",
+                        "orbitAngles",
+                        "orbitElevations",
+                        "orbitDistance",
+                        "orbitFov",
+                        "outputFolder",
+                        "timeoutSeconds"
+                    )
+                        is ErrorResponse ignoredCapture
+                )
+                    return ignoredCapture;
                 // Tier 1: Always-available actions (basic Camera fallback)
                 switch (action)
                 {
@@ -69,36 +125,8 @@ namespace MCPForUnity.Editor.Tools.Cameras
                     case "screenshot_multiview":
                     {
                         var inputs = new ToolParams(@params);
-                        ErrorResponse ignored = inputs.RefuseIgnored(action, "target", "searchMethod", "properties");
-                        if (ignored == null && action == "screenshot_multiview")
-                        {
-                            // The surround capture uses its own camera and always returns its images inline.
-                            ignored = inputs.RefuseIgnored(
-                                action,
-                                "camera",
-                                "fileName",
-                                "superSize",
-                                "viewPosition",
-                                "viewRotation",
-                                "orbitAngles",
-                                "orbitElevations",
-                                "orbitDistance",
-                                "orbitFov"
-                            );
-                            string batch = inputs.Get("batch");
-                            JToken includeImage = inputs.GetRaw("includeImage");
-                            if (ignored == null && batch != null && !string.Equals(batch, "surround", StringComparison.OrdinalIgnoreCase))
-                                ignored = new ErrorResponse($"{action} does not apply batch.", new { ignored = new[] { "batch" } });
-                            if (
-                                ignored == null
-                                && (string.Equals(includeImage?.ToString(), "false", StringComparison.OrdinalIgnoreCase) || includeImage?.ToString() == "0")
-                            )
-                                ignored = new ErrorResponse($"{action} does not apply includeImage.", new { ignored = new[] { "includeImage" } });
-                            if (ignored == null && string.Equals(inputs.Get("captureSource"), "scene_view", StringComparison.OrdinalIgnoreCase))
-                                ignored = new ErrorResponse($"{action} does not apply captureSource.", new { ignored = new[] { "captureSource" } });
-                        }
-                        else if (ignored == null && !string.Equals(inputs.Get("batch"), "orbit", StringComparison.OrdinalIgnoreCase))
-                            ignored = inputs.RefuseIgnored(action, "orbitAngles", "orbitElevations", "orbitDistance", "orbitFov");
+                        var ignored = inputs.RefuseIgnored(action, "target", "searchMethod", "properties")
+                            ?? ManageScene.RefuseIgnoredCaptureInputs(inputs, action);
                         if (ignored != null)
                             return ignored;
 

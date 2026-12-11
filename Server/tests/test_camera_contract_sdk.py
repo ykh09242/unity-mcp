@@ -57,7 +57,12 @@ def test_camera_rejects_invalid_explicit_inputs_at_sdk_boundary():
                         await client.call_tool("manage_camera", {"action": "screenshot", "include_image": value})
                         if expected is None: assert "includeImage" not in sent[-1]
                         else: assert sent[-1]["includeImage"] is expected
-                    await client.call_tool("manage_camera", {"action": "ping", "max_resolution": "garbage"})
+                    before = (len(sent), len(routed))
+                    result = await client.call_tool("manage_camera", {"action": "ping", "max_resolution": "garbage"})
+                    assert result.structured_content["success"] is False
+                    assert "max_resolution" in result.structured_content["message"]
+                    assert (len(sent), len(routed)) == before
+                    await client.call_tool("manage_camera", {"action": "ping"})
                     assert sent[-1] == {"action": "ping"}
             print("real SDK camera input contracts passed")
         asyncio.run(main())

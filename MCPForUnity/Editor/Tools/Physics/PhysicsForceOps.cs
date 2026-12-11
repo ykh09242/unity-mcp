@@ -24,7 +24,13 @@ namespace MCPForUnity.Editor.Tools.Physics
                     "componentIndex"
                 );
             // A normal force places its point of application; torque alone has none.
-            if (ignored == null && !explosion && p.GetRaw("position") is JToken position && position.Type != JTokenType.Null && p.GetRaw("force") == null)
+            if (
+                ignored == null
+                && !explosion
+                && p.GetRaw("position") is JToken position
+                && position.Type != JTokenType.Null
+                && (p.GetRaw("force") == null || p.GetRaw("force").Type == JTokenType.Null)
+            )
                 ignored = new ErrorResponse(
                     "apply_force with force_type=normal does not apply position without force.",
                     new { ignored = new[] { "position" } }

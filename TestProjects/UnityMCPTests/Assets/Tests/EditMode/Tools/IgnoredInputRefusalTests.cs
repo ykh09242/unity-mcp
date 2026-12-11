@@ -141,6 +141,82 @@ namespace MCPForUnityTests.Editor.Tools
             Refused(ManageScene.HandleCommand(new JObject { ["action"] = "get_hierarchy", ["scene_name"] = "Other" }), "sceneName");
         }
 
+        [TestCase("camera", "Main")]
+        [TestCase("fileName", "unused.png")]
+        [TestCase("filename", "unused.png")]
+        [TestCase("supersize", 2)]
+        [TestCase("superSize", 2)]
+        public void SurroundSceneCaptureRefusesIgnoredInput(string key, object value)
+        {
+            Refused(
+                ManageScene.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "screenshot",
+                        ["batch"] = "surround",
+                        [key] = JToken.FromObject(value),
+                    }
+                ),
+                key
+            );
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AddIndexPresence(bool withIndex)
+        {
+            var go = new GameObject("DecemberAdd");
+            try
+            {
+                var pr = new JObject
+                {
+                    ["action"] = "add",
+                    ["target"] = go.GetInstanceIDCompat().ToString(),
+                    ["searchMethod"] = "by_id",
+                    ["componentType"] = "BoxCollider",
+                };
+                if (withIndex)
+                    pr["component_index"] = 0;
+                var result = JObject.FromObject(ManageComponents.HandleCommand(pr));
+                Assert.IsTrue(
+                    result.Value<bool>("success") == !withIndex && go.GetComponents<BoxCollider>().Length == (withIndex ? 0 : 1),
+                    "success=" + result.Value<bool>("success") + ",count=" + go.GetComponents<BoxCollider>().Length
+                );
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RenameByName(bool explicitNull)
+        {
+            var go = new GameObject("Before" + System.Guid.NewGuid().ToString("N"));
+            try
+            {
+                var after = "After" + System.Guid.NewGuid().ToString("N");
+                var pr = new JObject
+                {
+                    ["action"] = "modify",
+                    ["name"] = go.name,
+                    ["new_name"] = after,
+                };
+                if (explicitNull)
+                    pr["target"] = JValue.CreateNull();
+                var result = JObject.FromObject(MCPForUnity.Editor.Tools.GameObjects.ManageGameObject.HandleCommand(pr));
+                Assert.IsTrue(
+                    result.Value<bool>("success") && go.name == after,
+                    "success=" + result.Value<bool>("success") + ",changed=" + (go.name == after) + ",error=" + result["error"]
+                );
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
         [TestCase("{batch:'orbit'}", "batch")]
         [TestCase("{includeImage:false}", "includeImage")]
         [TestCase("{camera:'Main'}", "camera")]
@@ -151,6 +227,13 @@ namespace MCPForUnityTests.Editor.Tools
             var parameters = JObject.Parse(input);
             parameters["action"] = "screenshot_multiview";
             Refused(ManageCamera.HandleCommand(parameters), key);
+        }
+
+        [TestCase("filename")]
+        [TestCase("supersize")]
+        public void CameraPingRefusesLiteralScreenshotAliases(string key)
+        {
+            Refused(ManageCamera.HandleCommand(new JObject { ["action"] = "ping", [key] = "unused" }), key);
         }
 
         [Test]

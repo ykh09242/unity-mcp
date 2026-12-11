@@ -269,6 +269,24 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Unknown action: '{action}'. Valid actions are: {validActionsList}");
             }
 
+            JObject normalized = null;
+            foreach (var pair in TextureAliases)
+            {
+                if (!@params.TryGetValue(pair.alias, out var alias))
+                    continue;
+                normalized ??= (JObject)@params.DeepClone();
+                if (normalized.TryGetValue(pair.key, out var direct) && !JToken.DeepEquals(alias, direct))
+                    return new ErrorResponse($"Conflicting texture inputs '{pair.key}' and '{pair.alias}'.");
+                normalized[pair.key] = alias.DeepClone();
+                normalized.Remove(pair.alias);
+            }
+            // Null optional inputs have the same contract as omission at both validation and mutation.
+            foreach (var property in (normalized ?? @params).Properties().Where(p => p.Value.Type == JTokenType.Null).ToArray())
+            {
+                normalized ??= (JObject)@params.DeepClone();
+                normalized.Remove(property.Name);
+            }
+            @params = normalized ?? @params;
             string path = @params["path"]?.ToString();
             ErrorResponse ignored = RefuseIgnoredInputs(new ToolParams(@params), action);
             if (ignored != null)
@@ -363,6 +381,21 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        private static readonly (string alias, string key)[] TextureAliases =
+        {
+            ("image_path", "imagePath"),
+            ("fill_color", "fillColor"),
+            ("pattern_size", "patternSize"),
+            ("set_pixels", "setPixels"),
+            ("gradient_type", "gradientType"),
+            ("gradient_angle", "gradientAngle"),
+            ("noise_scale", "noiseScale"),
+            ("as_sprite", "spriteSettings"),
+            ("asSprite", "spriteSettings"),
+            ("sprite_settings", "spriteSettings"),
+            ("import_settings", "importSettings"),
+        };
+
         private static readonly string[] GeneratedPixelInputs = { "fillColor", "pattern", "patternSize", "pixels", "imagePath" };
         private static readonly string[] ProceduralInputs = { "gradientType", "gradientAngle", "noiseScale", "octaves" };
 
@@ -374,7 +407,16 @@ namespace MCPForUnity.Editor.Tools
                 case "create":
                 case "create_sprite":
                 case "apply_pattern":
-                    return p.RefuseIgnored(action, ProceduralInputs.Concat(new[] { "setPixels" }).ToArray());
+                    var ignored = p.RefuseIgnored(action, ProceduralInputs.Concat(new[] { "setPixels" }).ToArray());
+                    if (ignored != null)
+                        return ignored;
+                    if (!string.IsNullOrEmpty(p.Get("imagePath")))
+                        return p.RefuseIgnored(action + " with imagePath", "width", "height", "fillColor", "pixels", "pattern", "palette", "patternSize");
+                    if (p.GetRaw("pixels") is JToken pixels && pixels.Type != JTokenType.Null)
+                        return p.RefuseIgnored(action + " with pixels", "fillColor", "pattern", "palette", "patternSize");
+                    return p.Get("pattern") == null
+                        ? p.RefuseIgnored(action + " without pattern", "palette", "patternSize")
+                        : p.RefuseIgnored(action + " with pattern", "fillColor");
                 case "modify":
                     return p.RefuseIgnored(action, GeneratedPixelInputs.Concat(ProceduralInputs).Concat(new[] { "width", "height", "palette" }).ToArray());
                 case "delete":
@@ -386,6 +428,11 @@ namespace MCPForUnity.Editor.Tools
                             .ToArray()
                     );
                 case "apply_gradient":
+                    if (
+                        string.Equals(p.Get("gradientType"), "radial", StringComparison.OrdinalIgnoreCase)
+                        && p.RefuseIgnored(action + " with radial gradient", "gradientAngle") is ErrorResponse ignoredAngle
+                    )
+                        return ignoredAngle;
                     return p.RefuseIgnored(action, GeneratedPixelInputs.Concat(new[] { "noiseScale", "octaves", "setPixels", "importSettings" }).ToArray());
                 case "apply_noise":
                     return p.RefuseIgnored(
@@ -767,13 +814,13 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 var spriteSettingsToken = @params["spriteSettings"];
-                var applySettings = spriteSettingsToken != null ? PrepareSpriteSettings(spriteSettingsToken) : null;
+                var applySettings = PrepareSpriteSettings(spriteSettingsToken);
                 string expectedDigest = PrepareImageOutput(fullPath);
                 using var folders = new AssetFolderScope();
                 folders.EnsureParentDirectory(fullPath);
                 texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
 
-                if (gradientType == "radial")
+                if (string.Equals(gradientType, "radial", StringComparison.OrdinalIgnoreCase))
                 {
                     ApplyRadialGradient(texture, palette);
                 }
@@ -875,7 +922,7 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 var spriteSettingsToken = @params["spriteSettings"];
-                var applySettings = spriteSettingsToken != null ? PrepareSpriteSettings(spriteSettingsToken) : null;
+                var applySettings = PrepareSpriteSettings(spriteSettingsToken);
                 string expectedDigest = PrepareImageOutput(fullPath);
                 using var folders = new AssetFolderScope();
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1195,6 +1242,8 @@ namespace MCPForUnity.Editor.Tools
             apply = null;
             JToken importToken = @params["import_settings"] ?? @params["importSettings"];
             JToken spriteToken = @params["as_sprite"] ?? @params["spriteSettings"];
+            if (spriteToken != null && spriteToken.Type != JTokenType.Boolean && spriteToken.Type != JTokenType.Object)
+                throw new ArgumentException("Sprite settings must be a boolean or an object.");
             bool spriteRequested = forceSprite || (spriteToken != null && (spriteToken.Type != JTokenType.Boolean || spriteToken.ReadScalar<bool>()));
             if (!spriteRequested)
             {
@@ -1205,14 +1254,7 @@ namespace MCPForUnity.Editor.Tools
 
             if (importToken != null && !(importToken is JObject))
                 throw new ArgumentException("Import settings must be an object.");
-            var merged = new JObject { ["textureType"] = "Sprite", ["spriteImportMode"] = "Single" };
-            if (spriteToken is JObject sprite)
-                foreach (var property in sprite.Properties())
-                    merged[
-                        property.Name == "pivot" ? "spritePivot"
-                        : property.Name == "pixelsPerUnit" ? "spritePixelsPerUnit"
-                        : property.Name
-                    ] = property.Value.DeepClone();
+            var merged = SpriteImporterFields(spriteToken);
             if (importToken is JObject explicitSettings)
                 foreach (var property in explicitSettings.Properties())
                     merged[property.Name] = property.Value.DeepClone();
@@ -1269,15 +1311,25 @@ namespace MCPForUnity.Editor.Tools
 
         private static PreparedTextureImport PrepareSpriteSettings(JToken spriteSettings)
         {
+            if (spriteSettings == null || (spriteSettings.Type == JTokenType.Boolean && !spriteSettings.ReadScalar<bool>()))
+                return null;
+            if (spriteSettings.Type != JTokenType.Object && spriteSettings.Type != JTokenType.Boolean)
+                throw new ArgumentException("Sprite settings must be a boolean or an object.");
+            return PrepareTextureImporterSettings(SpriteImporterFields(spriteSettings));
+        }
+
+        private static JObject SpriteImporterFields(JToken token)
+        {
             var settings = new JObject { ["textureType"] = "Sprite", ["spriteImportMode"] = "Single" };
-            if (spriteSettings is JObject sprite)
-                foreach (var property in sprite.Properties())
-                    settings[
-                        property.Name == "pivot" ? "spritePivot"
-                        : property.Name == "pixelsPerUnit" ? "spritePixelsPerUnit"
-                        : property.Name
-                    ] = property.Value.DeepClone();
-            return PrepareTextureImporterSettings(settings);
+            if (token is not JObject sprite)
+                return settings;
+            var fields = (JObject)sprite.DeepClone();
+            GameObjects.ManageGameObject.ResolveParameterAlias(fields, "spritePixelsPerUnit", "pixels_per_unit");
+            GameObjects.ManageGameObject.ResolveParameterAlias(fields, "spritePixelsPerUnit", "pixelsPerUnit");
+            GameObjects.ManageGameObject.ResolveParameterAlias(fields, "spritePivot", "pivot");
+            foreach (var field in fields.Properties())
+                settings[field.Name] = field.Value;
+            return settings;
         }
 
         private static Action<TextureImporter> PrepareTextureImporterSetters(JToken importSettings)

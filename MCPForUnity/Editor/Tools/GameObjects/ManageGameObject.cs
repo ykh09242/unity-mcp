@@ -86,7 +86,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             // --- Usability Improvement: Alias 'name' to 'target' for modification actions ---
             // If 'target' is missing but 'name' is provided, and we aren't creating a new object,
             // assume the user meant "find object by name".
-            if (targetToken == null && !string.IsNullOrEmpty(name) && action != "create")
+            if ((targetToken == null || targetToken.Type == JTokenType.Null) && !string.IsNullOrEmpty(name) && action != "create")
             {
                 targetToken = name;
                 // The alias selects the target; it is not also a rename, so new_name stays the only new name.
@@ -101,6 +101,17 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 "duplicate" => inputs.RefuseIgnored(
                     "duplicate",
                     "name",
+                    "direction",
+                    "distance",
+                    "worldSpace",
+                    "referenceObject",
+                    "lookAtTarget",
+                    "lookAtUp",
+                    "targets",
+                    "placementMode",
+                    "axis",
+                    "preview",
+                    "previewToken",
                     "rotation",
                     "scale",
                     "space",

@@ -64,6 +64,13 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static JToken Alias(JObject parameters, string camel, string snake)
         {
+            if (camel == "componentInstanceID" && parameters["componentInstanceId"] is JToken legacyId)
+            {
+                foreach (string key in new[] { camel, snake })
+                    if (parameters[key] is JToken supplied && !JToken.DeepEquals(legacyId, supplied))
+                        throw new Failure("invalid_selection", "Conflicting component instance IDs.");
+                return legacyId;
+            }
             JToken first = parameters[camel],
                 second = parameters[snake];
             if (first != null && second != null && !JToken.DeepEquals(first, second))

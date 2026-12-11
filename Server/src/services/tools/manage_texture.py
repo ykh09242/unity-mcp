@@ -213,16 +213,19 @@ def _normalize_sprite_settings(value: Any) -> tuple[dict | None, str | None]:
                 return None, error
             if pivot is not None:
                 result["pivot"] = pivot
-        if "pixels_per_unit" in value:
+        ppu = [
+            value[key]
+            for key in ("pixels_per_unit", "pixelsPerUnit", "spritePixelsPerUnit")
+            if key in value
+        ]
+        if ppu:
             try:
-                result["pixelsPerUnit"] = coerce_float(value["pixels_per_unit"])
+                values = [coerce_float(raw) for raw in ppu]
             except (TypeError, ValueError):
                 return None, "sprite pixels_per_unit must be a number"
-        elif "pixelsPerUnit" in value:
-            try:
-                result["pixelsPerUnit"] = coerce_float(value["pixelsPerUnit"])
-            except (TypeError, ValueError):
-                return None, "sprite pixelsPerUnit must be a number"
+            if any(entry != values[0] for entry in values[1:]):
+                return None, "Conflicting sprite pixels_per_unit aliases"
+            result["pixelsPerUnit"] = values[0]
         return {key: entry for key, entry in result.items() if entry is not None}, None
 
     if isinstance(value, bool):
@@ -838,12 +841,12 @@ async def manage_texture(
                 return {"success": False, "message": f"set_pixels.color: {error}"}
             set_pixels_normalized["color"] = color
         if "pixels" in set_pixels_normalized:
-            pixels_normalized, pixels_error = _normalize_pixels(
+            region_pixels, pixels_error = _normalize_pixels(
                 set_pixels_normalized["pixels"], region_width, region_height
             )
             if pixels_error:
                 return {"success": False, "message": f"set_pixels.pixels: {pixels_error}"}
-            set_pixels_normalized["pixels"] = pixels_normalized
+            set_pixels_normalized["pixels"] = region_pixels
 
     # --- Build params for Unity ---
     params_dict = {

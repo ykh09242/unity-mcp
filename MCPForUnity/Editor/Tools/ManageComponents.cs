@@ -84,10 +84,6 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("Parameters cannot be null.");
             }
 
-            ErrorResponse ignored = RefuseIgnoredInputs(@params);
-            if (ignored != null)
-                return ignored;
-
             try
             {
                 if (ComponentSelection.IsRequested(@params, false))
@@ -98,6 +94,8 @@ namespace MCPForUnity.Editor.Tools
                 return failure.Response();
             }
 
+            if (RefuseIgnoredInputs(@params) is ErrorResponse ignored)
+                return ignored;
             string action = NormalizeAction(@params["action"]);
             if (string.IsNullOrEmpty(action))
             {
@@ -144,16 +142,14 @@ namespace MCPForUnity.Editor.Tools
             var inputs = new ToolParams(parameters);
             return NormalizeAction(parameters["action"]) switch
             {
-                "add" => inputs.RefuseIgnored("add", "property", "value"),
-                "remove" => inputs.RefuseIgnored("remove", "properties"),
+                "add" => inputs.RefuseIgnored("add", "property", "value", "componentIndex"),
+                "remove" => inputs.RefuseIgnored("remove", "properties", "property", "value"),
                 _ => null,
             };
         }
 
         internal static object HandleSelected(JObject parameters)
         {
-            if (parameters != null && RefuseIgnoredInputs(parameters) is ErrorResponse ignored)
-                return ignored;
             try
             {
                 if (!MCPServiceLocator.ToolDiscovery.IsToolEnabled("manage_components"))
@@ -169,6 +165,8 @@ namespace MCPForUnity.Editor.Tools
                     throw new ComponentSelection.Failure("invalid_selection", "action must be add, remove or set_property.");
                 if (action == "add" && (index.HasValue || componentId.HasValue))
                     throw new ComponentSelection.Failure("invalid_selection", "add creates a new component and cannot select an existing component.");
+                if (RefuseIgnoredInputs(parameters) is ErrorResponse ignored)
+                    return ignored;
                 JToken typeToken = ComponentSelection.Alias(parameters, "componentType", "component_type");
                 if (typeToken?.Type != JTokenType.String)
                     throw new ComponentSelection.Failure("invalid_component_type", "component_type must be a canonical component type name.");

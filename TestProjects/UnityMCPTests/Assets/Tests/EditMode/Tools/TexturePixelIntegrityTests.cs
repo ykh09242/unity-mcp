@@ -63,6 +63,142 @@ namespace MCPForUnityTests.EditMode.Tools
             CollectionAssert.AreEqual(before, _texture.GetPixels32());
         }
 
+        [TestCase("pixels", "[[1,2,3,255]]")]
+        [TestCase("pixels", "'base64:AQID/w=='")]
+        [TestCase("color", "[1,2,3,255]")]
+        public void PublicRegionUpdateWritesOnlyTheSelectedSourcePixel(string key, string payload)
+        {
+            string path = "Assets/__RegionUpdate_" + System.Guid.NewGuid().ToString("N") + ".png";
+            Texture2D decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                System.IO.File.WriteAllBytes(path, _texture.EncodeToPNG());
+                UnityEditor.AssetDatabase.ImportAsset(path, UnityEditor.ImportAssetOptions.ForceSynchronousImport);
+                var region = new JObject
+                {
+                    ["x"] = 1,
+                    ["y"] = 0,
+                    ["width"] = 1,
+                    ["height"] = 1,
+                    [key] = JToken.Parse(payload),
+                };
+                var result = JObject.FromObject(
+                    ManageTexture.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "modify",
+                            ["path"] = path,
+                            [key == "color" ? "setPixels" : "set_pixels"] = region,
+                        }
+                    )
+                );
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.IsTrue(ImageConversion.LoadImage(decoded, System.IO.File.ReadAllBytes(path)));
+                var before = new Color32(20, 30, 40, 255);
+                CollectionAssert.AreEqual(new[] { before, new Color32(1, 2, 3, 255), before, before }, decoded.GetPixels32());
+            }
+            finally
+            {
+                Object.DestroyImmediate(decoded);
+                UnityEditor.AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("apply_noise", "false")]
+        [TestCase("apply_noise", "null")]
+        [TestCase("apply_gradient", "false")]
+        [TestCase("apply_gradient", "null")]
+        [TestCase("apply_gradient", "true")]
+        [TestCase("apply_gradient", "{pixels_per_unit:37}")]
+        [TestCase("apply_noise", "{pixelsPerUnit:37}")]
+        public void ProceduralSpriteOptInSurvivesReimport(string action, string sprite)
+        {
+            string path = "Assets/__ProceduralSprite_" + System.Guid.NewGuid().ToString("N") + ".png";
+            try
+            {
+                var result = JObject.FromObject(
+                    ManageTexture.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = action,
+                            ["path"] = path,
+                            ["width"] = 8,
+                            ["height"] = 8,
+                            ["as_sprite"] = JToken.Parse(sprite),
+                        }
+                    )
+                );
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                UnityEditor.AssetDatabase.ImportAsset(path, UnityEditor.ImportAssetOptions.ForceUpdate | UnityEditor.ImportAssetOptions.ForceSynchronousImport);
+                var importer = (UnityEditor.TextureImporter)UnityEditor.AssetImporter.GetAtPath(path);
+                bool configured = sprite.StartsWith("{");
+                Assert.AreEqual(
+                    sprite == "true" || configured ? UnityEditor.TextureImporterType.Sprite : UnityEditor.TextureImporterType.Default,
+                    importer.textureType
+                );
+                if (configured)
+                    Assert.AreEqual(37, importer.spritePixelsPerUnit);
+            }
+            finally
+            {
+                UnityEditor.AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void RawImageAndGradientAliasesPersistTheRequestedPixels()
+        {
+            string root = "Assets/__TextureAlias_" + System.Guid.NewGuid().ToString("N");
+            UnityEditor.AssetDatabase.CreateFolder("Assets", System.IO.Path.GetFileName(root));
+            var decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                string input = root + "/Input.png";
+                System.IO.File.WriteAllBytes(input, _texture.EncodeToPNG());
+                UnityEditor.AssetDatabase.ImportAsset(input);
+                string copied = root + "/Copy.png";
+                var copy = JObject.FromObject(
+                    ManageTexture.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "create",
+                            ["path"] = copied,
+                            ["image_path"] = input,
+                            ["fill_color"] = JValue.CreateNull(),
+                            ["import_settings"] = JValue.CreateNull(),
+                        }
+                    )
+                );
+                Assert.IsTrue(copy.Value<bool>("success"), copy.ToString());
+                Assert.IsTrue(ImageConversion.LoadImage(decoded, System.IO.File.ReadAllBytes(copied)));
+                Assert.AreEqual(2, decoded.width);
+                CollectionAssert.AreEqual(_texture.GetPixels32(), decoded.GetPixels32());
+                foreach (string alias in new[] { "gradient_type", "gradientType" })
+                {
+                    var path = root + "/" + alias + ".png";
+                    var result = JObject.FromObject(
+                        ManageTexture.HandleCommand(
+                            new JObject
+                            {
+                                ["action"] = "apply_gradient",
+                                ["path"] = path,
+                                ["width"] = 8,
+                                ["height"] = 8,
+                                [alias] = "radial",
+                            }
+                        )
+                    );
+                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                }
+                CollectionAssert.AreEqual(System.IO.File.ReadAllBytes(root + "/gradientType.png"), System.IO.File.ReadAllBytes(root + "/gradient_type.png"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(decoded);
+                UnityEditor.AssetDatabase.DeleteAsset(root);
+            }
+        }
+
         [Test]
         public void NegativeOriginUsesTheCorrectSourcePixel()
         {

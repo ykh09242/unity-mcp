@@ -783,16 +783,22 @@ namespace MCPForUnityTests.Editor.Tools
             Code(SelectedRead(read), "invalid_target");
         }
 
-        private JObject Write(string action) =>
-            new JObject
+        private JObject Write(string action)
+        {
+            var request = new JObject
             {
                 ["action"] = action,
                 ["target"] = _target.GetInstanceIDCompat(),
                 ["componentType"] = "UnityEngine.AudioSource",
                 ["strict_selection"] = true,
-                ["property"] = "volume",
-                ["value"] = 0.35f,
             };
+            if (action == "set_property")
+            {
+                request["property"] = "volume";
+                request["value"] = 0.35f;
+            }
+            return request;
+        }
 
         private JObject Read() => new JObject { ["instanceID"] = _target.GetInstanceIDCompat(), ["componentName"] = "UnityEngine.AudioSource" };
 

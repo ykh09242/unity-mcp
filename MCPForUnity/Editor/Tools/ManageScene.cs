@@ -164,6 +164,12 @@ namespace MCPForUnity.Editor.Tools
             if (p == null)
                 return new SceneCommand();
             var toolParams = new ToolParams(p);
+            if (
+                p.TryGetValue("timeout_seconds", out JToken timeout)
+                && p.TryGetValue("timeoutSeconds", out JToken camelTimeout)
+                && !JToken.DeepEquals(timeout, camelTimeout)
+            )
+                throw new ArgumentException("Conflicting timeout_seconds and timeoutSeconds.");
             return new SceneCommand
             {
                 action = NormalizeAction(p["action"]),
@@ -177,7 +183,7 @@ namespace MCPForUnity.Editor.Tools
                 // screenshot: camera selection, inline image, batch, view positioning
                 camera = (p["camera"])?.ToString(),
                 captureSource = toolParams.Get("capture_source"),
-                frameWaitTimeout = p["timeout_seconds"],
+                frameWaitTimeout = toolParams.GetRaw("timeout_seconds"),
                 includeImage = ParamCoercion.CoerceBoolNullable(p["includeImage"] ?? p["include_image"]),
                 maxResolution = ParamCoercion.CoerceIntNullable(p["maxResolution"] ?? p["max_resolution"]),
                 outputFolder = (p["outputFolder"] ?? p["output_folder"])?.ToString(),
@@ -225,6 +231,70 @@ namespace MCPForUnity.Editor.Tools
             return result as Task<object> ?? Task.FromResult(result);
         }
 
+        internal static ErrorResponse RefuseIgnoredCaptureInputs(ToolParams inputs, string action)
+        {
+            string batch = inputs.Get("batch");
+            if (
+                !string.Equals(inputs.Get("captureSource")?.Trim(), "scene_view", StringComparison.OrdinalIgnoreCase)
+                && inputs.RefuseIgnored(action, "timeoutSeconds") is ErrorResponse ignoredTimeout
+            )
+                return ignoredTimeout;
+            if (action == "screenshot_multiview" || string.Equals(batch, "surround", StringComparison.OrdinalIgnoreCase))
+            {
+                var legacy = inputs.RefuseIgnored(action, "filename", "supersize");
+                if (legacy != null)
+                    return legacy;
+                var ignored = inputs.RefuseIgnored(
+                    action,
+                    "camera",
+                    "fileName",
+                    "superSize",
+                    "viewPosition",
+                    "viewRotation",
+                    "orbitAngles",
+                    "orbitElevations",
+                    "orbitDistance",
+                    "orbitFov"
+                );
+                if (ignored != null)
+                    return ignored;
+                if (batch != null && !string.Equals(batch, "surround", StringComparison.OrdinalIgnoreCase))
+                    return new ErrorResponse($"{action} does not apply batch.", new { ignored = new[] { "batch" } });
+                var include = inputs.GetRaw("includeImage");
+                if (include != null && include.Type != JTokenType.Null && ParamCoercion.CoerceBoolNullable(include) == false)
+                    return new ErrorResponse($"{action} does not apply includeImage.", new { ignored = new[] { "includeImage" } });
+                if (string.Equals(inputs.Get("captureSource")?.Trim(), "scene_view", StringComparison.OrdinalIgnoreCase))
+                    return new ErrorResponse($"{action} does not apply captureSource.", new { ignored = new[] { "captureSource" } });
+            }
+            else
+            {
+                bool orbit = string.Equals(batch, "orbit", StringComparison.OrdinalIgnoreCase);
+                bool positioned =
+                    !string.Equals(inputs.Get("captureSource")?.Trim(), "scene_view", StringComparison.OrdinalIgnoreCase)
+                    && (
+                        inputs.GetRaw("viewTarget") is JToken aim && aim.Type != JTokenType.Null
+                        || inputs.GetRaw("viewPosition") is JToken pos && pos.Type != JTokenType.Null
+                    );
+                var unused = orbit
+                    ? inputs.RefuseIgnored(action, "camera", "fileName", "filename", "superSize", "supersize", "viewPosition", "viewRotation")
+                    : inputs.RefuseIgnored(action, "orbitAngles", "orbitElevations", "orbitDistance", "orbitFov");
+                if (unused != null)
+                    return unused;
+                if (positioned && !orbit && inputs.RefuseIgnored(action, "camera", "superSize", "supersize") is ErrorResponse ignoredPosition)
+                    return ignoredPosition;
+                if (!orbit && !positioned && inputs.RefuseIgnored(action, "viewRotation") is ErrorResponse ignoredRotation)
+                    return ignoredRotation;
+                if (
+                    (orbit || positioned)
+                    && inputs.GetRaw("includeImage") is JToken include
+                    && include.Type != JTokenType.Null
+                    && ParamCoercion.CoerceBoolNullable(include) == false
+                )
+                    return new ErrorResponse($"{action} does not apply includeImage.", new { ignored = new[] { "includeImage" } });
+            }
+            return null;
+        }
+
         private static object HandleCommandCore(JObject @params, CancellationToken cancellationToken)
         {
             if (
@@ -258,6 +328,11 @@ namespace MCPForUnity.Editor.Tools
             SceneCommand cmd;
             try
             {
+                if (
+                    NormalizeAction(@params?["action"]) == "screenshot"
+                    && RefuseIgnoredCaptureInputs(new ToolParams(@params), "screenshot") is ErrorResponse ignoredCapture
+                )
+                    return ignoredCapture;
                 cmd = ToSceneCommand(@params);
             }
             catch (Exception ex)
@@ -1076,6 +1151,7 @@ namespace MCPForUnity.Editor.Tools
             CancellationToken cancellationToken = default
         )
         {
+            double frameWait = SceneViewRepaintWait.ReadTimeout(cmd.frameWaitTimeout);
             if (Application.isBatchMode)
             {
                 return new ErrorResponse("capture_source='scene_view' is not supported in batch mode.");
@@ -1087,7 +1163,7 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("No active Scene View found. Open a Scene View window first, then retry screenshot with capture_source='scene_view'.");
             }
 
-            return CaptureSceneViewScreenshotAsync(cmd, fileName, resolvedSuperSize, includeImage, maxResolution, sceneView, cancellationToken);
+            return CaptureSceneViewScreenshotAsync(cmd, fileName, resolvedSuperSize, includeImage, maxResolution, sceneView, frameWait, cancellationToken);
         }
 
         private static async Task<object> CaptureSceneViewScreenshotAsync(
@@ -1097,6 +1173,7 @@ namespace MCPForUnity.Editor.Tools
             bool includeImage,
             int maxResolution,
             SceneView sceneView,
+            double frameWait,
             CancellationToken cancellationToken
         )
         {
@@ -1108,7 +1185,6 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 operation.Token.ThrowIfCancellationRequested();
-                double frameWait = SceneViewRepaintWait.ReadTimeout(cmd.frameWaitTimeout);
                 double deadline = EditorApplication.timeSinceStartup + frameWait;
                 entered = await SceneCaptureGate.WaitAsync(TimeSpan.FromSeconds(frameWait), operation.Token);
                 if (!entered)

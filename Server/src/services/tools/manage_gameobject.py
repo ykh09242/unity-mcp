@@ -362,6 +362,17 @@ async def manage_gameobject(
         ignored = [
             field
             for field, value in (
+                ("direction", direction),
+                ("distance", distance),
+                ("world_space", world_space),
+                ("reference_object", reference_object),
+                ("look_at_target", look_at_target),
+                ("look_at_up", look_at_up),
+                ("targets", targets),
+                ("placement_mode", placement_mode),
+                ("axis", axis),
+                ("preview", preview),
+                ("preview_token", preview_token),
                 ("rotation", rotation),
                 ("scale", scale),
                 ("space", space),
@@ -478,7 +489,7 @@ async def manage_gameobject(
     save_as_prefab = coerce_bool(save_as_prefab)
     set_active = coerce_bool(set_active)
     is_static = coerce_bool(is_static)
-    world_space = coerce_bool(world_space, default=True)
+    world_space = coerce_bool(world_space, default=True if action == "move_relative" else None)
 
     # Instantiating an existing prefab bypasses native primitive fallback entirely.
     if action == "create" and (not prefab_path or save_as_prefab):

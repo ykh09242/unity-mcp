@@ -413,6 +413,42 @@ namespace MCPForUnityTests.Editor.Tools
             return (JObject)response["data"];
         }
 
+        [Test]
+        public void NativeBatchAddressablesKeepsRevisionEntryAndPreflight()
+        {
+            MCPForUnity.Editor.Tools.CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_addressables");
+            JObject Batch(JObject options)
+            {
+                options["settings_path"] = settingsPath;
+                var value = MCPForUnity
+                    .Editor.Tools.BatchExecute.HandleCommand(
+                        new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_addressables", ["params"] = options }) }
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                JObject result = JObject.FromObject(value);
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                return (JObject)result.SelectToken("data.results[0].result");
+            }
+            JObject read = Batch(new JObject { ["action"] = "preflight", ["page_size"] = 1 });
+            Assert.IsTrue(read.Value<bool>("success"), read.ToString());
+            string revision = Read().Value<string>("revision");
+            var updated = Batch(
+                new JObject
+                {
+                    ["action"] = "set_address",
+                    ["entry_guid"] = assetGuid,
+                    ["address"] = "owned/from-batch",
+                    ["expected_revision"] = revision,
+                    ["include_preflight"] = true,
+                }
+            );
+            Assert.IsTrue(updated.Value<bool>("success"), updated.ToString());
+            Assert.AreEqual(assetGuid, (string)updated.SelectToken("data.verification.observed_values.entry.guid"));
+            Assert.AreEqual("owned/from-batch", Get(Invoke(settings, "FindAssetEntry", assetGuid), "address"));
+        }
+
         private static string[] Labels(object value) => ((IEnumerable)Get(value, "labels")).Cast<string>().OrderBy(x => x).ToArray();
 
         private static JObject Workflow(string key, string action, JObject args = null)

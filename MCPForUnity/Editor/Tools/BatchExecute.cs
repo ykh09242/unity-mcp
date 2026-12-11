@@ -610,6 +610,7 @@ namespace MCPForUnity.Editor.Tools
                 toolName == "manage_script"
                 || toolName == "manage_input_actions"
                 || toolName == "manage_localization"
+                || toolName == "manage_addressables"
                 || toolName == "manage_play_scenario"
                 || toolName == "manage_scenario_recording"
                 || toolName == "manage_object_handles_v2"
@@ -662,6 +663,11 @@ namespace MCPForUnity.Editor.Tools
                             || property.Name == "aspect_ratio"
                         );
                 string legacyName = ToCamelCase(property.Name);
+                if (
+                    (toolName == "manage_components" || toolName == "inspect_serialized_object")
+                    && (legacyName == "componentInstanceId" || legacyName == "componentInstanceID")
+                )
+                    legacyName = "componentInstanceID";
                 if (aliasValues.TryGetValue(legacyName, out JToken previous) && !JToken.DeepEquals(previous, property.Value))
                     throw new ArgumentException($"Conflicting aliases for '{legacyName}'. Provide one value.");
                 aliasValues[legacyName] = property.Value;

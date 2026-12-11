@@ -117,6 +117,7 @@ async def test_duplicate_supported_inputs_still_dispatch(bridge):
     params = bridge.call_args.args[3]
     assert params["new_name"] == "Copy"
     assert params["parent"] == "Root"
+    assert "world_space" not in params
 
 
 @pytest.mark.asyncio

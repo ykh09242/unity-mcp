@@ -459,8 +459,7 @@ def test_screenshot_multiview_sends_action(mock_unity):
     assert mock_unity["params"]["action"] == "screenshot_multiview"
 
 
-def test_screenshot_params_not_sent_for_non_capture_actions(mock_unity):
-    """Screenshot params should be ignored for non-capture actions."""
+def test_non_capture_action_refuses_explicit_screenshot_params_before_dispatch(mock_unity):
     result = asyncio.run(
         manage_camera(
             SimpleNamespace(),
@@ -470,9 +469,11 @@ def test_screenshot_params_not_sent_for_non_capture_actions(mock_unity):
             max_resolution=512,
         )
     )
-    assert result["success"] is True
-    assert "camera" not in mock_unity["params"]
-    assert "includeImage" not in mock_unity["params"]
+    assert result["success"] is False
+    assert all(
+        field in result["message"] for field in ("camera", "include_image", "max_resolution")
+    )
+    assert "params" not in mock_unity
 
 
 def test_screenshot_invalid_max_resolution(mock_unity):

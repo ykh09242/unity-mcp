@@ -220,9 +220,9 @@ cases = [
      {'action': 'set_blend', 'properties': {'style': 'Cut', 'duration': 0}}),
     ({'action': 'force_camera', 'target': 'Fixture', 'search_method': 'by_name'},
      {'action': 'force_camera', 'target': 'Fixture', 'searchMethod': 'by_name'}),
-    ({'action': 'screenshot', 'include_image': False, 'max_resolution': '1', 'view_target': 0,
+    ({'action': 'screenshot', 'include_image': True, 'max_resolution': '1', 'view_target': 0,
       'view_position': '[0,-1,2]', 'view_rotation': [0, 0, 0], 'output_folder': ' Captures '},
-     {'action': 'screenshot', 'includeImage': False, 'maxResolution': 1, 'viewTarget': 0,
+     {'action': 'screenshot', 'includeImage': True, 'maxResolution': 1, 'viewTarget': 0,
       'viewPosition': [0.0, -1.0, 2.0], 'viewRotation': [0.0, 0.0, 0.0], 'outputFolder': 'Captures'}),
     ({'action': 'screenshot_multiview', 'include_image': True},
      {'action': 'screenshot_multiview', 'includeImage': True}),
@@ -265,6 +265,7 @@ async def main():
                 {'action': 'ping', 'properties': 'null'},
                 {'action': 'screenshot', 'max_resolution': 'bad'},
                 {'action': 'screenshot', 'include_image': 'bad'},
+                {'action': 'screenshot', 'view_position': '[0,-1,2]', 'include_image': False},
                 {'action': 'screenshot', 'capture_source': 'scene_view', 'camera': 'Fixture'},
             ):
                 result, sent = await invoke(client, payload)

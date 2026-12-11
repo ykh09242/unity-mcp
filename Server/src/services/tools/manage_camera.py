@@ -70,19 +70,36 @@ def _ignored_capture_inputs(action: str, **inputs: Any) -> str | None:
     ignored = [
         name for name in ("target", "search_method", "properties") if inputs[name] is not None
     ]
-    if action == "screenshot_multiview":
+    if action == "screenshot_multiview" or str(inputs["batch"] or "").lower() == "surround":
         ignored += [name for name in _MULTIVIEW_IGNORED if inputs[name] is not None]
         if inputs["batch"] is not None and str(inputs["batch"]).lower() != "surround":
             ignored.append("batch")
-        if inputs["include_image"] is not None and str(inputs["include_image"]).lower() in {
+        if inputs["include_image"] is not None and str(inputs["include_image"]).strip().lower() in {
             "false",
             "0",
         }:
             ignored.append("include_image")
         if inputs["capture_source"] == "scene_view":
-            ignored.append("capture_source")
-    elif str(inputs["batch"] or "").lower() != "orbit":
-        ignored += [name for name in _ORBIT_FIELDS if inputs[name] is not None]
+            return "capture_source='scene_view' does not support batch modes."
+    else:
+        orbit = str(inputs["batch"] or "").lower() == "orbit"
+        positioned = inputs["capture_source"] != "scene_view" and (
+            inputs["view_target"] is not None or inputs["view_position"] is not None
+        )
+        unused = _MULTIVIEW_IGNORED[:5] if orbit else _ORBIT_FIELDS
+        ignored += [name for name in unused if inputs[name] is not None]
+        if positioned and not orbit:
+            ignored += [
+                name for name in ("camera", "screenshot_super_size") if inputs[name] is not None
+            ]
+        if not orbit and not positioned and inputs["view_rotation"] is not None:
+            ignored.append("view_rotation")
+        if (
+            (orbit or positioned)
+            and inputs["include_image"] is not None
+            and str(inputs["include_image"]).strip().lower() in {"false", "0"}
+        ):
+            ignored.append("include_image")
     if not ignored:
         return None
     return f"{action} does not apply " + ", ".join(ignored) + "."
@@ -251,6 +268,31 @@ async def manage_camera(
     if search_method is not None:
         params_dict["searchMethod"] = search_method
 
+    if action_normalized not in CAPTURE_ACTIONS:
+        fields = {
+            "screenshot_file_name": screenshot_file_name,
+            "screenshot_super_size": screenshot_super_size,
+            "camera": camera,
+            "include_image": include_image,
+            "max_resolution": max_resolution,
+            "capture_source": capture_source,
+            "batch": batch,
+            "view_target": view_target,
+            "view_position": view_position,
+            "view_rotation": view_rotation,
+            "orbit_angles": orbit_angles,
+            "orbit_elevations": orbit_elevations,
+            "orbit_distance": orbit_distance,
+            "orbit_fov": orbit_fov,
+            "output_folder": output_folder,
+        }
+        ignored = [name for name, value in fields.items() if value is not None]
+        if ignored:
+            return {
+                "success": False,
+                "message": f"{action_normalized} does not apply " + ", ".join(ignored) + ".",
+            }
+
     if action_normalized in CAPTURE_ACTIONS:
         ignored_error = _ignored_capture_inputs(
             action_normalized,
@@ -263,6 +305,7 @@ async def manage_camera(
             camera=camera,
             screenshot_file_name=screenshot_file_name,
             screenshot_super_size=screenshot_super_size,
+            view_target=view_target,
             view_position=view_position,
             view_rotation=view_rotation,
             orbit_angles=orbit_angles,
@@ -313,7 +356,15 @@ async def manage_camera(
         if capture_error:
             return {"success": False, "message": capture_error}
 
-    scene_capture = action_normalized in CAPTURE_ACTIONS and capture_source == "scene_view"
+    scene_capture = (
+        action_normalized in CAPTURE_ACTIONS
+        and params_dict.get("captureSource", "").strip().lower() == "scene_view"
+    )
+    if not scene_capture and timeout_seconds != 300:
+        return {
+            "success": False,
+            "message": "timeout_seconds applies only to a Scene View capture.",
+        }
     if scene_capture:
         if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 86400:
             return {

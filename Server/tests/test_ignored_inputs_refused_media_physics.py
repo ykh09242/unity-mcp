@@ -138,3 +138,22 @@ async def test_ignored_inputs_never_dispatch(bridge, call, message):
 async def test_consumed_inputs_still_dispatch(bridge, call):
     await call()
     bridge.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pixels", [[[0, 0, 0, 255]], "AAAA/w=="])
+async def test_modify_region_sends_pixels_only_inside_the_region(monkeypatch, pixels):
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(
+        texture, "get_unity_instance_from_context", AsyncMock(return_value="editor")
+    )
+    monkeypatch.setattr(texture, "send_with_unity_instance", send)
+    result = await texture.manage_texture(
+        None, "modify", PNG, set_pixels={"x": 0, "y": 0, "width": 1, "height": 1, "pixels": pixels}
+    )
+    assert result["success"] is True
+    params = next(arg for arg in send.await_args.args if isinstance(arg, dict))
+    assert params["setPixels"]["pixels"] == (
+        "base64:" + pixels if isinstance(pixels, str) else pixels
+    )
+    assert "pixels" not in params
