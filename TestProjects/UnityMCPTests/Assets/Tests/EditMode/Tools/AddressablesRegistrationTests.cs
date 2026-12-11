@@ -40,10 +40,12 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
             Assert.IsFalse((bool)preview["data"]["registered"]);
             Assert.IsNull(Invoke(settings, "FindAssetEntry", guid));
+            args["include_preflight"] = true;
             args["expected_revision"] = preview["data"]["revision"];
             var result = Call("register_existing", args);
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
             Assert.IsTrue((bool)result["data"]["changed"]);
+            Assert.AreEqual(guid, (string)result.SelectToken("data.verification.observed_values.entry.guid"));
             object nativeEntry = Invoke(settings, "FindAssetEntry", guid);
             Assert.AreEqual(customAddress ?? path, Get(nativeEntry, "address"));
             Assert.AreSame(second, Get(nativeEntry, "parentGroup"));

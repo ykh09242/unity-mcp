@@ -24,6 +24,24 @@ namespace MCPForUnityTests.AddressablesFixtures
 
     public sealed class CustomAddressablesReferenceFixture : MonoBehaviour
     {
+        [Serializable]
+        public sealed class NestedReference : UnityEngine.AddressableAssets.AssetReference
+        {
+            public NestedReference(string guid)
+                : base(guid) { }
+        }
+
+        [Serializable]
+        public sealed class NestedHolder
+        {
+            public UserAssetReference Value;
+
+            public NestedHolder(string guid)
+            {
+                Value = new UserAssetReference(guid);
+            }
+        }
+
         public UserAssetReference CustomReference;
         public UnrelatedGuidValue Unrelated = new UnrelatedGuidValue();
         public AssetReference Colliding = new AssetReference();

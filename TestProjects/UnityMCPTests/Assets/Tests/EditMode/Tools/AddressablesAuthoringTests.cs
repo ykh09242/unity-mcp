@@ -1525,11 +1525,13 @@ namespace MCPForUnityTests.Editor.Tools
                 new JObject
                 {
                     ["entry_guid"] = assetGuid,
+                    ["include_preflight"] = true,
                     ["group_guid"] = (string)Get(second, "Guid"),
                     ["expected_revision"] = Read().Value<string>("revision"),
                 }
             );
             Assert.IsTrue(moved.Value<bool>("success"), moved.ToString());
+            Assert.AreEqual(assetGuid, (string)moved.SelectToken("data.verification.observed_values.entry.guid"));
             object fresh = Invoke(settings, "FindAssetEntry", assetGuid);
             Assert.AreEqual((string)Get(second, "Guid"), Get(Get(fresh, "parentGroup"), "Guid"));
             Assert.AreEqual(assetGuid, Get(fresh, "guid"));
@@ -1658,8 +1660,12 @@ namespace MCPForUnityTests.Editor.Tools
             );
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());
             JToken verification = response["data"]["verification"];
-            Assert.IsFalse((bool)verification["complete"], "Unresolved inline field types must not imply complete reference coverage.");
-            Assert.AreNotEqual("passed", (string)verification["status"]);
+            Assert.IsTrue((bool)verification["complete"], response.ToString());
+            Assert.AreEqual(includeCustomReference ? "issues_found" : "passed", (string)verification["status"]);
+            Assert.AreEqual(
+                includeCustomReference,
+                verification["findings"].Any(f => (string)f["code"] == "missing_asset_reference" && (string)f["property_path"] == "CustomReference.m_AssetGUID")
+            );
             Assert.IsFalse(
                 verification["findings"]
                     .Any(f =>
@@ -1673,6 +1679,126 @@ namespace MCPForUnityTests.Editor.Tools
                 response.ToString()
             );
             Assert.AreEqual("owned/custom-observed", Get(customEntry, "address"));
+            JObject full = Call("preflight");
+            Assert.IsTrue(full.Value<bool>("success"), full.ToString());
+            var missing = full["data"]
+                ["items"]
+                .Where(row => (string)row["entry_guid"] == guid && (string)row["code"] == "missing_asset_reference")
+                .Select(row => (string)row["property_path"])
+                .ToArray();
+            CollectionAssert.AreEquivalent(includeCustomReference ? new[] { "CustomReference.m_AssetGUID" } : Array.Empty<string>(), missing);
+        }
+
+        [TestCase(64)]
+        [TestCase(65)]
+        [TestCase(257)]
+        public void ReferencePreflightTreatsScalarTextAsOneProperty(int length)
+        {
+            var fixture = AssetDatabase.LoadAssetAtPath<AddressablesReferenceFixture>(root + "/Reference.asset");
+            fixture.Note = new string('a', length);
+            EditorUtility.SetDirty(fixture);
+            AssetDatabase.SaveAssetIfDirty(fixture);
+            var scoped = Call(
+                "set_address",
+                new JObject
+                {
+                    ["entry_guid"] = (string)Get(other, "guid"),
+                    ["address"] = "owned/long-scalar",
+                    ["expected_revision"] = Read().Value<string>("revision"),
+                    ["include_preflight"] = true,
+                }
+            );
+            Assert.IsTrue(scoped.Value<bool>("success"), scoped.ToString());
+            Assert.IsTrue((bool)scoped["data"]["verification"]["complete"], scoped.ToString());
+            var full = Call("preflight");
+            Assert.IsTrue(full.Value<bool>("success"), full.ToString());
+            Assert.IsFalse(full["data"]["items"].Any(row => (string)row["code"] == "reference_scan_array_skipped" && (string)row["property_path"] == "Note"));
+        }
+
+        [TestCase("NestedReference", "Reference.m_AssetGUID")]
+        [TestCase("NestedHolder", "Reference.Value.m_AssetGUID")]
+        public void NestedManagedReferenceIdentityIsRecoveredInBothReaders(string nested, string expectedPath)
+        {
+            var type = Type.GetType(
+                "MCPForUnityTests.AddressablesFixtures.CustomAddressablesReferenceFixture+" + nested + ", MCPForUnity.Addressables.Fixtures",
+                true
+            );
+            string path = root + "/Reference.asset";
+            var fixture = AssetDatabase.LoadAssetAtPath<AddressablesReferenceFixture>(path);
+            fixture.Reference = Activator.CreateInstance(type, new object[] { new string('e', 32) });
+            EditorUtility.SetDirty(fixture);
+            AssetDatabase.SaveAssetIfDirty(fixture);
+            UnityEngine.Resources.UnloadAsset(fixture);
+            fixture = AssetDatabase.LoadAssetAtPath<AddressablesReferenceFixture>(path);
+            using (var serialized = new SerializedObject(fixture))
+                TestContext.WriteLine(serialized.FindProperty("Reference").managedReferenceFullTypename);
+            string guid = (string)Get(other, "guid");
+            var reply = Call(
+                "set_address",
+                new JObject
+                {
+                    ["entry_guid"] = guid,
+                    ["address"] = "owned/nested",
+                    ["expected_revision"] = Read().Value<string>("revision"),
+                    ["include_preflight"] = true,
+                }
+            );
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            Assert.IsTrue((bool)reply["data"]["verification"]["complete"]);
+            Assert.IsTrue(
+                reply["data"]
+                    ["verification"]["findings"]
+                    .Any(row => (string)row["code"] == "missing_asset_reference" && (string)row["property_path"] == expectedPath)
+            );
+            var full = Call("preflight");
+            Assert.IsTrue(
+                full["data"]
+                    ["items"]
+                    .Any(row =>
+                        (string)row["entry_guid"] == guid && (string)row["code"] == "missing_asset_reference" && (string)row["property_path"] == expectedPath
+                    )
+            );
+        }
+
+        [TestCase(64)]
+        [TestCase(65)]
+        public void ScopedReferenceArrayBoundaryAndInlineCollisionSurviveReloadAndReplay(int length)
+        {
+            string path = root + "/Reference.asset";
+            var fixture = AssetDatabase.LoadAssetAtPath<AddressablesReferenceFixture>(path);
+            fixture.Reference = null;
+            fixture.Colliding = new AddressablesReferenceFixture.AssetReference { m_AssetGUID = new string('f', 32) };
+            fixture.References = new object[length];
+            Type referenceType = Type.GetType("UnityEngine.AddressableAssets.AssetReference, Unity.Addressables", true);
+            fixture.References[length - 1] = Activator.CreateInstance(referenceType, new object[] { new string('e', 32) });
+            EditorUtility.SetDirty(fixture);
+            AssetDatabase.SaveAssetIfDirty(fixture);
+            UnityEngine.Resources.UnloadAsset(fixture);
+            Assert.AreEqual(new string('f', 32), AssetDatabase.LoadAssetAtPath<AddressablesReferenceFixture>(path).Colliding.m_AssetGUID);
+            string guid = (string)Get(other, "guid");
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var reply = Call(
+                    "set_address",
+                    new JObject
+                    {
+                        ["entry_guid"] = guid,
+                        ["address"] = "owned/array",
+                        ["expected_revision"] = Read().Value<string>("revision"),
+                        ["include_preflight"] = true,
+                    }
+                );
+                Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+                var verification = reply["data"]["verification"];
+                Assert.AreEqual(length == 64, (bool)verification["complete"]);
+                Assert.AreEqual(length == 64, verification["findings"].Any(row => (string)row["code"] == "missing_asset_reference"));
+                Assert.IsFalse(verification["findings"].Any(row => (string)row["property_path"] == "Colliding.m_AssetGUID"));
+            }
+            var full = Call("preflight");
+            Assert.IsTrue(full.Value<bool>("success"), full.ToString());
+            var missing = full["data"]["items"].Where(row => (string)row["entry_guid"] == guid && (string)row["code"] == "missing_asset_reference").ToArray();
+            Assert.AreEqual(1, missing.Length);
+            Assert.AreEqual($"References.Array.data[{length - 1}].m_AssetGUID", (string)missing[0]["property_path"]);
         }
 
         [Test]

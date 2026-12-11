@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
@@ -176,8 +177,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         complete = false;
                         return;
                     }
-                    enter = !(property.isArray && property.arraySize > 64);
-                    if (!enter)
+                    bool skipped = OversizedArray(property, 64);
+                    enter = property.propertyType != SerializedPropertyType.String && !skipped;
+                    if (skipped)
                         complete = false;
                     if (MissingObjectReference(property))
                         Add(findings, "missing_object_reference", Location(entry, property.propertyPath));
@@ -200,6 +202,16 @@ namespace MCPForUnity.Editor.Tools.Addressables
             }
         }
 
+        private static bool OversizedArray(SerializedProperty property, int limit) =>
+            property.propertyType != SerializedPropertyType.String && property.isArray && property.arraySize > limit;
+
+        private static Type ManagedReferenceType(SerializedProperty property)
+        {
+            string name = property.managedReferenceFullTypename;
+            int separator = name.IndexOf(' ');
+            return separator < 1 ? null : Type.GetType(name.Substring(separator + 1).Replace('/', '+') + ", " + name.Substring(0, separator));
+        }
+
         private static bool? IsAssetReference(SerializedProperty property)
         {
             Type baseType = Type.GetType("UnityEngine.AddressableAssets.AssetReference, Unity.Addressables");
@@ -207,20 +219,52 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 return null;
             if (property.propertyType == SerializedPropertyType.ManagedReference)
             {
-                string name = property.managedReferenceFullTypename;
-                int split = name.IndexOf(' ');
-                Type actual = split < 0 ? null : Type.GetType(name.Substring(split + 1) + ", " + name.Substring(0, split));
+                Type actual = ManagedReferenceType(property);
                 return actual == null ? (bool?)null : baseType.IsAssignableFrom(actual);
             }
-            // Inline serialization exposes only a short name. Even a name matching a package
-            // class may belong to an unrelated user type; only managed references prove identity.
-            return null;
+            // Inline property.type omits the assembly. Walk declared fields without reading user values.
+            Type owner = property.serializedObject.targetObject.GetType();
+            string[] parts = property.propertyPath.Split('.');
+            string prefix = "";
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i];
+                prefix = i == 0 ? part : prefix + "." + part;
+                if (part == "Array" && i + 1 < parts.Length && parts[i + 1].StartsWith("data[", StringComparison.Ordinal))
+                {
+                    prefix += "." + parts[++i];
+                    owner =
+                        owner.IsArray ? owner.GetElementType()
+                        : owner.IsGenericType && owner.GetGenericTypeDefinition() == typeof(List<>) ? owner.GetGenericArguments()[0]
+                        : null;
+                }
+                else
+                {
+                    FieldInfo field = null;
+                    for (Type declaring = owner; declaring != null && field == null; declaring = declaring.BaseType)
+                        field = declaring.GetField(part, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    owner = field?.FieldType;
+                }
+                if (owner == null)
+                    return null;
+                if (i < parts.Length - 1)
+                {
+                    var ancestor = property.serializedObject.FindProperty(prefix);
+                    if (ancestor?.propertyType == SerializedPropertyType.ManagedReference)
+                    {
+                        if ((owner = ManagedReferenceType(ancestor)) == null)
+                            return null;
+                    }
+                }
+            }
+            return baseType.IsAssignableFrom(owner);
         }
 
         internal static JArray Read(AddressablesState state)
         {
             const int arrayElementLimit = 256;
             int skippedArrays = 0;
+            int unresolvedTypes = 0;
             var entries = ((JArray)state.Document["entries"]).OfType<JObject>().Where(e => !e.Value<bool>("builtin")).ToArray();
             if (entries.Length > 256)
                 AddressablesState.Fail("addressables_budget_exceeded", "Preflight is limited to256 explicit entries.");
@@ -288,10 +332,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         bool enter = true;
                         while (property.Next(enter))
                         {
-                            enter = true;
+                            enter = property.propertyType != SerializedPropertyType.String;
                             if (++properties > 32768)
                                 AddressablesState.Fail("addressables_budget_exceeded", "Preflight exceeds32768 serialized properties.");
-                            if (property.isArray && property.arraySize > arrayElementLimit)
+                            if (OversizedArray(property, arrayElementLimit))
                             {
                                 enter = false;
                                 skippedArrays++;
@@ -309,23 +353,13 @@ namespace MCPForUnity.Editor.Tools.Addressables
                             if (dot < 0)
                                 continue;
                             var parent = serialized.FindProperty(property.propertyPath.Substring(0, dot));
-                            string type = parent?.type ?? "";
-                            if (parent != null && parent.propertyType == SerializedPropertyType.ManagedReference)
-                                type = parent.managedReferenceFullTypename;
-                            Type baseType = Type.GetType("UnityEngine.AddressableAssets.AssetReference, Unity.Addressables");
-                            bool typed = false;
-                            if (parent != null && parent.propertyType == SerializedPropertyType.ManagedReference)
+                            bool? typed = IsAssetReference(parent);
+                            if (!typed.HasValue)
                             {
-                                int split = type.IndexOf(' ');
-                                Type actual = split < 0 ? null : Type.GetType(type.Substring(split + 1) + ", " + type.Substring(0, split));
-                                typed = actual != null && baseType != null && baseType.IsAssignableFrom(actual);
+                                unresolvedTypes++;
+                                Add(issues, "reference_type_unresolved", Location(entry, parent?.propertyPath ?? property.propertyPath));
                             }
-                            else if (baseType != null)
-                            {
-                                Type actual = baseType.Assembly.GetType("UnityEngine.AddressableAssets." + type);
-                                typed = actual != null && baseType.IsAssignableFrom(actual);
-                            }
-                            if (!typed)
+                            if (typed != true)
                                 continue;
                             string guid = property.stringValue;
                             if (string.IsNullOrEmpty(guid))
@@ -366,7 +400,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
             state.PreflightCoverage = new JObject
             {
                 ["scope"] = "serialized_arrays_in_explicit_entry_main_assets_and_prefab_components",
-                ["complete"] = skippedArrays == 0,
+                ["complete"] = skippedArrays == 0 && unresolvedTypes == 0,
+                ["unresolved_type_count"] = unresolvedTypes,
                 ["skipped_array_count"] = skippedArrays,
                 ["array_element_limit"] = arrayElementLimit,
                 ["skipped_array_diagnostic_code"] = "reference_scan_array_skipped",

@@ -8,6 +8,16 @@ namespace MCPForUnityTests.Editor.Tools
         [SerializeReference]
         public object Reference;
 
+        public string Note;
+
+        [System.Serializable]
+        public sealed class AssetReference
+        {
+            public string m_AssetGUID;
+        }
+
+        public AssetReference Colliding;
+
         [SerializeReference]
         public object[] References = new object[0];
     }
