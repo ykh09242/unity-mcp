@@ -33,7 +33,7 @@ namespace MCPForUnity.Editor.Helpers
             TimeSpan.FromMilliseconds(100)
         );
 
-        private static bool unreadableTokenWarned;
+        private static int unreadableTokenWarned;
 
         /// <summary>
         /// Reads the current launch token on every connection, including reconnects.
@@ -67,9 +67,8 @@ namespace MCPForUnity.Editor.Helpers
             {
                 // For example a token owned by another account (a root container), a locked file or a directory.
                 // Callers read the token on every connection attempt, so warn once per domain load.
-                if (!unreadableTokenWarned)
+                if (System.Threading.Interlocked.Exchange(ref unreadableTokenWarned, 1) == 0)
                     McpLog.Warn($"Cannot read the local MCP auth token at {path} ({ex.GetType().Name}); set UNITY_MCP_LOCAL_AUTH_TOKEN or check the file.");
-                unreadableTokenWarned = true;
                 return string.Empty;
             }
         }

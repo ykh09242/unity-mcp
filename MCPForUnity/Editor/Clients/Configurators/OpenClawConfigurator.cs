@@ -304,6 +304,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
                 // Validate the --from package source hasn't drifted (e.g. stable vs prerelease switch)
                 string[] args = (server["args"] as JArray)?.ToObject<string[]>();
+                if (!StartupToolProfile.MatchesSelection(args))
+                    return false;
                 string configuredSource = McpConfigurationHelper.ExtractUvxUrl(args);
                 string expectedSource = GetExpectedPackageSourceForValidation();
                 if (

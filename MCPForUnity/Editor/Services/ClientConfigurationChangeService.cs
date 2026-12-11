@@ -139,6 +139,8 @@ namespace MCPForUnity.Editor.Services
         internal IMcpClientConfigurator Client;
         internal string TargetHash,
             WrittenEntry,
+            OriginalToml,
+            WrittenToml,
             OriginalEntry,
             OriginalOwnership,
             WrittenOwnership;
@@ -217,8 +219,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 else if (target.Format == "toml")
                 {
-                    string generated = CodexConfigHelper.UpsertCodexServerBlock(document, null, inputs);
-                    proposal = CodexConfigHelper.ReplaceOwnedEntry(document, CodexConfigHelper.OwnedEntry(generated));
+                    proposal = CodexConfigHelper.UpsertCodexServerBlock(document, null, inputs);
                 }
                 else
                     return Refused("unsupported_client");
@@ -320,6 +321,8 @@ namespace MCPForUnity.Editor.Services
                     TargetHash = preview.TargetHash,
                     OriginalEntry = preview.OriginalEntry,
                     WrittenEntry = writtenEntry,
+                    OriginalToml = target.Format == "toml" ? Decode(preview.Original, out _) : null,
+                    WrittenToml = target.Format == "toml" ? preview.Proposed : null,
                     OriginalOwnership = priorOwnership,
                     WrittenOwnership = writtenOwnership,
                 };
@@ -361,10 +364,7 @@ namespace MCPForUnity.Editor.Services
                             : source.ReplaceObject(owned, receipt.OriginalEntry);
                 }
                 else
-                    restored = CodexConfigHelper.ReplaceOwnedEntry(
-                        document,
-                        receipt.OriginalEntry == null ? null : CodexConfigHelper.ParseConfiguration(receipt.OriginalEntry)
-                    );
+                    restored = CodexConfigHelper.RestoreOwnedSource(document, receipt.OriginalToml, receipt.WrittenToml);
                 CommitWithOwnership(target, restored, bom, bytes, receipt.OriginalOwnership);
                 undo = null;
                 pending = null;
@@ -572,6 +572,7 @@ namespace MCPForUnity.Editor.Services
                 else
                 {
                     using var writer = new StringWriter();
+                    owned.IsInline = false;
                     owned.WriteTo(writer);
                     entry = writer.ToString();
                 }

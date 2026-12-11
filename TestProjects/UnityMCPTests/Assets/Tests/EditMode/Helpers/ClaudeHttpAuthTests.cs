@@ -220,6 +220,38 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
+        public void HistoricalGeneratedHelperIsUpgradeableOnlyForItsCurrentEndpointAndFile()
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                Assert.Ignore("Windows command representation.");
+            const string variable = "UNITY_MCP_LOCAL_AUTH_TOKEN_FILE";
+            string previous = Environment.GetEnvironmentVariable(variable);
+            var previousProbe = ClaudeHttpAuth.SupportsHeadersHelper;
+            try
+            {
+                string path = Path.Combine(Path.GetTempPath(), "helper-\u2019-" + Guid.NewGuid().ToString("N"));
+                Environment.SetEnvironmentVariable(variable, path);
+                ClaudeHttpAuth.SupportsHeadersHelper = _ => true;
+                const string url = "http://127.0.0.1:8080/mcp";
+                string old = LocalHttpAuth.CommandForEndpoint(url, true);
+                var entry = new JObject { ["url"] = url, ["headersHelper"] = old };
+                Assert.IsTrue(ClaudeHttpAuth.IsManagedHelper(entry));
+                Assert.IsFalse(ClaudeHttpAuth.TryValidateLocalEntry(entry, "fixture", out string upgrade));
+                StringAssert.Contains("Configure", upgrade);
+                Assert.AreEqual(LocalHttpAuth.CommandForEndpoint(url), (string)ClaudeHttpAuth.BuildLocalEntry(url, "fixture", entry)["headersHelper"]);
+                Environment.SetEnvironmentVariable(variable, path + "-other");
+                Assert.IsFalse(ClaudeHttpAuth.IsManagedHelper(entry));
+                Assert.IsFalse(ClaudeHttpAuth.TryValidateLocalEntry(entry, "fixture", out string custom));
+                StringAssert.Contains("Custom", custom);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, previous);
+                ClaudeHttpAuth.SupportsHeadersHelper = previousProbe;
+            }
+        }
+
+        [Test]
         public void LocalEntryKeepsCustomHeadersWithoutCopyingLaunchToken()
         {
             var originalProbe = ClaudeHttpAuth.SupportsHeadersHelper;

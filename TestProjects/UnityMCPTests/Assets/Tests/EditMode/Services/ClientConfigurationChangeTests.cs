@@ -171,6 +171,7 @@ namespace MCPForUnityTests.Editor.Services
 
         [TestCase("[mcp_servers]\nunityMCP.url = 'original-owned-endpoint'\nunityMCP.custom = 0\n")]
         [TestCase("mcp_servers.unityMCP.url = 'original-owned-endpoint'\nmcp_servers.unityMCP.custom = 0\n")]
+        [TestCase("mcp_servers = { other = { command='other' }, unityMCP = { url='original-owned-endpoint', custom=0 } }  # keep  \r\n\r\n")]
         public void Restore_ReturnsADottedKeyTomlEntry(string document)
         {
             var path = Path.Combine(root, "config");
@@ -180,6 +181,7 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("applied", Value<string>(applied, "Code"));
             var restored = harness.Restore(Value<object>(applied, "Receipt"));
             Assert.AreEqual("restored", Value<string>(restored, "Code"));
+            Assert.AreEqual("# preserved neighbor\n" + document, File.ReadAllText(path));
             var entry = CodexConfigHelper.OwnedEntry(File.ReadAllText(path));
             Assert.AreEqual("original-owned-endpoint", entry["url"].AsString.Value);
             Assert.AreEqual(0, entry["custom"].AsInteger.Value);

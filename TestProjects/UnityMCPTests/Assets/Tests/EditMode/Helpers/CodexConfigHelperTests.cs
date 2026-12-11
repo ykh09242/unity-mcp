@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -166,6 +167,88 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.IsFalse(((TomlBoolean)unity["enabled"]).Value);
             Assert.AreEqual(0, ((TomlInteger)unity["startup_timeout_sec"]).Value);
             Assert.AreEqual("retained", ((TomlString)((TomlTable)unity["env"])["CUSTOM"]).Value);
+        }
+
+        [TestCase("mcp_servers = { 'neighbor.x' = { args = [',}'] }, unityMCP = { command = 'old' }, last = { x = 1 } }   # keep  \r\n\r\n")]
+        [TestCase("[mcp_servers]\r\nunityMCP = { command = 'old' }   # keep  \r\n\r\n")]
+        public void InlineServerUpdatePreservesEveryByteOutsideItsValue(string original)
+        {
+            string result = CodexConfigHelper.UpsertCodexServerBlock(original, null);
+            string[] outside = original.Split(new[] { "{ command = 'old' }" }, StringSplitOptions.None);
+            StringAssert.StartsWith(outside[0], result);
+            StringAssert.EndsWith(outside[1], result);
+            Assert.AreEqual(result, CodexConfigHelper.UpsertCodexServerBlock(result, null));
+            Assert.IsTrue(CodexConfigHelper.OwnedEntry(result).HasKey("args"));
+        }
+
+        [TestCase("mcp_servers={unityMCP.command='old',other={command='KEEP'}}", "other={command='KEEP'}")]
+        [TestCase("mcp_servers={other={text='''a''''},unityMCP={command='old'}}", "other={text='''a''''}")]
+        [TestCase("mcp_servers={other={list=[1, # ], bogus\n2]},unityMCP={command='old'}}", "other={list=[1, # ], bogus\n2]}")]
+        public void InlineNeighborsAndDottedMembersSurviveConfigure(string original, string neighbor)
+        {
+            string result = CodexConfigHelper.UpsertCodexServerBlock(original, null);
+            StringAssert.Contains(neighbor, result);
+            Assert.AreEqual(result, CodexConfigHelper.UpsertCodexServerBlock(result, null));
+            Assert.AreEqual(original, CodexConfigHelper.RestoreOwnedSource(result, original, result));
+        }
+
+        [TestCase("[mcp_servers.unityMCP.env]\n# flag before\nCUSTOM='kept'\n[mcp_servers.other]\ncommand='BEFORE'\n")]
+        [TestCase("[mcp_servers.unityMCP.metadata]\n# flag before\nCUSTOM='kept'\n[mcp_servers.other]\ncommand='BEFORE'\n")]
+        [TestCase("[mcp_servers]\nunityMCP.command='old'\nother.command='BEFORE'\nunityMCP.args=['old-arg']\n")]
+        [TestCase("mcp_servers={unityMCP.command='old',other.command='BEFORE',unityMCP.args=['old-arg']}")]
+        [TestCase("[mcp_servers]\n# flag before\nunityMCP.enabled=false\n# tail\nother.command='BEFORE'\n")]
+        public void RestoreKeepsNeighborBetweenOwnedMembers(string original)
+        {
+            string applied = CodexConfigHelper.UpsertCodexServerBlock(original, null);
+            Assert.AreEqual(
+                original.Split(new[] { "# flag before" }, StringSplitOptions.None).Length,
+                applied.Split(new[] { "# flag before" }, StringSplitOptions.None).Length
+            );
+            Assert.AreEqual(original.Replace("BEFORE", "AFTER"), CodexConfigHelper.RestoreOwnedSource(applied.Replace("BEFORE", "AFTER"), original, applied));
+        }
+
+        [TestCase("mcp_servers={unityMCP.command='old',other.command='old',unityMCP.args=['old']}")]
+        [TestCase("[mcp_servers]\nunityMCP.command='old'\nother.command='old'\nunityMCP.args=['old']\nxtra.command='old'\n")]
+        public void RestoreUsesTheNeighborKeyWhenSeveralValuesAreIdentical(string original)
+        {
+            string applied = CodexConfigHelper.UpsertCodexServerBlock(original, null);
+            string Edit(string text) => text.Replace("other.command='old'", "other.command='new'");
+            Assert.AreEqual(Edit(original), CodexConfigHelper.RestoreOwnedSource(Edit(applied), original, applied));
+        }
+
+        [TestCase("mcp_servers={unityMCP.command='old',other.command='old',unityMCP.args=['old']}", " ")]
+        [TestCase("[mcp_servers]\nunityMCP.command='old'\nother.command='old'\nunityMCP.args=['old']\nxtra.command='old'\n", "  # user note")]
+        public void RestoreRetainsTriviaOnTheEditedNeighbor(string original, string extra)
+        {
+            string applied = CodexConfigHelper.UpsertCodexServerBlock(original, null);
+            string Edit(string text) => text.Replace("other.command='old'", "other.command='old'" + extra);
+            Assert.AreEqual(Edit(original), CodexConfigHelper.RestoreOwnedSource(Edit(applied), original, applied));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RestorePreservesMultipleIndependentStatements(bool appendComment)
+        {
+            const string original = "[mcp_servers]\nunityMCP.command='old'\nother.command='old'\nunityMCP.args=['old']\nxtra.command='old'\n";
+            string written = CodexConfigHelper.UpsertCodexServerBlock(original, null);
+            string Edited(string text)
+            {
+                text = text.Replace("other.command='old'", "other.command='updated'  # retained");
+                return appendComment ? text + "# independent EOF note\n" : text.Replace("xtra.command='old'", "xtra.command='different'");
+            }
+            Assert.AreEqual(Edited(original), CodexConfigHelper.RestoreOwnedSource(Edited(written), original, written));
+        }
+
+        [Test]
+        public void RestorePreservesAnInPlaceNeighborChangeAndCommentsOnce()
+        {
+            const string original =
+                "# header before\n[mcp_servers.unityMCP]\ncommand='old'\n# retained custom flag\nenabled=false\n[mcp_servers.other]\ncommand='NEIGHBOR-BEFORE'\n";
+            string applied = CodexConfigHelper.UpsertCodexServerBlock(original, null);
+            Assert.AreEqual(2, applied.Split(new[] { "# header before" }, StringSplitOptions.None).Length);
+            StringAssert.Contains("# retained custom flag\nenabled=false\n", applied);
+            string edited = applied.Replace("NEIGHBOR-BEFORE", "NEIGHBOR-AFTER");
+            Assert.AreEqual(original.Replace("NEIGHBOR-BEFORE", "NEIGHBOR-AFTER"), CodexConfigHelper.RestoreOwnedSource(edited, original, applied));
         }
 
         [Test]

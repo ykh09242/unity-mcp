@@ -75,7 +75,7 @@ namespace MCPForUnity.Editor.Helpers
             return match.Success && Version.TryParse(match.Groups[1].Value, out var version) && version >= new Version(2, 1, 193);
         }
 
-        internal static bool IsManagedHelper(JObject server)
+        internal static bool IsManagedHelper(JObject server, bool acceptHistorical = true)
         {
             if (server?["headersHelper"]?.Type != JTokenType.String)
             {
@@ -83,7 +83,10 @@ namespace MCPForUnity.Editor.Helpers
             }
             try
             {
-                return (string)server["headersHelper"] == LocalHttpAuth.CommandForEndpoint((string)server["url"]);
+                string helper = (string)server["headersHelper"],
+                    url = (string)server["url"];
+                return helper == LocalHttpAuth.CommandForEndpoint(url)
+                    || acceptHistorical && helper == LocalHttpAuth.CommandForEndpoint(url, historicalWindowsQuoting: true);
             }
             catch (ArgumentException)
             {
@@ -177,7 +180,11 @@ namespace MCPForUnity.Editor.Helpers
             {
                 reason = "Claude Code has conflicting transport or authentication settings. Review the entry manually.";
             }
-            else if (!IsManagedHelper(entry))
+            else if (!IsManagedHelper(entry, acceptHistorical: false) && IsManagedHelper(entry))
+            {
+                reason = "Click Configure to upgrade the generated Claude Code authentication helper.";
+            }
+            else if (!IsManagedHelper(entry, acceptHistorical: false))
             {
                 reason =
                     entry?["headersHelper"] != null

@@ -172,28 +172,11 @@ namespace MCPForUnity.Editor.Helpers
             if (unityMcp.TryGetNode("http_headers", out headersNode) && !((TomlTable)headersNode).Keys.Any())
                 unityMcp.Delete("http_headers");
 
-            // Rewrite only the owned entry so comments and formatting elsewhere survive, and leave
-            // an unchanged entry byte-identical. A dotted-key entry was flattened above and is
-            // rewritten as its own [mcp_servers.unityMCP] block. An inline unityMCP entry keeps the
-            // whole-document rewrite, which also normalizes it for the owned-entry preview.
             string document = existingToml ?? "";
-            if (!unityMcp.IsInline)
-            {
-                try
-                {
-                    var current = OwnedEntry(document);
-                    if (current != null && SameToml(current, unityMcp))
-                        return document;
-                    return ReplaceOwnedEntry(document, unityMcp);
-                }
-                catch (FormatException)
-                {
-                    // Fall through to the whole-document rewrite used before owned-entry writes.
-                }
-            }
-            using var writer = new StringWriter();
-            root.WriteTo(writer);
-            return writer.ToString();
+            var current = OwnedEntry(document);
+            if (current != null && SameToml(current, unityMcp))
+                return document;
+            return ReplaceOwnedEntry(document, unityMcp);
         }
 
         public static bool TryParseCodexServer(string toml, out string command, out string[] args)
@@ -227,6 +210,9 @@ namespace MCPForUnity.Editor.Helpers
             if (!found)
                 return document;
 
+            foreach (string container in new[] { "mcp_servers", "mcpServers" })
+                if (TryEditInlineServer(document, container, null, out string inlineRemoved))
+                    document = inlineRemoved;
             var removals = new List<(int start, int length)>();
             var context = new List<string>();
             foreach (var range in TomlStatements(document))
@@ -325,28 +311,369 @@ namespace MCPForUnity.Editor.Helpers
             return node;
         }
 
+        // Return the delimiter outside quoted strings and nested tables/arrays in an inline table.
+        private static int InlineDelimiter(string text, int start)
+        {
+            int depth = 0;
+            char quote = '\0';
+            bool triple = false;
+            for (int i = start; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (quote != '\0')
+                {
+                    if (c == '\\' && quote == '"')
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (c == quote && (!triple || i + 2 < text.Length && text[i + 1] == quote && text[i + 2] == quote))
+                    {
+                        if (triple)
+                        {
+                            i += 2;
+                            for (int extra = 0; extra < 2 && i + 1 < text.Length && text[i + 1] == quote; extra++)
+                                i++;
+                        }
+                        quote = '\0';
+                    }
+                    continue;
+                }
+                if (c == '\'' || c == '"')
+                {
+                    quote = c;
+                    triple = i + 2 < text.Length && text[i + 1] == c && text[i + 2] == c;
+                    if (triple)
+                        i += 2;
+                }
+                else if (c == '#')
+                {
+                    while (i + 1 < text.Length && text[i + 1] != '\n')
+                        i++;
+                }
+                else if (c == '{' || c == '[')
+                    depth++;
+                else if (c == '}' || c == ']')
+                {
+                    if (depth == 0)
+                        return i;
+                    depth--;
+                }
+                else if (c == ',' && depth == 0)
+                    return i;
+            }
+            throw new ConfigurationLayoutException();
+        }
+
+        private static bool TryEditInlineServer(string document, string container, TomlTable desired, out string result)
+        {
+            result = document;
+            var section = new List<string>();
+            foreach (var range in TomlStatements(document))
+            {
+                string statement = document.Substring(range.start, range.length);
+                string line = statement.TrimStart();
+                if (line.Length == 0 || line[0] == '#')
+                    continue;
+                if (line[0] == '[')
+                {
+                    section = TomlKeyPath(statement, true);
+                    continue;
+                }
+                int equals = KeySeparator(statement);
+                var path = section.Concat(TomlKeyPath(statement.Substring(0, equals) + " = 0", false)).ToArray();
+                int open = equals + 1;
+                while (open < statement.Length && char.IsWhiteSpace(statement[open]))
+                    open++;
+                if (open >= statement.Length || statement[open] != '{' || path.Length == 0 || path[0] != container)
+                    continue;
+                if (path.Length == 2 && path[1] == "unityMCP")
+                {
+                    int end = InlineDelimiter(statement, open + 1);
+                    while (statement[end] == ',')
+                        end = InlineDelimiter(statement, end + 1);
+                    if (desired == null)
+                        result = document.Remove(range.start, end + 1);
+                    else
+                        result = document.Remove(range.start + open, end - open + 1).Insert(range.start + open, desired.ToInlineToml());
+                    return true;
+                }
+                if (path.Length != 1)
+                    continue;
+                var members = new List<string>();
+                int memberStart = open + 1;
+                bool found = false;
+                for (; ; )
+                {
+                    int end = InlineDelimiter(statement, memberStart);
+                    string member = statement.Substring(memberStart, end - memberStart);
+                    if (!string.IsNullOrWhiteSpace(member))
+                    {
+                        int separator = KeySeparator(member);
+                        var keys = TomlKeyPath(member.Substring(0, separator) + " = 0", false);
+                        if (keys[0] != "unityMCP")
+                            members.Add(member);
+                        else
+                        {
+                            if (!found && desired != null)
+                            {
+                                int first = memberStart + separator + 1,
+                                    last = end;
+                                while (first < last && char.IsWhiteSpace(statement[first]))
+                                    first++;
+                                while (last > first && char.IsWhiteSpace(statement[last - 1]))
+                                    last--;
+                                string prefix =
+                                    keys.Count == 1
+                                        ? statement.Substring(memberStart, first - memberStart)
+                                        : member.Substring(0, member.Length - member.TrimStart().Length) + "unityMCP = ";
+                                members.Add(prefix + desired.ToInlineToml() + statement.Substring(last, end - last));
+                            }
+                            found = true;
+                        }
+                    }
+                    if (statement[end] == '}')
+                    {
+                        if (!found && desired == null)
+                            return false;
+                        if (!found)
+                        {
+                            result = document.Insert(range.start + end, (members.Count == 0 ? "" : ", ") + "unityMCP = " + desired.ToInlineToml());
+                            return true;
+                        }
+                        int first = range.start + open + 1;
+                        result = document.Remove(first, end - open - 1).Insert(first, string.Join(",", members));
+                        return true;
+                    }
+                    memberStart = end + 1;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryReplayChange(string before, string after, string onto, Func<string, bool> valid, out string candidate)
+        {
+            candidate = null;
+            int prefix = 0,
+                suffix = 0;
+            while (prefix < before.Length && prefix < after.Length && before[prefix] == after[prefix])
+                prefix++;
+            while (suffix < before.Length - prefix && suffix < after.Length - prefix && before[before.Length - 1 - suffix] == after[after.Length - 1 - suffix])
+                suffix++;
+            // A moved owned field can leave a neighboring assignment with only one stable side.
+            for (int context = 256; context >= 0; context = context == 0 ? -1 : context / 2)
+            {
+                int left = Math.Max(0, prefix - context),
+                    right = Math.Min(before.Length, before.Length - suffix + context);
+                foreach (var (from, to) in new[] { (left, right), (left, before.Length - suffix), (prefix, right) }.Distinct())
+                {
+                    string old = before.Substring(from, to - from);
+                    if (old.Length == 0)
+                        continue;
+                    int at = onto.IndexOf(old, StringComparison.Ordinal);
+                    if (at < 0 || onto.IndexOf(old, at + 1, StringComparison.Ordinal) >= 0)
+                        continue;
+                    string proposed = onto.Remove(at, old.Length).Insert(at, after.Substring(from, after.Length - (before.Length - to) - from));
+                    if (!valid(proposed))
+                        continue;
+                    candidate = proposed;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryReplayStatements(string written, string document, string original, Func<string, bool> valid, out string restored)
+        {
+            restored = null;
+            var before = TomlStatements(written).Select(s => written.Substring(s.start, s.length)).ToArray();
+            var after = TomlStatements(document).Select(s => document.Substring(s.start, s.length)).ToArray();
+            if (after.Length < before.Length)
+                return false;
+            var locations = TomlStatements(original).ToLookup(s => original.Substring(s.start, s.length), StringComparer.Ordinal);
+            var edits = new Dictionary<int, (int length, string text)>();
+            for (int i = 0; i < before.Length; i++)
+            {
+                if (before[i] == after[i])
+                    continue;
+                var matches = locations[before[i]].Take(2).ToArray();
+                if (matches.Length != 1 || edits.ContainsKey(matches[0].start))
+                    return false;
+                edits.Add(matches[0].start, (matches[0].length, after[i]));
+            }
+            var candidate = new System.Text.StringBuilder(original);
+            foreach (var edit in edits.OrderByDescending(e => e.Key))
+                candidate.Remove(edit.Key, edit.Value.length).Insert(edit.Key, edit.Value.text);
+            foreach (string statement in after.Skip(before.Length))
+                candidate.Append(statement);
+            string replayed = candidate.ToString();
+            if (!valid(replayed))
+                return false;
+            restored = replayed;
+            return true;
+        }
+
+        internal static string RestoreOwnedSource(string document, string original, string written)
+        {
+            if (document == written)
+                return original;
+            var expected = ParseConfiguration(ReplaceOwnedEntry(document, OwnedEntry(original)));
+            void StripEmptyRoot(TomlTable table)
+            {
+                if (table.TryGetNode("mcp_servers", out var node) && node is TomlTable empty && !empty.Keys.Any())
+                    table.Delete("mcp_servers");
+            }
+            StripEmptyRoot(expected);
+            bool Valid(string proposed)
+            {
+                var actual = string.IsNullOrWhiteSpace(proposed) ? new TomlTable() : TryParseToml(proposed);
+                if (actual == null)
+                    return false;
+                StripEmptyRoot(actual);
+                return SameToml(actual, expected);
+            }
+            // For interior edits, parsing alone cannot identify the owner of comments or whitespace.
+            bool ValidReplay(string proposed) =>
+                Valid(proposed) && string.Equals(ReplaceOwnedEntry(proposed, OwnedEntry(written)), document, StringComparison.Ordinal);
+            if (document.StartsWith(written, StringComparison.Ordinal))
+            {
+                string restored = original + document.Substring(written.Length);
+                if (Valid(restored))
+                    return restored;
+            }
+            if (document.EndsWith(written, StringComparison.Ordinal))
+            {
+                string restored = document.Substring(0, document.Length - written.Length) + original;
+                if (Valid(restored))
+                    return restored;
+            }
+            if (
+                TryReplayStatements(written, document, original, ValidReplay, out var candidate)
+                || TryReplayChange(written, document, original, ValidReplay, out candidate)
+                || TryReplayChange(written, original, document, ValidReplay, out candidate)
+            )
+                return candidate;
+            throw new ConfigurationLayoutException();
+        }
+
+        private static bool TryUpdateOwnedStatements(string document, TomlTable current, TomlTable desired, out string updated)
+        {
+            updated = document;
+            if (current == null)
+                return false;
+            HashSet<string> Differences(TomlTable before, TomlTable after) =>
+                new HashSet<string>(
+                    before.Keys.Concat(after.Keys).Where(key => !before.HasKey(key) || !after.HasKey(key) || !SameToml(before[key], after[key]))
+                );
+            string newline = document.Contains("\r\n") ? "\r\n" : "\n";
+            string Fields(TomlTable table, HashSet<string> keys, string prefix) =>
+                string.Concat(
+                    table
+                        .Keys.Where(keys.Contains)
+                        .Select(key => prefix + new TomlString { Value = key }.ToInlineToml() + " = " + table[key].ToInlineToml() + newline)
+                );
+            var changed = Differences(current, desired);
+            var nested = new Dictionary<string, HashSet<string>>();
+            var edits = new List<(int start, int length, string text)>();
+            var context = new List<string>();
+            int anchor = -1;
+            string prefix = "",
+                heading = "";
+            foreach (var range in TomlStatements(document))
+            {
+                string statement = document.Substring(range.start, range.length);
+                string trimmed = statement.TrimStart();
+                if (trimmed.Length == 0 || trimmed[0] == '#')
+                    continue;
+                bool header = trimmed[0] == '[';
+                var path = header
+                    ? TomlKeyPath(statement, true)
+                    : context.Concat(TomlKeyPath(statement.Substring(0, KeySeparator(statement)) + " = 0", false)).ToList();
+                if (header)
+                    context = path;
+                if (path.Count < 2 || path[0] != "mcp_servers" || path[1] != "unityMCP")
+                    continue;
+                if (header && path.Count == 2)
+                {
+                    anchor = range.start + range.length;
+                    prefix = heading = "";
+                    continue;
+                }
+                if (path.Count < 3)
+                    continue;
+                string key = path[2];
+                if (anchor < 0)
+                {
+                    if (header)
+                    {
+                        anchor = range.start;
+                        heading = "[mcp_servers.unityMCP]" + newline;
+                    }
+                    else if (context.Count <= 2)
+                    {
+                        anchor = changed.Contains(key) ? range.start : range.start + range.length;
+                        prefix = string.Concat(path.Take(2).Skip(context.Count).Select(part => part + "."));
+                    }
+                }
+                if (
+                    header
+                    && path.Count == 3
+                    && changed.Contains(key)
+                    && current.TryGetNode(key, out var previous)
+                    && previous is TomlTable oldTable
+                    && desired.TryGetNode(key, out var next)
+                    && next is TomlTable newTable
+                )
+                {
+                    var differences = Differences(oldTable, newTable);
+                    nested[key] = differences;
+                    changed.Remove(key);
+                    string fields = Fields(newTable, differences, "");
+                    if (fields.Length > 0)
+                        edits.Add((range.start + range.length, 0, fields));
+                }
+                else if (changed.Contains(key) || path.Count > 3 && nested.TryGetValue(key, out var children) && children.Contains(path[3]))
+                    edits.Add((range.start, range.length, ""));
+            }
+            if (anchor < 0)
+                return false;
+            string additions = Fields(desired, changed, prefix);
+            if (additions.Length != 0)
+                edits.Add((anchor, 0, heading + additions));
+            foreach (var edit in edits.OrderByDescending(edit => edit.start).ThenByDescending(edit => edit.length))
+            {
+                string content = edit.text;
+                if (content.Length != 0 && edit.start > 0 && document[edit.start - 1] != '\n')
+                    content = newline + content;
+                updated = updated.Remove(edit.start, edit.length).Insert(edit.start, content);
+            }
+            return true;
+        }
+
         internal static string ReplaceOwnedEntry(string document, TomlTable desired)
         {
+            document ??= "";
             var expected = ParseConfiguration(document);
             OwnedEntry(document);
             string remainder;
-            try
-            {
+            bool inline = TryEditInlineServer(document, "mcp_servers", desired, out remainder);
+            if (!inline && desired != null)
+                inline = TryUpdateOwnedStatements(document, OwnedEntry(document), desired, out remainder);
+            if (!inline)
                 remainder = RemoveCodexServerBlock(document);
-            }
-            catch (FormatException)
-            {
-                throw new ConfigurationLayoutException();
-            }
             if (desired != null)
             {
-                using var writer = new StringWriter();
-                desired.WriteTo(writer, "mcp_servers.unityMCP");
-                // Follow the document's line endings and do not start a new file with a blank line.
-                string newline = document != null && document.Contains("\r\n") ? "\r\n" : "\n";
-                string block = writer.ToString().Replace("\r\n", "\n").Replace("\n", newline);
-                string kept = remainder.TrimEnd();
-                remainder = kept.Length == 0 ? block : kept + newline + block;
+                if (!inline)
+                {
+                    using var writer = new StringWriter();
+                    desired.IsInline = false;
+                    desired.WriteTo(writer, "mcp_servers.unityMCP");
+                    // Follow the document's line endings and do not start a new file with a blank line.
+                    string newline = document != null && document.Contains("\r\n") ? "\r\n" : "\n";
+                    string block = writer.ToString().Replace("\r\n", "\n").Replace("\n", newline);
+                    bool needsNewline = remainder.Length != 0 && !remainder.EndsWith("\n", StringComparison.Ordinal);
+                    remainder += (needsNewline ? newline : "") + block;
+                }
                 GetOrCreateTable(expected, "mcp_servers", "mcp_servers")["unityMCP"] = desired;
             }
             else if (expected.TryGetNode("mcp_servers", out var node) && node is TomlTable servers)
@@ -695,7 +1022,12 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             bool hasHelper = server.TryGetNode("http_headers_helper", out _);
-            bool managedHelper = IsManagedHttpHelper(server);
+            bool managedHelper = IsManagedHttpHelper(server, acceptHistorical: false);
+            if (hasHelper && !managedHelper && IsManagedHttpHelper(server))
+            {
+                reason = "Click Configure to upgrade the generated Codex authentication helper.";
+                return false;
+            }
             if ((hasHelper && !managedHelper) || (TryGetTable(server, "env_http_headers", out var envHeaders) && envHeaders.Keys.Any(IsManagedAuthHeader)))
             {
                 reason = "Custom Codex HTTP authentication requires manual validation in Codex; it has not been changed.";
@@ -761,7 +1093,7 @@ namespace MCPForUnity.Editor.Helpers
             return true;
         }
 
-        private static bool IsManagedHttpHelper(TomlTable server)
+        private static bool IsManagedHttpHelper(TomlTable server, bool acceptHistorical = true)
         {
             string helper = GetTomlString(server, "http_headers_helper");
             if (string.IsNullOrEmpty(helper))
@@ -770,7 +1102,9 @@ namespace MCPForUnity.Editor.Helpers
             }
             try
             {
-                return helper == LocalHttpAuth.CommandForEndpoint(GetTomlString(server, "url"));
+                string url = GetTomlString(server, "url");
+                return helper == LocalHttpAuth.CommandForEndpoint(url)
+                    || acceptHistorical && helper == LocalHttpAuth.CommandForEndpoint(url, historicalWindowsQuoting: true);
             }
             catch (ArgumentException)
             {

@@ -779,6 +779,37 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
+        public void OpenClawStdioProfileDriftChangesStatusUntilConfigure()
+        {
+            EditorConfigCache.Instance.SetUseHttpTransport(false);
+            string path = _tokenPath + ".json";
+            bool locked = EditorPrefs.GetBool(EditorPrefKeys.LockCursorConfig, false);
+            bool hadLock = EditorPrefs.HasKey(EditorPrefKeys.LockCursorConfig);
+            try
+            {
+                EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, false);
+                StartupToolProfile.Selection = "full";
+                var cli = new OwnedOpenClaw(path);
+                cli.Configure();
+                Assert.AreEqual(McpStatus.Configured, cli.CheckStatus(false));
+                var original = File.ReadAllBytes(path);
+                StartupToolProfile.Selection = "minimal";
+                Assert.AreEqual(McpStatus.IncorrectPath, cli.CheckStatus(false));
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+                cli.Configure();
+                Assert.AreEqual(McpStatus.Configured, cli.CheckStatus(false));
+            }
+            finally
+            {
+                File.Delete(path);
+                if (hadLock)
+                    EditorPrefs.SetBool(EditorPrefKeys.LockCursorConfig, locked);
+                else
+                    EditorPrefs.DeleteKey(EditorPrefKeys.LockCursorConfig);
+            }
+        }
+
+        [Test]
         public void OpenClawStatusNeverRepairsAnUnownedEndpoint()
         {
             string path = _tokenPath + ".json";
