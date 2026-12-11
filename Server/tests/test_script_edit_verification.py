@@ -355,3 +355,61 @@ async def test_change_set_malformed_receipt_preserves_native_result(monkeypatch,
     else:
         assert result["data"] == data
     start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("returned", "expected_state"),
+    [("Assets/Foo.cs/Foo.cs", "passed"), ("Assets/Foo.cs", "stale"), (None, "incomplete")],
+)
+async def test_source_read_keeps_child_identity_and_binds_returned_path(returned, expected_state):
+    from services.verification.runner import VerificationRunner
+
+    path = "Assets/Foo.cs/Foo.cs"
+    report = {}
+    native = AsyncMock(
+        return_value={"success": True, "data": {"path": returned, "bytes_sha256": "x"}}
+    )
+    owner = SimpleNamespace(
+        expected_sources={path: {"bytes_sha256": "x"}},
+        check=AsyncMock(),
+        until=lambda _: 5,
+        io=SimpleNamespace(native=native),
+        stage=lambda name, state, _rows: report.update({name: state}),
+    )
+    await VerificationRunner.observe_saved_sources(owner, "saved_source_final")
+    assert native.await_args.args[1] == {
+        "action": "get_sha",
+        "name": "Foo",
+        "path": "Assets/Foo.cs/",
+    }
+    assert report == {"saved_source_final": expected_state}
+
+
+def test_batch_source_selection_keeps_distinct_suffix_directories():
+    from services.verification.batch import require_script_verification_capacity
+
+    require_script_verification_capacity(
+        [
+            {"tool": "manage_script", "params": {"action": "delete", "name": name, "path": path}}
+            for name, path in [("Foo", "Assets/One.cs"), ("foo", "Assets/Two.cs")]
+        ]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "absolute_path", ["C:/UnityProject/Assets/Foo.cs/Foo.cs", "/project/Assets/Foo.cs"]
+)
+@pytest.mark.parametrize("deleted", [True, False])
+async def test_legacy_absolute_write_without_a_project_path_has_unavailable_verification(
+    absolute_path, deleted
+):
+    response = {"success": True, "data": {"source_saved": True}}
+    result = await complete_edit(None, "editor", response, [absolute_path], deleted=deleted)
+    assert result["success"] and result["data"]["source_saved"]
+    verification = result["data"]["verification"]
+    assert verification["status"] == "unavailable"
+    assert verification["complete"] is False
+    assert verification["reason"] == "script_verification_path_unconfirmed"
+    assert await complete_edit(None, "editor", response, [absolute_path], mode="off") is response

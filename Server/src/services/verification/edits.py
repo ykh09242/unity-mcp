@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
+from pathlib import PurePosixPath, PureWindowsPath
 
 from services.registry.operation_context import active_operation, after_operation as after_admission
 from services.verification.service import BoundContext, VerificationService, VerificationTarget
@@ -142,6 +143,15 @@ async def complete_edit(
             key: data[key] for key in ("bytes_sha256", "sha256") if isinstance(data.get(key), str)
         }
         expected_sources = {path: {"absent": True} if deleted else dict(identity) for path in paths}
+    if any(
+        PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
+        for path in expected_sources
+    ):
+        # A legacy peer can acknowledge an absolute write without publishing its project-relative path.
+        verification = verification_summary(
+            {"success": False, "code": "script_verification_path_unconfirmed"}
+        )
+        return {**response, "data": {**data, "verification": verification}}
     verification = None
     try:
         owner = active_operation()

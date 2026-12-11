@@ -23,7 +23,7 @@ Preview or apply 1-1000 allowlisted native Transform, BoxCollider, SphereCollide
 | `action` | `Literal['preview', 'apply', 'undo', 'preview_structure', 'apply_structure']` | yes |  |
 | `edits` | `list[SceneEdit] \| None` | — |  |
 | `preview_id` | `str \| None` | — |  |
-| `undo_name` | `str` | — |  |
+| `undo_name` | `str \| None` | — |  |
 | `target` | `int \| None` | — |  |
 | `operations` | `list[StructureCreate \| StructureReparent \| StructureDelete] \| None` | — |  |
 | `receipt_id` | `str \| None` | — |  |

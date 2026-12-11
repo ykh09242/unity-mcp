@@ -237,7 +237,7 @@ def _scene_plan_apply(params, data):
             "Confirm the target fields in the applied edits and the Undo group.",
         )
     arguments = {"action": action, "preview_id": token}
-    if params.get("undo_name") and params["undo_name"] != "MCP Scene Edits":
+    if params.get("undo_name") is not None:
         arguments["undo_name"] = params["undo_name"]
     return PreviewApply(arguments, {"check": check}, editor_executes=True)
 
@@ -273,7 +273,7 @@ async def manage_scene_edits(
     action: Literal["preview", "apply", "undo", "preview_structure", "apply_structure"],
     edits: list[SceneEdit] | None = None,
     preview_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None,
-    undo_name: Annotated[str, Field(min_length=1, max_length=80)] = "MCP Scene Edits",
+    undo_name: Annotated[str | None, Field(min_length=1, max_length=80)] = None,
     target: StrictInt | None = None,
     operations: list[StructureOperation] | None = None,
     receipt_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None,
@@ -283,7 +283,9 @@ async def manage_scene_edits(
         return {"success": False, "message": "Unknown scene edit action."}
     if receipt_id is not None and action != "undo":
         return {"success": False, "message": "receipt_id requires undo."}
-    if not isinstance(undo_name, str) or not undo_name.strip() or len(undo_name) > 80:
+    if undo_name is not None and (
+        not isinstance(undo_name, str) or not undo_name.strip() or len(undo_name) > 80
+    ):
         return {"success": False, "message": "undo_name must contain 1-80 characters."}
     if action == "undo":
         if (
@@ -330,7 +332,7 @@ async def manage_scene_edits(
                 "operations": [item.model_dump() for item in parsed_operations],
             }
             # The Editor keeps a named Undo group for the apply that follows.
-            if undo_name != "MCP Scene Edits":
+            if undo_name is not None:
                 params["undo_name"] = undo_name
             if len(json.dumps(params, ensure_ascii=True)) > 4 * 1024 * 1024:
                 return {"success": False, "message": "Structure request exceeds 4 Mi characters."}
@@ -348,7 +350,7 @@ async def manage_scene_edits(
             return {"success": False, "message": "preview_id must contain 1-64 characters."}
         params = {"action": action, "preview_id": preview_id}
         # The default name lets the Editor keep the Undo group chosen at preview.
-        if undo_name != "MCP Scene Edits":
+        if undo_name is not None:
             params["undo_name"] = undo_name
     else:
         if action == "apply_structure" or operations is not None or target is not None:
@@ -367,8 +369,9 @@ async def manage_scene_edits(
             params = {
                 "action": action,
                 "edits": [item.model_dump(exclude_unset=True) for item in parsed],
-                "undo_name": undo_name,
             }
+            if undo_name is not None:
+                params["undo_name"] = undo_name
             if len(json.dumps(params, allow_nan=False, ensure_ascii=True)) > 4 * 1024 * 1024:
                 return {"success": False, "message": "Scene edit request exceeds 4 Mi characters."}
         except (ValidationError, ValueError) as error:

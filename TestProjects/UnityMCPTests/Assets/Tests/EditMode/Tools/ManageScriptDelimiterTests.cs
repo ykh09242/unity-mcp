@@ -17,6 +17,7 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase(@"\^\$", @"\^\$")]
         [TestCase(@"[]^$]", @"[]^$]")]
         [TestCase(@"(?#^ and $)x", @"(?#^ and $)x")]
+        [TestCase(@"[a=-[]$]]", @"[a=-[]$]]")]
         [TestCase(@"[^]$]+$", @"[^]$]+(?:(?=\r)|(?!(?<=\r)\n)$)")]
         public void CrLineAnchors_RewritesOnlyBareAnchors(string pattern, string expected)
         {
@@ -32,6 +33,23 @@ namespace MCPForUnityTests.Editor.Tools
             var match = rx.Match("int a;" + newline + "int b;" + newline);
             Assert.IsTrue(match.Success);
             Assert.AreEqual(index, match.Index);
+        }
+
+        [TestCase("\r")]
+        [TestCase("\n")]
+        [TestCase("\r\n")]
+        public void ScopedAndVerboseAnchorsRespectEffectiveRegexOptions(string separator)
+        {
+            string source = "top" + separator + "int X;" + separator + "bottom";
+            var options = System.Text.RegularExpressions.RegexOptions.Multiline;
+            foreach (var pattern in new[] { @"(?-m:^int X;$)", @"(?-M:^int X;$)", @"(?-m+:^int X;$)", @"(?-m+X:^int X;$)", @"(?m:(?-m:^int X;$))" })
+                Assert.IsFalse(new System.Text.RegularExpressions.Regex(ManageScript.CrLineAnchors(pattern), options).IsMatch(source));
+            var literal = new System.Text.RegularExpressions.Regex(ManageScript.CrLineAnchors(@"^[a\-[ ]$"), options);
+            Assert.AreEqual("a", literal.Match("z" + separator + "a" + separator + "z").Value);
+            var leadingDash = new System.Text.RegularExpressions.Regex(ManageScript.CrLineAnchors(@"[-[]$"), options);
+            Assert.AreEqual("-", leadingDash.Match("z" + separator + "-" + separator + "z").Value);
+            string verbose = "(?+x)# [ ^ $" + "\n" + "^int\\ X;$";
+            Assert.AreEqual("int X;", new System.Text.RegularExpressions.Regex(ManageScript.CrLineAnchors(verbose), options).Match(source).Value);
         }
 
         // ── CheckBalancedDelimiters ──────────────────────────────────────

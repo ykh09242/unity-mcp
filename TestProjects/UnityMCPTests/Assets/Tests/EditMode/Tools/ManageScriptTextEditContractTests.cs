@@ -40,6 +40,131 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void LegacyUpdatePreservesUnsupportedEncoding(bool bigEndian, bool utf32)
+        {
+            Encoding codec = utf32 ? (Encoding)new UTF32Encoding(bigEndian, true) : new UnicodeEncoding(bigEndian, true);
+            File.WriteAllText(_path, Original, codec);
+            byte[] original = File.ReadAllBytes(_path);
+            var result = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "update",
+                        ["name"] = "ContractEditProbe",
+                        ["path"] = _folder,
+                        ["contents"] = Original + "// Edit",
+                    }
+                )
+            );
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(_path));
+        }
+
+        [Test]
+        public void ChildDeleteUnderScriptFilePreservesOuterSourceAndMeta()
+        {
+            AssetDatabase.ImportAsset(_path, ImportAssetOptions.ForceSynchronousImport);
+            byte[] source = File.ReadAllBytes(_path);
+            byte[] meta = File.ReadAllBytes(_path + ".meta");
+            var reply = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "delete",
+                        ["name"] = "ContractEditProbe",
+                        ["path"] = _path + "/",
+                    }
+                )
+            );
+            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+            CollectionAssert.AreEqual(source, File.ReadAllBytes(_path));
+            CollectionAssert.AreEqual(meta, File.ReadAllBytes(_path + ".meta"));
+        }
+
+        [Test]
+        public void ScriptSuffixDirectoryKeepsItsOwnChildInsteadOfItsNamesake()
+        {
+            string dir = _folder + "/ContractEditProbe.cs";
+            File.Delete(_path);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(dir + "/ContractEditProbe.cs", Original);
+            var result = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "read",
+                        ["name"] = "ContractEditProbe",
+                        ["path"] = dir,
+                    }
+                )
+            );
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            string child = dir + "/ContractEditProbe.cs";
+            StringAssert.Contains("ContractEditProbe.cs/ContractEditProbe.cs", result.ToString());
+            JObject Call(string action)
+            {
+                var request = BoundaryRequest(action);
+                request["path"] = dir + "/";
+                request["options"] = new JObject { ["refresh"] = "none" };
+                return JObject.FromObject(ManageScript.HandleCommand(request));
+            }
+            var hash = Call("get_sha");
+            Assert.AreEqual(child, (string)hash.SelectToken("data.path"), hash.ToString());
+            Assert.AreEqual(result.SelectToken("data.sha256"), hash.SelectToken("data.sha256"));
+            var preview = Call("preview_text_edits");
+            Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
+            Assert.AreEqual(Original, File.ReadAllText(child));
+            var applied = Call("apply_text_edits");
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            StringAssert.Contains("//ok", File.ReadAllText(child));
+            var stale = Call("apply_text_edits");
+            Assert.AreEqual("stale_file", (string)stale.SelectToken("data.status"), stale.ToString());
+            AssetDatabase.ImportAsset(child, ImportAssetOptions.ForceSynchronousImport);
+            var deleted = Call("delete");
+            Assert.IsTrue(deleted.Value<bool>("success"), deleted.ToString());
+            Assert.AreEqual(child, (string)deleted.SelectToken("data.path"));
+            Assert.IsTrue(Directory.Exists(dir));
+            Assert.IsFalse(File.Exists(child));
+            Assert.IsFalse(Call("get_sha").Value<bool>("success"));
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void CaseAliasedScriptPathReportsItsActualFile(bool absolute, bool directory)
+        {
+            string alias = _folder + "/ContractEditProbe.CS";
+            string expected = _path;
+            if (directory)
+            {
+                File.Delete(_path);
+                Directory.CreateDirectory(alias);
+                expected = alias + "/ContractEditProbe.cs";
+                File.WriteAllText(expected, Original);
+            }
+            string input = absolute && Path.DirectorySeparatorChar != '\\' ? alias : "assets" + alias.Substring("Assets".Length);
+            if (absolute)
+                input = Path.GetFullPath(input);
+            foreach (string action in new[] { "read", "get_sha" })
+            {
+                var request = new JObject
+                {
+                    ["action"] = action,
+                    ["name"] = "ContractEditProbe",
+                    ["path"] = input,
+                };
+                var result = JObject.FromObject(ManageScript.HandleCommand(request));
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.AreEqual(expected, (string)result.SelectToken("data.path"));
+            }
+            Assert.AreEqual(Original, File.ReadAllText(expected));
+        }
+
         [Test]
         public void ReadWindowReturnsSnapshotShaAndStaleEditsAreRejected()
         {

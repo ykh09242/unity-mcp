@@ -4060,7 +4060,7 @@ Apply exactly one of --preview-id or --edits-file.
 | --- | --- | --- | --- | --- | --- | --- |
 | --preview-id | text | optional | nargs=1 | — | — | Use a one-attempt token returned by preview. |
 | --edits-file | text | optional | nargs=1 | — | — | Direct apply JSON; each entry requires expected_old. |
-| --undo-name | text | optional | nargs=1 | "MCP Scene Edits" | — | Undo group label (1-80 characters). |
+| --undo-name | text | optional | nargs=1 | — | — | Undo group label (1-80 characters). |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp scene-edit preview`

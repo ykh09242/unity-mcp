@@ -50,11 +50,36 @@ _CR_LINE_START = r"(?:^|(?<=\r)(?!\n))"
 _CR_LINE_END = r"(?:(?=\r)|(?!(?<=\r)\n)$)"
 
 
-def cr_line_anchors(pattern: str) -> str:
+_INLINE_FLAGS = re.compile(r"\(\?([a-zA-Z0-9]*)(?:-([a-zA-Z0-9]+))?([:)])")
+
+
+def _verbose_inline_flags(pattern: str, start: int):
+    if not pattern.startswith("(?", start):
+        return None
+    flags = []
+    index = start + 2
+    while index < len(pattern):
+        char = pattern[index]
+        if char in " \t\r\n\v\f":
+            index += 1
+        elif char == "#":
+            newline = pattern.find("\n", index)
+            index = len(pattern) if newline == -1 else newline + 1
+        elif char.isascii() and (char.isalnum() or char == "-"):
+            flags.append(char)
+            index += 1
+        else:
+            match = _INLINE_FLAGS.fullmatch("(?" + "".join(flags) + char)
+            return (match, index + 1) if match else None
+    return None
+
+
+def cr_line_anchors(pattern: str, *, multiline: bool = True, verbose: bool = False) -> str:
     """Let multiline ``^`` and ``$`` meet CR, LF and CRLF line endings alike."""
     out = []
     i = 0
     in_class = False
+    scopes = []
     while i < len(pattern):
         char = pattern[i]
         if char == "\\":
@@ -62,14 +87,44 @@ def cr_line_anchors(pattern: str) -> str:
             i += 2
             continue
         if in_class:
+            if pattern.startswith("[:", i):
+                posix_class = re.match(r"\[:\^?[A-Za-z0-9_]+:\]", pattern[i:])
+                if posix_class:
+                    out.append(posix_class[0])
+                    i += len(posix_class[0])
+                    continue
             in_class = char != "]"
         elif pattern.startswith("(?#", i):
             # A comment ends at the first ')' and its anchors are text.
-            end = pattern.find(")", i)
-            end = len(pattern) if end < 0 else end + 1
+            end = i + 3
+            while end < len(pattern) and pattern[end] != ")":
+                end += 2 if pattern[end] == "\\" else 1
+            end = min(len(pattern), end + 1)
             out.append(pattern[i:end])
             i = end
             continue
+        elif verbose and char == "#":
+            end = pattern.find("\n", i)
+            end = len(pattern) if end < 0 else end
+            out.append(pattern[i:end])
+            i = end
+            continue
+        elif char == "(":
+            parsed = _verbose_inline_flags(pattern, i) if verbose else None
+            options = parsed[0] if parsed else _INLINE_FLAGS.match(pattern, i)
+            if options and (options[1] or options[2]):
+                if options[3] == ":":
+                    scopes.append((multiline, verbose))
+                enabled, disabled = options[1], options[2] or ""
+                multiline = (multiline or "m" in enabled) and "m" not in disabled
+                verbose = (verbose or "x" in enabled) and "x" not in disabled
+                end = parsed[1] if parsed else options.end()
+                out.append(pattern[i:end])
+                i = end
+                continue
+            scopes.append((multiline, verbose))
+        elif char == ")" and scopes:
+            multiline, verbose = scopes.pop()
         elif char == "[":
             in_class = True
             # A leading ']' (after an optional '^') is a literal member of the class.
@@ -78,9 +133,9 @@ def cr_line_anchors(pattern: str) -> str:
                 out.append(pattern[i : end + 1])
                 i = end + 1
                 continue
-        elif char == "^":
+        elif multiline and char == "^":
             char = _CR_LINE_START
-        elif char == "$":
+        elif multiline and char == "$":
             char = _CR_LINE_END
         out.append(char)
         i += 1
@@ -95,8 +150,9 @@ def _compile(pattern: str, text: str, flags: int):
     repetitions = re.findall(r"\{(\d*)(?:,(\d*))?\}", pattern)
     if any(int(value) > MAX_TEXT_CHARS for bounds in repetitions for value in bounds if value):
         raise ValueError("Regex repetition exceeds the input size limit")
-    if flags & regex.MULTILINE:
-        pattern = cr_line_anchors(pattern)
+    pattern = cr_line_anchors(
+        pattern, multiline=bool(flags & regex.MULTILINE), verbose=bool(flags & regex.VERBOSE)
+    )
     return regex.compile(pattern, flags | regex.VERSION0)
 
 

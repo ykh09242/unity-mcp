@@ -15,7 +15,7 @@ from cli.utils.connection import (
 )
 from cli.utils.script_read import echo_script_read, script_contents
 from cli.utils.source_input import read_source_input
-from utils.script_paths import script_name_from_filename
+from utils.script_paths import split_script_path
 
 _SEARCH_RESULT_LIMIT = 1000
 _EXCERPT_CHARS = 500
@@ -23,13 +23,10 @@ _MATCH_CHARS = 200
 
 
 def _script_locator(path: str) -> tuple[str, str]:
-    """Split a CLI path without changing its target filename."""
-    directory, _, filename = path.replace("\\", "/").rpartition("/")
     try:
-        name = script_name_from_filename(filename)
+        return split_script_path(path)
     except ValueError as error:
         raise CLIInputError("invalid_script_path", str(error)) from error
-    return name, directory or "Assets"
 
 
 def _read_source(params: dict[str, Any], config: CLIConfig) -> dict[str, Any]:

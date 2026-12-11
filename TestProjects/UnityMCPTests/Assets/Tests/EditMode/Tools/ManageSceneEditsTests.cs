@@ -193,8 +193,9 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(Vector3.one * 2, instance.GetComponent<BoxCollider>().size);
         }
 
-        [Test]
-        public void ApplyWithoutUndoNameKeepsThePreviewUndoName()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ApplyPreservesOmittedOrExplicitUndoName(bool explicitDefault)
         {
             var target = Create("named-undo");
             JObject preview = Send(
@@ -205,9 +206,15 @@ namespace MCPForUnityTests.Editor.Tools
                     ["undo_name"] = "Resize props",
                 }
             );
-            JObject applied = Send(new JObject { ["action"] = "apply", ["preview_id"] = Token(preview) });
+            var request = new JObject { ["action"] = "apply", ["preview_id"] = Token(preview) };
+            if (explicitDefault)
+                request["undo_name"] = "MCP Scene Edits";
+            JObject applied = Send(request);
             Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
-            Assert.AreEqual("Resize props", applied["data"].Value<string>("undo_name"));
+            Assert.AreEqual(explicitDefault ? "MCP Scene Edits" : "Resize props", applied["data"].Value<string>("undo_name"));
+            var restored = Send(new JObject { ["action"] = "undo", ["receipt_id"] = applied["data"]["receipt_id"] });
+            Assert.IsTrue(restored.Value<bool>("success"), restored.ToString());
+            Assert.AreEqual(Vector3.one, target.transform.localScale);
         }
 
         [Test]

@@ -75,7 +75,7 @@ async def test_public_callbacks_verify_only_the_prepared_result(
             preparations.append(prepared)
             return prepared
         if action == "get_sha":
-            return {"success": True, "data": {"sha256": digest(current)}}
+            return {"success": True, "data": {"sha256": digest(current), "path": "Assets/Foo.cs"}}
         assert action in {"apply_text_edits", "edit"}, params
         # The callback must retain a scalar expected digest before dispatch, even
         # when a transport subsequently changes the returned preparation object.

@@ -22009,10 +22009,17 @@
                 "default": null
               },
               "undo_name": {
-                "default": "MCP Scene Edits",
-                "maxLength": 80,
-                "minLength": 1,
-                "type": "string"
+                "anyOf": [
+                  {
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [
@@ -54668,10 +54675,17 @@
                 "default": null
               },
               "undo_name": {
-                "default": "MCP Scene Edits",
-                "maxLength": 80,
-                "minLength": 1,
-                "type": "string"
+                "anyOf": [
+                  {
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [

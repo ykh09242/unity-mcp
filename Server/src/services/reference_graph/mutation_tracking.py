@@ -12,6 +12,7 @@ from services.operation_permissions import OperationPermissionError
 from services.reference_graph.reconcile import drained_task, drained_thread
 from services.reference_graph.service import ReferenceGraphService, local_user
 from services.reference_graph.store import RevisionConflict
+from utils.script_paths import script_source_candidates
 
 
 _uncertain_dispatch = ContextVar("reference_graph_uncertain_dispatch", default=None)
@@ -40,7 +41,7 @@ def target_paths(command, params):
     }:
         path, name = params.get("path"), params.get("name")
         if isinstance(path, str) and isinstance(name, str):
-            return [path.rstrip("/") + "/" + name.removesuffix(".cs") + ".cs"]
+            return list(script_source_candidates(name.removesuffix(".cs"), path))
     if command == "manage_asset" and action in {
         "create",
         "create_folder",

@@ -91,7 +91,9 @@ namespace MCPForUnity.Editor.Tools
             relPathSafe = null;
             try
             {
-                string rel = string.IsNullOrWhiteSpace(relDir) ? "Scripts" : relDir.Trim().TrimEnd('/', '\\');
+                string rel = string.IsNullOrWhiteSpace(relDir) ? "Scripts" : relDir.Trim();
+                if (rel.EndsWith(".cs/", StringComparison.OrdinalIgnoreCase) || rel.EndsWith(".cs\\", StringComparison.OrdinalIgnoreCase))
+                    rel = rel.Substring(0, rel.Length - 1);
                 if (Path.IsPathRooted(rel))
                 {
                     string assetsRoot = Path.GetFullPath(Application.dataPath).TrimEnd('/', '\\');
@@ -152,12 +154,18 @@ namespace MCPForUnity.Editor.Tools
             string name = nameResult.Value;
 
             // Optional parameters
-            string path = p.Get("path"); // Relative to Assets/
-            // If the caller passed a full file path (e.g. "Assets/Scripts/Foo.cs"),
-            // strip the filename so path is treated as a directory.
-            if (path != null && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            string path = p.Get("path");
+            if (
+                path != null
+                && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetFileName(path.Replace('\\', '/')), name + ".cs", StringComparison.OrdinalIgnoreCase)
+                && TryResolveUnderAssets(path, out string candidate, out _)
+                && !Directory.Exists(candidate)
+            )
             {
-                path = Path.GetDirectoryName(path)?.Replace('\\', '/');
+                // Legacy callers can supply the full matching filename. A real directory owns its children.
+                string directory = Path.GetDirectoryName(path);
+                path = string.IsNullOrEmpty(directory) ? "Assets" : directory.Replace('\\', '/');
             }
             string contents = null;
 
@@ -619,7 +627,10 @@ namespace MCPForUnity.Editor.Tools
             // Edits write UTF-8; refuse instead of silently converting a UTF-16/32 file.
             if (requireUtf8 && !ReferenceEquals(encoding, StrictFileUtf8))
                 throw new NotSupportedException("UTF-16/32 sources are not rewritten by script edits; convert the file to UTF-8 first.");
-            return encoding.GetString(bytes, offset, bytes.Length - offset);
+            string text = encoding.GetString(bytes, offset, bytes.Length - offset);
+            if (requireUtf8 && text.IndexOf('\0') >= 0)
+                throw new NotSupportedException("Scripts containing NUL characters cannot be rewritten as UTF-8.");
+            return text;
         }
 
         private static string ScriptDigestHex(byte[] hash) => BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
@@ -655,7 +666,7 @@ namespace MCPForUnity.Editor.Tools
             string originalDigest;
             try
             {
-                originalDigest = AtomicAssetFile.DigestFile(fullPath);
+                _ = ReadScriptContentsWithDigest(fullPath, out originalDigest, requireUtf8: true);
             }
             catch (Exception ex)
             {
@@ -786,10 +797,16 @@ namespace MCPForUnity.Editor.Tools
                     )
                         return new ErrorResponse("Invalid edit payload: requires startLine/startCol/endLine/endCol and a string newText (empty for deletion).");
 
-                    int sl = Math.Max(1, e.ReadScalar<int>("startLine"));
-                    int sc = Math.Max(1, e.ReadScalar<int>("startCol"));
-                    int el = Math.Max(1, e.ReadScalar<int>("endLine"));
-                    int ec = Math.Max(1, e.ReadScalar<int>("endCol"));
+                    int sl = e.ReadScalar<int>("startLine");
+                    int sc = e.ReadScalar<int>("startCol");
+                    int el = e.ReadScalar<int>("endLine");
+                    int ec = e.ReadScalar<int>("endCol");
+                    if (el < sl || (el == sl && ec < sc))
+                        return new ErrorResponse("apply_text_edits: end precedes start");
+                    sl = Math.Max(1, sl);
+                    sc = Math.Max(1, sc);
+                    el = Math.Max(1, el);
+                    ec = Math.Max(1, ec);
                     string newText = e.Value<string>("newText") ?? string.Empty;
 
                     if (!TryIndexFromLineCol(original, sl, sc, out int sidx))
@@ -1384,6 +1401,7 @@ namespace MCPForUnity.Editor.Tools
                         "Ordered no-op; no write or refresh.",
                         new
                         {
+                            path = relativePath,
                             applied = false,
                             no_op = true,
                             editsApplied = 0,
@@ -1422,6 +1440,7 @@ namespace MCPForUnity.Editor.Tools
                         error = "Replacement displaced an external edit; recovery bytes were retained. Inspect both versions before continuing.",
                         data = new
                         {
+                            path = relativePath,
                             applied = true,
                             outcome = "conflict",
                             confirmation = "displaced_bytes_changed",
@@ -1440,6 +1459,7 @@ namespace MCPForUnity.Editor.Tools
                         "Commit completed but later bytes differ; refresh was not requested.",
                         new
                         {
+                            path = relativePath,
                             applied = true,
                             outcome = "conflict",
                             confirmation = "postcommit_bytes_changed",
@@ -1463,6 +1483,7 @@ namespace MCPForUnity.Editor.Tools
                         "Prepared bytes committed once.",
                         new
                         {
+                            path = relativePath,
                             applied = true,
                             sha256 = candidateSha,
                             bytes_sha256 = expectedRaw,
@@ -1481,6 +1502,7 @@ namespace MCPForUnity.Editor.Tools
                         "Prepared bytes committed; refresh failed.",
                         new
                         {
+                            path = relativePath,
                             applied = true,
                             sha256 = candidateSha,
                             bytes_sha256 = expectedRaw,
@@ -1502,6 +1524,7 @@ namespace MCPForUnity.Editor.Tools
                         "File replacement completed; postcommit observation failed.",
                         new
                         {
+                            path = relativePath,
                             applied = true,
                             sha256 = candidateSha,
                             bytes_sha256 = expectedRaw,
@@ -1522,6 +1545,7 @@ namespace MCPForUnity.Editor.Tools
                         "File replacement completed; postcommit observation failed.",
                         new
                         {
+                            path = relativePath,
                             applied = true,
                             sha256 = candidateSha,
                             bytes_sha256 = expectedRaw,
@@ -3856,10 +3880,20 @@ namespace MCPForUnity.Editor.Tools
         /// <summary>
         /// Lets multiline ^ and $ meet CR, LF and CRLF line endings alike.
         /// </summary>
+        private static readonly Regex InlineRegexFlags = new Regex(
+            @"\G\(\?([imnsx+-]+)([:)])",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(2)
+        );
+
         internal static string CrLineAnchors(string pattern)
         {
             var output = new StringBuilder(pattern.Length);
-            bool inClass = false;
+            int classDepth = 0;
+            int firstClassMember = -1;
+            bool multiline = true,
+                verbose = false;
+            var scopes = new Stack<(bool multiline, bool verbose)>();
             for (int i = 0; i < pattern.Length; i++)
             {
                 char c = pattern[i];
@@ -3870,8 +3904,17 @@ namespace MCPForUnity.Editor.Tools
                         output.Append(pattern[++i]);
                     continue;
                 }
-                if (inClass)
-                    inClass = c != ']';
+                bool subtraction = classDepth > 0 && i > firstClassMember && c == '-' && i + 1 < pattern.Length && pattern[i + 1] == '[';
+                if (subtraction)
+                {
+                    output.Append(c);
+                    c = pattern[++i];
+                }
+                if (classDepth > 0 && !subtraction)
+                {
+                    if (c == ']')
+                        classDepth--;
+                }
                 else if (string.CompareOrdinal(pattern, i, "(?#", 0, 3) == 0)
                 {
                     // A comment ends at the first ')' and its anchors are text.
@@ -3881,11 +3924,46 @@ namespace MCPForUnity.Editor.Tools
                     i = end - 1;
                     continue;
                 }
+                else if (verbose && c == '#')
+                {
+                    int end = pattern.IndexOf('\n', i);
+                    if (end < 0)
+                        end = pattern.Length;
+                    output.Append(pattern, i, end - i);
+                    i = end - 1;
+                    continue;
+                }
+                else if (c == '(')
+                {
+                    var options = InlineRegexFlags.Match(pattern, i);
+                    if (options.Success)
+                    {
+                        if (options.Groups[2].Value == ":")
+                            scopes.Push((multiline, verbose));
+                        bool enable = true;
+                        foreach (char flag in options.Groups[1].Value.ToLowerInvariant())
+                        {
+                            if (flag == '+' || flag == '-')
+                                enable = flag == '+';
+                            else if (flag == 'm')
+                                multiline = enable;
+                            else if (flag == 'x')
+                                verbose = enable;
+                        }
+                        output.Append(options.Value);
+                        i += options.Length - 1;
+                        continue;
+                    }
+                    scopes.Push((multiline, verbose));
+                }
+                else if (c == ')' && scopes.Count > 0)
+                    (multiline, verbose) = scopes.Pop();
                 else if (c == '[')
                 {
-                    inClass = true;
+                    classDepth++;
                     // A leading ']' (after an optional '^') is a literal member of the class.
                     int end = i + 1 + (i + 1 < pattern.Length && pattern[i + 1] == '^' ? 1 : 0);
+                    firstClassMember = end;
                     if (end < pattern.Length && pattern[end] == ']')
                     {
                         output.Append(pattern, i, end - i + 1);
@@ -3893,12 +3971,12 @@ namespace MCPForUnity.Editor.Tools
                         continue;
                     }
                 }
-                else if (c == '^')
+                else if (multiline && c == '^')
                 {
                     output.Append(@"(?:^|(?<=\r)(?!\n))");
                     continue;
                 }
-                else if (c == '$')
+                else if (multiline && c == '$')
                 {
                     // Before any CR, or at a native end that is not the LF of a CRLF.
                     output.Append(@"(?:(?=\r)|(?!(?<=\r)\n)$)");

@@ -234,7 +234,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 ["action"] = "preview_script_buffer",
                 ["name"] = name,
-                ["path"] = directory,
+                ["path"] = directory.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ? directory + "/" : directory,
                 ["options"] = new JObject
                 {
                     ["validate"] = validation,

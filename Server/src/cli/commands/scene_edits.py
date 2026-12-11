@@ -69,15 +69,17 @@ def undo(receipt_id: str) -> None:
     type=click.Path(exists=True, dir_okay=False),
     help="Direct apply JSON; each entry requires expected_old.",
 )
-@click.option("--undo-name", default="MCP Scene Edits", help="Undo group label (1-80 characters).")
+@click.option("--undo-name", default=None, help="Undo group label (1-80 characters).")
 @handle_unity_errors
-def apply(preview_id: str | None, edits_file: str | None, undo_name: str) -> None:
+def apply(preview_id: str | None, edits_file: str | None, undo_name: str | None) -> None:
     """Apply exactly one of --preview-id or --edits-file."""
     if (preview_id is None) == (edits_file is None):
         raise click.UsageError("Specify exactly one of --preview-id or --edits-file.")
-    if not undo_name.strip() or len(undo_name) > 80:
+    if undo_name is not None and (not undo_name.strip() or len(undo_name) > 80):
         raise click.UsageError("undo_name must contain 1-80 characters.")
-    params = {"action": "apply", "undo_name": undo_name}
+    params = {"action": "apply"}
+    if undo_name is not None:
+        params["undo_name"] = undo_name
     if preview_id is not None:
         if not preview_id.strip() or len(preview_id) > 64:
             raise click.UsageError("preview_id must contain 1-64 characters.")

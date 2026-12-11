@@ -190,7 +190,98 @@ async def test_reversed_index_range_is_refused(monkeypatch):
     )
     assert response["success"] is False
     assert response["code"] == "invalid_range"
-    assert all(
-        call.args[2:3] != ("manage_script",) or call.args[3].get("action") == "read"
-        for call in sender.await_args_list
+    sender.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("path", "directory"),
+    [
+        ("/Foo.cs", "/"),
+        ("C:/Foo.cs", "C:/"),
+        ("//server/share/Foo.cs", "//server/share"),
+        ("Assets/Foo.cs/Foo.cs", "Assets/Foo.cs/"),
+    ],
+)
+def test_cli_paths_preserve_root_and_cs_directory(path, directory):
+    from cli.commands.code import _script_locator
+    from cli.commands.script import _split_script_path
+
+    assert _script_locator(path) == _split_script_path(path) == ("Foo", directory)
+    if path.startswith("Assets"):
+        assert structured._normalize_script_locator("Foo", directory) == ("Foo", directory)
+
+
+@pytest.mark.parametrize(
+    "raw", ["Assets/Scripts/Foo.cs", "mcpforunity://path/Assets/Scripts/Foo.cs"]
+)
+def test_structured_legacy_full_file_and_explicit_child_keep_distinct_wire_intent(raw):
+    from utils.script_paths import confirmed_script_path, script_source_candidates
+
+    name, directory = structured._normalize_script_locator("Foo", raw)
+    assert (name, directory) == ("Foo", "Assets/Scripts/Foo.cs")
+    assert script_source_candidates(name, directory) == (
+        "Assets/Scripts/Foo.cs",
+        "Assets/Scripts/Foo.cs/Foo.cs",
     )
+    assert (
+        confirmed_script_path(name, directory, {"data": {"path": "Assets/Scripts/Foo.cs"}})
+        == "Assets/Scripts/Foo.cs"
+    )
+    assert structured._normalize_script_locator("Foo", raw + "/") == (
+        "Foo",
+        "Assets/Scripts/Foo.cs/",
+    )
+
+
+def test_case_only_legacy_script_aliases_refuse_before_batch_dispatch():
+    from services.verification.batch import require_script_verification_capacity
+    from utils.script_paths import confirmed_script_path
+
+    def command(name, path):
+        return {"tool": "manage_script", "params": {"action": "update", "name": name, "path": path}}
+
+    for alias in ("Assets/foo.cs", "Assets"):
+        with pytest.raises(ValueError, match="only in case"):
+            require_script_verification_capacity(
+                [command("Foo", "Assets/Foo.cs"), command("foo", alias)]
+            )
+    require_script_verification_capacity(
+        [command("Foo", "Assets/One.cs"), command("foo", "Assets/Two.cs")]
+    )
+    assert (
+        confirmed_script_path("Foo", "Scripts", {"data": {"path": "Assets/Scripts/Foo.cs"}})
+        == "Assets/Scripts/Foo.cs"
+    )
+
+
+def test_legacy_file_uses_native_name_and_directory_keeps_its_case():
+    from utils.script_paths import observed_script_path, script_source_candidates
+
+    assert script_source_candidates("Foo", "assets/Sub/Foo.CS") == (
+        "Assets/Sub/Foo.cs",
+        "Assets/Sub/Foo.CS/Foo.cs",
+    )
+    assert script_source_candidates("Foo", "assets/Sub/Foo.CS/") == ("Assets/Sub/Foo.CS/Foo.cs",)
+    assert (
+        observed_script_path("Foo", "assets/Sub/Foo.CS", {"data": {"path": "Assets/sub/Foo.cs"}})
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("directory", "observed", "matches"),
+    [
+        ("C:/Project/assets/Sub/Foo.CS", "Assets/Sub/Foo.cs", True),
+        ("//server/share/project/ASSETS/Sub/Foo.CS/", "Assets/Sub/Foo.CS/Foo.cs", True),
+        ("C:/Project/assets/Sub/Foo.CS", "Assets/sub/Foo.cs", False),
+        ("/project/assets/Sub/Foo.CS", "Assets/Sub/Foo.cs", False),
+        ("/project/Assets/Sub/Foo.CS", "Assets/Sub/Foo.cs", True),
+    ],
+)
+def test_native_absolute_receipt_preserves_host_root_and_child_identity(
+    directory, observed, matches
+):
+    from utils.script_paths import observed_script_path
+
+    result = observed_script_path("Foo", directory, {"data": {"path": observed}})
+    assert result == (observed if matches else None)

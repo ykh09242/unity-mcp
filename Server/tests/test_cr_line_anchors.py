@@ -75,3 +75,38 @@ async def test_replace_range_counts_only_cr_lf_and_crlf_lines():
         ],
     )
     assert edited == "a\fb c\nD\n"
+
+
+@pytest.mark.parametrize("ending", ["\r", "\n", "\r\n"])
+def test_effective_scope_and_verbose_comments(ending):
+    import regex
+
+    source = ending.join(("top", "int X;", "bottom"))
+    for pattern in [r"(?-m:^int X;$)", r"(?m:(?-m:^int X;$))", r"(?x)(? -m:^int\ X;$)"]:
+        assert not bounded_regex.find_matches(pattern, source, regex.MULTILINE)
+    matches = bounded_regex.find_matches("(?x)# [ ^ $\n" + r"^int\ X;$", source, regex.MULTILINE)
+    assert [match.group() for match in matches] == ["int X;"]
+
+
+@pytest.mark.asyncio
+async def test_posix_class_keeps_literal_anchor_and_match_positions():
+    import regex
+
+    pattern = r"[[:alpha:]$]"
+    text = "a=b$"
+    assert [m.span() for m in bounded_regex.find_matches(pattern, text, re.MULTILINE)] == [
+        m.span() for m in regex.finditer(pattern, text, flags=regex.MULTILINE)
+    ]
+    result = await _edit(
+        text, [{"op": "regex_replace", "pattern": pattern, "replacement": "X", "count": 0}]
+    )
+    assert result == "X=XX"
+
+
+@pytest.mark.parametrize("newline", ["\r", "\r\n", "\n"])
+def test_escaped_end_in_regex_comment_preserves_following_anchors(newline):
+    pattern = r"(?#note\) [)^a$"
+    assert [
+        m.group()
+        for m in bounded_regex.find_matches(pattern, newline.join(("b", "a", "b")), re.MULTILINE)
+    ] == ["a"]

@@ -171,3 +171,32 @@ async def test_known_refusal_survives_deadline_during_receipt_finish(
     result = await invoke(ordered_graph_wire, ordered_edits(), apply_options(proposal))
     assert result == refusal
     assert len(native.commits) == 1
+
+
+@pytest.mark.asyncio
+async def test_ordered_commit_uses_the_directory_bound_by_the_first_preview(monkeypatch):
+    native = OrderedWire()
+    confirmed = "Assets/Foo.cs/Foo.cs"
+    original_response = native.response
+
+    def response(candidate, final=False):
+        result = original_response(candidate, final)
+        result["data"].update(path=confirmed, absolute_path="C:/UnityProject/" + confirmed)
+        return result
+
+    native.response = response
+    monkeypatch.setattr(tools, "get_unity_instance_from_context", native.select)
+    monkeypatch.setattr(tools, "send_with_unity_instance", native.send)
+    ctx = AsyncMock()
+    edits = ordered_edits()
+    proposal = await tools.script_apply_edits(
+        ctx, "Foo", "Assets/Foo.cs", edits, {"mixed_order": "request", "preview": True}
+    )
+    result = await tools.script_apply_edits(
+        ctx, "Foo", "Assets/Foo.cs", edits, apply_options(proposal)
+    )
+    assert result["success"] and result["data"]["path"] == confirmed
+    assert native.commits[0]["path"] == "Assets/Foo.cs/"
+    assert target_paths(
+        "manage_script", {"action": "update", "name": "Foo", "path": "Assets/Foo.cs"}
+    ) == ["Assets/Foo.cs", confirmed]

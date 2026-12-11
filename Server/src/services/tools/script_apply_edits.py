@@ -37,6 +37,12 @@ from services.verification.edits import complete_edit
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.plugin_hub import capture_http_request_budget
 from transport.unity_transport import send_with_unity_instance
+from utils.script_paths import (
+    confirmed_script_path,
+    observed_script_path,
+    script_source_candidates,
+    split_script_path,
+)
 
 logger = logging.getLogger("mcp-for-unity-server")
 
@@ -758,25 +764,28 @@ def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
     - name = "Assets/Scripts/Interaction/SmartReach.cs", path = ""
     - path = "Assets/Scripts/Interaction/SmartReach.cs" (name empty)
     - name or path using uri prefixes: mcpforunity://path/..., file://...
-    - accidental duplicates like "Assets/.../SmartReach.cs/SmartReach.cs"
+    - directories ending in .cs, including the same basename as their child
 
     Returns (name_without_extension, directory_for_editor_containment).
     """
     n = (name or "").strip().replace("\\", "/")
     p = (path or "").strip().replace("\\", "/")
     if "/" in n:
-        candidate = n
-    elif p.lower().endswith(".cs"):
-        candidate = p
-    else:
-        candidate = f"{p.rstrip('/') or 'Assets'}/{n}"
-
-    # Retain tolerance for an accidentally repeated file name, then use the
-    # same URI decoding and identity-preserving locator as the other script tools.
-    parts = candidate.split("/")
-    if len(parts) >= 2 and parts[-1] == parts[-2]:
-        candidate = "/".join(parts[:-1])
-    return _split_uri(candidate)
+        return _split_uri(n)
+    if not n and p.lower().endswith(".cs"):
+        return _split_uri(p)
+    directory = p or "Assets"
+    parsed_name, parsed_directory = _split_uri(
+        directory + ("" if directory.endswith("/") else "/") + n
+    )
+    if (
+        not p.endswith("/")
+        and parsed_directory.casefold().endswith(".cs/")
+        and parsed_directory.rstrip("/").rpartition("/")[2].casefold()
+        == f"{parsed_name}.cs".casefold()
+    ):
+        return parsed_name, parsed_directory.rstrip("/")
+    return parsed_name, parsed_directory
 
 
 def _with_norm(
@@ -797,7 +806,7 @@ def _with_norm(
 def _prepared_handoff(
     response: Any,
     unity_instance: str | None,
-    expected_path: str,
+    expected_path: str | tuple[str, ...],
     *,
     ordered: bool = False,
     final: bool = True,
@@ -864,7 +873,12 @@ def _prepared_handoff(
             or not relative.parts
             or path_type(relative.parts[0]) != path_type("Assets")
             or absolute != root / relative
-            or relative != path_type(expected_path)
+            or not any(
+                path_type(candidate) in (relative, absolute)
+                for candidate in (
+                    (expected_path,) if isinstance(expected_path, str) else expected_path
+                )
+            )
         ):
             raise ValueError("Unity target identity does not match the requested Assets path")
         no_op = original == candidate
@@ -944,7 +958,7 @@ class _OrderedScriptRequest:
 
 
 async def _ordered_script_edits(
-    ctx: Context, request: _OrderedScriptRequest, selected_instance=None
+    ctx: Context, request: _OrderedScriptRequest, selected_targets=None
 ) -> dict[str, Any]:
     """Prepare one current buffer at a time, then dispatch at most one final commit."""
     loop = asyncio.get_running_loop()
@@ -952,7 +966,8 @@ async def _ordered_script_edits(
     dispatched = False
     definitive_response: dict[str, Any] | None = None
     expected_sha = request.options.get("candidate_bytes_sha256")
-    target = f"{request.path}/{request.name}.cs"
+    candidates = script_source_candidates(request.name, request.path)
+    target = candidates[0]
     cancelled = Event()
     active_remaining = bounded_regex.TOTAL_TIMEOUT_SECONDS
     characters_remaining = bounded_regex.MAX_WORK_CHARS
@@ -992,8 +1007,6 @@ async def _ordered_script_edits(
             if loop.time() >= request.expires_at:
                 raise TimeoutError("Ordered deadline expired before instance selection")
             instance = await get_unity_instance_from_context(ctx)
-            if selected_instance is not None:
-                selected_instance.append(instance)
             response = await send(
                 {
                     "action": "preview_script_buffer",
@@ -1002,10 +1015,14 @@ async def _ordered_script_edits(
                     "options": request.options,
                 }
             )
-            prepared = _prepared_handoff(response, instance, target, ordered=True, final=False)
+            prepared = _prepared_handoff(response, instance, candidates, ordered=True, final=False)
             if not prepared.get("success"):
                 return prepared
             original = prepared["data"]
+            target = original["path"]
+            bound_name, bound_directory = split_script_path(target)
+            if selected_targets is not None:
+                selected_targets.append((instance, bound_name, bound_directory))
             if original["new_contents"] != original["original_contents"]:
                 return _err("invalid_preview", "The original buffer snapshot was not unchanged")
             if (
@@ -1093,8 +1110,8 @@ async def _ordered_script_edits(
                 preamble = b"\xef\xbb\xbf" if original["bom"] else b""
                 params = {
                     "action": "preview_script_buffer",
-                    "name": request.name,
-                    "path": request.path,
+                    "name": bound_name,
+                    "path": bound_directory,
                     "source_contents": current,
                     "source_sha256": hashlib.sha256(current_bytes).hexdigest(),
                     "source_bytes_sha256": hashlib.sha256(preamble + current_bytes).hexdigest(),
@@ -1157,8 +1174,8 @@ async def _ordered_script_edits(
                 return _with_norm(prepared, request.edits, routing="mixed/request/noop")
             commit_params = {
                 "action": "apply_prepared_script",
-                "name": request.name,
-                "path": request.path,
+                "name": bound_name,
+                "path": bound_directory,
                 "original_bytes_sha256": original["original_bytes_sha256"],
                 "candidate_contents": current,
                 "candidate_bytes_sha256": expected_sha,
@@ -1179,9 +1196,11 @@ async def _ordered_script_edits(
                 if isinstance(result_data, dict) and unmatched_edits:
                     result_data["unmatched_edits"] = unmatched_edits
                 if isinstance(result_data, dict) and result_data.get("applied") is True:
-                    result_data.update(path=target, unity_instance=instance, ordering="request")
+                    observed_path = result_data.setdefault("path", target)
+                    result_data.update(unity_instance=instance, ordering="request")
                     if (
-                        result_data.get("bytes_sha256") != expected_sha
+                        observed_path != target
+                        or result_data.get("bytes_sha256") != expected_sha
                         or result_data.get("sha256") != data["candidate_sha256"]
                         or result_data.get("bom") is not original["bom"]
                     ):
@@ -1274,29 +1293,27 @@ async def script_apply_edits(
     script_type: Annotated[str, "Type of the script to edit"] = "MonoBehaviour",
     namespace: Annotated[str, "Namespace of the script to edit"] | None = None,
 ) -> dict[str, Any]:
-    selected_instance = []
+    selected_targets = []
     response = await _apply_script_edits(
-        ctx, name, path, edits, options, script_type, namespace, selected_instance
+        ctx, name, path, edits, options, script_type, namespace, selected_targets
     )
-    try:
-        parsed = _normalize_script_options(options)
-        target_name, target_path = _normalize_script_locator(name, path)
-    except ValueError:
+    if not selected_targets:
         return response
-    if parsed.get("preview") or not selected_instance:
+    parsed = _normalize_script_options(options)
+    if parsed.get("preview"):
         return response
-    instance = selected_instance[0]
+    instance, target_name, target_path = selected_targets[0]
     return await complete_edit(
         ctx,
         instance,
         response,
-        [f"{target_path}/{target_name}.cs"],
+        [confirmed_script_path(target_name, target_path, response)],
         mode=parsed.get("verification", "auto"),
     )
 
 
 async def _apply_script_edits(
-    ctx, name, path, edits, options, script_type, namespace, selected_instance
+    ctx, name, path, edits, options, script_type, namespace, selected_targets
 ):
     try:
         options = _normalize_script_options(options)
@@ -1432,7 +1449,7 @@ async def _apply_script_edits(
         except (ValueError, TypeError, UnicodeError) as exc:
             return _err("invalid_edit", str(exc))
         return await _ordered_script_edits(
-            ctx, _OrderedScriptRequest(name, path, edits, options, expires_at), selected_instance
+            ctx, _OrderedScriptRequest(name, path, edits, options, expires_at), selected_targets
         )
     if preview and mixed:
         return _err(
@@ -1441,7 +1458,6 @@ async def _apply_script_edits(
         )
 
     unity_instance = await get_unity_instance_from_context(ctx)
-    selected_instance.append(unity_instance)
 
     async def _preview_for_recovery(preview_params):
         return await send_with_unity_instance(
@@ -1488,7 +1504,9 @@ async def _apply_script_edits(
                     "options": dict(options or {}),
                 },
             )
-            prepared = _prepared_handoff(response, unity_instance, f"{path}/{name}.cs")
+            prepared = _prepared_handoff(
+                response, unity_instance, script_source_candidates(name, path)
+            )
             return (
                 _with_norm(prepared, normalized_for_echo, routing="structured/preview")
                 if prepared.get("success")
@@ -1509,17 +1527,32 @@ async def _apply_script_edits(
         pre_sha, expected_sha = await prepare_edit_recovery(
             unity_instance, params_struct, _preview_for_recovery
         )
+        if len(script_source_candidates(params_struct["name"], params_struct["path"])) > 1:
+            return _err(
+                "unconfirmed_script_path",
+                "The Editor did not identify a single script for this edit.",
+            )
         if pre_sha is not None:
             params_struct["precondition_sha256"] = pre_sha
+        selected_targets.append((unity_instance, params_struct["name"], params_struct["path"]))
 
         async def _verify():
             if await verify_edit_by_sha(
-                unity_instance, name, path, pre_sha, expected_sha=expected_sha
+                unity_instance,
+                params_struct["name"],
+                params_struct["path"],
+                pre_sha,
+                expected_sha=expected_sha,
             ):
                 return {
                     "success": True,
                     "message": "Edit applied (verified after domain reload).",
-                    "data": {"sha256": expected_sha},
+                    "data": {
+                        "sha256": expected_sha,
+                        "path": script_source_candidates(
+                            params_struct["name"], params_struct["path"]
+                        )[0],
+                    },
                 }
             return {
                 "success": False,
@@ -1560,6 +1593,14 @@ async def _apply_script_edits(
         )
 
     data = read_resp.get("data") or read_resp.get("result", {}).get("data") or {}
+    observed = observed_script_path(name, path, {"data": data})
+    if observed:
+        name, path = split_script_path(observed)
+    elif data.get("path") is not None or len(script_source_candidates(name, path)) > 1:
+        return _err(
+            "invalid_script_target", "The source read did not identify the requested script."
+        )
+    selected_targets.append((unity_instance, name, path))
     contents = data.get("contents")
     if contents is None and data.get("contentsEncoded") and data.get("encodedContents"):
         contents = base64.b64decode(data["encodedContents"]).decode("utf-8")
@@ -1612,7 +1653,7 @@ async def _apply_script_edits(
         if committed:
             data.update(
                 source_saved=True,
-                path=f"{path}/{name}.cs",
+                path=confirmed_script_path(name, path, committed[-1]["response"]),
                 committed_phases=[entry["phase"] for entry in committed],
             )
             latest = committed[-1]["response"]["data"]
@@ -1683,7 +1724,7 @@ async def _apply_script_edits(
                 },
             },
         )
-        prepared = _prepared_handoff(response, unity_instance, f"{path}/{name}.cs")
+        prepared = _prepared_handoff(response, unity_instance, script_source_candidates(name, path))
         return (
             _with_norm(prepared, normalized_for_echo, routing="text/preview")
             if prepared.get("success")
@@ -1714,12 +1755,21 @@ async def _apply_script_edits(
 
         async def _verify_text():
             if await verify_edit_by_sha(
-                unity_instance, name, path, text_pre_sha, expected_sha=text_expected_sha
+                unity_instance,
+                params_text["name"],
+                params_text["path"],
+                text_pre_sha,
+                expected_sha=text_expected_sha,
             ):
                 return {
                     "success": True,
                     "message": "Text edits applied (verified after domain reload).",
-                    "data": {"sha256": text_expected_sha},
+                    "data": {
+                        "sha256": text_expected_sha,
+                        "path": script_source_candidates(params_text["name"], params_text["path"])[
+                            0
+                        ],
+                    },
                 }
             return {
                 "success": False,
@@ -1785,12 +1835,21 @@ async def _apply_script_edits(
 
         async def _verify_struct():
             if await verify_edit_by_sha(
-                unity_instance, name, path, struct_pre_sha, expected_sha=struct_expected_sha
+                unity_instance,
+                params_struct["name"],
+                params_struct["path"],
+                struct_pre_sha,
+                expected_sha=struct_expected_sha,
             ):
                 return {
                     "success": True,
                     "message": "Edit applied (verified after domain reload).",
-                    "data": {"sha256": struct_expected_sha},
+                    "data": {
+                        "sha256": struct_expected_sha,
+                        "path": script_source_candidates(
+                            params_struct["name"], params_struct["path"]
+                        )[0],
+                    },
                 }
             return {
                 "success": False,

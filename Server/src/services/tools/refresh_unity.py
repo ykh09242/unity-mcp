@@ -7,7 +7,7 @@ import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from pathlib import PurePosixPath, PureWindowsPath
+from utils.script_paths import observed_script_path, script_source_candidates, split_script_path
 from typing import Annotated, Any, Literal
 
 from fastmcp import Context
@@ -341,21 +341,16 @@ async def prepare_edit_recovery(
             "options": {**(params.get("options") or {}), "preview": True},
         }
         response = await send_preview(preview)
-        expected_path = f"{params['path']}/{params['name']}.cs"
-        path_type = PureWindowsPath if PureWindowsPath(expected_path).drive else PurePosixPath
-        if path_type(expected_path).is_absolute():
-            # File URIs retain absolute identity until Unity verifies its Assets
-            # root. Never accept a proposal from another project with the same name.
-            data = response["data"]
-            if path_type(data["absolute_path"]) != path_type(expected_path):
-                return None, None
-            expected_path = data["path"]
-        prepared = _prepared_handoff(response, unity_instance, expected_path)
+        prepared = _prepared_handoff(
+            response, unity_instance, script_source_candidates(params["name"], params["path"])
+        )
         if prepared.get("success"):
             data = prepared["data"]
             original = data["original_sha256"]
             precondition = params.get("precondition_sha256")
             if precondition is None or original == precondition.lower():
+                # Pin the write and its recovery read to the file selected by the native preview.
+                params["name"], params["path"] = split_script_path(data["path"])
                 return original, data["candidate_sha256"]
     except Exception as exc:
         logger.debug("Exact edit recovery preparation unavailable: %r", exc)
@@ -382,7 +377,12 @@ async def verify_edit_by_sha(
         )
         if isinstance(verify, dict) and verify.get("success"):
             new_sha = (verify.get("data") or {}).get("sha256")
-            return bool(new_sha and new_sha == expected_sha and new_sha != pre_sha)
+            return bool(
+                observed_script_path(name, path, verify)
+                and new_sha
+                and new_sha == expected_sha
+                and new_sha != pre_sha
+            )
     except Exception as exc:
         logger.debug(
             "Failed to verify edit after disconnect for %s at %s: %r",

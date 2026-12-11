@@ -23,8 +23,10 @@ def _script_selector(params, index, path_style):
     if not isinstance(name, str) or path is not None and not isinstance(path, str):
         return index
     path = path or ""
-    if path.lower().endswith(".cs"):
-        path = path_style.dirname(path)
+    legacy_file = (
+        path.lower().endswith(".cs")
+        and path_style.basename(path).casefold() == (name + ".cs").casefold()
+    )
     directory = path.strip().rstrip("/\\") or "Scripts"
     if path_style is ntpath:
         drive, tail = ntpath.splitdrive(directory)
@@ -41,6 +43,8 @@ def _script_selector(params, index, path_style):
         directory = ""
     elif directory.lower().startswith("assets/"):
         directory = directory[7:]
+    if legacy_file:
+        return (name, directory, directory.rpartition("/")[0])
     return (name, directory)
 
 
@@ -54,17 +58,17 @@ def _check_script_selectors(selectors):
     for selector in selectors:
         if not isinstance(selector, tuple):
             continue
-        name, directory = selector
-        aliases = [directory]
-        if ntpath.isabs(directory) or posixpath.isabs(directory):
-            # A successful absolute target lives under the selected Editor's Assets
-            # folder. A project-relative spelling can appear in the same request.
-            parts = directory.split("/")
-            aliases.extend(
-                "/".join(parts[index + 1 :])
-                for index, part in enumerate(parts)
-                if part.lower() == "assets"
-            )
+        name, *directories = selector
+        aliases = list(directories)
+        for directory in directories:
+            if ntpath.isabs(directory) or posixpath.isabs(directory):
+                # The same Editor target may also use an Assets-relative spelling.
+                parts = directory.split("/")
+                aliases.extend(
+                    "/".join(parts[index + 1 :])
+                    for index, part in enumerate(parts)
+                    if part.lower() == "assets"
+                )
         for alias in aliases:
             key = (name.casefold(), alias.casefold())
             if spellings.setdefault(key, (name, alias)) != (name, alias):

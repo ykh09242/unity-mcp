@@ -1,6 +1,8 @@
 """Shared filename parsing for Unity script locators."""
 
+from pathlib import PurePosixPath, PureWindowsPath
 from posixpath import splitext
+import re
 
 
 def script_name_from_filename(filename: str) -> str:
@@ -9,3 +11,68 @@ def script_name_from_filename(filename: str) -> str:
     if extension and extension.lower() != ".cs":
         raise ValueError("Script paths must use a .cs suffix or be extensionless.")
     return name
+
+
+def script_directory_parameter(directory: str) -> str:
+    """Distinguish an explicit directory from the Editor's legacy full-file form."""
+    return directory + "/" if directory.lower().endswith(".cs") else directory
+
+
+def script_source_candidates(name: str, directory: str) -> tuple[str, ...]:
+    """Preserve the historical full-file spelling until the Editor resolves it."""
+    base = directory.replace("\\", "/")
+    if not base:
+        base = "Assets/Scripts"
+    elif not PureWindowsPath(base).drive and not base.startswith("/"):
+        root, separator, tail = base.partition("/")
+        base = "Assets" + separator + tail if root.casefold() == "assets" else "Assets/" + base
+    filename = f"{name}.cs"
+    child = f"{base.rstrip('/')}/{filename}"
+    parent, separator, last = base.rpartition("/")
+    if last.casefold() == filename.casefold():
+        # Unity rebuilds a file from name, but preserves the spelling of a real directory.
+        return (parent + separator + filename, child)
+    return (child,)
+
+
+def observed_script_path(name: str, directory: str, response) -> str | None:
+    candidates = script_source_candidates(name, directory)
+    data = response.get("data") if isinstance(response, dict) else None
+    path = data.get("path") if isinstance(data, dict) else None
+    if not isinstance(path, str) or not path.startswith("Assets/") or ".." in path.split("/"):
+        return None
+    observed = PurePosixPath(path).parts
+    for candidate in candidates:
+        windows = PureWindowsPath(candidate)
+        expected = windows if windows.drive else PurePosixPath(candidate)
+        if expected.parts == observed:
+            return path
+        if expected.is_absolute():
+            # Containment on a Windows peer accepts a case alias of its Assets root.
+            # Its reported child components keep their original spelling.
+            suffix = expected.parts[-len(observed) :]
+            if suffix == observed or (
+                windows.drive and suffix[0].casefold() == "assets" and suffix[1:] == observed[1:]
+            ):
+                return path
+    return None
+
+
+def confirmed_script_path(name: str, directory: str, response) -> str:
+    return (
+        observed_script_path(name, directory, response)
+        or script_source_candidates(name, directory)[0]
+    )
+
+
+def split_script_path(path: str) -> tuple[str, str]:
+    """Retain POSIX, Windows drive and UNC roots until Editor containment checks."""
+    normalized = path.replace("\\", "/")
+    directory, separator, filename = normalized.rpartition("/")
+    if not separator:
+        directory = "Assets"
+    elif not directory or re.fullmatch(r"/?[A-Za-z]:", directory):
+        directory += "/"
+    if ".." in directory.split("/"):
+        raise ValueError("Script paths must not contain '..' segments.")
+    return script_name_from_filename(filename), script_directory_parameter(directory)

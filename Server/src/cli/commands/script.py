@@ -13,15 +13,14 @@ from cli.utils.connection import run_command, handle_unity_errors, UnityCommandE
 from cli.utils.parsers import parse_json_list_or_exit
 from cli.utils.confirmation import confirm_destructive_action
 from cli.utils.script_read import echo_script_read
+from utils.script_paths import script_directory_parameter, split_script_path
 
 
 def _split_script_path(path: str) -> tuple[str, str]:
-    """Resolve a CLI script path to Unity's name/directory locator."""
-    parts = path.replace("\\", "/").rsplit("/", 1)
-    filename = parts[-1]
-    directory = parts[0] if len(parts) > 1 else "Assets"
-    name = filename[:-3] if filename.lower().endswith(".cs") else filename
-    return name, directory
+    try:
+        return split_script_path(path)
+    except ValueError as error:
+        raise click.UsageError(str(error)) from error
 
 
 @click.group()
@@ -81,7 +80,7 @@ def create(
     params: dict[str, Any] = {
         "action": "create",
         "name": name,
-        "path": path,
+        "path": script_directory_parameter(path),
         "scriptType": script_type,
     }
 

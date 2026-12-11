@@ -9,6 +9,7 @@ from services.verification.console import ConsoleObservation
 from services.verification.profiles import run_mode_parameters
 from services.verification.reports import final_verdict, test_settled, test_verdict
 from transport.native_arbitration import VerifiedNotDispatched
+from utils.script_paths import split_script_path
 
 
 class VerificationCanceled(Exception):
@@ -567,10 +568,10 @@ class VerificationRunner:
         deadline = self.until("final")
         for path, expected in self.expected_sources.items():
             await self.check()
-            directory, filename = path.rsplit("/", 1)
+            script_name, directory = split_script_path(path)
             response = await self.io.native(
                 "manage_script",
-                {"action": "get_sha", "name": filename[:-3], "path": directory},
+                {"action": "get_sha", "name": script_name, "path": directory},
                 deadline,
             )
             data = response.get("data") or {}
@@ -583,8 +584,18 @@ class VerificationRunner:
                 known = absent or response.get("success") is True
             else:
                 key = "bytes_sha256" if expected.get("bytes_sha256") else "sha256"
-                known = bool(expected.get(key)) and (bool(data.get(key)) or absent)
-                matched = bool(expected.get(key)) and data.get(key) == expected[key]
+                observed_path = data.get("path")
+                known = bool(expected.get(key)) and (
+                    isinstance(observed_path, str) and bool(data.get(key)) or absent
+                )
+                matched = (
+                    response.get("success") is True
+                    and bool(expected.get(key))
+                    and data.get(key) == expected[key]
+                    and observed_path == path
+                )
+                if observed_path is not None and observed_path != path:
+                    known = True
             if not matched:
                 if known:
                     state = "stale"

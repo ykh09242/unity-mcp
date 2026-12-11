@@ -1,6 +1,5 @@
 import base64
 import logging
-import os
 import posixpath
 import re
 from typing import Annotated, Any, Literal
@@ -17,7 +16,14 @@ from services.tools.utils import coerce_bool, coerce_int
 from services.verification.edits import complete_edit
 from transport.unity_transport import send_with_unity_instance
 import transport.legacy.unity_connection
-from utils.script_paths import script_name_from_filename
+from utils.script_paths import (
+    confirmed_script_path,
+    observed_script_path,
+    script_source_candidates,
+    split_script_path,
+    script_directory_parameter,
+    script_name_from_filename,
+)
 
 logger = logging.getLogger("mcp-for-unity-server")
 
@@ -34,6 +40,13 @@ def _is_missing_script_read(response: dict[str, Any]) -> bool:
         and error.startswith("Script not found at '")
         and error.endswith("'.")
     )
+
+
+def _missing_script_path(response, name, directory):
+    if not isinstance(response, dict) or not _is_missing_script_read(response):
+        return None
+    path = response["error"].removeprefix("Script not found at '").removesuffix("'.")
+    return observed_script_path(name, directory, {"data": {"path": path}})
 
 
 def _is_expected_script_read(response: dict[str, Any], expected_contents: str | None) -> bool:
@@ -114,6 +127,11 @@ def _normalize_edit_coordinates(edit: dict[str, Any]) -> dict[str, Any]:
     for field in ("startLine", "startCol", "endLine", "endCol"):
         if field in parsed:
             parsed[field] = _edit_integer(parsed[field], field)
+    if all(field in parsed for field in ("startLine", "startCol", "endLine", "endCol")) and (
+        parsed["endLine"],
+        parsed["endCol"],
+    ) < (parsed["startLine"], parsed["startCol"]):
+        raise _EditCoordinateError("range", "End of the text edit precedes its start")
     rng = parsed.get("range")
     if isinstance(rng, dict):
         rng = dict(rng)
@@ -129,11 +147,16 @@ def _normalize_edit_coordinates(edit: dict[str, Any]) -> dict[str, Any]:
                 if position[field] < 0:
                     raise _EditCoordinateError(field, "LSP offsets must be nonnegative")
             rng[end] = position
+        start, end = rng["start"], rng["end"]
+        if (end["line"], end["character"]) < (start["line"], start["character"]):
+            raise _EditCoordinateError("range", "End of the LSP range precedes its start")
         parsed["range"] = rng
     elif isinstance(rng, (list, tuple)) and len(rng) == 2:
         parsed["range"] = [_edit_integer(value, "range index") for value in rng]
         if any(value < 0 for value in parsed["range"]):
             raise _EditCoordinateError("range", "Text edit indices must be nonnegative")
+        if parsed["range"][1] < parsed["range"][0]:
+            raise _EditCoordinateError("range", "End of the text edit precedes its start")
     return parsed
 
 
@@ -205,9 +228,11 @@ def _split_uri(uri: str) -> tuple[str, str]:
     norm = posixpath.normpath(raw_path)
     name = script_name_from_filename(posixpath.basename(norm))
     directory = posixpath.dirname(norm)
+    if re.fullmatch(r"[A-Za-z]:", directory) and re.match(r"^[A-Za-z]:/", norm):
+        directory += "/"
     if not _is_script_directory(directory):
         raise ValueError("Script URIs must resolve under 'Assets/' or an absolute project path.")
-    return name, directory
+    return name, script_directory_parameter(directory)
 
 
 def _is_script_directory(directory: str) -> bool:
@@ -555,7 +580,9 @@ async def apply_text_edits(
             "manage_script",
             params,
         )
-        prepared = _prepared_handoff(response, unity_instance, f"{directory}/{name}.cs")
+        prepared = _prepared_handoff(
+            response, unity_instance, script_source_candidates(name, directory)
+        )
         if prepared.get("success"):
             prepared["data"]["normalizedEdits"] = normalized_edits
         return prepared
@@ -574,12 +601,16 @@ async def apply_text_edits(
 
     async def _verify_edit():
         if await verify_edit_by_sha(
-            unity_instance, name, directory, pre_sha, expected_sha=expected_sha
+            unity_instance, params["name"], params["path"], pre_sha, expected_sha=expected_sha
         ):
             return {
                 "success": True,
                 "message": "Edit applied (verified after domain reload).",
-                "data": {"normalizedEdits": normalized_edits, "sha256": expected_sha},
+                "data": {
+                    "normalizedEdits": normalized_edits,
+                    "sha256": expected_sha,
+                    "path": script_source_candidates(params["name"], params["path"])[0],
+                },
             }
         return {
             "success": False,
@@ -646,7 +677,7 @@ async def apply_text_edits(
             ctx,
             unity_instance,
             resp,
-            [f"{directory}/{name}.cs"],
+            [confirmed_script_path(params["name"], params["path"], resp)],
             mode=opts.get("verification", "auto"),
         )
     return {"success": False, "message": str(resp)}
@@ -677,11 +708,11 @@ async def create_script(
     ] = "auto",
 ) -> dict[str, Any]:
     logger.info("Processing create_script")
-    name = os.path.splitext(os.path.basename(path))[0]
-    directory = os.path.dirname(path)
-    # Local validation to avoid round-trips on obviously bad input
+    # Apply wire path separators independently of the MCP server's operating system.
     raw_path = (path or "").replace("\\", "/")
-    norm_path = os.path.normpath(raw_path).replace("\\", "/")
+    norm_path = posixpath.normpath(raw_path)
+    name = posixpath.splitext(posixpath.basename(norm_path))[0]
+    directory = script_directory_parameter(posixpath.dirname(norm_path))
     if not directory or directory.split("/")[0].lower() != "assets":
         return {
             "success": False,
@@ -729,7 +760,11 @@ async def create_script(
             "manage_script",
             {"action": "read", "name": name, "path": directory},
         )
-        if isinstance(verify, dict) and _is_expected_script_read(verify, contents):
+        if (
+            isinstance(verify, dict)
+            and _is_expected_script_read(verify, contents)
+            and observed_script_path(name, directory, verify)
+        ):
             return {
                 "success": True,
                 "message": "Script created (verified after domain reload).",
@@ -741,7 +776,13 @@ async def create_script(
         ctx, unity_instance, "manage_script", params, verify_after_disconnect=_verify_create
     )
     return (
-        await complete_edit(ctx, unity_instance, resp, [norm_path], mode=verification)
+        await complete_edit(
+            ctx,
+            unity_instance,
+            resp,
+            [confirmed_script_path(name, directory, resp)],
+            mode=verification,
+        )
         if isinstance(resp, dict)
         else {"success": False, "message": str(resp)}
     )
@@ -784,8 +825,13 @@ async def delete_script(
             "manage_script",
             {"action": "read", "name": name, "path": directory},
         )
-        if isinstance(verify, dict) and _is_missing_script_read(verify):
-            return {"success": True, "message": "Script deleted (verified after domain reload)."}
+        missing = _missing_script_path(verify, name, directory)
+        if missing:
+            return {
+                "success": True,
+                "message": "Script deleted (verified after domain reload).",
+                "data": {"path": missing},
+            }
         return None
 
     resp = await send_mutation(
@@ -793,7 +839,12 @@ async def delete_script(
     )
     return (
         await complete_edit(
-            ctx, unity_instance, resp, [f"{directory}/{name}.cs"], mode=verification, deleted=True
+            ctx,
+            unity_instance,
+            resp,
+            [confirmed_script_path(name, directory, resp)],
+            mode=verification,
+            deleted=True,
         )
         if isinstance(resp, dict)
         else {"success": False, "message": str(resp)}
@@ -973,33 +1024,52 @@ async def manage_script(
                 retry_on_reload=True,
             )
         else:
+            if len(script_source_candidates(name, path)) > 1:
+                observed = await send_with_unity_instance(
+                    transport.legacy.unity_connection.async_send_command_with_retry,
+                    unity_instance,
+                    "manage_script",
+                    {"action": "get_sha", "name": name, "path": path},
+                )
+                bound = (
+                    observed_script_path(name, path, observed)
+                    if isinstance(observed, dict) and observed.get("success") is True
+                    else _missing_script_path(observed, name, path)
+                )
+                if not bound:
+                    return {
+                        "success": False,
+                        "code": "unconfirmed_script_path",
+                        "message": "The Editor did not identify the requested script.",
+                    }
+                params["name"], params["path"] = split_script_path(bound)
 
             async def _verify_mutation():
                 verify = await send_with_unity_instance(
                     transport.legacy.unity_connection.async_send_command_with_retry,
                     unity_instance,
                     "manage_script",
-                    {"action": "read", "name": name, "path": path},
+                    {"action": "read", "name": params["name"], "path": params["path"]},
                 )
                 if (
                     action == "create"
                     and isinstance(verify, dict)
                     and _is_expected_script_read(verify, contents)
+                    and observed_script_path(params["name"], params["path"], verify)
                 ):
                     return {
                         "success": True,
                         "message": "Script created (verified after domain reload).",
                         "data": verify.get("data"),
                     }
-                elif (
-                    action == "delete"
-                    and isinstance(verify, dict)
-                    and _is_missing_script_read(verify)
-                ):
-                    return {
-                        "success": True,
-                        "message": "Script deleted (verified after domain reload).",
-                    }
+                if action == "delete":
+                    missing = _missing_script_path(verify, params["name"], params["path"])
+                    if missing:
+                        return {
+                            "success": True,
+                            "message": "Script deleted (verified after domain reload).",
+                            "data": {"path": missing},
+                        }
                 return None
 
             response = await send_mutation(
@@ -1013,7 +1083,7 @@ async def manage_script(
                 ctx,
                 unity_instance,
                 response,
-                [f"{path.rstrip('/')}/{name}.cs"],
+                [confirmed_script_path(params["name"], params["path"], response)],
                 mode=verification,
                 deleted=action == "delete",
             )

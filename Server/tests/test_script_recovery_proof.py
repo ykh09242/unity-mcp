@@ -166,7 +166,9 @@ async def test_changed_sha_without_expected_result_is_not_verified(monkeypatch, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("observed,verified", [("b" * 64, True), ("c" * 64, False), (None, False)])
 async def test_verification_requires_the_exact_expected_result(monkeypatch, observed, verified):
-    send = AsyncMock(return_value={"success": True, "data": {"sha256": observed}})
+    send = AsyncMock(
+        return_value={"success": True, "data": {"sha256": observed, "path": "Assets/Foo.cs"}}
+    )
     monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
     assert (
         await refresh.verify_edit_by_sha(
@@ -223,6 +225,8 @@ async def test_disconnected_public_edit_reports_unconfirmed_without_replay(monke
     [
         ("class Foo {}", {"contents": "class Foo {}"}, True),
         ("class Foo {}", {"contents": "class Existing {}"}, False),
+        ("class Foo {}", {"contents": "class Foo {}", "path": "Assets/Other/Foo.cs"}, False),
+        ("class Foo {}", {"contents": "class Foo {}", "path": None}, False),
         ("// 😀 café\r\nclass Foo {}\r\n", {"contents": "// 😀 café\r\nclass Foo {}\r\n"}, True),
         ("class Foo {}\r\n", {"contents": "class Foo {}\n"}, False),
         ("\ufeffclass Foo {}", {"contents": "class Foo {}"}, False),
@@ -247,7 +251,12 @@ async def test_disconnected_creation_requires_expected_contents(
 ):
     # Given a lost create response and readback from the actual recovery boundary.
     disconnect = {"success": False, "error": "connection closed"}
-    sender = AsyncMock(side_effect=[disconnect, {"success": True, "data": readback}])
+    sender = AsyncMock(
+        side_effect=[
+            disconnect,
+            {"success": True, "data": {"path": "Assets/Scripts/Foo.cs", **readback}},
+        ]
+    )
     monkeypatch.setattr(scripts, "get_unity_instance_from_context", AsyncMock(return_value=None))
     monkeypatch.setattr(scripts, "send_with_unity_instance", sender)
     monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", sender)
@@ -310,3 +319,208 @@ async def test_manage_script_can_read_a_window_after_native_full_read_limit(monk
         "message": "Operation successful.",
         "data": {"contents": "second line\n", "lineWindowApplied": True},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["Assets/Foo.cs", "Assets/Foo.cs/Foo.cs"])
+async def test_recovery_binds_the_native_proposal_to_one_file(monkeypatch, target):
+    from tests.test_script_preparation import prepared
+
+    proposed = prepared("class Foo {}", "class Foo { int x; }")
+    proposed["data"].update(path=target, absolute_path="C:/UnityProject/" + target)
+    params = {"action": "edit", "name": "Foo", "path": "Assets/Foo.cs"}
+    original, expected = await refresh.prepare_edit_recovery(
+        None, params, AsyncMock(return_value=proposed)
+    )
+    assert original and expected
+    assert params["path"] == ("Assets" if target == "Assets/Foo.cs" else "Assets/Foo.cs/")
+    for path in ("Assets/Foo.cs", "Assets/Foo.cs/Foo.cs", None):
+        monkeypatch.setattr(
+            refresh.unity_transport,
+            "send_with_unity_instance",
+            AsyncMock(return_value={"success": True, "data": {"sha256": expected, "path": path}}),
+        )
+        assert await refresh.verify_edit_by_sha(
+            None, "Foo", params["path"], original, expected_sha=expected
+        ) is (path == target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_reply", [True, False])
+async def test_public_recovery_keeps_the_selected_child_in_final_verification(
+    monkeypatch, lost_reply
+):
+    from tests.test_script_preparation import prepared
+
+    child = "Assets/Foo.cs/Foo.cs"
+    original, candidate = "class Foo {}", "class Foo { int x; }"
+    receipt = prepared(original, candidate)
+    receipt["data"].update(path=child, absolute_path="C:/UnityProject/" + child)
+    monkeypatch.setattr(
+        structured, "get_unity_instance_from_context", AsyncMock(return_value="editor")
+    )
+    monkeypatch.setattr(structured, "send_with_unity_instance", AsyncMock(return_value=receipt))
+
+    async def lost(ctx, instance, command, params, verify_after_disconnect):
+        assert params["path"] == "Assets/Foo.cs/"
+        return await verify_after_disconnect() if lost_reply else {"success": True}
+
+    monkeypatch.setattr(structured, "send_mutation", lost)
+    monkeypatch.setattr(
+        refresh.unity_transport,
+        "send_with_unity_instance",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "data": {"path": child, "sha256": hashlib.sha256(candidate.encode()).hexdigest()},
+            }
+        ),
+    )
+    complete = AsyncMock(side_effect=lambda ctx, instance, response, paths, **kw: response)
+    monkeypatch.setattr(structured, "complete_edit", complete)
+    result = await structured.script_apply_edits(
+        None,
+        "Foo",
+        "Assets/Foo.cs",
+        [{"op": "replace_class", "className": "Foo", "replacement": candidate}],
+    )
+    assert result["success"], result
+    if lost_reply:
+        assert result["data"]["path"] == child
+    assert complete.await_args.args[3] == [child]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("directory", "child"),
+    [
+        ("Assets/Foo.cs", "Assets/Foo.cs/Foo.cs"),
+        ("assets/Foo.cs", "Assets/Foo.cs/Foo.cs"),
+        ("assets/Foo.cs/", "Assets/Foo.cs/Foo.cs"),
+        ("assets/Foo.CS", "Assets/Foo.CS/Foo.cs"),
+        ("assets/Foo.CS", "Assets/Foo.cs"),
+        ("assets/Folder", "Assets/Folder/Foo.cs"),
+        ("C:/Project/assets/Sub/Foo.CS", "Assets/Sub/Foo.cs"),
+        ("//server/share/project/assets/Sub/Foo.CS/", "Assets/Sub/Foo.CS/Foo.cs"),
+    ],
+)
+async def test_text_first_initial_read_binds_later_stages(monkeypatch, directory, child):
+    from tests.test_script_preparation import prepared
+
+    original = "class Foo {}\n"
+    from utils.script_paths import split_script_path
+
+    bound_directory = split_script_path(child)[1]
+    requests = []
+
+    async def native(sender, instance, command, params, **kwargs):
+        requests.append((params["action"], params["path"]))
+        if params["action"] == "read":
+            return {"success": True, "data": {"path": child, "contents": original}}
+        if params["action"] == "get_sha":
+            return {
+                "success": True,
+                "data": {"path": child, "sha256": hashlib.sha256(original.encode()).hexdigest()},
+            }
+        if params["action"] == "preview_text_edits":
+            response = prepared(original, original + "// edit\n")
+            response["data"].update(path=child, absolute_path="C:/UnityProject/" + child)
+            return response
+        return {"success": True}
+
+    async def mutate(ctx, instance, command, params, **kwargs):
+        requests.append((params["action"], params["path"]))
+        return {"success": True, "data": {"path": child, "editsApplied": 1}}
+
+    monkeypatch.setattr(structured, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(structured, "send_with_unity_instance", native)
+    monkeypatch.setattr(structured, "send_mutation", mutate)
+    result = await structured.script_apply_edits(
+        None,
+        "Foo",
+        directory,
+        [{"op": "append", "text": "// edit\n"}],
+        {"verification": "off"},
+    )
+    assert result["success"], result
+    assert ("read", directory) in requests
+    assert ("apply_text_edits", bound_directory) in requests
+    assert all(
+        path == bound_directory
+        for action, path in requests
+        if action in {"get_sha", "preview_text_edits", "apply_text_edits"}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_reply", [True, False])
+@pytest.mark.parametrize(
+    ("directory", "child"),
+    [
+        ("Assets/Foo.cs", "Assets/Foo.cs/Foo.cs"),
+        ("assets/Foo.CS", "Assets/Foo.CS/Foo.cs"),
+        ("assets/Foo.CS", "Assets/Foo.cs"),
+    ],
+)
+async def test_public_delete_keeps_bound_child_with_or_without_native_receipt_path(
+    monkeypatch, lost_reply, directory, child
+):
+    import importlib
+
+    from utils.script_paths import split_script_path
+
+    module = importlib.import_module("services.tools.manage_script")
+    bound_directory = split_script_path(child)[1]
+
+    async def peer(sender, instance, command, params, **kwargs):
+        if params["action"] == "get_sha":
+            return {"success": True, "data": {"path": child}}
+        assert params["path"] == bound_directory
+        return {"success": False, "error": f"Script not found at '{child}'."}
+
+    async def lost(ctx, instance, command, params, verify_after_disconnect):
+        assert params["path"] == bound_directory
+        return await verify_after_disconnect() if lost_reply else {"success": True}
+
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "send_with_unity_instance", peer)
+    monkeypatch.setattr(module, "send_mutation", lost)
+    complete = AsyncMock(side_effect=lambda ctx, instance, response, paths, **kw: response)
+    monkeypatch.setattr(module, "complete_edit", complete)
+    result = await module.manage_script(None, "delete", "Foo", directory)
+    assert result["success"]
+    if lost_reply:
+        assert result["data"]["path"] == child
+    assert complete.await_args.args[3] == [child]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "preview", [{"success": False, "code": "too_large"}, {"success": True, "data": {}}]
+)
+@pytest.mark.parametrize(
+    ("directory", "can_write"),
+    [("Assets/Foo.cs", False), ("Assets", True), ("Assets/Foo.cs/", True)],
+)
+async def test_unavailable_preparation_requires_an_unambiguous_structured_target(
+    monkeypatch, directory, can_write, preview
+):
+    monkeypatch.setattr(
+        structured, "get_unity_instance_from_context", AsyncMock(return_value="editor")
+    )
+    monkeypatch.setattr(structured, "send_with_unity_instance", AsyncMock(return_value=preview))
+    writer = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(structured, "send_mutation", writer)
+    result = await structured.script_apply_edits(
+        None,
+        "Foo",
+        directory,
+        [{"op": "replace_class", "className": "Foo", "replacement": "class Foo { int x; }"}],
+        {"verification": "off"},
+    )
+    assert result["success"] is can_write
+    if can_write:
+        assert writer.await_args.args[3]["path"] == directory
+    else:
+        assert result["code"] == "unconfirmed_script_path"
+        writer.assert_not_awaited()
