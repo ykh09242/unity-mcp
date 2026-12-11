@@ -748,10 +748,14 @@ namespace MCPForUnity.Editor.Tools
                 var consentError = RequireScriptConsent(sourcePath, destPath);
                 if (consentError != null)
                     return consentError;
+                if (AssetPathUtility.PendingEditsBeforeCopy() is string pending)
+                    return new ErrorResponse(pending);
                 using var folders = new AssetFolderScope();
                 folders.EnsureParentDirectory(destPath);
                 AssetPathUtility.GetFullAssetPath(sourcePath);
                 AssetPathUtility.GetFullAssetPath(destPath);
+                if (AssetPathUtility.PendingEditsBeforeCopy() is string newEdits)
+                    return new ErrorResponse(newEdits);
                 AssetSearchSnapshots.Invalidate();
                 bool success = AssetDatabase.CopyAsset(sourcePath, destPath);
                 if (success)

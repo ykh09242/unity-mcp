@@ -46,6 +46,70 @@ namespace MCPForUnityTests.Editor.Tools
     [Parallelizable(ParallelScope.None)]
     public class LocalizationIntegrityTests
     {
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void LocalizationRollback(bool dirtyInReadback, bool dirtyInApply)
+        {
+            var owner = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>();
+            owner.name = "Owner";
+            var sibling = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>();
+            sibling.name = "Sibling";
+            sibling.scale = 1;
+            var path = folder + "/Shared.asset";
+            AssetDatabase.CreateAsset(owner, path);
+            AssetDatabase.AddObjectToAsset(sibling, owner);
+            EditorUtility.SetDirty(owner);
+            EditorUtility.SetDirty(sibling);
+            AssetDatabase.SaveAssetIfDirty(owner);
+            Assert.IsFalse(EditorUtility.IsDirty(sibling));
+            var before = System.IO.File.ReadAllBytes(path);
+            Action apply = () =>
+            {
+                owner.scale = 2;
+                if (dirtyInApply)
+                {
+                    sibling.scale = 7;
+                    EditorUtility.SetDirty(sibling);
+                }
+            };
+            Func<JObject> readback = () =>
+            {
+                if (dirtyInReadback)
+                {
+                    sibling.scale = 7;
+                    EditorUtility.SetDirty(sibling);
+                    throw new InvalidOperationException("fixture readback");
+                }
+                return new JObject();
+            };
+            var persist = typeof(MCPForUnity.Editor.Tools.Localization.ManageLocalization).GetMethod("Persist", BindingFlags.Static | BindingFlags.NonPublic);
+            var response = JObject.FromObject(persist.Invoke(null, new object[] { owner, apply, readback }));
+            bool wasDirty = EditorUtility.IsDirty(sibling);
+            bool sameBytes = before.SequenceEqual(System.IO.File.ReadAllBytes(path));
+            Assert.AreEqual(!dirtyInReadback && !dirtyInApply, response.Value<bool>("success"), response.ToString());
+            if (dirtyInApply)
+            {
+                Assert.IsTrue(wasDirty && sameBytes);
+                Assert.IsFalse(EditorUtility.IsDirty(owner));
+                Assert.AreEqual(1, owner.scale);
+                Assert.AreEqual(7, sibling.scale);
+            }
+            if (dirtyInReadback)
+            {
+                Assert.AreEqual(true, (bool)response["data"]["restored_loaded_state"]);
+                Assert.AreEqual(false, (bool)response["data"]["rollback_saved"]);
+                string diskPath = folder + "/SavedBytes.asset";
+                System.IO.File.WriteAllBytes(diskPath, System.IO.File.ReadAllBytes(path));
+                AssetDatabase.ImportAsset(diskPath, ImportAssetOptions.ForceSynchronousImport);
+                var actual = AssetDatabase.LoadAllAssetsAtPath(diskPath).OfType<UnityEngine.UIElements.PanelSettings>().Single(x => x.name == "Sibling");
+                Assert.IsTrue(
+                    wasDirty && !sameBytes && actual.scale == 1,
+                    "dirtyBeforeReimport=" + wasDirty + ",equalBytes=" + sameBytes + ",reloadedSiblingScale=" + actual.scale
+                );
+            }
+        }
+
         private string folder;
         private string folderGuid;
         private Object en;

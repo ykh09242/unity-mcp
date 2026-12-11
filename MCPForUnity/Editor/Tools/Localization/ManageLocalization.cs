@@ -899,17 +899,27 @@ namespace MCPForUnity.Editor.Tools.Localization
             string before = Serialize(asset);
             string path = AssetDatabase.GetAssetPath(asset);
             string guid = AssetDatabase.AssetPathToGUID(path);
+            bool wasDirty = EditorUtility.IsDirty(asset);
+            if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string ownerGuid, out long ownerId))
+                return new ErrorResponse("Localization asset identity is unavailable.");
+            bool SameOwner() =>
+                asset != null
+                && AssetDatabase.GetAssetPath(asset) == path
+                && AssetDatabase.AssetPathToGUID(path) == guid
+                && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string currentGuid, out long currentId)
+                && currentGuid == ownerGuid
+                && currentId == ownerId;
             Undo.RegisterCompleteObjectUndo(asset, "Correct Localization asset");
             bool saveAttempted = false;
             try
             {
                 apply();
                 EditorUtility.SetDirty(asset);
-                if (HasDirtyFileSibling(asset))
+                if (!SameOwner() || HasDirtyFileSibling(asset))
                     throw new InvalidOperationException("dirty_asset: another object in the selected file changed during the correction.");
                 saveAttempted = true;
                 AssetDatabase.SaveAssetIfDirty(asset);
-                if (EditorUtility.IsDirty(asset) || AssetDatabase.AssetPathToGUID(path) != guid)
+                if (EditorUtility.IsDirty(asset) || !SameOwner())
                     throw new InvalidOperationException("Selected asset save/identity verification failed.");
                 return new SuccessResponse(
                     "Localization correction persisted.",
@@ -926,15 +936,29 @@ namespace MCPForUnity.Editor.Tools.Localization
             {
                 bool restored = false;
                 string restoreError = null;
+                bool rollbackSaved = false;
                 try
                 {
+                    if (!SameOwner())
+                        throw new InvalidOperationException("The selected asset identity changed during correction.");
                     EditorJsonUtility.FromJsonOverwrite(before, asset);
                     if (asset is ISerializationCallbackReceiver callback)
                         callback.OnAfterDeserialize();
-                    EditorUtility.SetDirty(asset);
+                    restored = SameOwner() && Serialize(asset) == before;
+                    if (!restored)
+                        throw new InvalidOperationException("Restored asset content or identity differs from the original.");
                     if (saveAttempted)
+                    {
+                        EditorUtility.SetDirty(asset);
+                        if (HasDirtyFileSibling(asset))
+                            throw new InvalidOperationException("Rollback was restored in memory. Another object in the file has unsaved edits.");
                         AssetDatabase.SaveAssetIfDirty(asset);
-                    restored = Serialize(asset) == before;
+                        rollbackSaved = SameOwner() && !EditorUtility.IsDirty(asset);
+                    }
+                    if (wasDirty)
+                        EditorUtility.SetDirty(asset);
+                    else if (!saveAttempted)
+                        EditorUtility.ClearDirty(asset);
                 }
                 catch (Exception recovery)
                 {
@@ -945,7 +969,8 @@ namespace MCPForUnity.Editor.Tools.Localization
                     new
                     {
                         restored_loaded_state = restored,
-                        persistence_may_have_changed = saveAttempted,
+                        persistence_may_have_changed = saveAttempted && !rollbackSaved,
+                        rollback_saved = rollbackSaved,
                         recovery_error = restoreError,
                         detail = "No transaction or external-writer exclusion is promised. Inspect the selected asset before retrying.",
                     }

@@ -78,3 +78,27 @@ def test_metadata_readers_never_call_untrusted_pixel_decoders():
         text = source(relative)
         for forbidden in ("LoadImage(", "Texture2D(", "Image.FromStream(", "File.ReadAllBytes("):
             assert forbidden not in text, (relative, forbidden)
+
+
+def test_every_native_asset_copy_has_a_pending_edit_guard():
+    from pathlib import Path
+    import re
+
+    editor = Path(__file__).resolve().parents[2] / "MCPForUnity" / "Editor"
+    expected = {
+        "Tools/ManageAsset.cs": 1,
+        "Tools/Vfx/VfxGraphAssets.cs": 1,
+        "Tools/Addressables/AddressablePrefabWorkflow.cs": 1,
+    }
+    found = {}
+    for file in editor.rglob("*.cs"):
+        source = file.read_text(encoding="utf-8-sig")
+        calls = list(re.finditer(r"\bAssetDatabase\s*\.\s*CopyAsset\s*\(", source))
+        if calls:
+            found[file.relative_to(editor).as_posix()] = len(calls)
+        for call in calls:
+            assert (
+                "PendingEditsBeforeCopy()"
+                in source[: call.start()].split("AssetDatabase.CopyAsset")[-1][-2400:]
+            ), file
+    assert found == expected

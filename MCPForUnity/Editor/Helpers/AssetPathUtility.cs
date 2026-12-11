@@ -84,6 +84,33 @@ namespace MCPForUnity.Editor.Helpers
             return null;
         }
 
+        internal static string PendingEditsBeforeCopy()
+        {
+            // CopyAsset may flush dirty persistent assets outside the source and destination.
+            foreach (var asset in UnityEngine.Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
+            {
+                if (asset == null || !EditorUtility.IsPersistent(asset) || !EditorUtility.IsDirty(asset))
+                    continue;
+                string path = AssetDatabase.GetAssetPath(asset);
+                if (path.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var info = PackageInfo.FindForAssetPath(path);
+                    // Imported package-cache and built-in objects can stay dirty in a clean project.
+                    // Local and embedded package assets are editable files and share the copy/save risk.
+                    if (
+                        info != null
+                        && info.source != UnityEditor.PackageManager.PackageSource.Embedded
+                        && info.source != UnityEditor.PackageManager.PackageSource.Local
+                        && info.source != UnityEditor.PackageManager.PackageSource.Unknown
+                    )
+                        continue;
+                }
+                if (path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) || path.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
+                    return $"Copy would save pending edits in '{path}'. Save or discard those edits before copying.";
+            }
+            return null;
+        }
+
         internal static bool IsAssetDestinationOccupied(string path)
         {
             string fullPath = GetFullAssetPath(path);

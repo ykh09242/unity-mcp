@@ -423,6 +423,149 @@ namespace MCPForUnityTests.Editor.Tools
             return JObject.FromObject(ManageAddressables.HandleCommand(args));
         }
 
+        [Test]
+        public void RegistrationPreservesSiblingDirtIntroducedByPackageEvent()
+        {
+            var group = (UnityEngine.Object)first;
+            string groupPath = AssetDatabase.GetAssetPath(group);
+            var marker = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>();
+            marker.name = "RegistrationMarker";
+            AssetDatabase.AddObjectToAsset(marker, group);
+            EditorUtility.SetDirty(marker);
+            EditorUtility.SetDirty(group);
+            AssetDatabase.SaveAssetIfDirty(group);
+            string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            string destination = PreviewPrefab(key);
+            JObject create = Workflow(key, "create_prefab");
+            Assert.AreEqual("created", (string)create.SelectToken("data.state"), create.ToString());
+            byte[] before = File.ReadAllBytes(groupPath);
+            string destinationGuid = AssetDatabase.AssetPathToGUID(destination);
+            PropertyInfo prop = settingsType.GetProperty("OnModification");
+            var prior = (Delegate)prop.GetValue(settings);
+            var listener = (Delegate)
+                typeof(AddressablesAuthoringTests)
+                    .GetMethod(nameof(ModificationListener), BindingFlags.NonPublic | BindingFlags.Static)
+                    .MakeGenericMethod(prop.PropertyType.GetGenericArguments().Take(2).ToArray())
+                    .Invoke(
+                        null,
+                        new object[]
+                        {
+                            (Action)(
+                                () =>
+                                {
+                                    marker.scale = 7;
+                                    EditorUtility.SetDirty(marker);
+                                }
+                            ),
+                        }
+                    );
+            prop.SetValue(settings, Delegate.Combine(prior, listener));
+            try
+            {
+                var result = Workflow(key, "register_prefab");
+                Assert.AreEqual("unknown", (string)result.SelectToken("data.state"), result.ToString());
+                StringAssert.Contains("Another object in the group file acquired unsaved edits", result.ToString());
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(groupPath));
+                Assert.AreEqual(7, marker.scale);
+                Assert.IsTrue(EditorUtility.IsDirty(marker));
+                Assert.AreEqual(destinationGuid, AssetDatabase.AssetPathToGUID(destination));
+            }
+            finally
+            {
+                prop.SetValue(settings, Delegate.Remove((Delegate)prop.GetValue(settings), listener));
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AssetCopyRefusesIndependentDirtyAssetBeforeDestinationCreation(bool generic)
+        {
+            string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            string destination = PreviewPrefab(key);
+            var marker = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>();
+            string markerPath = root + "/Marker.asset";
+            AssetDatabase.CreateAsset(marker, markerPath);
+            AssetDatabase.SaveAssetIfDirty(marker);
+            byte[] before = File.ReadAllBytes(markerPath);
+            marker.scale = 7;
+            EditorUtility.SetDirty(marker);
+            JObject result = generic
+                ? JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ManageAsset.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "duplicate",
+                            ["path"] = root + "/Template.prefab",
+                            ["destination"] = destination,
+                        }
+                    )
+                )
+                : Workflow(key, "create_prefab");
+            Assert.IsFalse(File.Exists(destination), result.ToString());
+            Assert.IsTrue(EditorUtility.IsDirty(marker));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(markerPath));
+            if (generic)
+                Assert.IsFalse(result.Value<bool>("success"));
+            else
+                StringAssert.Contains("blocked", result.ToString());
+            AssetDatabase.SaveAssetIfDirty(marker);
+            result = generic
+                ? JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ManageAsset.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "duplicate",
+                            ["path"] = root + "/Template.prefab",
+                            ["destination"] = destination,
+                        }
+                    )
+                )
+                : Workflow(key, "create_prefab");
+            Assert.IsTrue(File.Exists(destination), result.ToString());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AutomaticDuplicatePreservesDirtyMarkerInRawAndBatchCalls(bool batch)
+        {
+            MCPForUnity.Editor.Tools.CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_asset");
+            string source = root + "/First.asset";
+            string destination = AssetDatabase.GenerateUniqueAssetPath(source);
+            var marker = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>();
+            string markerPath = root + "/AutoMarker.asset";
+            AssetDatabase.CreateAsset(marker, markerPath);
+            AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)first);
+            AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)second);
+            AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)settings);
+            AssetDatabase.SaveAssetIfDirty(marker);
+            byte[] original = File.ReadAllBytes(markerPath);
+            marker.scale = 7;
+            EditorUtility.SetDirty(marker);
+            JObject Copy()
+            {
+                var request = new JObject { ["action"] = "duplicate", ["path"] = source };
+                if (!batch)
+                    return JObject.FromObject(MCPForUnity.Editor.Tools.ManageAsset.HandleCommand(request));
+                var value = MCPForUnity
+                    .Editor.Tools.BatchExecute.HandleCommand(
+                        new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_asset", ["params"] = request }) }
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                return (JObject)JObject.FromObject(value).SelectToken("data.results[0].result");
+            }
+            var refused = Copy();
+            Assert.IsFalse(refused.Value<bool>("success"), refused.ToString());
+            Assert.IsFalse(File.Exists(destination));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(markerPath));
+            Assert.IsTrue(EditorUtility.IsDirty(marker));
+            AssetDatabase.SaveAssetIfDirty(marker);
+            var completed = Copy();
+            Assert.IsTrue(completed.Value<bool>("success"), completed.ToString());
+            Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(destination));
+        }
+
         private string PreviewPrefab(string key)
         {
             var ownedScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
@@ -440,6 +583,8 @@ namespace MCPForUnityTests.Editor.Tools
                 UnityEngine.Object.DestroyImmediate(template);
             }
             AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)first);
+            AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)second);
+            AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)settings);
             var preview = Workflow(
                 key,
                 "preview_prefab",

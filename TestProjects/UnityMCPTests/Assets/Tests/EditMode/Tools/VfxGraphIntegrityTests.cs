@@ -278,6 +278,39 @@ namespace MCPForUnityTests.EditMode.Tools
                 )
             );
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DirtyAssetRefusesVfxCopyBeforeNewOrStagedDestination(bool overwrite)
+        {
+            WithOwnedVfxAssets(
+                (root, source, existing) =>
+                {
+                    string path = overwrite ? existing : root + "/New.vfx";
+                    var marker = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>();
+                    string markerPath = root + "/Dirty.asset";
+                    UnityEditor.AssetDatabase.CreateAsset(marker, markerPath);
+                    UnityEditor.AssetDatabase.SaveAssetIfDirty(marker);
+                    byte[] before = File.ReadAllBytes(markerPath);
+                    byte[] graph = overwrite ? File.ReadAllBytes(path) : null;
+                    marker.scale = 7;
+                    UnityEditor.EditorUtility.SetDirty(marker);
+                    var result = OverwriteVfx(root, path, source);
+                    Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                    Assert.IsTrue(UnityEditor.EditorUtility.IsDirty(marker));
+                    CollectionAssert.AreEqual(before, File.ReadAllBytes(markerPath));
+                    if (overwrite)
+                        CollectionAssert.AreEqual(graph, File.ReadAllBytes(path));
+                    else
+                        Assert.IsFalse(File.Exists(path));
+                    Assert.IsEmpty(Directory.GetFiles(root, "__McpVfxOverwrite_*"));
+                    UnityEditor.AssetDatabase.SaveAssetIfDirty(marker);
+                    WithExpectedMissingRenderPipelineWarning(() => result = OverwriteVfx(root, path, source));
+                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                    Assert.IsNotNull(UnityEditor.AssetDatabase.LoadMainAssetAtPath(path));
+                }
+            );
+        }
+
         [Test]
         public void DestinationAsItsOwnTemplatePreservesContentsAndGuid()
         {

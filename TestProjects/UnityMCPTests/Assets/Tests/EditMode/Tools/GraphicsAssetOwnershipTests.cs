@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using MCPForUnity.Editor.Tools.Graphics;
 using MCPForUnity.Runtime.Helpers;
@@ -266,16 +267,26 @@ namespace MCPForUnityTests.Editor.Tools
             else if (action == "volume_remove_effect")
                 Assert.IsEmpty(Components(profile));
             else
-                Assert.AreNotEqual(effectJson, EditorJsonUtility.ToJson(effect));
+            {
+                string expected = EditorJsonUtility.ToJson(effect);
+                Assert.AreNotEqual(effectJson, expected);
+                AssetDatabase.SaveAssetIfDirty(profile);
+                string copy = PathFor(false, "SameFileReload.asset");
+                File.WriteAllBytes(Full(copy), File.ReadAllBytes(Full(path)));
+                AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+                var loaded = AssetDatabase.LoadAllAssetsAtPath(copy).Single(obj => obj != null && obj.GetType() == effect.GetType());
+                Assert.AreEqual(expected, EditorJsonUtility.ToJson(loaded));
+            }
         }
 
-        [Test]
-        public void AssetsProfileCannotMutateBorrowedPackageEffectOverride()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AssetsProfileCannotMutateBorrowedPackageEffectOverride(bool package)
         {
-            // Given an Assets profile referring to a Bloom owned by a package profile.
+            // The foreign effect has a different serialized owner for both package and Assets variants.
             RequireVolumes();
             var borrowed = Track(ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType));
-            string path = PathFor(true, "BorrowedProfile.asset");
+            string path = PathFor(package, "BorrowedProfile.asset");
             AssetDatabase.CreateAsset(borrowed, path);
             Object bloom = AddBloom(borrowed);
             var profile = Track(ScriptableObject.CreateInstance(GraphicsHelpers.VolumeProfileType));
@@ -283,8 +294,19 @@ namespace MCPForUnityTests.Editor.Tools
             Components(profile).Add(bloom);
             Component volume = NewVolume(profile);
             string original = EditorJsonUtility.ToJson(bloom);
+            EditorUtility.SetDirty(profile);
+            AssetDatabase.SaveAssetIfDirty(profile);
             AssetDatabase.SaveAssetIfDirty(borrowed);
+            string profilePath = AssetDatabase.GetAssetPath(profile);
+            byte[] profileBytes = File.ReadAllBytes(Full(profilePath));
             byte[] bytes = File.ReadAllBytes(Full(path));
+            var marker = Track(ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>());
+            string markerPath = PathFor(false, "Independent.asset");
+            AssetDatabase.CreateAsset(marker, markerPath);
+            AssetDatabase.SaveAssetIfDirty(marker);
+            byte[] markerBytes = File.ReadAllBytes(Full(markerPath));
+            marker.scale = 7;
+            EditorUtility.SetDirty(marker);
 
             // When modifying an effect reached indirectly through the allowed profile.
             JObject result = Send(
@@ -301,6 +323,18 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(result.Value<bool>("success"), result.ToString());
             Assert.AreEqual(original, EditorJsonUtility.ToJson(bloom));
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
+            CollectionAssert.AreEqual(profileBytes, File.ReadAllBytes(Full(profilePath)));
+            Assert.IsTrue(EditorUtility.IsDirty(marker));
+            CollectionAssert.AreEqual(markerBytes, File.ReadAllBytes(Full(markerPath)));
+            string clonedOwner = PathFor(false, "ForeignOwnerReload.asset");
+            string clonedProfile = PathFor(false, "BorrowerReload.asset");
+            File.WriteAllBytes(Full(clonedOwner), bytes);
+            File.WriteAllBytes(Full(clonedProfile), profileBytes);
+            AssetDatabase.ImportAsset(clonedOwner, ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.ImportAsset(clonedProfile, ImportAssetOptions.ForceSynchronousImport);
+            Object reloaded = AssetDatabase.LoadAllAssetsAtPath(clonedOwner).Single(obj => obj != null && obj.GetType() == bloom.GetType());
+            Assert.AreEqual(original, EditorJsonUtility.ToJson(reloaded));
+            Assert.AreEqual(path, AssetDatabase.GetAssetPath((Object)Components(AssetDatabase.LoadMainAssetAtPath(clonedProfile))[0]));
         }
 
         [TestCase(false)]

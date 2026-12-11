@@ -152,6 +152,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     "Target group has unsaved edits.",
                     Difference("group_dirty", false, true, "Target group has unsaved edits.")
                 );
+            if (create && AssetPathUtility.PendingEditsBeforeCopy() is string pending)
+                return Report(key, action, plan, "blocked", pending);
             plan.phase = create ? "creating" : "registering";
             Write(key, plan);
             Running.Add(key);
@@ -182,6 +184,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         || !OnlyPlannedEntryAdded(plan, settings, applied)
                     )
                         return Report(key, action, plan, "unknown", "Native registration changed unexpected fields. Inspect the group before saving.");
+                    if (AssetDatabase.LoadAllAssetsAtPath(plan.groupPath).Any(asset => asset != null && asset != group && EditorUtility.IsDirty(asset)))
+                        return Report(key, action, plan, "unknown", "Another object in the group file acquired unsaved edits during registration.");
                     EditorUtility.SetDirty(group);
                     AssetDatabase.SaveAssetIfDirty(group);
                     ObserveDurableWrite("registration_saved");

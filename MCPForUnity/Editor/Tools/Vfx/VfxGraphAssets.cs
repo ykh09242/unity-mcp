@@ -101,6 +101,10 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 return new { success = false, message = "VFX template not found. Add a .vfx template asset or install VFX Graph templates." };
             }
 
+            var pathComparison = System.IO.Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            bool needsCopy = existing == null || !string.Equals(templateAssetPath, assetPath, pathComparison);
+            if (needsCopy && AssetPathUtility.PendingEditsBeforeCopy() is string pending)
+                return new { success = false, message = pending };
             using var folders = new AssetFolderScope();
             folders.EnsureFolder(folderPath);
             string stagedPath = null;
@@ -110,8 +114,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             try
             {
                 // Selecting the destination itself as template is already the requested content.
-                var pathComparison = System.IO.Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                if (existing == null || !string.Equals(templateAssetPath, assetPath, pathComparison))
+                if (needsCopy)
                 {
                     string copyPath = assetPath;
                     if (existing != null)
@@ -130,6 +133,8 @@ namespace MCPForUnity.Editor.Tools.Vfx
 
                     templateAssetPath = AssetPathUtility.GetAssetReferencePath(templateAssetPath, allowPackages: true);
                     AssetPathUtility.GetFullAssetPath(copyPath);
+                    if (AssetPathUtility.PendingEditsBeforeCopy() is string newEdits)
+                        return new { success = false, message = newEdits };
                     bool copied = AssetDatabase.CopyAsset(templateAssetPath, copyPath);
                     if (stagedPath != null)
                         stagedGuid = AssetDatabase.AssetPathToGUID(stagedPath, AssetPathToGUIDOptions.OnlyExistingAssets);

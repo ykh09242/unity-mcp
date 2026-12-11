@@ -335,6 +335,13 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (ownershipError != null)
                 return ownershipError;
 
+            if (
+                !(targetComponent is UnityEngine.Object effectOwner)
+                || !(profile is UnityEngine.Object profileOwner)
+                || !string.Equals(AssetDatabase.GetAssetPath(effectOwner), AssetDatabase.GetAssetPath(profileOwner), StringComparison.Ordinal)
+            )
+                return new ErrorResponse("The selected volume effect belongs to a different asset than the profile.");
+
             // Set parameters
             var parameters = p.GetRaw("parameters") as JObject;
             if (parameters == null)
@@ -350,8 +357,11 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     failedParams.Add(prop.Name);
             }
 
-            if (setParams.Count > 0 && profile is UnityEngine.Object profileObj)
-                EditorUtility.SetDirty(profileObj);
+            if (setParams.Count > 0)
+            {
+                EditorUtility.SetDirty(effectOwner);
+                EditorUtility.SetDirty(profileOwner);
+            }
 
             var msg = $"Set {setParams.Count} parameter(s) on '{effectName}'";
             if (failedParams.Count > 0)
