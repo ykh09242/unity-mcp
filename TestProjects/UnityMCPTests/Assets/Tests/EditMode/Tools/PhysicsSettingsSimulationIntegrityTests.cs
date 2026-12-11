@@ -215,8 +215,9 @@ namespace MCPForUnityTests.Editor.Tools
             public int value;
         }
 
-        [Test]
-        public void ResultCollection_DefaultIdTargetsExactOwnedBodyWithoutSimulating()
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ResultCollection_DefaultIdTargetsExactOwnedBodyWithoutSimulating(bool numericToken)
         {
             var go = new GameObject("PhysicsSimulationResult_" + Guid.NewGuid().ToString("N"));
             try
@@ -224,11 +225,13 @@ namespace MCPForUnityTests.Editor.Tools
                 go.AddComponent<Rigidbody>();
                 var type = typeof(ManagePhysics).Assembly.GetType("MCPForUnity.Editor.Tools.Physics.PhysicsSimulationOps");
                 var collect = type.GetMethod("CollectTargetRigidbody", BindingFlags.NonPublic | BindingFlags.Static);
-                var results = (List<object>)collect.Invoke(null, new object[] { go.GetInstanceIDCompat().ToString(), null, "3d" });
+                JToken target = numericToken ? new JValue(go.GetInstanceIDCompat()) : new JValue(go.GetInstanceIDCompat().ToString());
+                var arguments = new object[] { target, null, "3d" };
+                var results = (List<object>)collect.Invoke(null, arguments);
                 Assert.AreEqual(1, results.Count);
                 Assert.AreEqual(go.GetInstanceIDCompat(), JObject.FromObject(results[0]).Value<int>("instanceID"));
                 go.SetActive(false);
-                results = (List<object>)collect.Invoke(null, new object[] { go.GetInstanceIDCompat().ToString(), null, "3d" });
+                results = (List<object>)collect.Invoke(null, arguments);
                 Assert.IsEmpty(results);
             }
             finally
