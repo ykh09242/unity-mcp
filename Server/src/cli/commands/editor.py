@@ -305,7 +305,7 @@ def console(
         for entry in data:
             click.echo(format_output(entry, "text"))
     else:
-        click.echo(format_output(result, config.format))
+        click.echo(format_output(result, config.format, complete_lists=True))
 
 
 @editor.command("add-tag")

@@ -148,3 +148,30 @@ def test_cli_resource_search_table_retains_the_selected_editor_and_weak_match_gu
         assert all(json.dumps(call) in output for call in calls.values())
         assert "18080" in output
         assert "Weak lexical evidence" in output
+
+
+@pytest.mark.parametrize("display", ["text", "table"])
+def test_terminal_pages_keep_every_long_path_with_zero_instance_ids(display):
+    from cli.utils.output import format_search_output, format_output
+
+    paths = ["Assets/" + "directory/" * 12 + str(index) for index in range(45)]
+    rows = [{"name": "same", "path": path, "instanceID": 0} for path in paths]
+    result = {"success": True, "data": {"items": rows, "next_cursor": None}}
+    rendered = format_search_output(result, display, continuation="next_cursor")
+    assert all(path in rendered for path in paths)
+    counted = format_output(
+        {"success": True, "data": [{"message": path} for path in paths]},
+        display,
+        complete_lists=True,
+    )
+    assert all(path in counted for path in paths)
+
+
+def test_complete_table_preserves_long_message_without_padding_every_row_to_its_size():
+    from cli.utils.output import format_output
+
+    message = "A" * 100_000
+    rows = [{"message": message}] + [{"message": "short"}] * 100
+    rendered = format_output({"success": True, "data": rows}, "table", complete_lists=True)
+    assert message in rendered and rendered.count("short") == 100
+    assert len(rendered) < 120_000

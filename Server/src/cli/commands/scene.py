@@ -72,18 +72,9 @@ def hierarchy(
         params["includeTransform"] = True
 
     result = run_command("manage_scene", params, config)
-    click.echo(format_output(result, config.format, detailed_lists=include_transform))
-    data = result.get("data", result)
-    # A page with next_cursor already prints every row in its table.
-    if (
-        config.format == "table"
-        and result.get("success")
-        and isinstance(data, dict)
-        and data.get("next_cursor") is None
-    ):
-        for row in data.get("items", []):
-            if isinstance(row, dict):
-                click.echo(f"{row.get('instanceID', '(unavailable)')}  {row.get('name', '')}")
+    click.echo(
+        format_output(result, config.format, detailed_lists=include_transform, complete_lists=True)
+    )
 
 
 @scene.command("active")
@@ -389,7 +380,7 @@ def validate(repair: bool, continuation: Optional[str]):
     if repair:
         params["autoRepair"] = True
     result = run_command("manage_scene", params, config)
-    click.echo(format_output(result, config.format))
+    click.echo(format_output(result, config.format, complete_lists=True))
     if result.get("success") and config.format != "json":
         data = result.get("data")
         if not isinstance(data, dict):

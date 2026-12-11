@@ -144,7 +144,7 @@ def memory_list(search_path, limit, cursor):
     if cursor is not None:
         params["snapshot_cursor"] = cursor
     result = run_command("manage_profiler", params, config)
-    click.echo(format_output(result, config.format))
+    click.echo(format_output(result, config.format, complete_lists=True))
 
 
 @profiler.command("memory-compare")
@@ -200,4 +200,4 @@ def frame_debugger_events(page_size, cursor):
     if cursor is not None:
         params["cursor"] = cursor
     result = run_command("manage_profiler", params, config)
-    click.echo(format_output(result, config.format))
+    click.echo(format_output(result, config.format, complete_lists=True))

@@ -125,4 +125,4 @@ def search(
         params,
         config,
     )
-    click.echo(format_output(result, config.format))
+    click.echo(format_output(result, config.format, complete_lists=True))

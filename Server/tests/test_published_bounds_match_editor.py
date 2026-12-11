@@ -1,7 +1,8 @@
 """Published MCP schema bounds match the Editor limits they front."""
 
 import importlib
-import inspect
+import pytest
+from fastmcp import Client, FastMCP
 
 from fastmcp.tools import Tool
 
@@ -19,10 +20,19 @@ def test_profiler_targets_schema_admits_the_editor_limit_of_256():
     assert array["maxItems"] == 256
 
 
-def test_ui_expected_source_hash_describes_the_8_mib_patch_limit():
-    module = importlib.import_module("services.tools.manage_ui")
-    annotation = inspect.signature(module.manage_ui).parameters["expected_source_hash"].annotation
-    description = " ".join(
-        str(item) for item in getattr(annotation.__args__[0], "__metadata__", ())
-    )
-    assert "<=8 MiB" in description
+@pytest.mark.asyncio
+async def test_ui_expected_source_hash_describes_the_8_mib_patch_limit():
+    importlib.import_module("services.tools.capabilities")
+    from services.registry import get_registered_tools
+
+    server = FastMCP("published-contract")
+    for item in get_registered_tools():
+        if item["name"] in {"manage_ui", "ui_source"}:
+            server.tool(name=item["name"])(item["func"])
+    async with Client(server) as client:
+        descriptions = {
+            tool.name: tool.input_schema["properties"]["expected_source_hash"]["description"]
+            for tool in await client.list_tools()
+        }
+    assert set(descriptions) == {"manage_ui", "ui_source"}
+    assert all("<=8 MiB" in description for description in descriptions.values())

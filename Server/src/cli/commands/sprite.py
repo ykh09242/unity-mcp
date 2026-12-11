@@ -71,7 +71,7 @@ def _geometry_command(action: str, path: str, **values: Any) -> None:
         raise click.BadParameter(error)
     config = get_config()
     result = run_command("manage_sprite", params, config)
-    click.echo(format_output(result, config.format))
+    click.echo(format_output(result, config.format, complete_lists=action == "get_geometry"))
     reply = result.get("data", result.get("result", result))
     if (
         config.format == "table"
@@ -193,7 +193,7 @@ def info(path: str, page_size: Optional[int], cursor: Optional[int]):
     slices = reply.get("slices")
     if config.format != "json" and isinstance(slices, list):
         display = {key: value for key, value in reply.items() if key != "slices"}
-        click.echo(format_output(display, config.format))
+        click.echo(format_output(display, config.format, complete_lists=True))
         for frame in slices:
             if isinstance(frame, dict):
                 index = frame.get("frame_index")
@@ -202,7 +202,7 @@ def info(path: str, page_size: Optional[int], cursor: Optional[int]):
                     f"[{index if index is not None else 'unavailable'}] {frame.get('name', '')}  file_id={file_id if file_id is not None else 'unavailable'}  rect=({frame.get('x')}, {frame.get('y')}, {frame.get('width')}, {frame.get('height')})"
                 )
         return
-    click.echo(format_output(result, config.format))
+    click.echo(format_output(result, config.format, complete_lists=True))
 
 
 @sprite.command("slice")

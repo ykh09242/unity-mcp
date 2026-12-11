@@ -139,17 +139,17 @@ def format_as_text(
                 if complete_lists or len(value) <= 10:
                     for i, item in enumerate(value):
                         lines.append(
-                            f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2)}"
+                            f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2, complete=complete_lists)}"
                         )
                 else:
                     for i, item in enumerate(value[:5]):
                         lines.append(
-                            f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2)}"
+                            f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2, complete=complete_lists)}"
                         )
                     lines.append(f"{prefix}  ... ({len(value) - 10} more)")
                     for i, item in enumerate(value[-5:], len(value) - 5):
                         lines.append(
-                            f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2)}"
+                            f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2, complete=complete_lists)}"
                         )
             else:
                 lines.append(f"{prefix}{key}: {value}")
@@ -162,7 +162,7 @@ def format_as_text(
         shown = data if complete_lists else data[:20]
         for i, item in enumerate(shown):
             lines.append(
-                f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2)}"
+                f"{prefix}  [{i}] {_format_list_item(item, detailed=detailed_lists, indent=indent + 2, complete=complete_lists)}"
             )
         if len(data) > len(shown):
             lines.append(f"{prefix}  ... ({len(data) - 20} more)")
@@ -210,62 +210,81 @@ def _failure_detail_lines(value: Any, indent: int, depth: int = 0):
         yield f"{prefix}{_bounded_detail(value)}"
 
 
-def _format_list_item(item: Any, *, detailed: bool = False, indent: int = 0) -> str:
+def _format_list_item(
+    item: Any, *, detailed: bool = False, indent: int = 0, complete: bool = False
+) -> str:
     """Format a single list item."""
     if detailed and isinstance(item, (dict, list)):
-        return "\n" + format_as_text(item, indent, detailed_lists=True)
+        return "\n" + format_as_text(item, indent, detailed_lists=True, complete_lists=complete)
     if isinstance(item, dict):
         # Try to find a name/id field for display
         name = item.get("name") or item.get("Name") or item.get("id") or item.get("Id")
         if name:
             extra = ""
-            if "instanceID" in item:
+            if complete and item.get("path"):
+                extra = f" ({item['path']})"
+                instance_id = item.get("instanceID") or item.get("instanceId")
+                if instance_id:
+                    extra += f" (ID: {instance_id})"
+            elif "instanceID" in item:
                 extra = f" (ID: {item['instanceID']})"
             elif "path" in item:
                 extra = f" ({item['path']})"
+            if complete:
+                remaining = {
+                    key: value
+                    for key, value in item.items()
+                    if key not in {"name", "Name", "path", "instanceID", "instanceId"}
+                }
+                if remaining:
+                    extra += " " + json.dumps(remaining, ensure_ascii=False, default=str)
             return f"{name}{extra}"
         # Fallback to compact representation
-        return json.dumps(item, default=str)[:80]
-    return str(item)[:80]
+        return json.dumps(item, default=str, ensure_ascii=False)[: None if complete else 80]
+    return str(item)[: None if complete else 80]
 
 
 def format_as_table(data: Any, *, complete_lists: bool = False) -> str:
     """Format data as an ASCII table."""
     row_limit = None if complete_lists else _TABLE_ROW_LIMIT
     if isinstance(data, dict):
+        result = data
         # Check for success response with data
         if "success" in data and data.get("success"):
-            result = data.get("data") or data.get("result") or data.get("items")
+            result = data.get("data") or data.get("result") or data.get("items") or data
             if isinstance(result, list):
-                return _build_table(result, row_limit=row_limit)
-            if complete_lists and isinstance(result, dict) and "success" in result:
-                return format_as_table(result, complete_lists=True)
-            if complete_lists and isinstance(result, dict):
-                # A page with a continuation lists every row in full; scalars stay in a
-                # key/value table and nested objects (such as a nested page) render the same way.
-                scalars = [
-                    [str(k), str(v)] for k, v in result.items() if not isinstance(v, (list, dict))
-                ]
-                sections = (
-                    [
-                        _build_table(
-                            scalars, headers=["Key", "Value"], row_limit=None, cell_limit=None
-                        )
-                    ]
-                    if scalars
-                    else []
+                return _build_table(
+                    result, row_limit=row_limit, cell_limit=None if complete_lists else 40
                 )
-                for key, value in result.items():
-                    if isinstance(value, list):
-                        sections.append(
-                            f"{key}:\n" + _build_table(value, row_limit=None, cell_limit=None)
-                        )
-                    elif isinstance(value, dict):
-                        sections.append(
-                            f"{key}:\n"
-                            + format_as_table({"success": True, "data": value}, complete_lists=True)
-                        )
-                return "\n\n".join(sections)
+            if (
+                complete_lists
+                and isinstance(result, dict)
+                and result is not data
+                and "success" in result
+            ):
+                return format_as_table(result, complete_lists=True)
+        if complete_lists and isinstance(result, dict) and data.get("success") is not False:
+            # A page with a continuation lists every row in full; scalars stay in a
+            # key/value table and nested objects (such as a nested page) render the same way.
+            scalars = [
+                [str(k), str(v)] for k, v in result.items() if not isinstance(v, (list, dict))
+            ]
+            sections = (
+                [_build_table(scalars, headers=["Key", "Value"], row_limit=None, cell_limit=None)]
+                if scalars
+                else []
+            )
+            for key, value in result.items():
+                if isinstance(value, list):
+                    sections.append(
+                        f"{key}:\n" + _build_table(value, row_limit=None, cell_limit=None)
+                    )
+                elif isinstance(value, dict):
+                    sections.append(
+                        f"{key}:\n"
+                        + format_as_table({"success": True, "data": value}, complete_lists=True)
+                    )
+            return "\n\n".join(sections)
 
         # Single dict as key-value table
         rows = [[str(k), str(v)[:60]] for k, v in islice(data.items(), _TABLE_ROW_LIMIT)]
@@ -275,7 +294,7 @@ def format_as_table(data: Any, *, complete_lists: bool = False) -> str:
         return rendered
 
     if isinstance(data, list):
-        return _build_table(data, row_limit=row_limit)
+        return _build_table(data, row_limit=row_limit, cell_limit=None if complete_lists else 40)
 
     return str(data)
 
@@ -313,7 +332,8 @@ def _build_table(
     for row in rows:
         for i, cell in enumerate(row):
             if i < len(col_widths):
-                col_widths[i] = max(col_widths[i], len(cell))
+                padding = min(len(cell), 64) if cell_limit is None else len(cell)
+                col_widths[i] = max(col_widths[i], padding)
 
     # Build table
     lines = []

@@ -49,7 +49,9 @@ def _send(params: dict[str, Any]) -> None:
         ) from error
     if audit_id is not None and not result.get("success"):
         result = _with_identity(result, audit_id)
-    click.echo(format_output(result, config.format))
+    click.echo(
+        format_output(result, config.format, complete_lists=params.get("action") == "issues")
+    )
 
 
 def _with_identity(response: dict[str, Any], audit_id: str) -> dict[str, Any]:

@@ -198,10 +198,9 @@ async def manage_ui(
         ),
     ] = True,
     expected_source_hash: Annotated[
-        str,
+        str | None,
         "patch_source apply requires source_hash from preview. Detects changed source before write. UTF8 files <=8 MiB; preserves BOM, surrounding bytes and .meta.",
-    ]
-    | None = None,
+    ] = None,
     # attach_ui_document / get_visual_tree / render_ui
     target: Annotated[
         str, "Target GameObject name or path for attach_ui_document / get_visual_tree / render_ui."

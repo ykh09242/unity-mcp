@@ -18,9 +18,9 @@ def _has_continuation(value: Any, depth: int = 0) -> bool:
     """Detect a cursor, offset or has-more continuation in a payload or its nested pages."""
     if not isinstance(value, dict) or depth > 3:
         return False
-    if any(value.get(key) is not None for key in _CONTINUATION_KEYS):
+    if any(key in value for key in _CONTINUATION_KEYS):
         return True
-    if value.get("has_more") is True or value.get("hasMore") is True:
+    if isinstance(value.get("has_more"), bool) or isinstance(value.get("hasMore"), bool):
         return True
     return any(_has_continuation(item, depth + 1) for item in value.values())
 
@@ -83,7 +83,7 @@ def format_search_output(
         )
     if token is not None:
         lines.append(f"{continuation}: {token}")
-    summary = format_output({**result, "data": data}, format_type, complete_lists=token is not None)
+    summary = format_output({**result, "data": data}, format_type, complete_lists=True)
     return "\n".join([summary, *lines])
 
 

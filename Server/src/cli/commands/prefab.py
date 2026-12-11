@@ -311,13 +311,17 @@ def hierarchy(
                 indent = "  " * item.get("path", "").count("/")
                 if show_prefab_info and prefab.get("isNestedRoot"):
                     prefab_info = f" [nested: {prefab['assetPath']}]"
-                click.echo(f"{indent}{item.get('name')}{prefab_info}")
+                identity = item.get("instanceId", item.get("instanceID"))
+                label = f" (ID: {identity})" if identity is not None else ""
+                click.echo(f"{indent}{item.get('path') or item.get('name')}{label}{prefab_info}")
             else:
                 if prefab.get("isRoot"):
                     prefab_info = " [root]"
                 elif prefab.get("isNestedRoot"):
                     prefab_info = f" [nested: {prefab.get('nestingDepth', 0)}]"
-                click.echo(f"{item.get('path')}{prefab_info}")
+                identity = item.get("instanceId", item.get("instanceID"))
+                label = f" (ID: {identity})" if identity is not None else ""
+                click.echo(f"{item.get('path')}{label}{prefab_info}")
         click.echo(f"\nPage: {len(items)} objects")
         total = data.get("total")
         if total is None:
@@ -334,7 +338,7 @@ def hierarchy(
         if data.get("depth_limited"):
             click.echo(f"Depth limited: descendants below max_depth={max_depth} are excluded.")
     else:
-        click.echo(format_output(result, config.format))
+        click.echo(format_output(result, config.format, complete_lists=True))
 
 
 @prefab.command("create")
