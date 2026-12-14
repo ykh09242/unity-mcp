@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
         private static readonly string[] Actions =
         {
             "inspect",
+            "open_snapshot",
+            "read_snapshot",
+            "close_snapshot",
             "preflight",
             "analyze_layout",
             "set_address",

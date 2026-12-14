@@ -325,9 +325,21 @@ namespace MCPForUnity.Editor.Tools.Addressables
             }
             switch (action)
             {
+                case "read_snapshot":
+                    allowed.Add("snapshot_offset");
+                    goto case "close_snapshot";
+                case "close_snapshot":
+                    allowed.AddRange(new[] { "settings_path", "snapshot_id", "snapshot_owner" });
+                    break;
+                case "open_snapshot":
+                    allowed.Add("snapshot_owner");
+                    goto case "inspect";
                 case "inspect":
                     allowed.AddRange(new[] { "settings_path", "section" });
-                    if ((request.Value<string>("section") ?? "entries") == "entries")
+                    string section = request.Property("section") == null ? "entries" : Text(request["section"], "section", 8);
+                    if (section != "entries" && section != "groups" && section != "profiles")
+                        Fail("invalid_addressables_request", "section must be groups, entries or profiles.");
+                    if (section == "entries")
                         allowed.Add("group_guid");
                     break;
                 case "preflight":
@@ -638,6 +650,34 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return summary;
         }
 
+        internal readonly struct RowSelection
+        {
+            private readonly JArray rows;
+            private readonly JArray members;
+
+            internal RowSelection(JArray rows, JArray members)
+            {
+                this.rows = rows;
+                this.members = members;
+            }
+
+            internal int Count => members?.Count ?? rows.Count;
+            internal JToken this[int index] => PageRow(rows[members == null ? index : GuidIndex(rows, (string)members[index])]);
+        }
+
+        internal RowSelection Select(JObject request, JArray rows)
+        {
+            JArray members = null;
+            if (request.Property("group_guid") != null)
+            {
+                string group = Text(request["group_guid"], "group_guid", 32);
+                if (!Groups.ContainsKey(group))
+                    Fail("addressables_group_not_found", "Exact existing group is required.");
+                members = (JArray)Document["groups"].Single(g => (string)g["guid"] == group)["entry_guids"];
+            }
+            return new RowSelection(rows, members);
+        }
+
         internal object Page(JObject request, JArray rows)
         {
             string expected = request.Property("expected_revision") == null ? null : Text(request["expected_revision"], "expected_revision", 80);
@@ -648,18 +688,11 @@ namespace MCPForUnity.Editor.Tools.Addressables
             if (expected != null && expected != Revision)
                 Fail("stale_addressables_revision", "Settings changed; restart inspection.");
             int start = (page - 1) * size;
-            JArray members = null;
-            if (request.Property("group_guid") != null)
-            {
-                string group = Text(request["group_guid"], "group_guid", 32);
-                if (!Groups.ContainsKey(group))
-                    Fail("addressables_group_not_found", "Exact existing group is required.");
-                members = (JArray)Document["groups"].Single(g => (string)g["guid"] == group)["entry_guids"];
-            }
-            int total = members?.Count ?? rows.Count;
+            var selected = Select(request, rows);
+            int total = selected.Count;
             var items = new JArray();
             for (int i = start; i < total && i < start + size; i++)
-                items.Add(PageRow(rows[members == null ? i : GuidIndex(rows, (string)members[i])]));
+                items.Add(selected[i]);
             var data = new JObject
             {
                 ["revision"] = Revision,

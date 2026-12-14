@@ -21,6 +21,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 if (AddressablePrefabWorkflow.IsAction(action))
                     return AddressablePrefabWorkflow.Handle(request, action);
                 AddressablesState.Validate(request, action);
+                if (AddressablesSnapshots.IsAction(action))
+                    return AddressablesSnapshots.Handle(request, action);
                 if (action == "analyze_layout")
                     return AddressablesLayout.Read(request);
                 AddressablesState state = AddressablesState.Capture(request);

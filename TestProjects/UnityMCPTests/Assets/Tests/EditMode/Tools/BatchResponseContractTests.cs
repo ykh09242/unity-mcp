@@ -461,6 +461,44 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsNull(UnityEngine.GameObject.Find("Core11RejectedPreviewMustNotExist"));
         }
 
+        [TestCase("open_snapshot")]
+        [TestCase("read_snapshot")]
+        [TestCase("close_snapshot")]
+        public async Task CatalogSnapshotBatchCannotStartEarlierMember(string action)
+        {
+            using var state = EnableTools("batch_execute", "manage_gameobject", "manage_addressables");
+            string name = "SnapshotBatch_" + Guid.NewGuid().ToString("N");
+            var request = new JObject
+            {
+                ["commands"] = new JArray(
+                    new JObject
+                    {
+                        ["tool"] = "manage_gameobject",
+                        ["params"] = new JObject { ["action"] = "create", ["name"] = name },
+                    },
+                    new JObject
+                    {
+                        ["tool"] = "manage_addressables",
+                        ["params"] = new JObject { ["action"] = action },
+                    }
+                ),
+            };
+            foreach (
+                object result in new[]
+                {
+                    await BatchExecute.ValidateCommandAsync(request, System.Threading.CancellationToken.None),
+                    await BatchExecute.HandleCommand(request),
+                }
+            )
+            {
+                var response = JObject.FromObject(result);
+                Assert.AreEqual("not_started", (string)response.SelectToken("data.executionStatus"), response.ToString());
+                Assert.AreEqual(0, (int)response.SelectToken("data.attemptedCount"));
+                Assert.AreEqual("Addressables snapshots require individual owner-scoped requests.", (string)response.SelectToken("data.results[0].error"));
+                Assert.IsNull(UnityEngine.GameObject.Find(name));
+            }
+        }
+
         private static IDisposable EnableTools(params string[] names) => new ToolState(names);
 
         private sealed class ToolState : IDisposable

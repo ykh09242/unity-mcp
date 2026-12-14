@@ -204,9 +204,14 @@ namespace MCPForUnity.Editor.Tools
                         string.Equals(toolName, "manage_addressables", StringComparison.OrdinalIgnoreCase)
                         && entry["params"] is JObject member
                         && member["action"]?.Type == JTokenType.String
-                        && Addressables.AddressablePrefabWorkflow.IsAction(((string)member["action"]).ToLowerInvariant())
                     )
-                        error = "Each prefab workflow step requires its own receipt and project binding.";
+                    {
+                        string memberAction = ((string)member["action"]).ToLowerInvariant();
+                        if (Addressables.AddressablePrefabWorkflow.IsAction(memberAction))
+                            error = "Each prefab workflow step requires its own receipt and project binding.";
+                        else if (Addressables.AddressablesSnapshots.IsAction(memberAction))
+                            error = "Addressables snapshots require individual owner-scoped requests.";
+                    }
                 }
                 if (error != null)
                     validationFailures.Add(
