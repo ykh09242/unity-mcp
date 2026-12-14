@@ -6,6 +6,22 @@ import pytest
 from cli.utils.play_scenario_reports import junit_xml, write_suite_artifacts
 
 
+@pytest.mark.parametrize("key", ["metadata", "reproduction"])
+def test_junit_extensions_cannot_replace_or_invent_identities(key):
+    suite = _retained_case()
+    row = suite["scenarios"][0]
+    row["report_summary"].setdefault(key, {}).update(
+        job_id="foreign", omitted_passed_step_details=1
+    )
+    suite["metadata"] = {"suite_id": "foreign", "source": "local"}
+    root = ElementTree.fromstring(junit_xml(suite))
+    values = {item.get("name"): item.get("value") for item in root.findall(".//property")}
+    assert values["job_id"] == row["job_id"]
+    assert values["suite_id"] == suite["suite_id"]
+    assert "omitted_passed_step_details" not in values
+    assert values["source"] == "local"
+
+
 def _retained_case():
     suite_id, job_id, digest = "a" * 32, "b" * 32, "c" * 64
     return {

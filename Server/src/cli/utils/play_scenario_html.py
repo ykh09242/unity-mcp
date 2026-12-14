@@ -17,6 +17,7 @@ from cli.utils.play_scenario_reports import (
     ReportEvidence,
     RetainedSummary,
     SuiteCase,
+    SuiteIdentities,
     SuiteReport,
     replay_context,
 )
@@ -336,11 +337,15 @@ def render_html(
             content += "</section>"
             # Leave space for all remaining case names, outcomes and the document shell.
             remaining_detail = OUTPUT_LIMIT - 2 * 1024 * 1024
+            seen = SuiteIdentities()
             for source in streamed_cases if streamed_cases is not None else raw["scenarios"]:
                 case = SuiteCase.model_validate(source)
                 if streamed_cases is not None:
                     _require_finite(source)
-                    case.verify_retained_identity(suite.suite_id)
+                    try:
+                        seen.check(case, suite.suite_id)
+                    except ValueError as exc:
+                        raise HtmlReportError(str(exc)) from exc
                 detail = source.get("report") if isinstance(source, dict) else None
                 body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
                 if isinstance(source.get("report_ref"), str) and detail is None:

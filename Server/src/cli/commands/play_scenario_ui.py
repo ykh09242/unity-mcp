@@ -98,6 +98,7 @@ def capture_ui_snapshot(
         snapshot = validate_ui_snapshot(
             result.get("data"),
             expected_version=3 if identity_map_file is not None else 2,
+            expected_identity_map=arguments.get("identity_map"),
             expected_component_type=request.component_type,
             expected_framework=request.framework,
             expected_max_nodes=request.max_nodes,

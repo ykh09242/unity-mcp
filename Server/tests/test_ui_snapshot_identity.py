@@ -27,6 +27,45 @@ def snapshot_v3():
     return value
 
 
+@pytest.mark.parametrize("value", ["item-A", "item/B +#%"])
+def test_snapshot_online_assignment_must_match_each_sibling(value):
+    from urllib.parse import quote
+
+    data = snapshot_v3()
+    data["nodes"][1]["id"] = data["target"] + "/@id:" + quote(value, safe="")
+    request = [{"element_path": "/0", "id": value}]
+    contracts.validate_ui_snapshot(data, expected_identity_map=request)
+    for mismatch in (
+        [{"element_path": "/1", "id": value}],
+        [{"element_path": "/0", "id": "foreign"}],
+        [],
+        request + [{"element_path": "/1", "id": "extra"}],
+    ):
+        with pytest.raises(contracts.UiSnapshotError):
+            contracts.validate_ui_snapshot(data, expected_identity_map=mismatch)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"identity_map": None}, {"identityMap": [{"element_path": "/0", "id": "x"}]}]
+)
+def test_batch_identity_map_cannot_disappear(bad):
+    from services.batch_member_checks import check_batch_members
+
+    v2 = snapshot_v2()
+    params = {"framework": v2["framework"], "max_nodes": v2["max_nodes"], **bad}
+    member = {
+        "tool": "capture_ui_snapshot",
+        "callSucceeded": True,
+        "result": {"success": True, "data": v2},
+    }
+    reply = {
+        "success": True,
+        "data": {"results": [member], "outcomes": [{"index": 0, "state": "succeeded"}]},
+    }
+    check_batch_members(reply, [{"tool": member["tool"], "params": params}])
+    assert not reply["success"] and not member["callSucceeded"]
+
+
 def mapping():
     return [{"element_path": "/0", "id": "item-A"}]
 

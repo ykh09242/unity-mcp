@@ -249,10 +249,43 @@ class UiSnapshotV3(UiSnapshotV2):
     evidence: UiEvidenceV3
 
 
+def _verify_assignments(snapshot, assignments):
+    from urllib.parse import quote
+
+    if not isinstance(assignments, list) or not assignments:
+        raise UiSnapshotError("Missing identity assignments")
+    expected = {}
+    ids = set()
+    for row in assignments:
+        path = row.get("element_path") if isinstance(row, dict) else None
+        value = row.get("id") if isinstance(row, dict) else None
+        if (
+            not isinstance(path, str)
+            or not isinstance(value, str)
+            or not value
+            or path in expected
+            or value in ids
+        ):
+            raise UiSnapshotError("Invalid identity assignment")
+        expected[path] = "@id:" + quote(value, safe="")
+        ids.add(value)
+    positions = {snapshot.target: ""}
+    for node in snapshot.nodes[1:]:
+        path = f"{positions[node.parent]}/{node.sibling_index}"
+        positions[node.id] = path
+        segment = node.id[len(node.parent) + 1 :]
+        assigned = expected.pop(path, None)
+        if "/" in segment or (segment if segment.startswith("@id:") else None) != assigned:
+            raise UiSnapshotError("Snapshot identities differ from the request")
+    if expected:
+        raise UiSnapshotError("Unvisited identity assignments")
+
+
 def validate_ui_snapshot(
     value,
     *,
     expected_version: Literal[2, 3] | None = None,
+    expected_identity_map: list[dict] | None = None,
     expected_component_type: Literal["auto", "ui_document", "panel_renderer"] | None = None,
     expected_framework: str | None = None,
     expected_max_nodes: int | None = None,
@@ -270,6 +303,8 @@ def validate_ui_snapshot(
             )
         model = {1: UiSnapshot, 2: UiSnapshotV2, 3: UiSnapshotV3}[version]
         snapshot = model.model_validate_json(json.dumps(value, allow_nan=False))
+        if expected_identity_map is not None:
+            _verify_assignments(snapshot, expected_identity_map)
         if expected_framework is not None and snapshot.framework != expected_framework:
             raise UiSnapshotError("Snapshot framework differs from the request")
         if expected_max_nodes is not None and (
@@ -334,7 +369,12 @@ def snapshot_failure(error: object) -> tuple[str | None, str]:
 
 
 def checked_snapshot_reply(
-    response, *, identity_map: bool, component_type: str | None, framework: str, max_nodes: int
+    response,
+    *,
+    identity_map: list[dict] | None,
+    component_type: str | None,
+    framework: str,
+    max_nodes: int,
 ) -> dict:
     """Return a native capture reply only after the same checks for every route."""
     if not isinstance(response, dict) or response.get("success") is not True:
@@ -345,7 +385,8 @@ def checked_snapshot_reply(
     try:
         validate_ui_snapshot(
             response.get("data"),
-            expected_version=3 if identity_map else 2,
+            expected_version=3 if identity_map is not None else 2,
+            expected_identity_map=identity_map,
             expected_component_type=component_type,
             expected_framework=framework,
             expected_max_nodes=max_nodes,

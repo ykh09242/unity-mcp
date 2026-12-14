@@ -151,11 +151,17 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
                 budget = (
                     int(significant) if len(significant) <= 4 and not digits.startswith("-") else 0
                 )
+        if "identityMap" in params or ("identity_map" in params and params["identity_map"] is None):
+            aligned_map = False
+        else:
+            aligned_map = True
         checked = checked_snapshot_reply(
-            item["result"] if aligned and item.get("notExecuted") is not True else None,
+            item["result"]
+            if aligned_map and aligned and item.get("notExecuted") is not True
+            else None,
             framework=params.get("framework") or "",
             max_nodes=budget,
-            identity_map=params.get("identity_map") is not None,
+            identity_map=params.get("identity_map"),
             component_type=component_type if isinstance(component_type, str) else None,
         )
         item["result"] = checked

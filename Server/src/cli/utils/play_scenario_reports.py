@@ -56,9 +56,12 @@ class ReportEvidence(BaseModel):
 
     @model_validator(mode="after")
     def check_omitted_details(self) -> Self:
-        if self.omitted_passed_step_details and (
-            not isinstance(self, RetainedSummary) or "steps" in self.model_fields_set
-        ):
+        if isinstance(self, RetainedSummary) and {
+            "steps",
+            "omitted_passed_step_details",
+        }.intersection(self.model_fields_set):
+            raise ValueError("Retained summaries cannot certify step evidence")
+        if self.omitted_passed_step_details:
             eligible = sum(
                 row.get("status") == "passed" and "detail" in row and row["detail"] is None
                 for row in self.steps
@@ -127,6 +130,23 @@ class SuiteCase(BaseModel):
             raise ValueError("Suite retained child evidence does not match its entry")
 
 
+class SuiteIdentities:
+    """One bounded identity set per suite, including cases read from separate chunks."""
+
+    def __init__(self):
+        self.names = set()
+        self.jobs = set()
+
+    def check(self, entry: SuiteCase, suite_id: str):
+        entry.verify_retained_identity(suite_id)
+        job = entry.job_id or (entry.report.job_id if entry.report else None)
+        if entry.name in self.names or (job and job in self.jobs):
+            raise ValueError("Duplicate scenario name or job ID in suite")
+        self.names.add(entry.name)
+        if job:
+            self.jobs.add(job)
+
+
 class SuiteReport(BaseModel):
     """Minimal native suite report boundary used by CI export."""
 
@@ -148,8 +168,9 @@ class SuiteReport(BaseModel):
 
     @model_validator(mode="after")
     def validate_retained_children(self) -> Self:
+        seen = SuiteIdentities()
         for entry in self.scenarios:
-            entry.verify_retained_identity(self.suite_id)
+            seen.check(entry, self.suite_id)
         return self
 
 
@@ -169,6 +190,30 @@ def _duration(start: int | None, finish: int | None) -> str:
     """Missing timestamps yield zero rather than invented execution duration."""
     seconds = max(0, finish - start) / 1000 if start is not None and finish is not None else 0
     return f"{seconds:.3f}"
+
+
+def _extensions(values, namespace):
+    reserved = {
+        "job_id",
+        "suite_id",
+        "source_revision",
+        "report_path",
+        "repeat_count",
+        "timeout_seconds",
+        "definition_hash",
+        "report_ref",
+        "omitted_passed_step_details",
+        "screenshot_path",
+    }
+    result = {}
+    for key, value in values.items():
+        label = _xml_text(key[:128])
+        if label in reserved or label.startswith(
+            ("iteration.", "failure.", "first_failed_step.", "metadata.", "reproduction.")
+        ):
+            label = namespace + "." + label
+        result[label] = value
+    return result
 
 
 def _properties(element: ElementTree.Element, values: dict[str, JsonValue]) -> None:
@@ -345,7 +390,7 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
             "report_path": report.report_path,
             "repeat_count": report.repeat_count,
             "timeout_seconds": report.timeout_seconds,
-            **report.metadata,
+            **_extensions(report.metadata, "metadata"),
         },
     )
     counts = {"failures": 0, "errors": 0, "skipped": 0}
@@ -361,8 +406,8 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
         properties: dict[str, JsonValue] = {
             "job_id": entry.job_id or evidence.job_id,
             "definition_hash": entry.definition_hash,
-            **evidence.metadata,
-            **evidence.reproduction,
+            **_extensions(evidence.metadata, "metadata"),
+            **_extensions(evidence.reproduction, "reproduction"),
         }
         if entry.report_ref is not None:
             properties["report_ref"] = entry.report_ref
@@ -436,7 +481,7 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
             suite,
             "testcase",
             name="suite-finalization" if infrastructure_error else "suite-outcome",
-            classname=_xml_text(suite_name),
+            classname=_xml_text(suite_name) + ".summary",
             time="0.000",
         )
         detail = infrastructure_error or report.error or f"Suite {report.status}"

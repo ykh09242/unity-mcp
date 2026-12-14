@@ -339,7 +339,19 @@ def test_suite_images_follow_matching_job_directories_and_share_the_attachment_b
     with pytest.raises(HtmlReportError, match="embedded child"):
         render_html(raw, artifact_root=tmp_path)
     cases[1]["report"]["job_id"] = cases[1]["job_id"]
-    raw["scenarios"] = cases * 9
+    # Exercise the attachment budget with independent, valid child identities.
+    from copy import deepcopy
+    from shutil import copyfile
+
+    for index in range(16):
+        source = cases[index % 2]
+        case = deepcopy(source)
+        job = f"{index:032x}"
+        (tmp_path / job).mkdir()
+        copyfile(tmp_path / source["job_id"] / "checkpoint.png", tmp_path / job / "checkpoint.png")
+        case["report_directory"] = case["job_id"] = case["report"]["job_id"] = job
+        case["name"] = case["report"]["scenario"]["name"] = f"capture-{index}"
+        cases.append(case)
     html = render_html(raw, artifact_root=tmp_path)
     assert html.count("data:image/png;base64,") == 16
     assert html.count("report attachment limit reached") == 2
@@ -356,6 +368,7 @@ def test_large_standalone_suite_keeps_all_results_and_junit(tmp_path, legacy_pre
         name = f"large-child-{index:02d}"
         evidence = report()
         evidence["scenario"] = {"name": name}
+        evidence["job_id"] = f"{index:032x}"
         evidence["logs"] = [{"message": "m" * 4096, "stack_trace": "s" * 4096}] * 50
         cases.append({"name": name, "status": "failed", "report": evidence})
     raw = {
@@ -446,7 +459,7 @@ def test_html_explains_omitted_passed_step_details_and_keeps_every_step():
         assert "omitted by the report size budget" not in render_html(older)
 
 
-def test_retained_omission_count_does_not_require_full_child_steps():
+def test_retained_omission_count_is_not_native_summary_evidence():
     from cli.utils.play_scenario_reports import junit_xml
 
     suite_id, job_id, digest = "a" * 32, "b" * 32, "c" * 64
@@ -465,5 +478,21 @@ def test_retained_omission_count_does_not_require_full_child_steps():
         },
     }
     suite = {"suite_id": suite_id, "scenarios": [child]}
+    with pytest.raises(HtmlReportError):
+        render_html(suite)
+    with pytest.raises(ValueError):
+        junit_xml(suite)
+    del child["report_summary"]["omitted_passed_step_details"]
     assert "Execution details" in render_html(suite)
-    assert b"omitted_passed_step_details" in junit_xml(suite)
+    assert b"omitted_passed_step_details" not in junit_xml(suite)
+    child["report_summary"]["steps"] = [{"name": "invented", "status": "failed"}]
+    with pytest.raises(ValueError):
+        junit_xml(suite)
+    del child["report_summary"]["steps"]
+    duplicate = [child, child]
+    with pytest.raises(HtmlReportError):
+        render_html({**suite, "scenarios": duplicate})
+    with pytest.raises(HtmlReportError):
+        render_html({**suite, "scenarios": []}, streamed_cases=iter(duplicate))
+    with pytest.raises(ValueError):
+        junit_xml({**suite, "scenarios": duplicate})
