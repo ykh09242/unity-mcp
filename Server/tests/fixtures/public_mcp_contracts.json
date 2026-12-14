@@ -7916,6 +7916,12 @@
                     "settings_path": {
                       "type": "string"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "string"
                     },
@@ -7997,6 +8003,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -8072,6 +8084,12 @@
                       "type": "null"
                     },
                     "settings_path": {
+                      "type": "null"
+                    },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
                       "type": "null"
                     },
                     "source_prefab": {
@@ -8151,6 +8169,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -8228,6 +8252,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -8303,6 +8333,12 @@
                       "type": "null"
                     },
                     "settings_path": {
+                      "type": "null"
+                    },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
                       "type": "null"
                     },
                     "source_prefab": {
@@ -8384,6 +8420,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -8398,6 +8440,161 @@
                     "operation_id",
                     "previous_operation_id",
                     "expected_observation"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "snapshot_id": {
+                      "not": {
+                        "const": null
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_id"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "snapshot_offset": {
+                      "not": {
+                        "const": null
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_offset"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "open_snapshot",
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "settings_path": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "settings_path"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "expected_revision": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "snapshot_id": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_id"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "snapshot_offset": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_offset"
                   ]
                 }
               }
@@ -8459,7 +8656,18 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-required-for-actions": [
+                  "read_snapshot",
+                  "close_snapshot"
+                ],
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "preflight",
+                  "analyze_layout",
+                  "preview_registration",
+                  "open_snapshot"
+                ]
               },
               "group_guid": {
                 "anyOf": [
@@ -8470,7 +8678,11 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "open_snapshot"
+                ]
               },
               "include_preflight": {
                 "anyOf": [
@@ -8511,7 +8723,14 @@
               },
               "page_size": {
                 "default": 50,
-                "type": "integer"
+                "type": "integer",
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "preflight",
+                  "analyze_layout",
+                  "open_snapshot",
+                  "read_snapshot"
+                ]
               },
               "prefab_path": {
                 "anyOf": [
@@ -8555,7 +8774,11 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "open_snapshot"
+                ]
               },
               "settings_path": {
                 "anyOf": [
@@ -8566,7 +8789,48 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-required-for-actions": [
+                  "open_snapshot",
+                  "read_snapshot",
+                  "close_snapshot"
+                ]
+              },
+              "snapshot_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-input-actions": [
+                  "read_snapshot",
+                  "close_snapshot"
+                ],
+                "x-unity-mcp-required-for-actions": [
+                  "read_snapshot",
+                  "close_snapshot"
+                ]
+              },
+              "snapshot_offset": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-input-actions": [
+                  "read_snapshot"
+                ],
+                "x-unity-mcp-required-for-actions": [
+                  "read_snapshot"
+                ]
               },
               "source_prefab": {
                 "anyOf": [
@@ -40594,6 +40858,12 @@
                     "settings_path": {
                       "type": "string"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "string"
                     },
@@ -40675,6 +40945,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -40750,6 +41026,12 @@
                       "type": "null"
                     },
                     "settings_path": {
+                      "type": "null"
+                    },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
                       "type": "null"
                     },
                     "source_prefab": {
@@ -40829,6 +41111,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -40906,6 +41194,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -40981,6 +41275,12 @@
                       "type": "null"
                     },
                     "settings_path": {
+                      "type": "null"
+                    },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
                       "type": "null"
                     },
                     "source_prefab": {
@@ -41062,6 +41362,12 @@
                     "settings_path": {
                       "type": "null"
                     },
+                    "snapshot_id": {
+                      "type": "null"
+                    },
+                    "snapshot_offset": {
+                      "type": "null"
+                    },
                     "source_prefab": {
                       "type": "null"
                     },
@@ -41076,6 +41382,161 @@
                     "operation_id",
                     "previous_operation_id",
                     "expected_observation"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "snapshot_id": {
+                      "not": {
+                        "const": null
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_id"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "snapshot_offset": {
+                      "not": {
+                        "const": null
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_offset"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "open_snapshot",
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "settings_path": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "settings_path"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "expected_revision": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot",
+                        "close_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "snapshot_id": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_id"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "read_snapshot"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "snapshot_offset": {
+                      "not": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  "required": [
+                    "snapshot_offset"
                   ]
                 }
               }
@@ -41137,7 +41598,18 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-required-for-actions": [
+                  "read_snapshot",
+                  "close_snapshot"
+                ],
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "preflight",
+                  "analyze_layout",
+                  "preview_registration",
+                  "open_snapshot"
+                ]
               },
               "group_guid": {
                 "anyOf": [
@@ -41148,7 +41620,11 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "open_snapshot"
+                ]
               },
               "include_preflight": {
                 "anyOf": [
@@ -41189,7 +41665,14 @@
               },
               "page_size": {
                 "default": 50,
-                "type": "integer"
+                "type": "integer",
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "preflight",
+                  "analyze_layout",
+                  "open_snapshot",
+                  "read_snapshot"
+                ]
               },
               "prefab_path": {
                 "anyOf": [
@@ -41233,7 +41716,11 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-used-by-actions": [
+                  "inspect",
+                  "open_snapshot"
+                ]
               },
               "settings_path": {
                 "anyOf": [
@@ -41244,7 +41731,48 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "x-unity-mcp-required-for-actions": [
+                  "open_snapshot",
+                  "read_snapshot",
+                  "close_snapshot"
+                ]
+              },
+              "snapshot_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-input-actions": [
+                  "read_snapshot",
+                  "close_snapshot"
+                ],
+                "x-unity-mcp-required-for-actions": [
+                  "read_snapshot",
+                  "close_snapshot"
+                ]
+              },
+              "snapshot_offset": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "x-unity-mcp-input-actions": [
+                  "read_snapshot"
+                ],
+                "x-unity-mcp-required-for-actions": [
+                  "read_snapshot"
+                ]
               },
               "source_prefab": {
                 "anyOf": [

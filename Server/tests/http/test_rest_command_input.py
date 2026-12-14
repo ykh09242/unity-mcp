@@ -261,6 +261,80 @@ async def test_rest_test_deadline_reports_only_the_start_that_reached_the_editor
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("action", ["open_snapshot", "read_snapshot", "close_snapshot"])
+async def test_rest_snapshot_member_rejects_whole_batch_before_dispatch(environment, route, action):
+    _, _, target, _, client = environment
+    for name in ("batch_execute", "batch_validate", "batch_apply_preview"):
+        command = payload(
+            target.root,
+            target.project_hash,
+            name,
+            {
+                "commands": [
+                    {"tool": "manage_gameobject", "params": {"action": "create", "name": "never"}},
+                    {"tool": "manage_addressables", "params": {"action": action}},
+                ]
+            },
+        )
+        if route == "/api/command":
+            command.pop("expected_project")
+        result = (await client.post(route, json=command)).json()
+        assert result["success"] is False
+        assert result["data"]["dispatch"] == "not_dispatched"
+        assert not target.executes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+async def test_snapshot_owner_is_private_and_stable_per_project(
+    environment, tmp_path, monkeypatch, route
+):
+    import main
+
+    _, _, a, b, client = environment
+    runtime = ExecutionReceipts(tmp_path / "snapshot-ledger", private_root=True)
+    await runtime.start()
+    forward = main.execute_receipted_rest
+
+    async def owned_runtime(_, *args, **kwargs):
+        return await forward(runtime, *args, **kwargs)
+
+    monkeypatch.setattr(main, "execute_receipted_rest", owned_runtime)
+    try:
+        owners = []
+        for target in (a, b):
+            seen = []
+            for action in ("open_snapshot", "read_snapshot", "close_snapshot"):
+                args = {"action": action, "settings_path": "Assets/Test.asset"}
+                if action != "open_snapshot":
+                    args.update(snapshot_id="1" * 32, expected_revision="addr1:" + "a" * 64)
+                if action == "read_snapshot":
+                    args["snapshot_offset"] = 0
+                command = payload(target.root, target.project_hash, "manage_addressables", args)
+                if route == "/api/command":
+                    command.pop("expected_project")
+                before = len(target.executes)
+                assert (await client.post(route, json=command)).status_code == 400
+                assert len(target.executes) == before
+                command["execution"] = options(
+                    runtime, key="controlled-snapshot-key-" + action, project=target.project_hash
+                )
+                response = await client.post(route, json=command)
+                assert response.status_code == 200, response.text
+                assert response.json()["success"], response.text
+                assert len(target.executes) == before + 1
+                native = target.executes[-1]["params"]
+                assert native == {**args, "snapshot_owner": native["snapshot_owner"]}
+                seen.append(native["snapshot_owner"])
+            assert len(set(seen)) == 1
+            owners.append(seen[0])
+        assert len(set(owners)) == 2
+    finally:
+        runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 async def test_prefab_receipt_routes_bind_same_named_targets_before_dispatch(
     environment, tmp_path, monkeypatch, route
 ):

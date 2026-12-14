@@ -547,6 +547,20 @@ async def test_family_operations_offer_callable_input_contracts(server, mode):
     ("tool", "operation", "required", "optional", "bad_draft"),
     [
         (
+            "manage_addressables",
+            "open_snapshot",
+            {"settings_path"},
+            {"section", "group_guid", "page_size", "expected_revision"},
+            {},
+        ),
+        (
+            "manage_addressables",
+            "read_snapshot",
+            {"settings_path", "snapshot_id", "snapshot_offset", "expected_revision"},
+            {"page_size"},
+            {"settings_path": "Assets/Settings.asset", "snapshot_offset": 0},
+        ),
+        (
             "manage_ugui",
             "create_control",
             {"parent", "name", "element_type"},

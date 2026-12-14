@@ -408,6 +408,7 @@ async def test_preview_old_or_malformed_peer_never_falls_back_to_execution(
         ("targets", "action_names", "wrong_hard_cap"),
         ("targets", "targets", "boolean_count"),
         ("targets", "targets", "guard"),
+        ("targets", "targets", "snapshot"),
     ],
 )
 async def test_preview_preserves_only_exact_native_envelope_rejections(
@@ -470,7 +471,18 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
         },
     }
     data = reply["data"]
-    if change == "missing_outcomes":
+    if change == "snapshot":
+        from services.batch_preview_receipt import _invalid_batch_preview_is_exact
+
+        commands[1]["params"]["action"] = "open_snapshot"
+        data["results"][0]["error"] = (
+            "Addressables snapshots require individual owner-scoped requests."
+        )
+        assert _invalid_batch_preview_is_exact(
+            reply["error"], data, data["validation"]["items"], commands
+        )
+        return
+    elif change == "missing_outcomes":
         del data["outcomes"]
     elif change == "wrong_tool":
         outcomes[0]["tool"] = commands[1]["tool"]
@@ -557,6 +569,26 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
         ] * 3
     else:
         assert result["error"] == "batch_validation_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["open_snapshot", "read_snapshot", "close_snapshot"])
+async def test_snapshot_members_cannot_reach_an_older_editor(batch_module, monkeypatch, action):
+    from services.batch_member_checks import prepare_raw_command
+
+    commands = [
+        {"tool": "manage_gameobject", "params": {"action": "create", "name": "never"}},
+        {"tool": "MANAGE_ADDRESSABLES", "params": {"action": action.upper()}},
+    ]
+    send = AsyncMock()
+    monkeypatch.setattr(batch_module, "send_with_unity_instance", send)
+    for validate in (True, False):
+        with pytest.raises(ValueError, match="directly"):
+            await batch_module.batch_execute(Context("Owned@123"), commands, validate_only=validate)
+    send.assert_not_awaited()
+    for tool in ("batch_execute", "batch_validate", "batch_apply_preview"):
+        with pytest.raises(ValueError, match="directly"):
+            prepare_raw_command(tool, {"commands": commands})
 
 
 @pytest.mark.asyncio

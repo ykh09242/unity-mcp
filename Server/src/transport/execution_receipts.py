@@ -292,6 +292,10 @@ class PreparedExecution:
         )
         return hmac.digest(self.runtime.prefab_checkpoint_key, identity.encode(), "sha256").hex()
 
+    def addressables_snapshot_owner(self) -> str:
+        # The namespace cannot collide with a public prefab operation ID (32 hex digits).
+        return self.prefab_checkpoint("addressables-snapshot:v1")
+
     def _release_if_settled(self) -> None:
         if self.references == 0:
             self.memory.release()

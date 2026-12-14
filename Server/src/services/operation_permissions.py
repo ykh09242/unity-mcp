@@ -205,7 +205,7 @@ _ACTIONS: Final = {
     },
     "manage_addressables": {
         Permission.READ: _names(
-            "capabilities inspect preflight analyze_layout prefab_status reconcile_prefab preview_registration"
+            "capabilities inspect preflight analyze_layout prefab_status reconcile_prefab preview_registration open_snapshot read_snapshot close_snapshot"
         ),
         Permission.EDIT: _names(
             "set_address move_entry set_profile_value preview_prefab create_prefab register_prefab cancel_prefab replan_prefab register_existing"

@@ -250,6 +250,7 @@ def test_layout_is_explicit_read_only_report_path(wire, directory):
 def test_registered_addressables_sdk_wire_and_strict_pages():
     code = textwrap.dedent("""
         import asyncio, importlib
+        from unittest.mock import AsyncMock
         from fastmcp import FastMCP, Client
         from fastmcp.exceptions import ToolError
         from core.logging_decorator import log_execution
@@ -261,7 +262,7 @@ def test_registered_addressables_sdk_wire_and_strict_pages():
             contexts.append(True)
             return "owned"
         async def send(fn, instance, command, args):
-            assert command == "manage_addressables" and instance == "owned"
+            assert command == "manage_addressables" and instance in {"owned", "Owned@0123456789abcdef"}
             sent.append(args)
             return {"success": True, "data": {"total": 2}}
         module.get_unity_instance_from_context = context
@@ -288,6 +289,17 @@ def test_registered_addressables_sdk_wire_and_strict_pages():
                     result = await client.call_tool("manage_addressables", {"action": "analyze_layout", "layout_path": "Library/secret.json"})
                     assert result.structured_content["success"] is False
                     assert before == (len(sent), len(contexts))
+                    module.get_unity_instance_from_context = AsyncMock(return_value="Owned@0123456789abcdef")
+                    opened = await client.call_tool("manage_addressables", {"action":"open_snapshot", "settings_path": args["settings_path"]})
+                    assert opened.structured_content["success"]
+                    owner = sent[-1]["snapshot_owner"]
+                    handle = {"settings_path": args["settings_path"], "snapshot_id":"b"*32, "expected_revision":args["expected_revision"]}
+                    for action, extra in [("read_snapshot",{"snapshot_offset":0}),("close_snapshot",{})]:
+                        result = await client.call_tool("manage_addressables", {"action":action, **handle, **extra})
+                        assert result.structured_content["success"]
+                        assert sent[-1]["snapshot_owner"] == owner
+                    assert len(owner) == 64
+                    module.get_unity_instance_from_context = context
             print("registered addressables contracts passed")
         asyncio.run(main())
     """)

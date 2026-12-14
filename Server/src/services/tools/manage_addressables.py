@@ -8,9 +8,15 @@ from mcp.types import ToolAnnotations
 from pydantic import StrictInt
 
 from services.addressable_prefab import prefab_parameters
+from services.addressable_snapshot import SNAPSHOT_ACTIONS, snapshot_owner
 from services.declared_action_contracts import PREFAB_PAGING_DEFAULTS
 from services.registry import mcp_for_unity_tool
-from services.registry.action_contracts import action_help
+from services.registry.action_contracts import (
+    action_help,
+    input_actions,
+    required_for_actions,
+    used_by_actions,
+)
 from services.tools import get_unity_instance_from_context
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.unity_transport import send_with_unity_instance
@@ -34,7 +40,7 @@ SETTINGS_AND_LAYOUT_ACTIONS = (
     "register_existing",
     "analyze_layout",
 )
-ALL_ACTIONS = ("capabilities",) + SETTINGS_AND_LAYOUT_ACTIONS + PREFAB_ACTIONS
+ALL_ACTIONS = ("capabilities",) + SETTINGS_AND_LAYOUT_ACTIONS + PREFAB_ACTIONS + SNAPSHOT_ACTIONS
 _GUID = re.compile(r"[0-9a-f]{32}\Z")
 
 
@@ -89,7 +95,20 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
             "settings_path"
         ].lower().endswith(".asset"):
             return "settings_path must name an existing project settings asset."
-    if action == "inspect":
+    if action in SNAPSHOT_ACTIONS:
+        if args["page_number"] != 1 or (action == "close_snapshot" and args["page_size"] != 50):
+            return "Use snapshot_offset for snapshot pages. Close accepts no paging options."
+        if action != "open_snapshot":
+            allowed.add("snapshot_id")
+            handle = args.get("snapshot_id")
+            if not isinstance(handle, str) or not _GUID.fullmatch(handle) or not revision:
+                return "Snapshot reads and release require snapshot_id and expected_revision."
+        if action == "read_snapshot":
+            allowed.add("snapshot_offset")
+            offset = args.get("snapshot_offset")
+            if type(offset) is not int or not 0 <= offset <= 65536:
+                return "snapshot_offset must be a strict integer from 0 through 65536."
+    if action in ("inspect", "open_snapshot"):
         allowed.add("section")
         if args.get("section", "entries") not in ("entries", "groups", "profiles"):
             return "section must be entries, groups or profiles."
@@ -116,7 +135,7 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
         registration
         or action == "move_entry"
         or (
-            action == "inspect"
+            action in ("inspect", "open_snapshot")
             and args.get("section", "entries") == "entries"
             and "group_guid" in args
         )
@@ -159,6 +178,10 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
         "A receipt-protected prefab workflow previews copying a source prefab and registering its new GUID. "
         "Use the same operation_id for create_prefab, register_prefab, prefab_status or cancel_prefab. "
         "Inspect entries by group_guid to page membership when a large group omits entry_guids. "
+        "For bulk reads, open_snapshot freezes one section for 30 minutes on the selected project. "
+        "Use read_snapshot with the returned next_offset as snapshot_offset, then close_snapshot. "
+        "Both need the same settings_path, snapshot_id and captured expected_revision. "
+        "Use live inspect for current state. Frozen pages cannot authorize writes. "
         "Up to 1,024 groups, 65,536 explicit entries, 16 Mi characters, 64 MiB snapshot, 32 profiles, "
         "64 variables. Full preflight scans up to 256 entries. Pages hold up to 100 rows or 256 KiB. "
         "Native layout files are bounded to16MiB. " + action_help("manage_addressables")
@@ -170,13 +193,23 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
 async def manage_addressables(
     ctx: Context,
     action: Annotated[str, Literal[*ALL_ACTIONS], "Addressables action."],
-    settings_path: str | None = None,
-    section: str | None = None,
+    settings_path: Annotated[str | None, required_for_actions(*SNAPSHOT_ACTIONS)] = None,
+    section: Annotated[str | None, used_by_actions("inspect", "open_snapshot")] = None,
     page_number: StrictInt = PREFAB_PAGING_DEFAULTS["page_number"],
-    page_size: StrictInt = PREFAB_PAGING_DEFAULTS["page_size"],
-    expected_revision: str | None = None,
+    page_size: Annotated[
+        StrictInt,
+        "Maximum requested rows (1–100). Snapshot responses can be shorter to fit the byte limit.",
+        used_by_actions("inspect", "preflight", "analyze_layout", "open_snapshot", "read_snapshot"),
+    ] = PREFAB_PAGING_DEFAULTS["page_size"],
+    expected_revision: Annotated[
+        str | None,
+        required_for_actions("read_snapshot", "close_snapshot"),
+        used_by_actions(
+            "inspect", "preflight", "analyze_layout", "preview_registration", "open_snapshot"
+        ),
+    ] = None,
     entry_guid: str | None = None,
-    group_guid: str | None = None,
+    group_guid: Annotated[str | None, used_by_actions("inspect", "open_snapshot")] = None,
     address: str | None = None,
     profile_id: str | None = None,
     variable_name: str | None = None,
@@ -189,6 +222,18 @@ async def manage_addressables(
     previous_operation_id: str | None = None,
     expected_observation: str | None = None,
     asset_path: str | None = None,
+    snapshot_id: Annotated[
+        str | None,
+        "Opaque ID returned by open_snapshot.",
+        input_actions("read_snapshot", "close_snapshot"),
+        required_for_actions("read_snapshot", "close_snapshot"),
+    ] = None,
+    snapshot_offset: Annotated[
+        StrictInt | None,
+        "Zero-based position. Follow next_offset, including after a short page.",
+        input_actions("read_snapshot"),
+        required_for_actions("read_snapshot"),
+    ] = None,
 ) -> dict[str, Any]:
     args = {
         k: v
@@ -213,6 +258,8 @@ async def manage_addressables(
             "previous_operation_id": previous_operation_id,
             "expected_observation": expected_observation,
             "asset_path": asset_path,
+            "snapshot_id": snapshot_id,
+            "snapshot_offset": snapshot_offset,
         }.items()
         if v is not None
     }
@@ -236,6 +283,14 @@ async def manage_addressables(
         if error:
             return {"success": False, "message": error}
     instance = await get_unity_instance_from_context(ctx)
+    if args["action"] in SNAPSHOT_ACTIONS:
+        owner = await snapshot_owner(ctx, instance)
+        if not owner:
+            return {
+                "success": False,
+                "message": "Select an explicit Unity project before using snapshots.",
+            }
+        args["snapshot_owner"] = owner
     result = await send_with_unity_instance(
         async_send_command_with_retry, instance, "manage_addressables", args
     )

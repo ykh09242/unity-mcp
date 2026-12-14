@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from models.ui_snapshots import checked_snapshot_reply, snapshot_failure
+from services.addressable_snapshot import SNAPSHOT_ACTIONS
 from services.registry.capability_catalog import CAPABILITIES
 
 # These reads publish only what their MCP wrapper validates against the request
@@ -56,6 +57,10 @@ def direct_only_member(tool: object, params: object) -> str | None:
     action = action.strip().lower()
     tool = tool.lower()
     source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
+    # Refuse the entire envelope before sending even to older Editors. A batch
+    # cannot derive the private owner that the individual snapshot routes bind.
+    if source == "manage_addressables" and action in SNAPSHOT_ACTIONS:
+        return f"{tool} {action}"
     if (
         source in {"manage_camera", "manage_scene"}
         and action == "screenshot"

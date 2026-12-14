@@ -317,6 +317,9 @@ def test_read_actions_and_callback_risks_are_distinct(entries):
             "manage_addressables",
             {
                 "capabilities",
+                "open_snapshot",
+                "read_snapshot",
+                "close_snapshot",
                 "inspect",
                 "preflight",
                 "analyze_layout",

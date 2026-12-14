@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
+from services.addressable_snapshot import SNAPSHOT_ACTIONS, SNAPSHOT_BATCH_ERROR
 from services.declared_action_contracts import PREFAB_CHECKPOINT_CONTRACTS
 
 
@@ -80,23 +81,26 @@ def _invalid_batch_preview_is_exact(
         return False
 
     # The server already normalized the member envelopes. Native ReadEnvelope can
-    # still reject a prefab-workflow action, while a handler exception can also
+    # still reject a caller-scoped action, while a handler exception can also
     # have a tool/error row. Match the native input error and consume each member
     # at most once using the original tool spelling.
-    prefab_members = (
-        command["tool"]
+    scoped_members = (
+        (
+            command["tool"],
+            SNAPSHOT_BATCH_ERROR
+            if action.lower() in SNAPSHOT_ACTIONS
+            else "Each prefab workflow step requires its own receipt and project binding.",
+        )
         for command in commands
         if command["tool"].lower() == "manage_addressables"
         and isinstance(action := command.get("params", {}).get("action"), str)
-        and action.lower() in PREFAB_CHECKPOINT_CONTRACTS
+        and (action.lower() in PREFAB_CHECKPOINT_CONTRACTS or action.lower() in SNAPSHOT_ACTIONS)
     )
     return all(
         isinstance(row, dict)
         and set(row) == {"tool", "callSucceeded", "error"}
         and row["callSucceeded"] is False
-        and row["error"]
-        == "Each prefab workflow step requires its own receipt and project binding."
-        and row["tool"] in prefab_members
+        and (row["tool"], row["error"]) in scoped_members
         for row in results
     )
 

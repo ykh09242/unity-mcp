@@ -101,7 +101,11 @@ CASES = [
         ),
         ("manage_localization", "set_string_entry set_fallbacks set_asset_entry", EDIT),
         ("manage_prefabs", "trace_property", READ),
-        ("manage_addressables", "inspect preflight analyze_layout preview_registration", READ),
+        (
+            "manage_addressables",
+            "inspect preflight analyze_layout preview_registration open_snapshot read_snapshot close_snapshot",
+            READ,
+        ),
         ("manage_addressables", "set_address move_entry set_profile_value register_existing", EDIT),
         ("manage_timeline", "capabilities read read_director", READ),
         (

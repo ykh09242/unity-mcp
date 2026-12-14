@@ -125,6 +125,24 @@ INTEGRATION_ACTIONS: Final = {
             "Page existing Addressables groups, entries or raw profile values and their settings revision.",
             "settings_path",
         ),
+        "open_snapshot": _observe(
+            "Freeze one section for bulk traversal and return the first page. Select an explicit Unity project.",
+            "settings_path",
+        ),
+        "read_snapshot": _observe(
+            "Read captured rows using next_offset as snapshot_offset. Changes since capture are excluded.",
+            "settings_path",
+            "snapshot_id",
+            "expected_revision",
+            "snapshot_offset",
+            effects=READ_ONLY_EFFECTS,
+        ),
+        "close_snapshot": _observe(
+            "Release a retained Addressables snapshot for the same project and owner.",
+            "settings_path",
+            "snapshot_id",
+            "expected_revision",
+        ),
         "preflight": _observe(
             "Check the selected settings for duplicate addresses, missing references and profile issues.",
             "settings_path",
