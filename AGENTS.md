@@ -32,6 +32,11 @@ Use the existing Python environment and relevant checks. `tools/lint_python.py` 
 - When fixes reach the reviewed branch through a squash, read the last independent review and the last integrated product revision in [the improvement record](docs/improvements.md). Update its latest disposition with both comparisons, their tree IDs and any working-tree changes that affect the evidence.
 - For each shared cause, record which input each public caller actually emits and what the final consumer selects, writes or returns. Exercise the variants that can lose evidence, including explicit defaults, terminal pages, older records and interrupted saves where applicable. For persistence or import, read the saved bytes or load a fresh object and verify its owner, type and identity. Tie remaining variants to their item and a concrete next check before changing the disposition.
 
+### Evidence across reviews
+
+- Read the latest disposition and the underlying case in [the improvement record](docs/improvements.md) before retesting. In the update, distinguish the last independent review, the last tested implementation and the current checkout. Carry forward each prior control, the new counterexample or blocker, and the next observable check. Keep a review-only entry distinct from a fixing revision.
+- Before closing a shared cause, compare the caller inventory with the regression cases. Include aliases, generated adapters, batch members and supported older peers even when their files did not change. Record where each case was exercised, mark simulated boundaries, and explain every exclusion. A passing helper test cannot close an untested public route.
+
 ## Tool guidance
 
 - Put reusable decision rules in shared server instructions: scope, ownership/lifetime, state preservation, bounded observation and recovery after uncertain results. Keep tool descriptions focused on their capabilities and actual contracts.
