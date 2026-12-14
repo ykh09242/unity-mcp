@@ -3,6 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import partial
 from threading import Event, Thread
 import time
 from unittest.mock import Mock
@@ -1045,7 +1046,7 @@ async def test_inventory_replacement_during_connect_forces_new_resolution(
     if expired:
         selector = None
     monkeypatch.setattr(
-        pool, "resolve_instance", uc.UnityConnectionPool.resolve_instance.__get__(pool)
+        pool, "resolve_instance", partial(uc.UnityConnectionPool.resolve_instance, pool)
     )
     monkeypatch.setattr(uc.PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
     entered, release = Event(), Event()
@@ -1091,7 +1092,7 @@ async def test_repeated_exact_preflights_preserve_one_physical_connect(selection
     pool, targets = selection_pool
     first, other = targets.values()
     monkeypatch.setattr(
-        pool, "resolve_instance", uc.UnityConnectionPool.resolve_instance.__get__(pool)
+        pool, "resolve_instance", partial(uc.UnityConnectionPool.resolve_instance, pool)
     )
     monkeypatch.setattr(uc.PortDiscovery, "discover_unity_instance", targets.get)
     entered, release = Event(), Event()
@@ -1139,7 +1140,7 @@ async def test_waiting_selector_tracks_its_new_target_on_a_second_inventory_chan
         return wait(timeout)
 
     monkeypatch.setattr(pending, "wait", waiting)
-    resolve = uc.UnityConnectionPool.resolve_instance.__get__(pool)
+    resolve = partial(uc.UnityConnectionPool.resolve_instance, pool)
 
     def connect(connection, **kwargs):
         if connection.instance_id == second.id:
@@ -1172,8 +1173,9 @@ async def test_waiting_selector_tracks_its_new_target_on_a_second_inventory_chan
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("indirect", [False, True])
 async def test_pool_close_drains_generic_discovery_and_fences_delivery(
-    selection_pool, monkeypatch, queued
+    selection_pool, monkeypatch, queued, indirect
 ):
     pool, targets = selection_pool
     release, entered = Event(), Event()
@@ -1198,7 +1200,17 @@ async def test_pool_close_drains_generic_discovery_and_fences_delivery(
         )
         if queued:
             executor.submit(block)
-        task = asyncio.create_task(uc.run_discovery(pool.discover_all_instances))
+        if indirect:
+            from services import custom_tool_service as custom
+
+            monkeypatch.setattr(config, "transport_mode", "stdio")
+            monkeypatch.setattr(custom, "get_unity_connection_pool", lambda: pool)
+            discovery = custom.run_project_discovery(
+                custom.resolve_project_id_for_unity_instance, "Main@deadbeef"
+            )
+        else:
+            discovery = uc.run_discovery(pool.discover_all_instances)
+        task = asyncio.create_task(discovery)
         try:
             await asyncio.sleep(0)
             assert await asyncio.to_thread(entered.wait, watchdog_timeout(5))

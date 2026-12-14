@@ -1599,7 +1599,11 @@ def compute_project_id(project_name: str, project_path: str) -> str:
 async def run_project_discovery(resolver, unity_instance: str | None) -> str | None:
     """Capture the stdio pool before scheduling a resolver that looks it up indirectly."""
     owner = None
-    if unity_instance is not None and config.transport_mode.lower() != "http":
+    if (
+        unity_instance is not None
+        and not config.http_remote_hosted
+        and config.transport_mode.lower() != "http"
+    ):
         owner = get_unity_connection_pool()
     return await run_discovery(resolver, unity_instance, owner_pool=owner)
 
@@ -1610,7 +1614,7 @@ def resolve_project_id_for_unity_instance(unity_instance: str | None) -> str | N
 
     # stdio transport: resolve via discovered instances with name+path
     # HTTP routes use the plugin registry; local status files cannot identify that transport.
-    if config.transport_mode.lower() != "http":
+    if not config.http_remote_hosted and config.transport_mode.lower() != "http":
         try:
             pool = get_unity_connection_pool()
             instances = pool.discover_all_instances()

@@ -100,7 +100,7 @@ async def run_discovery(
     bound = getattr(function, "__self__", None)
     pool = (
         owner_pool
-        if owner_pool is not None
+        if isinstance(owner_pool, UnityConnectionPool)
         else bound
         if isinstance(bound, UnityConnectionPool)
         else None
