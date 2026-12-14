@@ -58,11 +58,30 @@ def observed_script_path(name: str, directory: str, response) -> str | None:
     return None
 
 
-def confirmed_script_path(name: str, directory: str, response) -> str:
-    return (
-        observed_script_path(name, directory, response)
-        or script_source_candidates(name, directory)[0]
-    )
+def confirmed_script_path(name: str, directory: str, response) -> str | None:
+    data = response.get("data") if isinstance(response, dict) else None
+    if isinstance(data, dict) and "path" in data:
+        return observed_script_path(name, directory, response)
+    candidates = script_source_candidates(name, directory)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def mark_script_member(member):
+    params = member.get("params")
+    if str(member.get("tool")).lower() == "manage_script" and isinstance(params, dict):
+        return {**member, "params": mark_script_directory(params)}
+    return member
+
+
+def mark_script_directory(params):
+    name, path = params.get("name"), params.get("path")
+    if (
+        isinstance(name, str)
+        and isinstance(path, str)
+        and len(script_source_candidates(name, path)) == 1
+    ):
+        return {**params, "path": script_directory_parameter(path)}
+    return params
 
 
 def split_script_path(path: str) -> tuple[str, str]:

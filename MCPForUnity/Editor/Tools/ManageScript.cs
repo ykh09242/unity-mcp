@@ -85,6 +85,13 @@ namespace MCPForUnity.Editor.Tools
         /// Resolves a directory under Assets/, preventing traversal and escaping.
         /// Returns fullPathDir on disk and canonical 'Assets/...' relative path.
         /// </summary>
+        private static string ScriptUri(string path)
+        {
+            string raw = path.Replace('\\', '/');
+            string encoded = string.Join("/", raw.Split('/').Select(Uri.EscapeDataString));
+            return (raw == encoded ? "mcpforunity://path/" : "mcpforunity://path-v2/") + encoded;
+        }
+
         private static bool TryResolveUnderAssets(string relDir, out string fullPathDir, out string relPathSafe)
         {
             fullPathDir = null;
@@ -92,15 +99,16 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 string rel = string.IsNullOrWhiteSpace(relDir) ? "Scripts" : relDir.Trim();
-                if (rel.EndsWith(".cs/", StringComparison.OrdinalIgnoreCase) || rel.EndsWith(".cs\\", StringComparison.OrdinalIgnoreCase))
-                    rel = rel.Substring(0, rel.Length - 1);
+                // Strip the terminal directory separator without turning a drive or UNC root into a relative path.
+                if (!Path.IsPathRooted(rel))
+                    rel = rel.TrimEnd('/', '\\');
                 if (Path.IsPathRooted(rel))
                 {
                     string assetsRoot = Path.GetFullPath(Application.dataPath).TrimEnd('/', '\\');
                     string contained = SafePathUtility.ResolveWithinRoot(assetsRoot, rel);
                     rel = "Assets" + contained.Substring(assetsRoot.Length).Replace('\\', '/');
                 }
-                relPathSafe = AssetPathUtility.GetContainedAssetPath(rel);
+                relPathSafe = AssetPathUtility.GetContainedAssetPath(rel.TrimEnd('/', '\\'));
                 fullPathDir = AssetPathUtility.GetFullAssetPath(relPathSafe);
                 return true;
             }
@@ -317,7 +325,7 @@ namespace MCPForUnity.Editor.Tools
                         }
                         var data = new
                         {
-                            uri = $"mcpforunity://path/{relativePath}",
+                            uri = ScriptUri(relativePath),
                             path = relativePath,
                             sha256 = sha,
                             bytes_sha256 = rawDigest,
@@ -427,7 +435,7 @@ namespace MCPForUnity.Editor.Tools
                 sourceSaved = true;
                 folders.Complete();
 
-                var uri = $"mcpforunity://path/{relativePath}";
+                var uri = ScriptUri(relativePath);
                 var ok = new SuccessResponse(
                     $"Script '{name}.cs' created successfully at '{relativePath}'.",
                     new
@@ -456,7 +464,7 @@ namespace MCPForUnity.Editor.Tools
                         new
                         {
                             path = relativePath,
-                            uri = $"mcpforunity://path/{relativePath}",
+                            uri = ScriptUri(relativePath),
                             source_saved = true,
                             sha256 = ComputeSha256(contents),
                             bytes_sha256 = ComputeSha256(contents),
@@ -507,7 +515,7 @@ namespace MCPForUnity.Editor.Tools
                 bool windowApplied = parameters["start_line"] != null || parameters["line_count"] != null;
                 int startLine = (int?)parameters["start_line"] ?? 1;
                 int? lineCount = (int?)parameters["line_count"];
-                var uri = $"mcpforunity://path/{relativePath}";
+                var uri = ScriptUri(relativePath);
                 var message = $"Script '{Path.GetFileName(relativePath)}' read successfully.";
                 // Leave room for fixed keys, digests and the transport wrapper as well as dynamic metadata.
                 int limit = LargeResultWriter.MaxResultBytes - 1024 - EscapedScriptBytes(uri) - EscapedScriptBytes(relativePath) - EscapedScriptBytes(message);
@@ -691,7 +699,7 @@ namespace MCPForUnity.Editor.Tools
                 WriteScriptFile(fullPath, contents, overwrite: true, expectedDigest: originalDigest);
 
                 // Prepare success response BEFORE any operation that can trigger a domain reload
-                var uri = $"mcpforunity://path/{relativePath}";
+                var uri = ScriptUri(relativePath);
                 var ok = new SuccessResponse(
                     $"Script '{name}.cs' updated successfully at '{relativePath}'.",
                     new
@@ -924,7 +932,7 @@ namespace MCPForUnity.Editor.Tools
                     $"No-op: contents unchanged for '{relativePath}'.",
                     new
                     {
-                        uri = $"mcpforunity://path/{relativePath}",
+                        uri = ScriptUri(relativePath),
                         path = relativePath,
                         editsApplied = 0,
                         no_op = true,
@@ -1011,7 +1019,7 @@ namespace MCPForUnity.Editor.Tools
                     $"Applied {spans.Count} text edit(s) to '{relativePath}'.",
                     new
                     {
-                        uri = $"mcpforunity://path/{relativePath}",
+                        uri = ScriptUri(relativePath),
                         path = relativePath,
                         editsApplied = spans.Count,
                         source_saved = true,
@@ -1029,7 +1037,7 @@ namespace MCPForUnity.Editor.Tools
                         "Text edits saved. The refresh follow-up needs attention.",
                         new
                         {
-                            uri = $"mcpforunity://path/{relativePath}",
+                            uri = ScriptUri(relativePath),
                             path = relativePath,
                             source_saved = true,
                             applied = true,
@@ -1072,7 +1080,7 @@ namespace MCPForUnity.Editor.Tools
                 new
                 {
                     path = relativePath,
-                    uri = $"mcpforunity://path/{relativePath}",
+                    uri = ScriptUri(relativePath),
                     absolute_path = Path.GetFullPath(fullPath),
                     project_root = Path.GetDirectoryName(Path.GetFullPath(Application.dataPath)),
                     preview = true,
@@ -1241,7 +1249,7 @@ namespace MCPForUnity.Editor.Tools
                 new
                 {
                     path = relativePath,
-                    uri = $"mcpforunity://path/{relativePath}",
+                    uri = ScriptUri(relativePath),
                     absolute_path = Path.GetFullPath(fullPath),
                     project_root = Path.GetDirectoryName(Path.GetFullPath(Application.dataPath)),
                     preview = true,
@@ -2248,7 +2256,7 @@ namespace MCPForUnity.Editor.Tools
                             deleted = true,
                             source_saved = true,
                             path = relativePath,
-                            uri = $"mcpforunity://path/{relativePath}",
+                            uri = ScriptUri(relativePath),
                             failed_stage = "refresh",
                             refresh_attempted = true,
                             refresh_status = "failed",
@@ -2899,7 +2907,7 @@ namespace MCPForUnity.Editor.Tools
                         new
                         {
                             path = relativePath,
-                            uri = $"mcpforunity://path/{relativePath}",
+                            uri = ScriptUri(relativePath),
                             editsApplied = 0,
                             no_op = true,
                             sha256 = sameSha,
@@ -2947,7 +2955,7 @@ namespace MCPForUnity.Editor.Tools
                     new
                     {
                         path = relativePath,
-                        uri = $"mcpforunity://path/{relativePath}",
+                        uri = ScriptUri(relativePath),
                         editsApplied = appliedCount,
                         source_saved = true,
                         scheduledRefresh = !immediate,
@@ -2987,7 +2995,7 @@ namespace MCPForUnity.Editor.Tools
                 new
                 {
                     path,
-                    uri = $"mcpforunity://path/{path}",
+                    uri = ScriptUri(path),
                     source_saved = true,
                     applied = true,
                     editsApplied,
@@ -5721,10 +5729,10 @@ namespace MCPForUnity.Editor.Tools
             if (string.IsNullOrEmpty(p))
                 return p;
             p = AssetPathUtility.NormalizeSeparators(p).Trim();
-            if (p.StartsWith("mcpforunity://path/", StringComparison.OrdinalIgnoreCase))
+            if (p.StartsWith("mcpforunity://path-v2/", StringComparison.OrdinalIgnoreCase))
+                p = Uri.UnescapeDataString(p.Substring("mcpforunity://path-v2/".Length));
+            else if (p.StartsWith("mcpforunity://path/", StringComparison.OrdinalIgnoreCase))
                 p = p.Substring("mcpforunity://path/".Length);
-            while (p.StartsWith("Assets/Assets/", StringComparison.OrdinalIgnoreCase))
-                p = p.Substring("Assets/".Length);
             if (!p.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
                 p = "Assets/" + p.TrimStart('/');
             return p;

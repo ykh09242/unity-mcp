@@ -124,7 +124,14 @@ async def complete_edit(
     expected_sources=None,
     original_target=None,
 ):
-    if mode == "off" or not isinstance(response, dict):
+    if isinstance(response, dict) and None in paths and response.get("success") is True:
+        return {
+            **response,
+            "success": False,
+            "code": "unconfirmed_script_path",
+            "message": "The Editor did not confirm the selected script. Inspect saved state before retrying.",
+        }
+    if mode == "off" or not isinstance(response, dict) or None in paths:
         return response
     data = response.get("data") or {}
     if not isinstance(data, dict) or data.get("no_op") is True:

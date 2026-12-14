@@ -196,10 +196,16 @@ def _lsp_position_to_line_col(lines: list[str], position: dict[str, int]) -> tup
     return line + 1, len(text) + 1
 
 
-def _split_uri(uri: str) -> tuple[str, str]:
+def _split_uri(uri: str, *, mutation: bool = False) -> tuple[str, str]:
     """Preserve file identity until the selected Editor checks its Assets root."""
     raw_path: str
-    if uri.startswith("mcpforunity://path/"):
+    if uri.startswith("mcpforunity://path-v2/"):
+        raw_path = uri[len("mcpforunity://path-v2/") :]
+    elif uri.startswith("mcpforunity://path/"):
+        if mutation and "%" in uri:
+            raise ValueError(
+                "Legacy script URI has ambiguous escaping. Use the raw Assets path or a fresh path-v2 URI."
+            )
         raw_path = uri[len("mcpforunity://path/") :]
     elif uri.startswith("file://"):
         parsed = urlparse(uri)
@@ -215,8 +221,22 @@ def _split_uri(uri: str) -> tuple[str, str]:
     else:
         raw_path = uri
 
-    # Decode once so escaped percent sequences remain literal path characters.
-    raw_path = unquote(raw_path).replace("\\", "/")
+    explicit_uri = uri.startswith(("mcpforunity://path/", "mcpforunity://path-v2/", "file://"))
+    decoded = unquote(raw_path, errors="strict" if explicit_uri else "replace").replace("\\", "/")
+    if explicit_uri:
+        if re.search(r"%(?:2f|5c)", raw_path, re.IGNORECASE):
+            raise ValueError(
+                "Ambiguous encoded separator. Use the raw Assets path or escape literal percent signs."
+            )
+        raw_path = decoded
+    else:
+        # A raw path owns its literal percent signs. Retain traversal/suffix refusals
+        # without changing a directory such as Scripts%2fNested into two segments.
+        raw_path = raw_path.replace("\\", "/")
+        if ".." in decoded.split("/"):
+            raise ValueError("Script URIs must not contain '..' segments.")
+        if "%" in posixpath.basename(raw_path):
+            script_name_from_filename(posixpath.basename(decoded))
     # Strip leading slash only for Windows drive-letter forms like "/C:/..."
     if re.match(r"^/[A-Za-z]:/", raw_path):
         raw_path = raw_path[1:]
@@ -306,7 +326,7 @@ async def apply_text_edits(
         return {"success": False, "code": "missing_field", "message": str(exc)}
     logger.info("Processing apply_text_edits")
     try:
-        name, directory = _split_uri(uri)
+        name, directory = _split_uri(uri, mutation=True)
     except ValueError as exc:
         return {"success": False, "code": "invalid_uri", "message": str(exc)}
     name_error = _validate_script_name(name)
@@ -809,7 +829,7 @@ async def delete_script(
     """Delete a C# script by URI."""
     logger.info("Processing delete_script")
     try:
-        name, directory = _split_uri(uri)
+        name, directory = _split_uri(uri, mutation=True)
     except ValueError as exc:
         return {"success": False, "code": "invalid_uri", "message": str(exc)}
     name_error = _validate_script_name(name)
@@ -991,6 +1011,8 @@ async def manage_script(
             return {"success": False, "code": "bad_name", "message": name_error}
         if action != "read" and (start_line is not None or line_count is not None):
             return {"success": False, "message": "start_line and line_count require action=read."}
+        if len(script_source_candidates(name, path)) == 1:
+            path = script_directory_parameter(path)
         # Prepare parameters for Unity
         params = {
             "action": action,
@@ -1090,6 +1112,17 @@ async def manage_script(
 
         if isinstance(response, dict):
             if response.get("success"):
+                if (
+                    action == "read"
+                    and isinstance(response.get("data"), dict)
+                    and "path" in response["data"]
+                    and not observed_script_path(name, path, response)
+                ):
+                    return {
+                        "success": False,
+                        "code": "unconfirmed_script_path",
+                        "message": "The Editor returned a different script.",
+                    }
                 if response.get("data", {}).get("contentsEncoded"):
                     decoded_contents = base64.b64decode(response["data"]["encodedContents"]).decode(
                         "utf-8"

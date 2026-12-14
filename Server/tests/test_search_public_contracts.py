@@ -237,13 +237,13 @@ async def main():
             for uri, directory in (
                 ('file:///C:/Fixture/Assets/A%2520B/Foo.cs', 'C:/Fixture/Assets/A%20B'),
                 ('mcpforunity://path/Assets/A%2520B/Foo.cs', 'Assets/A%20B'),
-                ('Assets/A%2520B/Foo.cs', 'Assets/A%20B'),
+                ('Assets/A%2520B/Foo.cs', 'Assets/A%2520B'),
             ):
                 raw = {'success': True, 'data': {'contents': text}}
                 before = len(requests)
                 result = await client.call_tool('find_in_file', {'uri': uri, 'pattern': 'needle'}, raise_on_error=False)
                 sent = requests[before:]
-                check(sent == [('Project@fixture', 'manage_script', {'action': 'read', 'name': 'Foo', 'path': directory})], 'one percent decode preserves project identity across URI forms')
+                check(sent == [('Project@fixture', 'manage_script', {'action': 'read', 'name': 'Foo', 'path': directory})], 'raw paths are literal and URI forms decode once')
                 check(result.structured_content == {'success': True, 'data': {'matches': expected_matches, 'count': 2, 'total_matches': 2, 'sha256': None, 'bytes_sha256': None}}, 'real regex/Unicode offsets/excerpts with absent legacy hash evidence')
                 print('FILE_WIRE', json.dumps({'mode': mode, 'payload': {'uri': uri, 'pattern': 'needle'}, 'wires': sent, 'response': result.structured_content}))
             for data in ({'contentsEncoded': True, 'encodedContents': base64.b64encode(text.encode()).decode()}, {'contents': ''}):

@@ -771,12 +771,12 @@ def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
     n = (name or "").strip().replace("\\", "/")
     p = (path or "").strip().replace("\\", "/")
     if "/" in n:
-        return _split_uri(n)
+        return _split_uri(n, mutation=True)
     if not n and p.lower().endswith(".cs"):
-        return _split_uri(p)
+        return _split_uri(p, mutation=True)
     directory = p or "Assets"
     parsed_name, parsed_directory = _split_uri(
-        directory + ("" if directory.endswith("/") else "/") + n
+        directory + ("" if directory.endswith("/") else "/") + n, mutation=True
     )
     if (
         not p.endswith("/")
@@ -1656,6 +1656,19 @@ async def _apply_script_edits(
                 path=confirmed_script_path(name, path, committed[-1]["response"]),
                 committed_phases=[entry["phase"] for entry in committed],
             )
+            if data["path"] is None:
+                result.update(
+                    success=False,
+                    code="unconfirmed_script_path",
+                    message="Inspect the committed phase before continuing. The Editor returned a different script.",
+                )
+                data.update(
+                    outcome="partial",
+                    failed_phase=phase,
+                    retry_safe=False,
+                    recovery_action="inspect_saved_source",
+                )
+                return _with_norm(result, normalized_for_echo, routing=routing)
             latest = committed[-1]["response"]["data"]
             for key in ("sha256", "bytes_sha256"):
                 if key in latest:

@@ -276,6 +276,10 @@ async def send_command(
     """
     _validate_finite_numbers(params)
     native_command = command_type.lower()
+    from utils.script_paths import mark_script_directory, mark_script_member
+
+    if native_command == "manage_script":
+        params = mark_script_directory(params)
     starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
     if starting_tests:
         require_valid_test_selectors(params)
@@ -297,7 +301,9 @@ async def send_command(
             params = {
                 **params,
                 "commands": [
-                    guarded_animator_batch_member(member) if isinstance(member, dict) else member
+                    guarded_animator_batch_member(mark_script_member(member))
+                    if isinstance(member, dict)
+                    else member
                     for member in params["commands"]
                 ],
             }

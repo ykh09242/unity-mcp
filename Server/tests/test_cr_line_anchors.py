@@ -6,6 +6,25 @@ from services.tools import bounded_regex
 from services.tools.script_apply_edits import _preview_text_spans, _text_edit_spans
 
 
+@pytest.mark.parametrize("space", [" ", "\u00a0", "\u2003"])
+@pytest.mark.parametrize("newline", ["\r", "\n", "\r\n"])
+def test_verbose_scoped_multiline_disable_preserves_engine_matches(space, newline):
+    import regex
+
+    pattern = r"(?x)(?" + space + r"-m:^int\ X;$)"
+    text = newline.join(["top", "int X;", "bottom"])
+    rewritten = bounded_regex.cr_line_anchors(pattern)
+    assert rewritten == pattern
+    try:
+        original = regex.search(pattern, text, regex.MULTILINE)
+    except regex.error:
+        # Newer engines reject non-ASCII flag spacing. Rewriting must not admit it.
+        with pytest.raises(regex.error):
+            regex.search(rewritten, text, regex.MULTILINE)
+    else:
+        assert original is None and regex.search(rewritten, text, regex.MULTILINE) is None
+
+
 async def _edit(text, edits):
     # The production path: spans from the original buffer, replayed for the preview.
     return _preview_text_spans(text, await _text_edit_spans(text, edits))

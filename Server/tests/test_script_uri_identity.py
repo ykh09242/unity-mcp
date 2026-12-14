@@ -10,10 +10,44 @@ search = importlib.import_module("services.tools.find_in_file")
 structured = importlib.import_module("services.tools.script_apply_edits")
 
 
+@pytest.mark.parametrize("segment", ["Data%20A", "Data%23A", "Data%25A", "Data%2520A"])
+def test_mutations_require_unambiguous_escaping(segment):
+    legacy = f"mcpforunity://path/Assets/{segment}/Foo.cs"
+    with pytest.raises(ValueError, match="ambiguous"):
+        scripts._split_uri(legacy, mutation=True)
+    with pytest.raises(ValueError, match="ambiguous"):
+        structured._normalize_script_locator(legacy, "")
+    encoded = segment.replace("%", "%25")
+    assert scripts._split_uri(f"mcpforunity://path-v2/Assets/{encoded}/Foo.cs", mutation=True) == (
+        "Foo",
+        "Assets/" + segment,
+    )
+
+
 @pytest.mark.parametrize("filename", ["Foo.json", "Foo%2easset"])
 def test_structured_locator_rejects_non_script_suffix(filename):
     with pytest.raises(ValueError, match="suffix"):
         structured._normalize_script_locator(filename, "Assets/Scripts")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["create", "read", "delete"])
+async def test_legacy_directory_is_marked_before_dispatch(monkeypatch, action):
+    sender = AsyncMock(return_value={"success": True, "data": {"path": "Assets/Foo.cs"}})
+    monkeypatch.setattr(scripts, "send_mutation", sender)
+    monkeypatch.setattr(scripts, "send_with_unity_instance", sender)
+    monkeypatch.setattr(
+        scripts, "get_unity_instance_from_context", AsyncMock(return_value="selected")
+    )
+    result = await scripts.manage_script(
+        None,
+        action,
+        "Foo",
+        "Assets/Nest.cs",
+        contents="class Foo {}" if action == "create" else None,
+    )
+    assert sender.await_args.args[3]["path"] == "Assets/Nest.cs/"
+    assert result["success"] is False and result["code"] == "unconfirmed_script_path"
 
 
 @pytest.mark.parametrize("module", [scripts, search])
@@ -26,6 +60,8 @@ def test_structured_locator_rejects_non_script_suffix(filename):
         ("C:/OtherProject/Assets/Foo.cs", "C:/OtherProject/Assets"),
         ("Assets/Nested/Assets/Foo.cs", "Assets/Nested/Assets"),
         ("mcpforunity://path/Assets/Scripts%252fNested/Foo.cs", "Assets/Scripts%2fNested"),
+        ("Assets/Scripts%2fNested/Foo.cs", "Assets/Scripts%2fNested"),
+        ("file:///project/Assets/Scripts%252fNested/Foo.cs", "/project/Assets/Scripts%2fNested"),
     ],
 )
 def test_script_uri_retains_absolute_project_identity(module, uri, directory):
@@ -81,6 +117,7 @@ async def test_delete_preserves_absolute_directory_for_editor_containment(monkey
 @pytest.mark.parametrize(
     "uri",
     [
+        "mcpforunity://path/Assets/Scripts%2fNested/Foo.cs",
         "Assets/../Foo.cs",
         "Assets/Scripts/../../Foo.cs",
         "Assets/Editor/../../ProjectSettings/Foo.cs",

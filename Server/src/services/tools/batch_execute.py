@@ -246,6 +246,10 @@ async def batch_execute(
         # The peer signs the original spelling for target previews. Keep it on
         # the wire after verifying that native key conversion has a unique result.
         native_batch_parameters(params)
+        if tool_name.casefold() == "manage_script":
+            from utils.script_paths import mark_script_directory
+
+            params = mark_script_directory(params)
         if config.http_remote_hosted and tool_name == "manage_texture":
             params = checked_texture_parameters(params)
         normalized_commands.append(

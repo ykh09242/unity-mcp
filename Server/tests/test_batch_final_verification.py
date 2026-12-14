@@ -8,6 +8,35 @@ import services.verification.batch as module
 
 
 @pytest.mark.asyncio
+async def test_contradictory_delete_never_verifies_a_neighbor(monkeypatch):
+    check = AsyncMock()
+    monkeypatch.setattr(module, "complete_edit", check)
+    command = {
+        "tool": "manage_script",
+        "params": {"action": "delete", "name": "Foo", "path": "Assets/Nest.cs/"},
+    }
+    reply = {
+        "success": True,
+        "data": {
+            "executionStatus": "completed",
+            "outcomes": [{"index": 0, "state": "succeeded"}],
+            "results": [
+                {
+                    "tool": "manage_script",
+                    "result": {
+                        "success": True,
+                        "data": {"path": "Assets/Foo.cs", "source_saved": True},
+                    },
+                }
+            ],
+        },
+    }
+    await module.complete_batch(None, None, reply, [command])
+    check.assert_not_awaited()
+    assert reply["data"]["batch_verification_selection"]["selected_commands"] == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "actions",
     [

@@ -89,6 +89,25 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("Assets/", "Assets")]
+        [TestCase("Assets/Scripts\\", "Assets/Scripts")]
+        [TestCase("Assets/Nest.cs/", "Assets/Nest.cs")]
+        [TestCase("Assets/Assets/Assets/", "Assets/Assets/Assets")]
+        public void DirectoryAndRefreshPreserveIdentity(string directory, string expected)
+        {
+            var flags = BindingFlags.Static | BindingFlags.NonPublic;
+            object[] args = { directory, null, null };
+            Assert.IsTrue((bool)typeof(ManageScript).GetMethod("TryResolveUnderAssets", flags).Invoke(null, args));
+            Assert.AreEqual(expected, args[2]);
+            string path = expected + "/Scripts%2fNested/Foo.cs";
+            var uri = (string)typeof(ManageScript).GetMethod("ScriptUri", flags).Invoke(null, new object[] { path });
+            Assert.AreEqual("mcpforunity://path-v2/" + expected + "/Scripts%252fNested/Foo.cs", uri);
+            var refresh = typeof(ManageScript).Assembly.GetType(typeof(ManageScript).Namespace + ".ManageScriptRefreshHelpers");
+            var sanitize = refresh.GetMethod("SanitizeAssetsPath");
+            foreach (var value in new[] { path, uri })
+                Assert.AreEqual(path, sanitize.Invoke(null, new object[] { value }));
+        }
+
         [Test]
         public void AbsoluteScriptDirectoryIsBoundToTheSelectedProject()
         {
@@ -98,6 +117,9 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue((bool)resolve.Invoke(null, valid));
             Assert.AreEqual(Path.GetFullPath(nested), valid[1]);
             Assert.AreEqual("Assets/Nested/Assets/Scripts", valid[2]);
+            object[] marker = { nested + "/Nest.cs/", null, null };
+            Assert.IsTrue((bool)resolve.Invoke(null, marker));
+            Assert.AreEqual("Assets/Nested/Assets/Scripts/Nest.cs", marker[2]);
 
             string outside = Path.Combine(Path.GetDirectoryName(Application.dataPath), "OtherProject", "Assets", "Scripts");
             object[] invalid = { outside, null, null };
@@ -375,7 +397,7 @@ namespace MCPForUnityTests.Editor.Tools
             // The production read path is pure; use the owned .txt target without importing C#.
             MethodInfo reader = typeof(ManageScript).GetMethod("ReadScript", BindingFlags.Static | BindingFlags.NonPublic);
             Assert.IsNotNull(reader);
-            return JObject.FromObject(reader.Invoke(null, new object[] { target, "Assets/Fixture.txt" }));
+            return JObject.FromObject(reader.Invoke(null, new object[] { target, "Assets/Fixture.txt", new JObject() }));
         }
 
         private void PrepareWriterTarget()

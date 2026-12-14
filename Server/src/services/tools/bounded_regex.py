@@ -60,7 +60,7 @@ def _verbose_inline_flags(pattern: str, start: int):
     index = start + 2
     while index < len(pattern):
         char = pattern[index]
-        if char in " \t\r\n\v\f":
+        if char.isspace():
             index += 1
         elif char == "#":
             newline = pattern.find("\n", index)

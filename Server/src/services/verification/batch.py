@@ -140,6 +140,13 @@ async def complete_batch(ctx, instance, response, commands):
         if not isinstance(path, str) or not path.startswith("Assets/") or not path.endswith(".cs"):
             excluded += 1
             continue
+        name = command["params"].get("name")
+        if isinstance(name, str):
+            from utils.script_paths import observed_script_path
+
+            if not observed_script_path(name, command["params"].get("path") or "", result):
+                excluded += 1
+                continue
         identity = {
             key: saved[key] for key in ("bytes_sha256", "sha256") if isinstance(saved.get(key), str)
         }

@@ -48,7 +48,7 @@ async def test_explicit_project_root_is_refused_before_resolving_target(
         ("file://server/share/Assets/A%2525B/Foo.cs", "//server/share/Assets/A%25B"),
         ("file:///C:/Fixture/Assets/A%20B/Foo.cs", "C:/Fixture/Assets/A B"),
         ("mcpforunity://path/Assets/A%2520B/Foo.cs", "Assets/A%20B"),
-        ("Assets/A%2520B/Foo.cs", "Assets/A%20B"),
+        ("Assets/A%2520B/Foo.cs", "Assets/A%2520B"),
     ],
 )
 async def test_uri_decodes_once_without_changing_literal_directory(search_module, uri, directory):
