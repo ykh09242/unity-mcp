@@ -1462,7 +1462,7 @@ namespace MCPForUnityTests.Editor.Tools
                 File.WriteAllText(path, json);
                 Type handler = Type.GetType("MCPForUnity.Editor.Tools.Addressables.ManageAddressables, MCPForUnity.Editor", true);
                 var request = new JObject { ["action"] = "analyze_layout", ["layout_path"] = path };
-                JObject response = JObject.FromObject(handler.GetMethod("HandleCommand").Invoke(null, new object[] { request }));
+                JObject response = JObject.FromObject(handler.GetMethod("HandleCommand", new[] { typeof(JObject) }).Invoke(null, new object[] { request }));
                 Assert.IsTrue(response.Value<bool>("success"), response.ToString());
                 Assert.AreEqual(version, response["data"].Value<string>("package_version"));
                 Assert.AreEqual(0, response["data"].Value<int>("total"));
@@ -1492,7 +1492,7 @@ namespace MCPForUnityTests.Editor.Tools
                 JObject Analyze(JObject input)
                 {
                     File.WriteAllText(path, input.ToString());
-                    return JObject.FromObject(handler.GetMethod("HandleCommand").Invoke(null, new object[] { request }));
+                    return JObject.FromObject(handler.GetMethod("HandleCommand", new[] { typeof(JObject) }).Invoke(null, new object[] { request }));
                 }
                 response = Analyze(report);
                 Assert.IsTrue(response.Value<bool>("success"), response.ToString());
@@ -1501,7 +1501,7 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual(version, response["data"].Value<string>("package_version"));
                 Assert.AreEqual("12.0.0-preview.2+fixture", response["data"].Value<string>("report_package_version"));
                 layoutType.GetMethod("WriteToFile").Invoke(layout, new object[] { path, true });
-                response = JObject.FromObject(handler.GetMethod("HandleCommand").Invoke(null, new object[] { request }));
+                response = JObject.FromObject(handler.GetMethod("HandleCommand", new[] { typeof(JObject) }).Invoke(null, new object[] { request }));
                 Assert.IsTrue(response.Value<bool>("success"), response.ToString());
                 JToken GroupRecord(JObject input) => input["references"]["RefIds"].Single(r => (string)r["type"]["class"] == "BuildLayout/Group");
                 if (GroupRecord(report)["data"]["ContentDirectoryName"] != null)
@@ -1599,7 +1599,7 @@ namespace MCPForUnityTests.Editor.Tools
                     byte[] before = File.ReadAllBytes(path);
                     JObject response = JObject.FromObject(
                         handler
-                            .GetMethod("HandleCommand")
+                            .GetMethod("HandleCommand", new[] { typeof(JObject) })
                             .Invoke(
                                 null,
                                 new object[]

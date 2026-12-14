@@ -5,7 +5,10 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -14,7 +17,7 @@ using static MCPForUnity.Editor.Tools.Addressables.AddressablesState;
 
 namespace MCPForUnity.Editor.Tools.Addressables
 {
-    // Like Capture, these operations run on the Editor thread. Nothing survives domain reload.
+    // The Editor owns the store. Only detached data crosses to the encoder. Nothing survives domain reload.
     internal static class AddressablesSnapshots
     {
         private const int StoreLimit = 80 * 1024 * 1024;
@@ -25,7 +28,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
         private const int PageBudget = 252 * 1024;
         private const int BlockSize = 65536;
         private static readonly List<Snapshot> Active = new List<Snapshot>(MaxSnapshots);
-        private static bool opening;
+        private static volatile bool opening;
         private static long nextSweep;
 
         internal static bool IsAction(string action) => action == "open_snapshot" || action == "read_snapshot" || action == "close_snapshot";
@@ -38,7 +41,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return value;
         }
 
-        internal static object Handle(JObject request, string action)
+        internal static async Task<object> HandleAsync(JObject request, string action, bool background, CancellationToken cancellation)
         {
             string owner = Hex(request["snapshot_owner"], "snapshot_owner", 64);
             string path = AddressablesState.Path(request["settings_path"]);
@@ -56,17 +59,49 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 opening = true;
                 try
                 {
-                    var state = Capture(request);
-                    if (expected != null && expected != state.Revision)
-                        Fail("stale_addressables_revision", "Settings changed. Restart inspection.");
-                    var selected = state.Select(request, state.Rows(request));
-                    var snapshot = new Snapshot(state, selected, owner, path, section, group, StoreLimit - Active.Sum(s => s.RetainedBytes));
-                    // Never publish a handle until its first response has passed the wire bound.
-                    var response = snapshot.Read(0, size);
-                    Active.Add(snapshot);
-                    if (Active.Count == 1)
-                        EditorApplication.update += Sweep;
-                    return response;
+                    var entries = new List<CapturedEntry>();
+                    var state = CollectSnapshot(request, entries, cancellation);
+                    string project = Application.dataPath;
+                    int available = StoreLimit - Active.Sum(s => s.RetainedBytes);
+                    var captured = DateTime.UtcNow;
+                    long deadline = Stopwatch.GetTimestamp() + LifetimeMinutes * 60L * Stopwatch.Frequency;
+
+                    Snapshot Encode()
+                    {
+                        state.FinishCapture(entries, true, cancellation);
+                        if (expected != null && expected != state.Revision)
+                            Fail("stale_addressables_revision", "Settings changed. Restart inspection.");
+                        if (group != null)
+                        {
+                            if (!state.Document["groups"].Any(g => (string)g["guid"] == group))
+                                Fail("addressables_group_not_found", "Exact existing group is required.");
+                            entries.RemoveAll(entry => entry.Group != group);
+                        }
+                        var rows = section == "entries" ? default : state.Select(request, state.Rows(request));
+                        return new Snapshot(
+                            state,
+                            section == "entries" ? entries : null,
+                            rows,
+                            owner,
+                            path,
+                            section,
+                            group,
+                            available,
+                            project,
+                            captured,
+                            deadline,
+                            cancellation
+                        );
+                    }
+
+                    if (!background || entries.Count < 256)
+                        return Publish(Encode(), size, cancellation);
+                    var snapshot = await Task.Run(Encode, cancellation).ConfigureAwait(false);
+                    // Dispatch even without a Unity synchronization context. Cancellation is checked
+                    // inside publication so the callback cannot race a cancelled wait.
+                    return await TransportCommandDispatcher
+                        .RunOnMainThreadAsync(() => Publish(snapshot, size, cancellation), CancellationToken.None)
+                        .ConfigureAwait(false);
                 }
                 finally
                 {
@@ -99,6 +134,25 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 throw Unavailable();
             }
             return item.Read(offset, size);
+        }
+
+        private static object Publish(Snapshot snapshot, int size, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var now = Stopwatch.GetTimestamp();
+            Expire(now);
+            if (
+                now >= snapshot.Deadline
+                || snapshot.Project != Application.dataPath
+                || AssetDatabase.AssetPathToGUID(snapshot.Path, AssetPathToGUIDOptions.OnlyExistingAssets) != snapshot.SettingsGuid
+            )
+                throw Unavailable();
+            var response = snapshot.Read(0, size);
+            cancellation.ThrowIfCancellationRequested();
+            Active.Add(snapshot);
+            if (Active.Count == 1)
+                EditorApplication.update += Sweep;
+            return response;
         }
 
         private static AddressablesException Unavailable() =>
@@ -135,11 +189,11 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 Revision,
                 SettingsGuid;
             internal readonly string Id = Guid.NewGuid().ToString("N");
-            internal readonly string Project = Application.dataPath;
-            internal readonly long Deadline = Stopwatch.GetTimestamp() + LifetimeMinutes * 60L * Stopwatch.Frequency;
+            internal readonly string Project;
+            internal readonly long Deadline;
             internal int RetainedBytes { get; private set; }
             internal int Count => offsets.Length - 1;
-            private readonly DateTime captured = DateTime.UtcNow;
+            private readonly DateTime captured;
             private readonly string version,
                 target,
                 section,
@@ -148,8 +202,25 @@ namespace MCPForUnity.Editor.Tools.Addressables
             private readonly int[] offsets;
             private readonly List<byte[]> blocks = new List<byte[]>();
 
-            internal Snapshot(AddressablesState state, RowSelection rows, string owner, string path, string section, string group, int available)
+            internal Snapshot(
+                AddressablesState state,
+                List<CapturedEntry> entries,
+                RowSelection rows,
+                string owner,
+                string path,
+                string section,
+                string group,
+                int available,
+                string project,
+                DateTime captured,
+                long deadline,
+                CancellationToken cancellation
+            )
             {
+                Project = project;
+                this.captured = captured;
+                Deadline = deadline;
+                int count = entries?.Count ?? rows.Count;
                 Owner = owner;
                 Path = path;
                 Revision = state.Revision;
@@ -160,18 +231,22 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 this.section = section;
                 this.group = group;
                 // Account for offsets, block headers/list capacity and fixed metadata as well as encoded bytes.
-                RetainedBytes = 8192 + (rows.Count + 1) * sizeof(int);
+                RetainedBytes = 8192 + (count + 1) * sizeof(int);
                 if (RetainedBytes > available)
                     Fail("addressables_snapshot_capacity", "Insufficient snapshot storage. Close another snapshot.");
-                offsets = new int[rows.Count + 1];
+                offsets = new int[count + 1];
                 using var buffer = new MemoryStream();
                 using var text = new StreamWriter(buffer, new UTF8Encoding(false, true), 4096, true);
                 using var json = new JsonTextWriter(text);
                 // Each range starts with '[' or ','. A page can replace that single byte without parsing previous rows.
                 json.WriteStartArray();
-                for (int i = 0; i < rows.Count; i++)
+                for (int i = 0; i < count; i++)
                 {
-                    rows[i].WriteTo(json);
+                    cancellation.ThrowIfCancellationRequested();
+                    if (entries == null)
+                        rows[i].WriteTo(json);
+                    else
+                        entries[i].WriteTo(json);
                     json.Flush();
                     int length = (int)buffer.Length;
                     if (length + 1 > PageBudget)

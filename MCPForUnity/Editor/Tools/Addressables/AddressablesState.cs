@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
@@ -380,12 +381,124 @@ namespace MCPForUnity.Editor.Tools.Addressables
             version = provider.version;
         }
 
-        internal static AddressablesState Capture(JObject request)
+        // All provider access finishes before detached rows leave the Editor thread.
+        internal readonly struct CapturedEntry
+        {
+            internal readonly string Guid,
+                Group;
+            private readonly string address,
+                path,
+                dependency;
+            private readonly string[] labels;
+            private readonly bool readOnly,
+                builtin,
+                folder;
+
+            internal CapturedEntry(string guid, string group, string address, string path, string[] labels, bool readOnly, bool builtin)
+            {
+                Guid = guid;
+                Group = group;
+                this.address = address;
+                this.path = path;
+                this.labels = labels;
+                this.readOnly = readOnly;
+                this.builtin = builtin;
+                folder = !string.IsNullOrEmpty(path) && AssetDatabase.IsValidFolder(path);
+                dependency = string.IsNullOrEmpty(path) || builtin ? "" : AssetDatabase.GetAssetDependencyHash(path).ToString();
+            }
+
+            // Keep the addr1 field order identical for live documents, hashing and frozen pages.
+            internal void WriteTo(JsonWriter writer)
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName("guid");
+                writer.WriteValue(Guid);
+                writer.WritePropertyName("group_guid");
+                writer.WriteValue(Group);
+                writer.WritePropertyName("address");
+                writer.WriteValue(address);
+                writer.WritePropertyName("path");
+                writer.WriteValue(path);
+                writer.WritePropertyName("labels");
+                writer.WriteStartArray();
+                foreach (string label in labels)
+                    writer.WriteValue(label);
+                writer.WriteEndArray();
+                writer.WritePropertyName("read_only");
+                writer.WriteValue(readOnly);
+                writer.WritePropertyName("builtin");
+                writer.WriteValue(builtin);
+                writer.WritePropertyName("folder");
+                writer.WriteValue(folder);
+                writer.WritePropertyName("dependency_hash");
+                writer.WriteValue(dependency);
+                writer.WriteEndObject();
+            }
+
+            internal JToken Materialize()
+            {
+                using var writer = new JTokenWriter();
+                WriteTo(writer);
+                return writer.Token;
+            }
+        }
+
+        // Resolve the already validated native properties once per entry type, not once per row.
+        private sealed class EntryReader
+        {
+            internal readonly Type Type;
+            internal readonly PropertyInfo Parent,
+                Guid,
+                Address,
+                Labels,
+                ReadOnly;
+
+            internal EntryReader(Type type)
+            {
+                Type = type;
+                PropertyInfo Property(string key) =>
+                    type.GetProperty(key, BindingFlags.Public | BindingFlags.Instance)
+                    ?? throw new AddressablesException("addressables_api_unsupported", "Missing native entry property: " + key);
+                Parent = Property("parentGroup");
+                Guid = Property("guid");
+                Address = Property("address");
+                Labels = Property("labels");
+                ReadOnly = Property("ReadOnly");
+            }
+        }
+
+        private string[] EntryLabels(object value)
+        {
+            if (!(value is IEnumerable<string> labels))
+                throw new AddressablesException("addressables_api_unsupported", "Expected native entry labels.");
+            if (labels is ICollection<string> collection && collection.Count == 0)
+                return Array.Empty<string>();
+            var result = new List<string>();
+            foreach (var label in labels)
+            {
+                if (result.Count == EntryLabelLimit)
+                    Fail("addressables_budget_exceeded", "Native collection exceeds its bounded scan.");
+                result.Add(String(label, 128));
+            }
+            result.Sort(StringComparer.Ordinal);
+            return result.ToArray();
+        }
+
+        internal static AddressablesState Capture(JObject request) => CaptureChecked(request, null, CancellationToken.None);
+
+        internal static AddressablesState CollectSnapshot(JObject request, List<CapturedEntry> entries, CancellationToken cancellation)
+        {
+            var native = CaptureChecked(request, entries, cancellation);
+            // Deliberately leave all native dictionaries, settings and profiles behind.
+            return new AddressablesState { Document = native.Document, Version = native.Version };
+        }
+
+        private static AddressablesState CaptureChecked(JObject request, List<CapturedEntry> compact, CancellationToken cancellation)
         {
             string action = request.Value<string>("action") ?? "inspect";
             try
             {
-                return CaptureCore(request, action);
+                return CaptureCore(request, action, compact, cancellation);
             }
             catch (AddressablesException error) when (error.Code == "addressables_api_unsupported" || error.Code == "addressables_profile_schema_unsupported")
             {
@@ -396,7 +509,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             }
         }
 
-        private static AddressablesState CaptureCore(JObject request, string action)
+        private static AddressablesState CaptureCore(JObject request, string action, List<CapturedEntry> compact, CancellationToken cancellation)
         {
             if (Encoding.UTF8.GetByteCount(request.ToString(Formatting.None)) > 262144)
                 Fail("addressables_budget_exceeded", "Request exceeds256KiB.");
@@ -418,7 +531,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["profiles"] = new JArray(),
                 ["variables"] = new JArray(),
             };
-            var members = new Dictionary<string, JArray>(StringComparer.Ordinal);
+            var entries = compact ?? new List<CapturedEntry>();
+            EntryReader reader = null;
             foreach (object group in List(Get(settings, "groups"), GroupLimit).Where(g => g != null))
             {
                 if (Get(group, "m_Settings") as UnityEngine.Object != settings)
@@ -459,35 +573,35 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     ["entry_guids"] = new JArray(),
                 };
                 ((JArray)state.Document["groups"]).Add(groupRow);
-                members.Add(groupId, (JArray)groupRow["entry_guids"]);
+                cancellation.ThrowIfCancellationRequested();
                 foreach (object entry in List(Get(group, "entries"), ExplicitEntryLimit))
                 {
-                    if (!ReferenceEquals(Get(entry, "parentGroup"), group))
+                    if ((entries.Count & 255) == 0)
+                        cancellation.ThrowIfCancellationRequested();
+                    if (entry == null)
+                        Fail("addressables_settings_invalid", "An explicit entry does not belong to its listed group.");
+                    if (reader?.Type != entry.GetType())
+                        reader = new EntryReader(entry.GetType());
+                    if (!ReferenceEquals(reader.Parent.GetValue(entry), group))
                         Fail("addressables_settings_invalid", "An explicit entry does not belong to its listed group.");
                     if (state.Entries.Count >= ExplicitEntryLimit)
                         Fail("addressables_budget_exceeded", $"Settings exceed {ExplicitEntryLimit} explicit entries.");
-                    string guid = state.String(Get(entry, "guid"), 64);
+                    string guid = state.String(reader.Guid.GetValue(entry), 64);
                     if (state.Entries.ContainsKey(guid))
                         Fail("addressables_settings_invalid", "Duplicate entry GUID identity.");
                     state.Entries.Add(guid, entry);
                     string assetPath = state.String(AssetDatabase.GUIDToAssetPath(guid), 512);
-                    var labels = List(Get(entry, "labels"), EntryLabelLimit)
-                        .Select(x => state.String(x, 128))
-                        .OrderBy(x => x, StringComparer.Ordinal)
-                        .ToArray();
-                    ((JArray)state.Document["entries"]).Add(
-                        new JObject
-                        {
-                            ["guid"] = guid,
-                            ["group_guid"] = groupId,
-                            ["address"] = state.String(Get(entry, "address"), 512),
-                            ["path"] = assetPath,
-                            ["labels"] = new JArray(labels),
-                            ["read_only"] = (bool)Get(entry, "ReadOnly"),
-                            ["builtin"] = builtin,
-                            ["folder"] = !string.IsNullOrEmpty(assetPath) && AssetDatabase.IsValidFolder(assetPath),
-                            ["dependency_hash"] = string.IsNullOrEmpty(assetPath) || builtin ? "" : AssetDatabase.GetAssetDependencyHash(assetPath).ToString(),
-                        }
+                    string[] labels = state.EntryLabels(reader.Labels.GetValue(entry));
+                    entries.Add(
+                        new CapturedEntry(
+                            guid,
+                            groupId,
+                            state.String(reader.Address.GetValue(entry), 512),
+                            assetPath,
+                            labels,
+                            (bool)reader.ReadOnly.GetValue(entry),
+                            builtin
+                        )
                     );
                 }
             }
@@ -527,21 +641,33 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     }
                 );
             }
-            foreach (string collection in new[] { "groups", "entries", "profiles", "variables" })
+            if (compact == null)
+                state.FinishCapture(entries, false, cancellation);
+            return state;
+        }
+
+        internal void FinishCapture(List<CapturedEntry> entries, bool compact, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            foreach (string collection in new[] { "groups", "profiles", "variables" })
             {
-                string key = collection == "profiles" || collection == "variables" ? "id" : "guid";
-                var rows = (JArray)state.Document[collection];
+                string key = collection == "groups" ? "guid" : "id";
+                var rows = (JArray)Document[collection];
                 var ordered = rows.OrderBy(t => t.Value<string>(key), StringComparer.Ordinal).ToArray();
-                // Detach before reordering so Json.NET does not clone every entry.
                 rows.Clear();
                 foreach (JToken row in ordered)
                     rows.Add(row);
             }
-            // One ordinal sort supplies both the catalog and all group membership lists.
-            foreach (JToken row in state.Document["entries"])
-                members[(string)row["group_guid"]].Add((string)row["guid"]);
-            state.Revision = HashSnapshot(state.Document, "addr1:", out state.snapshotBytes);
-            return state;
+            var members = Document["groups"].ToDictionary(g => (string)g["guid"], g => (JArray)g["entry_guids"], StringComparer.Ordinal);
+            entries.Sort((a, b) => string.CompareOrdinal(a.Guid, b.Guid));
+            var rowsForLiveUse = (JArray)Document["entries"];
+            foreach (var entry in entries)
+            {
+                members[entry.Group].Add(entry.Guid);
+                if (!compact)
+                    rowsForLiveUse.Add(entry.Materialize());
+            }
+            Revision = HashSnapshot(Document, "addr1:", out snapshotBytes, compact ? entries : null, cancellation);
         }
 
         // Stream the canonical JSON into SHA-256 without retaining a second string and UTF-8 array.
@@ -561,13 +687,43 @@ namespace MCPForUnity.Editor.Tools.Addressables
             }
         }
 
-        internal static string HashSnapshot(JObject document, string prefix, out long bytes)
+        internal static string HashSnapshot(
+            JObject document,
+            string prefix,
+            out long bytes,
+            List<CapturedEntry> entries = null,
+            CancellationToken cancellation = default
+        )
         {
             using var sha = SHA256.Create();
             using var stream = new SnapshotStream(sha);
             using (var text = new StreamWriter(stream, new UTF8Encoding(false), 16384, true))
             using (var json = new JsonTextWriter(text))
-                document.WriteTo(json);
+            {
+                if (entries == null)
+                    document.WriteTo(json);
+                else
+                {
+                    json.WriteStartObject();
+                    foreach (var property in document.Properties())
+                    {
+                        if (property.Name != "entries")
+                        {
+                            property.WriteTo(json);
+                            continue;
+                        }
+                        json.WritePropertyName(property.Name);
+                        json.WriteStartArray();
+                        foreach (var entry in entries)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            entry.WriteTo(json);
+                        }
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndObject();
+                }
+            }
             stream.FlushFinalBlock();
             bytes = stream.Bytes;
             return prefix + BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();

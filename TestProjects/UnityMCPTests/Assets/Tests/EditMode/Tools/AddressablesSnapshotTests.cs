@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.Addressables;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -305,11 +307,124 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
-        [Test, Explicit("Disposable Editor only. Imports 9,998 files and traverses 100 live and frozen pages."), Timeout(900000)]
-        public void MeasureImportedCatalogSnapshot() => MeasureSnapshot(10000, true);
+        private System.Threading.Tasks.Task<object> OpenThroughRegistry(string owner, string group, CancellationToken cancellation = default)
+        {
+            CommandRegistry.Initialize();
+            return CommandRegistry.InvokeCommandAsync(
+                "manage_addressables",
+                new JObject
+                {
+                    ["action"] = "open_snapshot",
+                    ["settings_path"] = settingsPath,
+                    ["snapshot_owner"] = owner,
+                    ["group_guid"] = group,
+                    ["page_size"] = 100,
+                },
+                cancellation
+            );
+        }
 
-        [Test, Explicit("Disposable Editor only. Exercises every page of a full synthetic catalog."), Timeout(600000)]
-        public void MeasureFullCatalogSnapshot() => MeasureSnapshot(AddressablesState.ExplicitEntryLimit, false);
+        [UnityTest]
+        public System.Collections.IEnumerator CatalogSnapshotDetachedRowsMatchInterleavedGroups()
+        {
+            string owner = SnapshotOwner();
+            object[] groups = { first, second, Invoke(settings, "CreateGroup", "OwnedC", false, false, false, null, Array.Empty<Type>()) };
+            for (int i = 360; i > 0; i--)
+            {
+                object row = Invoke(settings, "CreateOrMoveEntry", i.ToString("x32"), groups[i % groups.Length], false, false);
+                Invoke(row, "SetAddress", "catalog/🎮/\\\"" + i, false);
+            }
+            string revision = (string)Read()["revision"];
+            foreach (object nativeGroup in groups)
+            {
+                string group = (string)Get(nativeGroup, "m_GUID");
+                var operation = OpenThroughRegistry(owner, group);
+                while (!operation.IsCompleted)
+                    yield return null;
+                var opened = JObject.FromObject(operation.GetAwaiter().GetResult());
+                Assert.IsTrue((bool)opened["success"], (string)opened["code"]);
+                var page = (JObject)opened["data"];
+                var handle = SnapshotHandle(owner, page);
+                try
+                {
+                    for (int i = 1; i <= 2; i++)
+                    {
+                        var live = Call(
+                            "inspect",
+                            new JObject
+                            {
+                                ["group_guid"] = group,
+                                ["page_number"] = i,
+                                ["page_size"] = 100,
+                                ["expected_revision"] = revision,
+                            }
+                        );
+                        Assert.AreEqual(revision, (string)page["revision"]);
+                        Assert.IsTrue(JToken.DeepEquals(live["data"]["items"], page["items"]));
+                        if (i == 1)
+                            page = (JObject)SnapshotPage(handle, (int)page["next_offset"])["data"];
+                        else
+                            Assert.AreEqual(JTokenType.Null, page["next_offset"].Type);
+                    }
+                }
+                finally
+                {
+                    Call("close_snapshot", handle);
+                }
+            }
+        }
+
+        [UnityTest]
+        public System.Collections.IEnumerator CatalogSnapshotDefersEncodingAndRejectsCancelledOrDeletedCapture()
+        {
+            string group = (string)Get(first, "m_GUID");
+            string owner = SnapshotOwner();
+            for (int i = 0; i < 2048; i++)
+                Invoke(settings, "CreateOrMoveEntry", i.ToString("x32"), first, false, false);
+            var original = Read("entries", 1, 100);
+            var request = OpenThroughRegistry(owner, group);
+            bool pending = !request.IsCompleted;
+            Invoke(Invoke(settings, "FindAssetEntry", 0.ToString("x32")), "SetAddress", "after-capture", false);
+            while (!request.IsCompleted)
+                yield return null;
+            var result = JObject.FromObject(request.GetAwaiter().GetResult());
+            Assert.IsTrue((bool)result["success"], result.ToString());
+            var handle = SnapshotHandle(owner, result["data"]);
+            try
+            {
+                Assert.IsTrue(pending, "The registered command blocked through encoding.");
+                Assert.AreEqual((string)original["revision"], (string)result["data"]["revision"]);
+                Assert.IsTrue(JToken.DeepEquals(original["items"], result["data"]["items"]));
+                Assert.AreNotEqual((string)original["revision"], (string)Read()["revision"]);
+            }
+            finally
+            {
+                Call("close_snapshot", handle);
+            }
+
+            using var cancellation = new CancellationTokenSource();
+            request = OpenThroughRegistry(owner, group, cancellation.Token);
+            cancellation.Cancel();
+            while (!request.IsCompleted)
+                yield return null;
+            Assert.IsTrue(request.IsCanceled);
+            var firstHandle = SnapshotHandle(owner, StartSnapshot(owner));
+            var secondHandle = SnapshotHandle(owner, StartSnapshot(owner));
+            Assert.IsTrue((bool)Call("close_snapshot", firstHandle)["success"]);
+            Assert.IsTrue((bool)Call("close_snapshot", secondHandle)["success"]);
+
+            request = OpenThroughRegistry(owner, group);
+            Assert.IsTrue(AssetDatabase.DeleteAsset(settingsPath));
+            while (!request.IsCompleted)
+                yield return null;
+            Assert.AreEqual("addressables_snapshot_unavailable", (string)JObject.FromObject(request.GetAwaiter().GetResult())["code"]);
+        }
+
+        [UnityTest, Explicit("Disposable Editor only. Imports 9,998 files and traverses 100 live and frozen pages."), Timeout(900000)]
+        public System.Collections.IEnumerator MeasureImportedCatalogSnapshot() => MeasureSnapshot(10000, true);
+
+        [UnityTest, Explicit("Disposable Editor only. Exercises every page of a full synthetic catalog."), Timeout(600000)]
+        public System.Collections.IEnumerator MeasureFullCatalogSnapshot() => MeasureSnapshot(AddressablesState.ExplicitEntryLimit, false);
 
         [Test]
         public void CatalogSnapshotRetainsCapturedMembershipAcrossUnsavedChangesAndUndo()
@@ -372,7 +487,7 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
-        private void MeasureSnapshot(int total, bool imported)
+        private System.Collections.IEnumerator MeasureSnapshot(int total, bool imported)
         {
             Assert.IsTrue(Application.isBatchMode);
             string group = (string)Get(first, "m_GUID");
@@ -440,13 +555,31 @@ namespace MCPForUnityTests.Editor.Tools
             long liveMs = timer.ElapsedMilliseconds;
             long liveEnd = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             string owner = SnapshotOwner();
+            CommandRegistry.Initialize();
             long baseline = GC.GetTotalMemory(true);
             long bulkStart = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             timer.Restart();
-            var firstPage = StartSnapshot(owner, group: group);
+            var operation = OpenThroughRegistry(owner, group);
+            long dispatchMs = timer.ElapsedMilliseconds;
+            long lastTick = dispatchMs,
+                maxWaitGapMs = 0;
+            int ticks = 0;
+            long openSample = GC.GetTotalMemory(false);
+            while (!operation.IsCompleted)
+            {
+                ticks++;
+                yield return null;
+                long now = timer.ElapsedMilliseconds;
+                maxWaitGapMs = Math.Max(maxWaitGapMs, now - lastTick);
+                lastTick = now;
+                openSample = Math.Max(openSample, GC.GetTotalMemory(false));
+            }
+            var result = JObject.FromObject(operation.GetAwaiter().GetResult());
+            Assert.IsTrue((bool)result["success"], (string)result["code"]);
+            var firstPage = (JObject)result["data"];
             long openMs = timer.ElapsedMilliseconds;
             var handle = SnapshotHandle(owner, firstPage);
-            long peak = GC.GetTotalMemory(false);
+            long peak = Math.Max(openSample, GC.GetTotalMemory(false));
             int retained = (int)firstPage["retained_bytes"];
             try
             {
@@ -463,6 +596,9 @@ namespace MCPForUnityTests.Editor.Tools
                 long allMs = timer.ElapsedMilliseconds;
                 long bulkEnd = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 long post = GC.GetTotalMemory(true);
+                TestContext.WriteLine(
+                    $"SNAPSHOT_OPEN rows={total} dispatchMs={dispatchMs} openMs={openMs} ticks={ticks} maxWaitGapMs={maxWaitGapMs} openSample={openSample} baseline={baseline}"
+                );
                 TestContext.WriteLine($"SNAPSHOT_WINDOWS rows={total} live={liveStart},{liveEnd} bulk={bulkStart},{bulkEnd}");
                 TestContext.WriteLine(
                     $"SNAPSHOT_BENCH rows={total} livePages={liveHashes.Count} liveMs={liveMs} pages={pages} openMs={openMs} snapshotMs={allMs} retained={retained} liveBase={liveBase} liveSample={livePeak} baseline={baseline} sample={peak} postGC={post}"

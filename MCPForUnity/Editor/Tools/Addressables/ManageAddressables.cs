@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 
@@ -7,10 +9,15 @@ namespace MCPForUnity.Editor.Tools.Addressables
     [McpForUnityTool("manage_addressables", Group = "core")]
     public static class ManageAddressables
     {
-        public static object HandleCommand(JObject request)
+        public static object HandleCommand(JObject request) => Dispatch(request, false, CancellationToken.None).GetAwaiter().GetResult();
+
+        public static Task<object> HandleCommand(JObject request, CancellationToken cancellation) => Dispatch(request, true, cancellation);
+
+        private static async Task<object> Dispatch(JObject request, bool background, CancellationToken cancellation)
         {
             try
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (request == null)
                     return new ErrorResponse("invalid_addressables_request");
                 string action = AddressablesState.Text(request["action"], "action", 32).ToLowerInvariant();
@@ -22,7 +29,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     return AddressablePrefabWorkflow.Handle(request, action);
                 AddressablesState.Validate(request, action);
                 if (AddressablesSnapshots.IsAction(action))
-                    return AddressablesSnapshots.Handle(request, action);
+                    return await AddressablesSnapshots.HandleAsync(request, action, background, cancellation).ConfigureAwait(false);
                 if (action == "analyze_layout")
                     return AddressablesLayout.Read(request);
                 AddressablesState state = AddressablesState.Capture(request);
@@ -35,6 +42,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 if (action == "set_address" || action == "move_entry" || action == "set_profile_value")
                     return AddressablesEdit.Apply(state, request);
                 return new ErrorResponse("invalid_addressables_action");
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                throw;
             }
             catch (AddressablesException ex)
             {
