@@ -25,6 +25,17 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.Throws<System.ArgumentException>(() => BatchExecute.NormalizeParameterKeys(original, "manage_ui"));
         }
 
+        [TestCase("manage_script_quality", "job_id")]
+        [TestCase("manage_script_quality", "include_suppressed")]
+        [TestCase("manage_build", "build_id")]
+        [TestCase("run_tests", "clear_stuck")]
+        [TestCase("run_tests", "console_window_id")]
+        [TestCase("run_tests", "source_token")]
+        [TestCase("execute_menu_item", "wait_for")]
+        [TestCase("execute_menu_item_observed", "timeout_ms")]
+        [TestCase("inspect_menu_item", "wait_for")]
+        [TestCase("inspect_menu_item_declaration", "timeout_ms")]
+        [TestCase("evaluate_menu_item", "timeout_ms")]
         [TestCase("manage_sprite", "filter_mode")]
         [TestCase("manage_sprite", "base_name")]
         [TestCase("manage_audio", "mixer_path")]

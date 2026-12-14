@@ -647,7 +647,8 @@ namespace MCPForUnity.Editor.Tools
                     or "manage_project_auditor"
                     or "tail_console"
                     or "manage_simulation_profiles"
-                    or "manage_verification";
+                    or "manage_verification"
+                    or "manage_script_quality";
 
             // These handlers own exact keys, including snake_case diagnostics and proof keys.
             // Preserve the direct-call contract instead of applying legacy camelCase conversion.
@@ -703,6 +704,15 @@ namespace MCPForUnity.Editor.Tools
                 // These otherwise legacy handlers also have exact readers for selected fields.
                 bool exactKey =
                     preserveSpelling
+                    || toolName == "manage_build" && property.Name == "build_id"
+                    || toolName == "run_tests" && property.Name is "clear_stuck" or "console_window_id" or "source_token"
+                    || toolName
+                        is "execute_menu_item"
+                            or "execute_menu_item_observed"
+                            or "inspect_menu_item"
+                            or "inspect_menu_item_declaration"
+                            or "evaluate_menu_item"
+                        && property.Name is "wait_for" or "timeout_ms"
                     || sourceName == "manage_audio" && property.Name is "mixer_path" or "group_id" or "clear_routing" or "clear_override" or "search_method"
                     || sourceName == "manage_profiler"
                         && property.Name
