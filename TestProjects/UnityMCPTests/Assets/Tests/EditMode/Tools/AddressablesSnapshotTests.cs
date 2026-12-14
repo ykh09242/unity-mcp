@@ -76,6 +76,14 @@ namespace MCPForUnityTests.Editor.Tools
             marker = JObject.Parse(SessionState.GetString(evidence, ""));
             SessionState.EraseString(evidence);
             Assert.AreNotEqual((string)marker["domain"], DomainIdentity);
+            // Unity may run SetUp in the new domain before resuming this iterator.
+            // Release that distinct fixture before restoring ownership of the original.
+            if (root != null && root != (string)marker["root"])
+            {
+                string replacement = root;
+                RemoveFixtureAssets();
+                Assert.IsFalse(AssetDatabase.IsValidFolder(replacement));
+            }
             root = (string)marker["root"];
             rootGuid = (string)marker["root_guid"];
             settingsPath = (string)marker["settings_path"];

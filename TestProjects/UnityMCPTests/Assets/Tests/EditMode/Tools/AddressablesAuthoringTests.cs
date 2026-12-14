@@ -364,23 +364,30 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(string.IsNullOrEmpty(activeProfile), "Native settings factory must establish its real default profile.");
         }
 
+        private void RemoveFixtureAssets()
+        {
+            if (root == null)
+                return;
+            Assert.IsTrue(System.Text.RegularExpressions.Regex.IsMatch(root, @"\AAssets/__McpAddressables_[0-9a-f]{32}\z"));
+            Assert.IsNotEmpty(rootGuid);
+            Assert.AreEqual(rootGuid, AssetDatabase.AssetPathToGUID(root, AssetPathToGUIDOptions.OnlyExistingAssets));
+            foreach (string guid in AssetDatabase.FindAssets("", new[] { root }))
+            {
+                UnityEngine.Object value = AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GUIDToAssetPath(guid));
+                if (value != null)
+                    Undo.ClearUndo(value);
+            }
+            Assert.AreEqual(rootGuid, AssetDatabase.AssetPathToGUID(root, AssetPathToGUIDOptions.OnlyExistingAssets));
+            Assert.IsTrue(AssetDatabase.DeleteAsset(root), "Only the fixture-owned asset tree is removed.");
+            root = null;
+        }
+
         [TearDown]
         public void TearDown()
         {
             try
             {
-                if (root != null)
-                {
-                    foreach (string guid in AssetDatabase.FindAssets("", new[] { root }))
-                    {
-                        UnityEngine.Object value = AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GUIDToAssetPath(guid));
-                        if (value != null)
-                            Undo.ClearUndo(value);
-                    }
-                    StringAssert.StartsWith("Assets/__McpAddressables_", root);
-                    Assert.AreEqual(rootGuid, AssetDatabase.AssetPathToGUID(root));
-                    Assert.IsTrue(AssetDatabase.DeleteAsset(root), "Only the fixture-owned asset tree is removed.");
-                }
+                RemoveFixtureAssets();
             }
             finally
             {
@@ -1175,8 +1182,12 @@ namespace MCPForUnityTests.Editor.Tools
             using (var writer = new StreamWriter(file))
                 writer.Write(marker.ToString());
             SessionState.EraseString(ReloadEvidence);
-            // The replacement Editor verifies and removes this exact fixture-owned root.
-            root = null;
+            // Preserve the handoff root only. SetUp can create another fixture after reload.
+            if (root == (string)marker["root"])
+            {
+                Assert.AreEqual((string)marker["root_guid"], rootGuid);
+                root = null;
+            }
         }
 
         [Test, Explicit("Second Editor process in the disposable prefab recovery profile.")]
