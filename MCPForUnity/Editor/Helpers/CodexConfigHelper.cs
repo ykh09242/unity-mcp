@@ -393,7 +393,7 @@ namespace MCPForUnity.Editor.Helpers
                     while (statement[end] == ',')
                         end = InlineDelimiter(statement, end + 1);
                     if (desired == null)
-                        result = document.Remove(range.start, end + 1);
+                        result = document.Remove(range.start, string.IsNullOrWhiteSpace(statement.Substring(end + 1)) ? range.length : end + 1);
                     else
                         result = document.Remove(range.start + open, end - open + 1).Insert(range.start + open, desired.ToInlineToml());
                     return true;
@@ -537,7 +537,15 @@ namespace MCPForUnity.Editor.Helpers
                 Valid(proposed) && string.Equals(ReplaceOwnedEntry(proposed, OwnedEntry(written)), document, StringComparison.Ordinal);
             if (document.StartsWith(written, StringComparison.Ordinal))
             {
-                string restored = original + document.Substring(written.Length);
+                string suffix = document.Substring(written.Length);
+                string separator =
+                    original.Length > 0
+                    && !original.EndsWith("\n", StringComparison.Ordinal)
+                    && suffix.Length > 0
+                    && written.EndsWith("\n", StringComparison.Ordinal)
+                        ? (written.EndsWith("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n")
+                        : "";
+                string restored = original + separator + suffix;
                 if (Valid(restored))
                     return restored;
             }
@@ -616,8 +624,43 @@ namespace MCPForUnity.Editor.Helpers
                     }
                 }
                 if (
-                    header
+                    !header
                     && path.Count == 3
+                    && changed.Contains(key)
+                    && current.TryGetNode(key, out var existing)
+                    && existing is TomlTable prior
+                    && desired.TryGetNode(key, out var replacement)
+                    && replacement is TomlTable nextTable
+                )
+                {
+                    // Extend a single inline table without serializing its existing members or trailing comment.
+                    var added = Differences(prior, nextTable);
+                    if (added.All(field => !prior.HasKey(field)))
+                    {
+                        int start = KeySeparator(statement) + 1;
+                        while (start < statement.Length && char.IsWhiteSpace(statement[start]))
+                            start++;
+                        if (start < statement.Length && statement[start] == '{')
+                        {
+                            int end = InlineDelimiter(statement, start + 1);
+                            while (statement[end] == ',')
+                                end = InlineDelimiter(statement, end + 1);
+                            while (end > start + 1 && char.IsWhiteSpace(statement[end - 1]))
+                                end--;
+                            string extra = string.Join(
+                                ", ",
+                                nextTable
+                                    .Keys.Where(added.Contains)
+                                    .Select(field => new TomlString { Value = field }.ToInlineToml() + " = " + nextTable[field].ToInlineToml())
+                            );
+                            edits.Add((range.start + end, 0, (prior.Keys.Any() ? ", " : "") + extra));
+                            changed.Remove(key);
+                            continue;
+                        }
+                    }
+                }
+                if (
+                    ((header && path.Count == 3) || (!header && path.Count > 3 && context.Count <= 2))
                     && changed.Contains(key)
                     && current.TryGetNode(key, out var previous)
                     && previous is TomlTable oldTable
@@ -628,9 +671,14 @@ namespace MCPForUnity.Editor.Helpers
                     var differences = Differences(oldTable, newTable);
                     nested[key] = differences;
                     changed.Remove(key);
-                    string fields = Fields(newTable, differences, "");
+                    string childPrefix = header
+                        ? ""
+                        : string.Concat(path.Take(3).Skip(context.Count).Select(part => new TomlString { Value = part }.ToInlineToml() + "."));
+                    string fields = Fields(newTable, differences, childPrefix);
                     if (fields.Length > 0)
-                        edits.Add((range.start + range.length, 0, fields));
+                        edits.Add((header ? range.start + range.length : range.start, 0, fields));
+                    if (!header && differences.Contains(path[3]))
+                        edits.Add((range.start, range.length, ""));
                 }
                 else if (changed.Contains(key) || path.Count > 3 && nested.TryGetValue(key, out var children) && children.Contains(path[3]))
                     edits.Add((range.start, range.length, ""));
@@ -643,7 +691,8 @@ namespace MCPForUnity.Editor.Helpers
             foreach (var edit in edits.OrderByDescending(edit => edit.start).ThenByDescending(edit => edit.length))
             {
                 string content = edit.text;
-                if (content.Length != 0 && edit.start > 0 && document[edit.start - 1] != '\n')
+                // Only complete statement insertions need a separator at an unterminated EOF.
+                if (content.EndsWith("\n", StringComparison.Ordinal) && edit.start > 0 && document[edit.start - 1] != '\n')
                     content = newline + content;
                 updated = updated.Remove(edit.start, edit.length).Insert(edit.start, content);
             }

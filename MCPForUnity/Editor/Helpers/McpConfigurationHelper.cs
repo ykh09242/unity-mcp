@@ -162,7 +162,7 @@ namespace MCPForUnity.Editor.Helpers
                 try
                 {
                     snapshot = File.ReadAllBytes(configPath);
-                    existingToml = DecodeConfiguration(snapshot);
+                    existingToml = DecodeConfiguration(snapshot, out _);
                 }
                 catch (Exception e)
                 {
@@ -276,12 +276,22 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
-        private static string DecodeConfiguration(byte[] snapshot)
+        internal static string DecodeConfiguration(byte[] bytes, out bool bom)
         {
-            // Decode the same bytes used by the guard, retaining ReadAllText's BOM detection.
-            using var stream = new MemoryStream(snapshot, false);
-            using var reader = new StreamReader(stream, Encoding.UTF8, true);
-            return reader.ReadToEnd();
+            bom = bytes != null && bytes.Length >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191;
+            if (bytes == null)
+                return "";
+            try
+            {
+                string text = new UTF8Encoding(false, true).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
+                if (text.IndexOf('\0') >= 0)
+                    throw new FormatException("Configuration must be UTF-8 text.");
+                return text;
+            }
+            catch (DecoderFallbackException ex)
+            {
+                throw new FormatException("Configuration must be UTF-8 text.", ex);
+            }
         }
 
         private static string DecodeJsonConfiguration(byte[] snapshot, out Encoding encoding)
@@ -319,6 +329,12 @@ namespace MCPForUnity.Editor.Helpers
 
         internal sealed class ConfigurationConflictException : IOException { }
 
+        internal sealed class ConfigurationRecoveryException : IOException
+        {
+            internal ConfigurationRecoveryException(string backup, Exception error = null)
+                : base($"Configuration changed during publication. Inspect the target and recovery file '{backup}' before retrying.", error) { }
+        }
+
         private static readonly object guardedWriteGate = new object();
 
         internal static void CheckUnchangedConfiguration(string path, byte[] expected, Action beforeComparison)
@@ -340,7 +356,16 @@ namespace MCPForUnity.Editor.Helpers
         public static void WriteAtomicFile(string path, string contents, Encoding encoding = null) =>
             WriteAtomicFileCore(path, contents, null, false, null, encoding);
 
-        private static void WriteAtomicFileCore(string path, string contents, byte[] expected, bool compare, Action beforeComparison, Encoding encoding = null)
+        internal static void WriteAtomicFileCore(
+            string path,
+            string contents,
+            byte[] expected,
+            bool compare,
+            Action beforeComparison,
+            Encoding encoding = null,
+            Action<string, string, string> replace = null,
+            Action afterBackup = null
+        )
         {
             string attempt = Guid.NewGuid().ToString("N");
             string tmp = path + "." + attempt + ".tmp";
@@ -362,43 +387,66 @@ namespace MCPForUnity.Editor.Helpers
                     if (compare && expected == null)
                         File.Move(tmp, path);
                     else
-                        File.Replace(tmp, path, backup);
+                    {
+                        (replace ?? File.Replace)(tmp, path, backup);
+                        if (compare)
+                        {
+                            // File.Replace is not compare-and-swap. Keep a displaced writer's
+                            // version, even when the post-replacement read itself fails.
+                            bool same;
+                            try
+                            {
+                                same = MatchesExpectedFile(backup, expected);
+                            }
+                            catch (Exception error)
+                            {
+                                throw new ConfigurationRecoveryException(backup, error);
+                            }
+                            if (!same)
+                                throw new ConfigurationRecoveryException(backup);
+                        }
+                    }
                     writeDone = true;
                 }
                 catch (FileNotFoundException)
                 {
+                    if (compare)
+                        throw new ConfigurationConflictException();
                     File.Move(tmp, path);
                     writeDone = true;
                 }
                 catch (PlatformNotSupportedException)
                 {
-                    if (File.Exists(path))
+                    if (compare && expected == null)
+                        throw;
+                    if (compare || File.Exists(path))
                     {
                         File.Move(path, backup);
                         backupCreated = true;
+                        afterBackup?.Invoke();
+                        if (compare && !MatchesExpectedFile(backup, expected))
+                            throw new ConfigurationConflictException();
                     }
                     File.Move(tmp, path);
                     writeDone = true;
                 }
             }
-            catch (ConfigurationConflictException)
-            {
-                throw;
-            }
             catch (Exception ex)
             {
-                try
+                if (!writeDone && backupCreated)
                 {
-                    if (!writeDone && backupCreated && File.Exists(backup))
+                    // Never overwrite a file another owner published after the backup move.
+                    try
                     {
-                        try
-                        {
-                            File.Copy(backup, path, true);
-                        }
-                        catch { }
+                        File.Move(backup, path);
+                    }
+                    catch (Exception rollback)
+                    {
+                        throw new ConfigurationRecoveryException(backup, new AggregateException(ex, rollback));
                     }
                 }
-                catch { }
+                if (ex is ConfigurationConflictException || ex is ConfigurationRecoveryException)
+                    throw;
                 throw new Exception($"Failed to write config file '{path}': {ex.Message}", ex);
             }
             finally

@@ -20,6 +20,59 @@ namespace MCPForUnityTests.Editor.Clients
     [Parallelizable(ParallelScope.None)]
     public class StartupConfigurationOwnershipTests : TransportPreferenceTestBase
     {
+        [TestCase("minimal", "--tool-profile=minimal", true)]
+        [TestCase("minimal", "--tool-profile minimal --tool-profile=full", false)]
+        [TestCase("minimal", "--tool-profile full --tool-profile=minimal", true)]
+        [TestCase("minimal", "--tool-profile=minimal --tool-groups=core", false)]
+        [TestCase("groups:core,vfx", "--tool-groups=core,vfx", true)]
+        [TestCase("groups:core,vfx", "--tool-groups=vfx,core,core", true)]
+        [TestCase("groups:core,vfx", "--tool-groups=bogus --tool-groups=core,vfx", true)]
+        [TestCase("groups:core,vfx", "--tool-groups=core,", false)]
+        [TestCase("", "--tool-profile=", false)]
+        public void EffectiveStartupOptionsMatchTheServer(string profile, string command, bool matches)
+        {
+            StartupToolProfile.Selection = profile;
+            Assert.AreEqual(matches, StartupToolProfile.MatchesSelection(command.Split(' ')));
+        }
+
+        [Test]
+        public void GroupOptionComparesTrimmedNames()
+        {
+            StartupToolProfile.Selection = "groups:core,vfx";
+            Assert.IsTrue(StartupToolProfile.MatchesSelection(new[] { "--tool-groups", " vfx, core " }));
+        }
+
+        [TestCase("UV.EXE", false)]
+        [TestCase("UVX.EXE", false)]
+        [TestCase("uv.exe", false)]
+        [TestCase("uvx", true)]
+        [TestCase("uvx.exe", false)]
+        public void ReadOnlyRecognitionDoesNotExpandAutomaticOwnership(string command, bool local)
+        {
+            string source = local ? Path.GetFullPath("Server") : FirstSource;
+            var args = AssetPathUtility.IsUvExecutable(command) ? new JArray("tool", "run") : new JArray();
+            args.Add("--from");
+            args.Add(source);
+            if (local)
+            {
+                args.Add("--with-editable");
+                args.Add(source);
+            }
+            args.Add("mcp-for-unity");
+            args.Add("--tool-profile=full");
+            var entry = new JObject { ["command"] = command, ["args"] = args };
+            if (command == "uvx.exe")
+                entry["autoApprove"] = new JArray();
+            Assert.IsTrue(JsonFileMcpConfigurator.RecognizesStdioStatus(entry));
+            Assert.IsFalse(JsonFileMcpConfigurator.IsGeneratedStdioEntry(entry));
+            args.Add("--tool-profile");
+            Assert.IsTrue(JsonFileMcpConfigurator.RecognizesStdioStatus(entry));
+            Assert.IsFalse(StartupToolProfile.MatchesSelection(args.ToObject<string[]>()));
+            Assert.IsFalse(JsonFileMcpConfigurator.IsGeneratedStdioEntry(entry));
+            entry["command"] = "manual-wrapper";
+            Assert.IsFalse(JsonFileMcpConfigurator.RecognizesStdioStatus(entry));
+        }
+
         private const string FirstSource = "https://github.com/ykh09242/unity-mcp/archive/0000000000000000000000000000000000000000.zip#subdirectory=Server";
         private const string NextSource = "https://github.com/ykh09242/unity-mcp/archive/1111111111111111111111111111111111111111.zip#subdirectory=Server";
         private const string UppercaseRef = "git+https://github.com/CoplayDev/unity-mcp@Beta";

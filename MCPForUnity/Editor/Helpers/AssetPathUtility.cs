@@ -606,7 +606,7 @@ namespace MCPForUnity.Editor.Helpers
         /// </summary>
         public static bool IsLocalServerPath() => IsLocalServerSource(GetMcpServerPackageSource());
 
-        private static bool IsLocalServerSource(string fromUrl)
+        internal static bool IsLocalServerSource(string fromUrl)
         {
             if (string.IsNullOrEmpty(fromUrl))
                 return false;

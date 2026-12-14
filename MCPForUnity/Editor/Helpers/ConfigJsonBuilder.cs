@@ -393,16 +393,36 @@ namespace MCPForUnity.Editor.Helpers
         // Generated stdio arguments carry the startup profile; status compares it like the server source.
         internal static bool MatchesSelection(IReadOnlyList<string> args)
         {
-            var configured = new List<string>();
+            string option = null;
+            string value = null;
             for (int i = 0; args != null && i < args.Count; i++)
             {
-                if (args[i] != "--tool-profile" && args[i] != "--tool-groups")
+                string token = args[i] ?? "";
+                if (token == "--")
+                    break;
+                int equals = token.IndexOf('=');
+                string key = equals < 0 ? token : token.Substring(0, equals);
+                if (key != "--tool-profile" && key != "--tool-groups")
                     continue;
-                configured.Add(args[i]);
-                if (i + 1 < args.Count)
-                    configured.Add(args[++i]);
+                if (option != null && option != key)
+                    return false;
+                option = key;
+                value =
+                    equals >= 0 ? token.Substring(equals + 1)
+                    : ++i < args.Count ? args[i]
+                    : null;
+                // argparse checks each profile choice, but only parses the final group list.
+                if (value == null || (equals < 0 && value.StartsWith("--", StringComparison.Ordinal)) || (option == "--tool-profile" && !IsPreset(value)))
+                    return false;
             }
-            return configured.SequenceEqual(Arguments(Selection));
+            var expected = Arguments(Selection);
+            if (option == null)
+                return expected.Length == 0;
+            if (expected.Length != 2 || expected[0] != option)
+                return false;
+            return option == "--tool-profile"
+                ? expected[1] == value
+                : new HashSet<string>(expected[1].Split(','), StringComparer.Ordinal).SetEquals(value.Split(',').Select(group => group.Trim()));
         }
 
         internal static string CommandSuffix(string selection) => string.IsNullOrEmpty(selection) ? "" : " " + string.Join(" ", Arguments(selection));

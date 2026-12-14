@@ -162,7 +162,6 @@ namespace MCPForUnity.Editor.Services
         private ClientConfigurationReceipt undo;
         private Action beforeCommitComparison = null;
         private Func<bool> readLock = null;
-        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
         private const int FileLimit = 1024 * 1024;
 
         public ClientConfigurationChangeService()
@@ -478,6 +477,7 @@ namespace MCPForUnity.Editor.Services
             : error is HttpEndpointUtility.AuthenticationOriginChangedException ? "authentication_origin_changed"
             : error is ConfigurationLimitException ? "input_limit"
             : error is ConfigurationPathException ? "unsupported_path"
+            : error is McpConfigurationHelper.ConfigurationRecoveryException ? "recovery_required"
             : error is McpConfigurationHelper.ConfigurationConflictException ? "stale_file"
             : error is ConfigurationLayoutException ? "unsupported_layout"
             : error is FormatException || error is JsonException ? "invalid_configuration"
@@ -512,18 +512,7 @@ namespace MCPForUnity.Editor.Services
             return output.ToArray();
         }
 
-        private static string Decode(byte[] bytes, out bool bom)
-        {
-            bom = bytes != null && bytes.Length >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191;
-            try
-            {
-                return bytes == null ? "" : StrictUtf8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
-            }
-            catch (DecoderFallbackException)
-            {
-                throw new FormatException();
-            }
-        }
+        private static string Decode(byte[] bytes, out bool bom) => McpConfigurationHelper.DecodeConfiguration(bytes, out bom);
 
         private static JObject ParseJson(string document) => new JsonConfigSource(document, allowBlank: true).Root;
 

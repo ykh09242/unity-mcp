@@ -645,6 +645,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 "stale_handle" => "This preview is no longer current. Preview again.",
                 "stale_target" => "The configuration destination changed. Preview again.",
                 "stale_context" => "Connection settings changed. Preview again.",
+                "recovery_required" => "Another writer changed the file during save. Inspect it and the adjacent .backup file before retrying.",
                 "stale_file" => "The configuration file changed. Preview again to preserve those edits.",
                 "owned_entry_changed" => "The Unity MCP entry changed after saving. Review it before restoring.",
                 "unsupported_client" => "Preview is unavailable for this client. Use its manual configuration instructions.",

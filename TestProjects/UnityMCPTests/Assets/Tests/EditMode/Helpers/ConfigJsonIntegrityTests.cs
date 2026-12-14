@@ -279,6 +279,23 @@ namespace MCPForUnityTests.Editor.Helpers
             });
         }
 
+        [Test]
+        public void OrdinaryTomlConfigurationRejectsInvalidBytesBeforePublication()
+        {
+            WithHttpConfiguration(() =>
+                WithOwnedRoot(root =>
+                {
+                    string path = Owned(root, "client.toml");
+                    foreach (var bytes in new[] { new byte[] { 255 }, Encoding.Unicode.GetBytes("model='ok'"), Encoding.UTF32.GetBytes("model='ok'") })
+                    {
+                        File.WriteAllBytes(path, bytes);
+                        Assert.Throws<IOException>(() => ConfigureOrdinary(path, true, () => Assert.Fail("Reached save")));
+                        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+                    }
+                })
+            );
+        }
+
         [TestCase(false, false)]
         [TestCase(false, true)]
         [TestCase(true, false)]
@@ -291,7 +308,11 @@ namespace MCPForUnityTests.Editor.Helpers
                     // Given an existing snapshot (including its BOM), or an expected absent file.
                     string path = Owned(root, toml ? "client.toml" : "client.json");
                     if (!missing)
-                        File.WriteAllText(path, toml ? "model = \"original\"\r\n" : "{\"model\":\"original\"}\r\n", Encoding.Unicode);
+                        File.WriteAllText(
+                            path,
+                            toml ? "model = \"original\"\r\n" : "{\"model\":\"original\"}\r\n",
+                            toml ? new UTF8Encoding(true) : Encoding.Unicode
+                        );
                     byte[] concurrent = Encoding.UTF8.GetBytes(toml ? "# concurrent\r\nmodel = \"edited\"\r\n" : "{\"model\":\"edited\"}\r\n");
                     File.WriteAllText(path + ".tmp", "unrelated temp");
                     File.WriteAllText(path + ".backup", "unrelated backup");
@@ -318,10 +339,10 @@ namespace MCPForUnityTests.Editor.Helpers
             WithHttpConfiguration(() =>
                 WithOwnedRoot(root =>
                 {
-                    // Given an absent file or an unchanged UTF-16 document with unrelated settings.
+                    // Given an absent file or an unchanged BOM-marked document with unrelated settings.
                     string path = Owned(root, toml ? "client.toml" : "client.json");
                     if (!missing)
-                        File.WriteAllText(path, toml ? "model = \"keep\"\r\n" : "{\"model\":\"keep\"}\r\n", Encoding.Unicode);
+                        File.WriteAllText(path, toml ? "model = \"keep\"\r\n" : "{\"model\":\"keep\"}\r\n", toml ? new UTF8Encoding(true) : Encoding.Unicode);
 
                     // When ordinary configuration merges its owned server entry.
                     Assert.AreEqual("Configured successfully", ConfigureOrdinary(path, toml, null));

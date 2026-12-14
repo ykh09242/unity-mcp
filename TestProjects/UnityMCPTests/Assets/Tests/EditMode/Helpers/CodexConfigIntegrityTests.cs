@@ -11,6 +11,123 @@ namespace MCPForUnityTests.Editor.Helpers
 {
     public class CodexConfigIntegrityTests
     {
+        [TestCase("\n")]
+        [TestCase("\r\n")]
+        public void DottedEnvironmentAndAppendedCommentRetainSource(string newline)
+        {
+            string original = "[mcp_servers.unityMCP]" + newline + "env.FOO='bar' # keep" + newline;
+            var desired = CodexConfigHelper.OwnedEntry(original + "env.SystemRoot='Root'" + newline);
+            string updated = CodexConfigHelper.ReplaceOwnedEntry(original, desired);
+            StringAssert.Contains("env.FOO='bar' # keep" + newline, updated);
+            Assert.AreEqual(updated, CodexConfigHelper.ReplaceOwnedEntry(updated, desired));
+            Assert.AreEqual(original, CodexConfigHelper.RestoreOwnedSource(updated, original, updated));
+            string inline = "[mcp_servers.unityMCP]" + newline + "env = { FOO='bar' }  # keep" + newline;
+            string extended = CodexConfigHelper.ReplaceOwnedEntry(inline, desired);
+            StringAssert.Contains("env = { FOO='bar', ", extended);
+            StringAssert.Contains(" }  # keep" + newline, extended);
+            Assert.AreEqual(extended, CodexConfigHelper.ReplaceOwnedEntry(extended, desired));
+            Assert.AreEqual(inline, CodexConfigHelper.RestoreOwnedSource(extended, inline, extended));
+            const string before = "model='ok'";
+            string written = CodexConfigHelper.ReplaceOwnedEntry(before, desired);
+            string withNote = written + "# EOF note" + newline;
+            Assert.AreEqual(
+                before + (written.EndsWith("\r\n") ? "\r\n" : "\n") + newline + "# EOF note" + newline,
+                CodexConfigHelper.RestoreOwnedSource(written + newline + "# EOF note" + newline, before, written)
+            );
+            Assert.AreEqual(
+                before + (written.EndsWith("\r\n") ? "\r\n" : "\n") + "# EOF note" + newline,
+                CodexConfigHelper.RestoreOwnedSource(withNote, before, written)
+            );
+        }
+
+        [Test]
+        public void GuardedWritePreservesDisplacedPeerAfterSuccessfulReplace()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "mcp-guard-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "client.toml");
+            byte[] before = Encoding.UTF8.GetBytes("original");
+            try
+            {
+                File.WriteAllBytes(path, before);
+                var conflict = Assert.Throws<McpConfigurationHelper.ConfigurationRecoveryException>(() =>
+                    McpConfigurationHelper.WriteAtomicFileCore(path, "after", before, true, null, null, (source, target, backup) =>
+                    {
+                        File.WriteAllText(target, "peer");
+                        File.Replace(source, target, backup);
+                    })
+                );
+                Assert.AreEqual("after", File.ReadAllText(path));
+                string[] saved = Directory.GetFiles(directory, "*.backup");
+                Assert.AreEqual(1, saved.Length);
+                StringAssert.Contains(saved[0], conflict.Message);
+                Assert.AreEqual("peer", File.ReadAllText(saved[0]));
+                Assert.IsEmpty(Directory.GetFiles(directory, "*.tmp"));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [Test]
+        public void ConfigurationDecodingIsStrictForAllWrites()
+        {
+            foreach (
+                var invalid in new[]
+                {
+                    new byte[] { 255 },
+                    new byte[] { 239, 187, 191, 255 },
+                    new byte[] { 255, 254, 65, 0 },
+                    new byte[] { 0, 0, 254, 255 },
+                    new byte[] { 65, 0 },
+                }
+            )
+                Assert.Throws<FormatException>(() => McpConfigurationHelper.DecodeConfiguration(invalid, out _));
+            Assert.AreEqual("A", McpConfigurationHelper.DecodeConfiguration(new byte[] { 239, 187, 191, 65 }, out bool bom));
+            Assert.IsTrue(bom);
+            Assert.AreEqual("A", McpConfigurationHelper.DecodeConfiguration(new byte[] { 65 }, out bom));
+            Assert.IsFalse(bom);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GuardedWriteNeverRecreatesOrOverwritesACompetingTarget(bool fallback)
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "mcp-guard-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "client.toml");
+            byte[] before = Encoding.UTF8.GetBytes("original");
+            try
+            {
+                File.WriteAllBytes(path, before);
+                void Replace(string source, string target, string backup)
+                {
+                    if (fallback)
+                        throw new PlatformNotSupportedException();
+                    File.Delete(target);
+                    throw new FileNotFoundException();
+                }
+                Assert.Catch<IOException>(() =>
+                    McpConfigurationHelper.WriteAtomicFileCore(path, "after", before, true, null, null, Replace, () => File.WriteAllText(path, "peer"))
+                );
+                if (fallback)
+                {
+                    Assert.AreEqual("peer", File.ReadAllText(path));
+                    string[] saved = Directory.GetFiles(directory, "*.backup");
+                    Assert.AreEqual(1, saved.Length);
+                    CollectionAssert.AreEqual(before, File.ReadAllBytes(saved[0]));
+                }
+                else
+                    Assert.IsFalse(File.Exists(path));
+                Assert.IsEmpty(Directory.GetFiles(directory, "*.tmp"));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
         private sealed class TemporaryCodex : CodexMcpConfigurator
         {
             private readonly string path;
@@ -97,10 +214,37 @@ namespace MCPForUnityTests.Editor.Helpers
             }
         }
 
+        [TestCase(
+            "mcp_servers = { unityMCP = { url = 'https://custom.invalid' }, neighbor = { command = 'keep' } }\n",
+            "mcp_servers = { neighbor = { command = 'keep' } }\n"
+        )]
+        [TestCase(
+            "[mcp_servers]\nunityMCP = { url = 'https://custom.invalid' }  # keep\nneighbor = { command = 'keep' }\n",
+            "[mcp_servers]\n  # keep\nneighbor = { command = 'keep' }\n"
+        )]
+        public void Unregister_InlineEntryPreservesSiblingAndTrailingComment(string document, string expected)
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "unity-mcp-codex-unregister-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "config.toml");
+            try
+            {
+                File.WriteAllText(path, document, new UTF8Encoding(false));
+                var configurator = new TemporaryCodex(path);
+                configurator.Unregister();
+                CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(expected), File.ReadAllBytes(path));
+                configurator.Unregister();
+                CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(expected), File.ReadAllBytes(path));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
         [TestCase("model = 'custom'\n[mcp_servers.customUnity]\ncommand = 'uvx'\nargs = []\n", false)]
         [TestCase("model = 'unterminated", true)]
         [TestCase("[mcp_servers]\nunityMCP = false\n", true)]
-        [TestCase("mcp_servers = { unityMCP = { url = 'https://custom.invalid' }, neighbor = { command = 'keep' } }\n", true)]
         public void Unregister_AbsentOrAmbiguousConfigurationPreservesOriginalBytes(string document, bool failure)
         {
             string directory = Path.Combine(Path.GetTempPath(), "unity-mcp-codex-unregister-" + Guid.NewGuid().ToString("N"));

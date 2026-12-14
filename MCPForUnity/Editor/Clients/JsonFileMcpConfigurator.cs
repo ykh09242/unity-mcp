@@ -153,7 +153,7 @@ namespace MCPForUnity.Editor.Clients
                     return client.status;
                 }
 
-                if (hasCommand && !generatedStdio)
+                if (hasCommand && !generatedStdio && !RecognizesStdioStatus(serverConfig))
                 {
                     // An arbitrary executable, wrapper, uv tool run or Python script is a
                     // valid manual stdio entry. Source/version inference cannot validate it.
@@ -325,7 +325,12 @@ namespace MCPForUnity.Editor.Clients
         private string WriteGeneratedConfiguration(string path, GeneratedClientConfigOwnership.AutomaticRefresh automatic = null) =>
             McpConfigurationHelper.WriteMcpConfiguration(path, client, null, automatic, recordOwnership: true);
 
-        internal static bool IsGeneratedStdioEntry(JObject entry)
+        internal static bool IsGeneratedStdioEntry(JObject entry) => MatchesStdioShape(entry, false);
+
+        // Recognizing a generated argument shape for diagnostics never grants rewrite ownership.
+        internal static bool RecognizesStdioStatus(JObject entry) => MatchesStdioShape(entry, true);
+
+        private static bool MatchesStdioShape(JObject entry, bool statusOnly)
         {
             if (
                 entry?["command"]?.Type != JTokenType.String
@@ -347,17 +352,23 @@ namespace MCPForUnity.Editor.Clients
                         && property.Name != "env"
                         && property.Name != "disabled"
                         && property.Name != "enabled"
+                        && !(statusOnly && property.Name == "autoApprove" && property.Value is JArray approvals && approvals.Count == 0)
                     )
             )
                 return false;
             string command = ((string)entry["command"]).Replace('\\', '/');
             command = command.Substring(command.LastIndexOf('/') + 1);
-            if (command != "uvx" && command != "uvx.exe")
+            if (statusOnly)
+                command = command.ToLowerInvariant();
+            bool uv = statusOnly && AssetPathUtility.IsUvExecutable(command);
+            if (!uv && command != "uvx" && command != "uvx.exe")
                 return false;
             if (array.Any(token => token.Type != JTokenType.String))
                 return false;
             string[] args = array.ToObject<string[]>();
-            int index = 0;
+            if (uv && (args.Length < 2 || args[0] != "tool" || args[1] != "run"))
+                return false;
+            int index = uv ? 2 : 0;
             while (index < args.Length && (args[index] == "--no-cache" || args[index] == "--refresh" || args[index] == "--offline"))
                 index++;
             if (index + 1 < args.Length && args[index] == "--python" && args[index + 1] == ">=3.11")
@@ -377,7 +388,15 @@ namespace MCPForUnity.Editor.Clients
                 || source.StartsWith("https://github.com/ykh09242/unity-mcp/archive/", StringComparison.OrdinalIgnoreCase)
                     && source.EndsWith(".zip#subdirectory=Server", StringComparison.Ordinal)
                 || System.Text.RegularExpressions.Regex.IsMatch(source, @"\Ahttps://github\.com/ykh09242/unity-mcp/archive/[0-9a-f]{40}\.zip\z");
-            if (!knownSource)
+            if (
+                statusOnly
+                && index + 1 < args.Length
+                && args[index] == "--with-editable"
+                && args[index + 1] == source
+                && AssetPathUtility.IsLocalServerSource(source)
+            )
+                index += 2;
+            else if (!knownSource)
                 return false;
             if (index + 1 < args.Length && args[index] == "--prerelease" && args[index + 1] == "allow")
                 index += 2;
@@ -385,6 +404,24 @@ namespace MCPForUnity.Editor.Clients
                 return false;
             if (index + 1 < args.Length && args[index] == "--transport" && args[index + 1] == "stdio")
                 index += 2;
+            if (statusOnly)
+            {
+                while (index < args.Length)
+                {
+                    string token = args[index++];
+                    if (token == "--tool-profile" || token == "--tool-groups")
+                    {
+                        // A missing value is a malformed generated option. Keep it on the
+                        // validation path so it cannot be treated as a manual wrapper.
+                        if (index == args.Length)
+                            return true;
+                        index++;
+                    }
+                    else if (!token.StartsWith("--tool-profile=", StringComparison.Ordinal) && !token.StartsWith("--tool-groups=", StringComparison.Ordinal))
+                        return false;
+                }
+                return true;
+            }
             if (
                 index + 1 < args.Length
                 && (
