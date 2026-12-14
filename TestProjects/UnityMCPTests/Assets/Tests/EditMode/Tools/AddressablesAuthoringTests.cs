@@ -693,15 +693,19 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void LargeAddressableGroupCanBeInspectedAndEditedWithoutLosingMembers()
+        public void LargeAddressableGroupCanBeInspectedAndEditedWithoutLosingMembers() => ExerciseCatalog(10000);
+
+        [Test, Explicit("Builds a full native group in a disposable Editor. Synthetic GUIDs isolate metadata work from import costs.")]
+        public void FullCatalogRejectsGrowthAndPreservesExistingEntryEdits() => ExerciseCatalog(AddressablesState.ExplicitEntryLimit);
+
+        private void ExerciseCatalog(int total)
         {
-            const int total = 10000;
             string groupId = (string)Get(first, "m_GUID");
             int existing = ((IEnumerable)Get(first, "entries")).Cast<object>().Count();
             string prefix = "Characters/Localization/AdditionalContent/" + new string('x', 64);
             for (int i = existing; i < total; i++)
             {
-                var item = Invoke(settings, "CreateOrMoveEntry", Guid.NewGuid().ToString("N"), first, false, false);
+                var item = Invoke(settings, "CreateOrMoveEntry", i.ToString("x32"), first, false, false);
                 Invoke(item, "SetAddress", prefix + i, false);
             }
             AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)first);
@@ -717,7 +721,7 @@ namespace MCPForUnityTests.Editor.Tools
             var last = new JObject
             {
                 ["group_guid"] = groupId,
-                ["page_number"] = total / 100,
+                ["page_number"] = (total + 99) / 100,
                 ["page_size"] = 100,
                 ["expected_revision"] = revision,
             };
@@ -726,7 +730,18 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(total, (int)page["data"]["total"]);
             Assert.IsFalse((bool)page["data"]["has_more"]);
             var ids = ((IEnumerable)Get(first, "entries")).Cast<object>().Select(item => (string)Get(item, "guid")).OrderBy(id => id, StringComparer.Ordinal);
-            CollectionAssert.AreEqual(ids.Skip(total - 100), page["data"]["items"].Select(row => (string)row["guid"]));
+            CollectionAssert.AreEqual(ids.Skip((total - 1) / 100 * 100), page["data"]["items"].Select(row => (string)row["guid"]));
+            if (total == AddressablesState.ExplicitEntryLimit)
+            {
+                string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+                string groupPath = AssetDatabase.GetAssetPath((UnityEngine.Object)first);
+                byte[] groupBytes = File.ReadAllBytes(groupPath);
+                var denial = RequestPreview(key, out string destination);
+                StringAssert.Contains("addressables_budget_exceeded", denial.ToString());
+                Assert.IsFalse(File.Exists(destination));
+                CollectionAssert.AreEqual(groupBytes, File.ReadAllBytes(groupPath));
+                Assert.IsFalse(EditorUtility.IsDirty((UnityEngine.Object)first));
+            }
             var edit = new JObject
             {
                 ["entry_guid"] = assetGuid,
@@ -740,7 +755,9 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("owned/large", Get(entry, "address"));
             StringAssert.Contains("stale_addressables_revision", Call("inspect", last).ToString());
             edit["expected_revision"] = result["data"]["revision"];
+            timer.Restart();
             var replay = Call("set_address", edit);
+            TestContext.WriteLine($"Large group {total} replay {timer.ElapsedMilliseconds} ms");
             Assert.IsTrue(replay.Value<bool>("success"), replay.ToString());
             Assert.IsFalse((bool)replay["data"]["changed"]);
         }
