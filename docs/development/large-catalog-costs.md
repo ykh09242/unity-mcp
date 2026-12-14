@@ -18,6 +18,64 @@ The budgets apply independently.
 | Folder expansion | 1,024 folder entries and 131,072 filesystem observations, including metadata. Admission fails on an incomplete key set. A project with mostly implicit entries can hit this limit independently. |
 | Response | 100 rows and 256 KiB. Paged membership limits the response size. Every independent live request still captures the settings. |
 
+## Bulk traversal with a frozen snapshot
+
+For a few rows use live `inspect`. For a complete list, select an explicit Unity project and check `capabilities` for all three snapshot actions. A server and Editor with this feature are both required. If the Editor lacks it, use the existing live pages and restart on a revision mismatch. A snapshot captures one section from a single settings observation. It cannot run preflight, build content or change assets.
+
+1. Call `manage_addressables` with `action=open_snapshot`, `settings_path` and optionally `section` (`entries` by default, `groups`, or `profiles`). A `group_guid` selects a single group's entries. An optional `expected_revision` checks the live capture before retention. The response already contains the first page.
+2. Keep `data.snapshot_id` and `data.revision`. While `data.has_more`, use `read_snapshot` with the same `settings_path`, `snapshot_id`, captured `expected_revision` and `snapshot_offset` set to the returned `next_offset`. Supply neither the section nor the group again. The zero-based offset can also replay a page. Both reads accept a `page_size` from 1 to 100 (default 50). A byte-limited page can be shorter, so never add the requested size yourself. The last `next_offset` is null. Snapshot paging leaves `page_number` at 1.
+3. In a cleanup block call `close_snapshot` with the same `settings_path`, `snapshot_id` and `expected_revision`. It releases the retained buffers. Call all three operations individually. The server refuses a mixed batch before contacting the Editor, including for a peer without native batch admission.
+
+For example, a tool client returning the structured response can consume a group incrementally.
+
+```python
+path = "Assets/AddressableAssetsData/AddressableAssetSettings.asset"
+page = call("manage_addressables", action="open_snapshot", settings_path=path,
+            section="entries", group_guid=group_guid, page_size=100)
+data = require_success(page)["data"]
+handle = dict(settings_path=path, snapshot_id=data["snapshot_id"],
+              expected_revision=data["revision"])
+try:
+    while True:
+        consume(data["items"])
+        if not data["has_more"]:
+            break
+        page = call("manage_addressables", action="read_snapshot", **handle,
+                    snapshot_offset=data["next_offset"], page_size=100)
+        data = require_success(page)["data"]
+finally:
+    call("manage_addressables", action="close_snapshot", **handle)
+```
+
+### Ownership, freshness and limits
+
+- The buffer lives in one Editor domain. MCP uses the server's response ownership scope (principal, resolved project and legacy session when present). Sessionless calls share the principal and project scope on that server. REST needs a separate project-bound execution receipt for each operation, with a distinct request key on the same store. Keep the same interface and owner throughout. The private owner value is derived by the server. Never submit it as a public field.
+- Every page has `frozen=true`, UTC `captured_at` and `expires_at`, a revision, settings identity, build target and selection. Ordinary edits and Undo do not refresh the captured rows. Use a new live inspection before editing. Mutations reject snapshot arguments and independently recapture settings. A retained revision cannot override a stale live revision.
+- Handles expire 30 minutes after capture. Expiry uses elapsed time and is checked on requests and by an Editor update while the store is occupied. Release, domain reload, Editor replacement, a different owner or path, or loss of the settings GUID at that path makes the handle unavailable. On `addressables_snapshot_unavailable`, open a new snapshot and restart the traversal. A wrong revision returns `stale_addressables_revision`. Avoid combining pages across handles.
+- Each owner can retain two snapshots. The Editor allows four total. A selection has a 64 MiB encoded limit. The store charges at most 80 MiB across all selections including fixed metadata allowances, the offset index and full 64 KiB blocks. `retained_bytes` is that snapshot's charge. Existing handles survive a capacity refusal. On `addressables_snapshot_capacity`, release unused snapshots, wait for expiry or request a smaller group. A single row must fit the 252 KiB item budget and the full response must fit 256 KiB.
+- The retained state contains UTF-8 data and offsets. Opening still validates and hashes the full settings graph once. During that operation, Unity and the temporary JSON graph can use considerably more memory than the store limit. Subsequent pages copy only the requested interval and decode it with date parsing disabled, preserving date-like string values. The live and frozen paths share row selection, order and large-group summaries.
+
+### Measured implementation
+
+These are elapsed times inside the Editor with handler calls, conversion, verification and compact row digests. Both workloads first warmed settings with a group read. The tests saved the settings, walked live pages first and then used the public open, read and close operations. Opening includes the first page. The traversal time includes opening and excludes release. Initial asset import, MCP transport and client work are outside the interval.
+
+| Workload | Live pages and time | Frozen pages and time | Open | Retained charge |
+| --- | ---: | ---: | ---: | ---: |
+| 10,000 entries, 9,998 imported files, first run | 100 in 74.972 s | 100 in 1.771 s | 858 ms | 3.99 MiB |
+| Same inputs, final run | 100 in 77.949 s | 100 in 1.854 s | 895 ms | 3.99 MiB |
+| 65,536 entries, synthetic bulk GUIDs, final run | First and last in 14.335 s | 656 in 13.271 s | 7.370 s | 21.47 MiB |
+
+For the imported group all 100 item digests, revision, count, page boundaries and every sorted GUID matched. The final run took about 42 times as long on the live path. For 65,536 entries all 656 pages were compared to the provider's ordered GUID list, and the first and last page digests were compared with live inspection. No full live traversal speedup was measured at that size. The final synthetic run uses 96 padding characters in the addresses to exercise byte exhaustion. Three large handles fit, the fourth hit the byte budget, the first remained readable, and closing one made room for a new snapshot.
+
+| Final run | Managed heap before opening | Largest managed sample after a snapshot page | After collection, held | After release and collection |
+| --- | ---: | ---: | ---: | ---: |
+| 10,000 | 120.17 MiB | 182.34 MiB | 125.51 MiB | 121.28 MiB |
+| 65,536 | 385.23 MiB | 705.11 MiB | 408.63 MiB | 157.55 MiB |
+
+`GC.GetTotalMemory` samples include other managed objects and previously allocated live graphs. In the larger case, the release sample followed the additional capacity checks. Do not attribute the entire heap delta to one handle. External samples of the Editor process taken roughly every 125 ms observed maximum working sets of 2,242 MiB for both imported walks and 1,283 MiB live versus 1,411 MiB frozen for the synthetic case. The same process retained memory between runs. Sampling can miss short peaks. The figures do not isolate native allocations, prove a reduction in peak memory or establish a cold-start or production latency guarantee.
+
+Run [MeasureImportedCatalogSnapshot and MeasureFullCatalogSnapshot](../../TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/AddressablesSnapshotTests.cs) explicitly in a disposable batch-mode EditMode project. The tests log `SNAPSHOT_BENCH`, `SNAPSHOT_RELEASE` and UTC millisecond windows for external process sampling. The full test fills the snapshot store. Use the same Unity and Addressables versions, page size, workload and test order for a repeat.
+
 ## Native measurements
 
 The fixture saved a group, inspected it, compared the last page against the provider's sorted GUIDs, changed a real entry, rejected the old continuation and replayed the edit with its new revision. Timings below are elapsed handler time within the Editor. They exclude initial asset import, an MCP round trip, a content build and the cost of a game loading assets. The edit is a metadata operation with Undo, distinct from saving and rebuilding a catalog.
@@ -43,7 +101,7 @@ Treat these measurements as samples. Concurrent Editor activity, disk cache and 
 - [Metadata edits](../../MCPForUnity/Editor/Tools/Addressables/AddressablesEdit.cs) preserve the original snapshot and an independent pre-Undo capture. The fresh document becomes the expected state. Only the two affected membership lists change on a move. No-op requests still validate identity, collisions and revision. [Registration](../../MCPForUnity/Editor/Tools/Addressables/AddressablesRegistration.cs) inserts into sorted rows and verifies both the initial address and a requested rename. Full structural readback stays in place. The provider and expected row can have different property orders.
 - A complete 50,000-entry walk at 100 rows takes 500 requests. Repeating a 50,000-entry capture 500 times visits 25 million entries before any additional work. Group filtering reduces the amount sent and the number of pages required for a subset. It does not eliminate the live capture.
 
-## Full traversal experiment
+## Earlier full traversal experiment on `991073a8f`
 
 In an isolated, instrumented copy of `991073a8f` with the 10,000-entry imported-file fixture, a warm traversal requested 100 rows at a time with the same group GUID and expected revision. Each live request called the public Unity handler. The comparison took one fresh `Capture`, selected `Rows` once and called `Page` on that same in-memory document. The prototype was read-only. It did not create an export endpoint or keep state in the server. Both timed loops included request construction, response conversion, compact JSON serialization and checks. The second loop also compared the output and checked uniqueness. They ran sequentially in one Editor, live first, with phase timing enabled. Transport, import, provider startup and domain reload were excluded.
 
@@ -57,10 +115,6 @@ In an isolated, instrumented copy of `991073a8f` with the 10,000-entry imported-
 All 100 compact JSON responses matched, totaling 4,203,698 UTF-8 bytes and 10,000 distinct GUIDs. The last page matched the provider. Across the live loop, 44,068 ms went to collecting settings, 4,111 ms to ordering and assembling membership, and 38,208 ms to canonical serialization and hashing. The remaining 1,054 ms included page selection, test checks and logging. The median page took 857.5 ms and the nearest-rank 95th percentile took 989 ms. The single capture and row selection took 953 ms. Repeated collection and hashing accounted for 94% of live time, so optimizing sorting alone would have limited impact on bulk reads. For one page the live path was faster in this sample.
 
 After a real address change, the retained document still returned the prior address. Both a live continuation and an edit using the old revision were refused. A replay with the new revision reported no change. This is why the experiment cannot replace current live reads or authorize edits.
-
-### Recommended next step
-
-Prioritize an explicit read-only export for bulk traversal. Keep the live path for targeted pages and write preconditions. Bind a retained snapshot to its project, settings, caller and revision. Return its identity and capture time on every page. Limit concurrent exports, retained bytes and lifetime, and refuse expired, foreign or unknown identities. Avoid caching on path or timestamp alone. Test unsaved labels, external edits, folder imports, Undo, domain reload, owner changes and expiry between pages. Measure cold and warm latency, time spent blocking the main thread and peak managed and native memory before enabling it. The serialized size alone cannot bound the retained object graph.
 
 ## Shader traversal
 
