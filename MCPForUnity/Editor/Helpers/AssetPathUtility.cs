@@ -84,6 +84,37 @@ namespace MCPForUnity.Editor.Helpers
             return null;
         }
 
+        // Setters, OnValidate and Undo callbacks can dirty another object after admission.
+        // Capture identity before mutation and check the whole file immediately before save.
+        internal static Func<string> CheckBeforeSave(UnityEngine.Object target, ICollection<UnityEngine.Object> owned = null)
+        {
+            string path = AssetDatabase.GetAssetPath(target);
+            bool identified = AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target, out string guid, out long id);
+            return () =>
+            {
+                GetFullAssetPath(path);
+                if (
+                    !identified
+                    || target == null
+                    || AssetDatabase.GetAssetPath(target) != path
+                    || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target, out string currentGuid, out long currentId)
+                    || currentGuid != guid
+                    || currentId != id
+                )
+                    return "The asset identity changed during the edit. Inspect the unsaved change before retrying.";
+                bool UnownedDirty(UnityEngine.Object asset) =>
+                    asset != null && asset != target && (owned == null || !owned.Contains(asset)) && EditorUtility.IsDirty(asset);
+                if (target is GameObject prefab)
+                    foreach (var component in prefab.GetComponentsInChildren<Component>(true))
+                        if (component != null && (UnownedDirty(component) || UnownedDirty(component.gameObject)))
+                            return $"Prefab '{path}' acquired unsaved changes outside the requested components. Review it before saving.";
+                foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
+                    if (UnownedDirty(asset))
+                        return $"Asset '{path}' acquired unsaved sibling edits. The requested change remains in the Editor. Review the file before saving.";
+                return null;
+            };
+        }
+
         internal static string PendingEditsBeforeCopy()
         {
             // CopyAsset may flush dirty persistent assets outside the source and destination.

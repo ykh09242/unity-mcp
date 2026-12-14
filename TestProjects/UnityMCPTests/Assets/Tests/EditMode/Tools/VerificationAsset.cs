@@ -8,6 +8,10 @@ namespace MCPForUnityTests.Editor.Tools
     {
         public UnityEngine.Object reference;
         public int[] values = Array.Empty<int>();
+        internal static Action<VerificationAsset> Validated;
+
+        private void OnValidate() => Validated?.Invoke(this);
+
         public int number;
         public string text;
         public VerificationChoice choice;

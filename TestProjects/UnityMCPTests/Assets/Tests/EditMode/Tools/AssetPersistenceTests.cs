@@ -493,6 +493,84 @@ namespace MCPForUnityTests.Editor.Tools
                 )
             );
 
+        [TestCase("asset")]
+        [TestCase("modify")]
+        [TestCase("overwrite")]
+        public void EditCallbackDoesNotPersistUnownedSibling(string action)
+        {
+            bool patches = action != "asset";
+            string path = folder + "/Callback.asset";
+            var target = ScriptableObject.CreateInstance<VerificationAsset>();
+            AssetDatabase.CreateAsset(target, path);
+            var sibling = ScriptableObject.CreateInstance<VerificationAsset>();
+            sibling.name = "Unowned";
+            sibling.number = 1;
+            AssetDatabase.AddObjectToAsset(sibling, path);
+            EditorUtility.SetDirty(target);
+            AssetDatabase.SaveAssetIfDirty(target);
+            byte[] before = File.ReadAllBytes(path);
+            UndoPropertyModification[] ChangeSibling(UndoPropertyModification[] changes)
+            {
+                foreach (var change in changes)
+                    if (change.currentValue.target == target && change.currentValue.propertyPath == "number")
+                    {
+                        sibling.number = 7;
+                        EditorUtility.SetDirty(sibling);
+                    }
+                return changes;
+            }
+            if (patches)
+                VerificationAsset.Validated = edited =>
+                {
+                    if (ReferenceEquals(edited, target) && edited.number == 9)
+                    {
+                        sibling.number = 7;
+                        EditorUtility.SetDirty(sibling);
+                    }
+                };
+            else
+                Undo.postprocessModifications += ChangeSibling;
+            JObject result;
+            try
+            {
+                var request =
+                    action == "overwrite"
+                        ? new JObject
+                        {
+                            ["action"] = "create",
+                            ["typeName"] = typeof(VerificationAsset).FullName,
+                            ["folderPath"] = folder,
+                            ["assetName"] = "Callback",
+                            ["overwrite"] = true,
+                        }
+                        : new JObject
+                        {
+                            ["action"] = "modify",
+                            ["target"] = new JObject { ["path"] = path },
+                        };
+                request["patches"] = new JArray(new JObject { ["path"] = "number", ["value"] = 9 });
+                result = patches
+                    ? JObject.FromObject(ManageScriptableObject.HandleCommand(request))
+                    : ModifyScriptableFields(path, new JObject { ["number"] = 9 });
+            }
+            finally
+            {
+                VerificationAsset.Validated = null;
+                Undo.postprocessModifications -= ChangeSibling;
+            }
+            Assert.AreEqual(7, sibling.number, result.ToString());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+            Assert.IsTrue(EditorUtility.IsDirty(sibling), result.ToString());
+            Assert.IsTrue(EditorUtility.IsDirty(target));
+            Assert.AreEqual(9, target.number);
+            StringAssert.Contains("unsaved", result.ToString());
+            string copy = folder + "/OnDisk.asset";
+            File.WriteAllBytes(copy, File.ReadAllBytes(path));
+            AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+            var retained = Array.Find(AssetDatabase.LoadAllAssetsAtPath(copy), item => item != null && item.name == "Unowned");
+            Assert.AreEqual(1, ((VerificationAsset)retained).number);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ScriptableObjectDirtyFilePreservesNoOpsAndRefusesWrites(bool dirtySubAsset)

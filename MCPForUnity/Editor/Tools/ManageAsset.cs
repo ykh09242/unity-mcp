@@ -560,6 +560,8 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse($"Failed to load asset at path: {fullPath}");
 
                 AssetPathUtility.GetFullAssetPath(fullPath);
+                var owned = new HashSet<UnityEngine.Object>();
+                var checkBeforeSave = AssetPathUtility.CheckBeforeSave(asset, owned);
                 bool modified = false; // Flag to track if any changes were made
 
                 if (asset is GameObject gameObject)
@@ -575,6 +577,7 @@ namespace MCPForUnity.Editor.Tools
                         if (!(entry.Value is JObject componentProperties) || !componentProperties.HasValues)
                             throw new ArgumentException($"Component '{entry.Name}' must contain a non-empty properties object.");
                         var component = ManagePrefabs.SelectPrefabComponent(entry.Name, components);
+                        owned.Add(component);
                         PrepareObjectProperties(component, componentProperties, assignments);
                     }
                     if (
@@ -602,7 +605,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     // Deprecated: Prefer manage_scriptable_object for robust patching.
                     // Kept for simple property setting fallback on existing assets if manage_scriptable_object isn't used.
-                    return ModifyScriptableObject(fullPath, so, properties);
+                    return ModifyScriptableObject(fullPath, so, properties, checkBeforeSave);
                 }
                 // Example: Modifying TextureImporter settings
                 else if (asset is Texture)
@@ -658,6 +661,8 @@ namespace MCPForUnity.Editor.Tools
                     // Mark the asset as dirty (important for prefabs/SOs) so Unity knows to save it.
                     EditorUtility.SetDirty(asset);
                     // Save only the requested asset file, preserving unrelated dirty assets.
+                    if (checkBeforeSave() is string conflict)
+                        return new ErrorResponse(conflict);
                     AssetDatabase.SaveAssetIfDirty(asset);
                     return SavedAssetResponse(fullPath, $"Asset '{fullPath}' modified successfully.");
                 }
@@ -1138,7 +1143,7 @@ namespace MCPForUnity.Editor.Tools
         }
 #endif
 
-        private static object ModifyScriptableObject(string path, ScriptableObject target, JObject properties)
+        private static object ModifyScriptableObject(string path, ScriptableObject target, JObject properties, Func<string> checkBeforeSave)
         {
             var assignments = new List<(string name, Func<object> get, Action<object> set, object previous, object next)>();
             try
@@ -1165,6 +1170,8 @@ namespace MCPForUnity.Editor.Tools
                 Undo.FlushUndoRecordObjects();
                 AssetPathUtility.GetFullAssetPath(path);
                 EditorUtility.SetDirty(target);
+                if (checkBeforeSave() is string conflict)
+                    return new ErrorResponse(conflict);
                 AssetDatabase.SaveAssetIfDirty(target);
                 return SavedAssetResponse(path, $"Asset '{path}' modified successfully.");
             }

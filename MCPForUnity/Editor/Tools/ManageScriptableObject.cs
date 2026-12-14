@@ -264,6 +264,7 @@ namespace MCPForUnity.Editor.Tools
 
             // GUID-preserving overwrite logic
             bool isNewAsset = true;
+            Func<string> checkBeforeSave = null;
             try
             {
                 if (!overwrite)
@@ -277,6 +278,7 @@ namespace MCPForUnity.Editor.Tools
                         AssetPathUtility.GetFullAssetPath(finalPath);
                         if (AssetPathUtility.PendingAssetEdits(existingAsset) is string pending)
                             throw new InvalidOperationException(pending);
+                        checkBeforeSave = AssetPathUtility.CheckBeforeSave(existingAsset);
                         EditorUtility.CopySerialized(instance, existingAsset);
 
                         // Fix for "Main Object Name does not match filename" warning:
@@ -321,6 +323,7 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse(CodeAssetCreateFailed, new { message = ex.Message, path = finalPath });
             }
 
+            checkBeforeSave ??= AssetPathUtility.CheckBeforeSave(instance);
             string guid = AssetDatabase.AssetPathToGUID(finalPath);
             object patchResults = null;
             var warnings = new List<string>();
@@ -337,7 +340,10 @@ namespace MCPForUnity.Editor.Tools
             {
                 AssetPathUtility.GetFullAssetPath(finalPath);
                 EditorUtility.SetDirty(instance);
-                AssetDatabase.SaveAssetIfDirty(instance);
+                if (checkBeforeSave() is string conflict)
+                    warnings.Add(conflict);
+                else
+                    AssetDatabase.SaveAssetIfDirty(instance);
             }
             catch (Exception exception)
             {
@@ -572,11 +578,14 @@ namespace MCPForUnity.Editor.Tools
         private static ScriptableObject SaveAndImportReplacement(ScriptableObject asset, string path, string guid, string phase)
         {
             Type type = asset.GetType();
+            var checkBeforeSave = AssetPathUtility.CheckBeforeSave(asset);
             EditorUtility.SetDirty(asset);
             BeforeReplacementOperation?.Invoke(phase + "_save");
             GetReplacementFullPath(path);
             // Only this branch uses targeted saving, which does not invoke OnWillSaveAssets.
             // Saving the original backup or unrelated dirty assets would make rollback lossy.
+            if (checkBeforeSave() is string conflict)
+                throw new IOException(conflict);
             AssetDatabase.SaveAssetIfDirty(asset);
             if (EditorUtility.IsDirty(asset))
                 throw new IOException($"Unity did not save the replacement at '{path}'.");
@@ -1404,6 +1413,7 @@ namespace MCPForUnity.Editor.Tools
             var results = new List<object>(patches.Count);
             bool anyCommitted = false;
             // Unity saves the entire asset file, including all its sub-assets.
+            var checkBeforeSave = saveAssets ? AssetPathUtility.CheckBeforeSave(target) : null;
             bool alreadyDirty =
                 saveAssets && AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(target)).Any(asset => asset != null && EditorUtility.IsDirty(asset));
 
@@ -1509,6 +1519,8 @@ namespace MCPForUnity.Editor.Tools
                     EditorUtility.SetDirty(target);
                     if (alreadyDirty)
                         warnings.Add("Changes were applied in the Editor. Save the asset explicitly to include its pre-existing unsaved edits.");
+                    else if (checkBeforeSave?.Invoke() is string conflict)
+                        warnings.Add(conflict);
                     else if (saveAssets)
                         AssetDatabase.SaveAssetIfDirty(target);
                 }
