@@ -123,6 +123,7 @@ namespace MCPForUnity.Editor.Tools.Localization
             if (schema == null || !(bool)Get(schema, "IncludeInBuild") || !(bool)Get(schema, "IncludeGUIDInCatalog"))
                 throw new ArgumentException("The destination group must include its bundle and GUIDs in the catalog.");
 
+            state.RequireRegistrationCapacity(guid);
             state.Entries.TryGetValue(guid, out object registration);
             if (registration != null && ((Object)Get(registration, "parentGroup") != group || (bool)Get(registration, "ReadOnly")))
                 throw new ArgumentException("Select the target's existing writable group to preserve its address and group.");

@@ -192,6 +192,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     var savedState = AddressablesState.Capture(plan.intent);
                     if (EditorUtility.IsDirty(group) || savedState.Revision != appliedRevision)
                         return Report(key, action, plan, "unknown", "The target group did not confirm the saved entry.");
+                    RequirePrefabSlot(savedState, path, plan.guid);
                     plan.stableRevision = StableRevision(savedState);
                     plan.groupFiles = DiskHash(plan.groupPath);
                     plan.cancellationRequested = Read()[key].cancellationRequested;
@@ -257,8 +258,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             string groupId = AddressablesState.Text(intent["group_guid"], "group_guid", 32);
             if (!state.Groups.TryGetValue(groupId, out object group) || (bool)AddressablesState.Get(group, "ReadOnly"))
                 AddressablesState.Fail("prefab_group_unavailable", "A writable existing group is required.");
-            if (state.Document["entries"].Any(row => (string)row["address"] == path))
-                AddressablesState.Fail("prefab_address_conflict", "The planned address is already assigned.");
+            RequirePrefabSlot(state, path, null);
             if (
                 path.Split('/')
                     .Any(segment =>
@@ -285,6 +285,29 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 settingsFiles = DiskHash(settingsPath),
                 stableRevision = StableRevision(state),
             };
+        }
+
+        // The settings revision alone cannot detect a file added under an addressable folder.
+        private static void RequirePrefabSlot(AddressablesState state, string path, string guid)
+        {
+            state.RequireRegistrationCapacity(guid);
+            var keys = AddressablesKeys.Read(state);
+            keys.RequireComplete();
+            if (
+                keys.Keys.Any(key => key.address == path && key.owner != guid)
+                || state.Document["entries"].Any(row => (bool)row["builtin"] && (string)row["address"] == path)
+            )
+                AddressablesState.Fail("prefab_address_conflict", "The planned address is already assigned.");
+            if (
+                guid == null
+                    && state
+                        .Document["entries"]
+                        .Any(row =>
+                            (bool)row["folder"] && !(bool)row["builtin"] && path.StartsWith((string)row["path"] + "/", StringComparison.OrdinalIgnoreCase)
+                        )
+                || guid != null && keys.Keys.Any(key => key.guid == guid && key.owner != guid)
+            )
+                AddressablesState.Fail("addressables_implicit_entry", "An addressable folder would own this prefab. Choose a separate destination.");
         }
 
         private static bool MatchesEntry(Plan plan, AddressablesState state) =>
@@ -326,6 +349,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             }
             if (plan.phase == "registered" && !MatchesEntry(plan, state))
                 return Difference("registered_entry_matches", true, false, "Registered entry group, address or asset path changed.");
+            RequirePrefabSlot(state, path, plan.guid);
             if (plan.phase == "registered" && persistentRevision == null)
                 return null;
             string expected = persistentRevision != null ? plan.stableRevision : plan.revision;
@@ -352,6 +376,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
         {
             if (!MatchesEntry(plan, after))
                 return false;
+            RequirePrefabSlot(after, (string)plan.intent["prefab_path"], plan.guid);
             var added = after.Document["entries"].Single(row => (string)row["guid"] == plan.guid);
             if (added["labels"].HasValues || (bool)added["read_only"])
                 return false;

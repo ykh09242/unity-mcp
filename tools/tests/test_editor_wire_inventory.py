@@ -30,6 +30,24 @@ def test_native_project_uri_producers_share_the_script_encoder():
     assert len(re.findall(r"\buri\s*=\s*ScriptUri\(", source)) == 14
 
 
+def test_addressable_entry_writers_have_an_explicit_capacity_policy():
+    # The public capability binder returns a MethodInfo, including for moves.
+    # Inventory its callers as well as direct and reflected provider calls.
+    writes = re.compile(r"\bCreateOrMoveEntry\b|\bAddressablesCapabilities\s*\.\s*Writer\s*\(")
+    callers = {
+        path.relative_to(EDITOR).as_posix(): len(matches)
+        for path in EDITOR.rglob("*.cs")
+        if (matches := writes.findall(path.read_text(encoding="utf-8-sig")))
+    }
+    assert callers == {
+        "Tools/Addressables/AddressablesCapabilities.cs": 1,  # binding only
+        "Tools/Addressables/AddressablesEdit.cs": 1,  # existing explicit GUID
+        "Tools/Addressables/AddressablesRegistration.cs": 2,  # register and rename
+        "Tools/Addressables/AddressablePrefabWorkflow.cs": 1,
+        "Tools/Localization/LocalizationAssetEdits.cs": 1,
+    }
+
+
 # Explicit top-level JObject reads in annotated handlers. Indirect reads and
 # nested payloads require the separate native parity tests and manual tracing.
 # Exact/handler-owned keys are retained, including the two batch admission checks.

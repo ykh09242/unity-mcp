@@ -604,11 +604,20 @@ namespace MCPForUnityTests.Editor.Tools
 
         private string PreviewPrefab(string key)
         {
+            var preview = RequestPreview(key, out string destination);
+            Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
+            Assert.IsTrue(((JArray)preview["data"]["affected_paths"]).Values<string>().Contains(destination));
+            Assert.IsFalse(File.Exists(destination));
+            return destination;
+        }
+
+        private JObject RequestPreview(string key, out string destination, string targetFolder = null)
+        {
             var ownedScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             StringAssert.StartsWith("McpAddressables_", ownedScene.name);
             ownedScene.name = "McpAddressables_PrefabRecoveryFixture";
-            string source = root + "/Template.prefab",
-                destination = root + "/Result.prefab";
+            string source = root + "/Template.prefab";
+            destination = (targetFolder ?? root) + "/Result.prefab";
             var template = new GameObject("Template");
             try
             {
@@ -621,7 +630,7 @@ namespace MCPForUnityTests.Editor.Tools
             AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)first);
             AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)second);
             AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)settings);
-            var preview = Workflow(
+            return Workflow(
                 key,
                 "preview_prefab",
                 new JObject
@@ -632,10 +641,81 @@ namespace MCPForUnityTests.Editor.Tools
                     ["group_guid"] = (string)Get(first, "m_GUID"),
                 }
             );
-            Assert.IsTrue(preview.Value<bool>("success"), preview.ToString());
-            Assert.IsTrue(((JArray)preview["data"]["affected_paths"]).Values<string>().Contains(destination));
+        }
+
+        [TestCase("preview_prefab")]
+        [TestCase("create_prefab")]
+        [TestCase("register_prefab")]
+        public void PrefabWorkflowRefusesImplicitCollisionBeforeWriting(string stage)
+        {
+            string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            string catalog = root + "/Catalog";
+            var folder = Invoke(settings, "CreateOrMoveEntry", AssetDatabase.CreateFolder(root, "Catalog"), first, false, false);
+            Invoke(folder, "SetAddress", root, false);
+            string collision = catalog + "/Result.prefab";
+            if (stage == "preview_prefab")
+            {
+                var source = new GameObject("Collision");
+                try
+                {
+                    Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(source, collision));
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(source);
+                }
+            }
+            var result = RequestPreview(key, out string destination);
+            if (stage != "preview_prefab")
+            {
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                if (stage == "register_prefab")
+                    Assert.AreEqual("created", (string)Workflow(key, "create_prefab").SelectToken("data.state"));
+                Assert.IsTrue(AssetDatabase.CopyAsset(root + "/Template.prefab", collision));
+                result = Workflow(key, stage);
+            }
+            StringAssert.Contains("prefab_address_conflict", result.ToString());
+            Assert.AreEqual(stage == "register_prefab", File.Exists(destination));
+            Assert.IsFalse(EditorUtility.IsDirty((UnityEngine.Object)first));
+            Assert.IsFalse(((IEnumerable)Get(first, "entries")).Cast<object>().Any(item => (string)Get(item, "address") == destination));
+        }
+
+        [Test]
+        public void PrefabWorkflowDoesNotPromoteAnImplicitChild()
+        {
+            string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            var folder = Invoke(settings, "CreateOrMoveEntry", AssetDatabase.CreateFolder(root, "Output"), first, false, false);
+            Invoke(folder, "SetAddress", "AnotherPrefix", false);
+            var response = RequestPreview(key, out string destination, root + "/Output");
+            StringAssert.Contains("addressables_implicit_entry", response.ToString());
             Assert.IsFalse(File.Exists(destination));
-            return destination;
+            Assert.IsFalse(EditorUtility.IsDirty((UnityEngine.Object)first));
+        }
+
+        [TestCase(4095)]
+        [TestCase(4096)]
+        public void PrefabWorkflowChecksExplicitCapacityBeforeCopy(int count)
+        {
+            string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            int existing = ((IEnumerable)Get(first, "entries")).Cast<object>().Count();
+            for (int i = existing; i < count; i++)
+                Assert.IsNotNull(Invoke(settings, "CreateOrMoveEntry", Guid.NewGuid().ToString("N"), first, false, false));
+            var result = RequestPreview(key, out string destination);
+            if (count == 4096)
+            {
+                StringAssert.Contains("addressables_budget_exceeded", result.ToString());
+                var state = AddressablesState.Capture(new JObject { ["settings_path"] = settingsPath });
+                Assert.DoesNotThrow(() => state.RequireRegistrationCapacity(state.Entries.Keys.First()));
+                Assert.IsFalse(File.Exists(destination));
+                Assert.IsFalse(EditorUtility.IsDirty((UnityEngine.Object)first));
+                return;
+            }
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual("created", (string)Workflow(key, "create_prefab").SelectToken("data.state"));
+            var registered = Workflow(key, "register_prefab");
+            Assert.AreEqual("registered", (string)registered.SelectToken("data.state"), registered.ToString());
+            Assert.AreEqual("registered", (string)Workflow(key, "register_prefab").SelectToken("data.state"));
+            Assert.AreEqual(4096, ((IEnumerable)Get(first, "entries")).Cast<object>().Count());
         }
 
         private static void SendWorkflow(TcpClient peer, string key, string action)

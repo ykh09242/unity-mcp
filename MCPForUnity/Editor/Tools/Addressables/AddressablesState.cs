@@ -139,6 +139,14 @@ namespace MCPForUnity.Editor.Tools.Addressables
 
     internal sealed class AddressablesState
     {
+        internal const int ExplicitEntryLimit = 4096;
+
+        internal void RequireRegistrationCapacity(string guid)
+        {
+            if (Entries.Count >= ExplicitEntryLimit && (guid == null || !Entries.ContainsKey(guid)))
+                Fail("addressables_budget_exceeded", $"Registration would exceed {ExplicitEntryLimit} explicit entries.");
+        }
+
         internal UnityEngine.Object Settings;
         internal object ProfilesObject;
         internal string Version;
@@ -381,12 +389,12 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     ["entry_guids"] = new JArray(),
                 };
                 ((JArray)state.Document["groups"]).Add(groupRow);
-                foreach (object entry in List(Get(group, "entries"), 4096))
+                foreach (object entry in List(Get(group, "entries"), ExplicitEntryLimit))
                 {
                     if (!ReferenceEquals(Get(entry, "parentGroup"), group))
                         Fail("addressables_settings_invalid", "An explicit entry does not belong to its listed group.");
-                    if (state.Entries.Count >= 4096)
-                        Fail("addressables_budget_exceeded", "Settings exceed4096 explicit entries.");
+                    if (state.Entries.Count >= ExplicitEntryLimit)
+                        Fail("addressables_budget_exceeded", $"Settings exceed {ExplicitEntryLimit} explicit entries.");
                     string guid = state.String(Get(entry, "guid"), 64);
                     if (state.Entries.ContainsKey(guid))
                         Fail("addressables_settings_invalid", "Duplicate entry GUID identity.");
