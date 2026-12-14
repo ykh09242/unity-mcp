@@ -100,7 +100,6 @@ namespace MCPForUnity.Editor.Tools.Addressables
             Type entryType = settingsType.Assembly.GetType("UnityEditor.AddressableAssets.Settings.AddressableAssetEntry");
             var register = AddressablesCapabilities.Writer("register_existing", settingsType, entryType, group.GetType(), null);
             var rename = AddressablesCapabilities.Writer("set_address", settingsType, entryType, group.GetType(), null);
-            JObject intended = (JObject)before.Document.DeepClone();
             var row = new JObject
             {
                 ["guid"] = guid,
@@ -113,14 +112,14 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["labels"] = new JArray(),
                 ["dependency_hash"] = AssetDatabase.GetAssetDependencyHash(path).ToString(),
             };
-            var rows = (JArray)intended["entries"];
-            rows.Add(row);
-            intended["entries"] = new JArray(rows.OrderBy(e => (string)e["guid"], StringComparer.Ordinal));
-            var targetGroup = intended["groups"].Single(g => (string)g["guid"] == groupGuid);
-            targetGroup["entry_guids"] = new JArray(targetGroup["entry_guids"].Values<string>().Append(guid).OrderBy(g => g, StringComparer.Ordinal));
             var fresh = AddressablesState.Capture(request);
             if (fresh.Revision != expected || fresh.Settings != before.Settings || AssetDatabase.GUIDToAssetPath(guid) != path)
                 AddressablesState.Fail("stale_addressables_revision", "Settings or asset identity changed during preview checks.");
+            var intended = fresh.Document;
+            var rows = (JArray)intended["entries"];
+            rows.Insert(AddressablesState.GuidIndex(rows, guid), row);
+            var members = (JArray)intended["groups"].Single(g => (string)g["guid"] == groupGuid)["entry_guids"];
+            members.Insert(AddressablesState.GuidIndex(members, guid), guid);
             AddressablesUndoCache.Prepare(before.Settings, "register_existing");
             Undo.IncrementCurrentGroup();
             int undo = Undo.GetCurrentGroup();
@@ -136,7 +135,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                             "addressables_readback_conflict",
                             "Native entry identity changed during registration. Inspect the registered GUID."
                         );
-                    intended["entries"].Single(e => (string)e["guid"] == guid)["address"] = address;
+                    row["address"] = address;
                     rename.Invoke(added, new object[] { address, true });
                     after = Verify(request, intended);
                 }

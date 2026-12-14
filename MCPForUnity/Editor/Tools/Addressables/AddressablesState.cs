@@ -403,6 +403,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["profiles"] = new JArray(),
                 ["variables"] = new JArray(),
             };
+            var members = new Dictionary<string, JArray>(StringComparer.Ordinal);
             foreach (object group in List(Get(settings, "groups"), GroupLimit).Where(g => g != null))
             {
                 if (Get(group, "m_Settings") as UnityEngine.Object != settings)
@@ -441,6 +442,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     ["entry_guids"] = new JArray(),
                 };
                 ((JArray)state.Document["groups"]).Add(groupRow);
+                members.Add(groupId, (JArray)groupRow["entry_guids"]);
                 foreach (object entry in List(Get(group, "entries"), ExplicitEntryLimit))
                 {
                     if (!ReferenceEquals(Get(entry, "parentGroup"), group))
@@ -470,9 +472,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                             ["dependency_hash"] = string.IsNullOrEmpty(assetPath) || builtin ? "" : AssetDatabase.GetAssetDependencyHash(assetPath).ToString(),
                         }
                     );
-                    ((JArray)groupRow["entry_guids"]).Add(guid);
                 }
-                groupRow["entry_guids"] = new JArray(((JArray)groupRow["entry_guids"]).Values<string>().OrderBy(x => x, StringComparer.Ordinal));
             }
             state.Document["labels"] = new JArray(
                 List(AddressablesCompatibility.Labels(settings, action), SettingsLabelLimit)
@@ -520,6 +520,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 foreach (JToken row in ordered)
                     rows.Add(row);
             }
+            // One ordinal sort supplies both the catalog and all group membership lists.
+            foreach (JToken row in state.Document["entries"])
+                members[(string)row["group_guid"]].Add((string)row["guid"]);
             state.Revision = HashSnapshot(state.Document, "addr1:", out state.snapshotBytes);
             return state;
         }
@@ -573,18 +576,30 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return ProfileValue(profile.Value<string>("parent"), variableId, visited);
         }
 
-        internal IList<JToken> Rows(JObject request)
+        // Lower bound in the canonical entry rows or one group's sorted GUID list.
+        internal static int GuidIndex(JArray sorted, string guid)
+        {
+            int low = 0,
+                high = sorted.Count;
+            while (low < high)
+            {
+                int mid = low + (high - low) / 2;
+                var row = sorted[mid];
+                string current = row.Type == JTokenType.String ? (string)row : (string)row["guid"];
+                if (string.CompareOrdinal(current, guid) < 0)
+                    low = mid + 1;
+                else
+                    high = mid;
+            }
+            return low;
+        }
+
+        internal JArray Rows(JObject request)
         {
             string section = request.Value<string>("section") ?? "entries";
             if (section == "groups" || section == "entries")
             {
-                var source = (JArray)Document[section];
-                if (request.Property("group_guid") == null)
-                    return source;
-                string group = Text(request["group_guid"], "group_guid", 32);
-                if (!Groups.ContainsKey(group))
-                    Fail("addressables_group_not_found", "Exact existing group is required.");
-                return source.Where(row => (string)row["group_guid"] == group).ToList();
+                return (JArray)Document[section];
             }
             if (section != "profiles")
                 throw new AddressablesException("invalid_addressables_request", "section must be groups, entries or profiles.");
@@ -618,7 +633,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return summary;
         }
 
-        internal object Page(JObject request, IList<JToken> rows)
+        internal object Page(JObject request, JArray rows)
         {
             string expected = request.Property("expected_revision") == null ? null : Text(request["expected_revision"], "expected_revision", 80);
             int page = Integer(request["page_number"], 1, 1000000),
@@ -627,18 +642,30 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 Fail("invalid_addressables_request", "Continuation pages require expected_revision.");
             if (expected != null && expected != Revision)
                 Fail("stale_addressables_revision", "Settings changed; restart inspection.");
-            long start = (long)(page - 1) * size;
+            int start = (page - 1) * size;
+            JArray members = null;
+            if (request.Property("group_guid") != null)
+            {
+                string group = Text(request["group_guid"], "group_guid", 32);
+                if (!Groups.ContainsKey(group))
+                    Fail("addressables_group_not_found", "Exact existing group is required.");
+                members = (JArray)Document["groups"].Single(g => (string)g["guid"] == group)["entry_guids"];
+            }
+            int total = members?.Count ?? rows.Count;
+            var items = new JArray();
+            for (int i = start; i < total && i < start + size; i++)
+                items.Add(PageRow(rows[members == null ? i : GuidIndex(rows, (string)members[i])]));
             var data = new JObject
             {
                 ["revision"] = Revision,
                 ["package_version"] = Version,
                 ["build_target"] = Document["build_target"],
                 ["settings_identity"] = Document["settings"].DeepClone(),
-                ["total"] = rows.Count,
+                ["total"] = total,
                 ["page_number"] = page,
                 ["page_size"] = size,
-                ["items"] = new JArray(rows.Skip((int)Math.Min(start, rows.Count)).Take(size).Select(PageRow)),
-                ["has_more"] = start + size < rows.Count,
+                ["items"] = items,
+                ["has_more"] = start + size < total,
                 ["content_build_started"] = false,
                 ["limitations"] = new JArray(
                     "Inspection lists explicit entries. Preflight checks derived folder addresses and bounds reference scanning to explicit main assets and prefab components.",

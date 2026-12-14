@@ -18,7 +18,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
             if (expected != before.Revision)
                 AddressablesState.Fail("stale_addressables_revision", "Settings changed; inspect again before authoring.");
             string action = request.Value<string>("action");
-            JObject intended = (JObject)before.Document.DeepClone();
+            Action<JObject> project = null;
             object entry = null,
                 group = null,
                 oldGroup = null;
@@ -32,6 +32,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 profileId = AddressablesState.Text(request["profile_id"], "profile_id", 64);
                 variableName = AddressablesState.Text(request["variable_name"], "variable_name", 128);
                 value = AddressablesState.Text(request["value"], "value", 2048, true);
+                // Only profile data participates in inheritance and token resolution.
+                var intended = new JObject { ["profiles"] = before.Document["profiles"], ["variables"] = before.Document["variables"] };
                 JObject profile = ((JArray)intended["profiles"]).OfType<JObject>().SingleOrDefault(p => p.Value<string>("id") == profileId);
                 JObject variable = ((JArray)intended["variables"]).OfType<JObject>().SingleOrDefault(p => p.Value<string>("name") == variableName);
                 if (profile == null || variable == null)
@@ -48,7 +50,11 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 else
                 {
                     before.RequireReplacement((string)profile["values"][variableId], value);
-                    profile["values"][variableId] = value;
+                    if ((string)profile["values"][variableId] != value)
+                    {
+                        profile["values"][variableId] = value;
+                        project = snapshot => snapshot["profiles"] = intended["profiles"];
+                    }
                 }
                 var proposed = new AddressablesState { Document = intended };
                 affectedProfiles = intended["profiles"]
@@ -84,7 +90,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 oldGroup = AddressablesState.Get(entry, "parentGroup");
                 if ((bool)AddressablesState.Get(entry, "ReadOnly") || (bool)AddressablesState.Get(oldGroup, "ReadOnly"))
                     AddressablesState.Fail("addressables_read_only", "Read-only entries or groups cannot be authored.");
-                JObject row = ((JArray)intended["entries"]).OfType<JObject>().Single(e => e.Value<string>("guid") == guid);
+                int index = AddressablesState.GuidIndex((JArray)before.Document["entries"], guid);
+                JToken row = before.Document["entries"][index];
                 if (action == "set_address")
                 {
                     address = AddressablesState.Text(request["address"], "address");
@@ -92,7 +99,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         AddressablesState.Fail("invalid_addressables_request", "Addressables addresses cannot contain both '[' and ']'.");
                     AddressablesKeys.Read(before, guid, address).RequireAvailable(guid, address);
                     before.RequireReplacement((string)row["address"], address);
-                    row["address"] = address;
+                    if ((string)row["address"] != address)
+                        project = snapshot => snapshot["entries"][index]["address"] = address;
                 }
                 else
                 {
@@ -101,17 +109,19 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         AddressablesState.Fail("addressables_group_not_found", "Exact existing target group is required.");
                     if ((bool)AddressablesState.Get(group, "ReadOnly"))
                         AddressablesState.Fail("addressables_read_only", "Target group is read-only.");
-                    row["group_guid"] = groupGuid;
-                    foreach (JObject g in (JArray)intended["groups"])
-                    {
-                        var ids = ((JArray)g["entry_guids"]).Values<string>().Where(id => id != guid).ToList();
-                        if (g.Value<string>("guid") == groupGuid)
-                            ids.Add(guid);
-                        g["entry_guids"] = new JArray(ids.OrderBy(id => id, StringComparer.Ordinal));
-                    }
+                    string previous = (string)row["group_guid"];
+                    if (previous != groupGuid)
+                        project = snapshot =>
+                        {
+                            snapshot["entries"][index]["group_guid"] = groupGuid;
+                            var source = (JArray)snapshot["groups"].Single(g => (string)g["guid"] == previous)["entry_guids"];
+                            var destination = (JArray)snapshot["groups"].Single(g => (string)g["guid"] == groupGuid)["entry_guids"];
+                            source.RemoveAt(AddressablesState.GuidIndex(source, guid));
+                            destination.Insert(AddressablesState.GuidIndex(destination, guid), guid);
+                        };
                 }
             }
-            if (JToken.DeepEquals(before.Document, intended))
+            if (project == null)
                 return AddressablesState.Bounded(
                     new MCPForUnity.Editor.Helpers.SuccessResponse(
                         "Addressables unchanged",
@@ -155,6 +165,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
             AddressablesState fresh = AddressablesState.Capture(request);
             if (fresh.Revision != expected || fresh.Settings != before.Settings)
                 AddressablesState.Fail("stale_addressables_revision", "Settings or native identity changed before Undo.");
+            // The fresh, verified document is private to this request. Reuse it for
+            // the exact expected state and keep the original snapshot untouched.
+            project(fresh.Document);
             AddressablesUndoCache.Prepare(before.Settings, action);
             int undo = Undo.GetCurrentGroup();
             try
@@ -165,7 +178,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 Undo.RegisterCompleteObjectUndo(targets, "Edit Addressables metadata");
                 mutation.Invoke(mutationTarget, mutationArguments);
                 AddressablesState after = AddressablesState.Capture(request);
-                if (!JToken.DeepEquals(intended, after.Document))
+                if (!JToken.DeepEquals(fresh.Document, after.Document))
                     AddressablesState.Fail(
                         "addressables_readback_conflict",
                         "Native readback changed state beyond the explicit metadata edit. Inspect current state; no unconditional rollback was attempted."
