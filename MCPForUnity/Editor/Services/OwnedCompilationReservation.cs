@@ -18,6 +18,7 @@ namespace MCPForUnity.Editor.Services
             public double Deadline;
             public bool RefreshDecisionPending;
             public bool RefreshCycleObserved;
+            public bool RequestedDuringPlay;
             public bool PipelineFinished;
             public string NativeTaskTermination;
             public string RecoveryReason;
@@ -47,6 +48,7 @@ namespace MCPForUnity.Editor.Services
                     Deadline = state.Deadline,
                     RefreshDecisionPending = state.RefreshDecisionPending,
                     RefreshCycleObserved = state.RefreshCycleObserved,
+                    RequestedDuringPlay = state.RequestedDuringPlay,
                     PipelineFinished = state.PipelineFinished,
                     NativeTaskTermination = state.NativeTaskTermination,
                     RecoveryReason = state.RecoveryReason,
@@ -111,13 +113,22 @@ namespace MCPForUnity.Editor.Services
                     PipelineFinished = finished && restored.PipelineFinished,
                     NativeTaskTermination = finished ? restored.NativeTaskTermination : null,
                     RefreshCycleObserved = restored.RefreshCycleObserved,
+                    RequestedDuringPlay = finished && restored.RequestedDuringPlay,
                     RecoveryReason = recoveryReason,
                     InvocationUncertain = restored.InvocationUncertain,
                 };
             }
         }
 
-        internal string Reserve(string jobId, double deadline, bool refreshing = false)
+        internal bool CanExitPlayMode =>
+            state != null
+            && state.RequestedDuringPlay
+            && !state.RefreshDecisionPending
+            && state.NativeInvocationPending != true
+            && !state.InvocationUncertain
+            && state.Phase is "pending" or "finished";
+
+        internal string Reserve(string jobId, double deadline, bool refreshing = false, bool requestedDuringPlay = false)
         {
             if (state != null)
                 throw new InvalidOperationException("An owned compilation is pending or requires recovery.");
@@ -130,6 +141,7 @@ namespace MCPForUnity.Editor.Services
                 NativeInvocationPending = false,
                 Deadline = deadline,
                 RefreshDecisionPending = refreshing,
+                RequestedDuringPlay = requestedDuringPlay,
             };
             try
             {

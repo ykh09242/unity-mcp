@@ -27,6 +27,114 @@ internal static class Program
 
     private static int RunFixture()
     {
+        foreach (bool finish in new[] { false, true })
+        {
+            Check("immediate import owns and adopts its cycle, finished=" + finish, () =>
+            {
+                var context = new object();
+                AssetDatabase.OnImport = () =>
+                {
+                    Require(Blocked(), "No reservation during immediate import.");
+                    CompilationJobTracker.Reservation.Started(context);
+                    if (finish)
+                        CompilationJobTracker.Reservation.Finished(context);
+                };
+                ManageScriptRefreshHelpers.ImportAndRequestCompile("Assets/One.cs");
+                Require(UnityEditor.Compilation.CompilationPipeline.Requests == 0, "Duplicate compilation after import.");
+                if (!finish)
+                    CompilationJobTracker.Reservation.Finished(context);
+                CompilationJobTracker.Reservation.ObserveQuiescence(true);
+                CompilationJobTracker.Reservation.ObserveQuiescence(true);
+                Require(!Blocked(), "Completed immediate cycle did not settle.");
+            });
+        }
+        Check("immediate request waits for a later start", () =>
+        {
+            ManageScriptRefreshHelpers.ImportAndRequestCompile("Assets/One.cs");
+            CompilationJobTracker.Reservation.ObserveQuiescence(true);
+            CompilationJobTracker.Reservation.ObserveQuiescence(true);
+            Require(AssetDatabase.Imports == 1 && UnityEditor.Compilation.CompilationPipeline.Requests == 1 && Blocked(), "The void request was not retained.");
+        });
+        Check("immediate import failure is not replayed", () =>
+        {
+            AssetDatabase.OnImport = () => throw new InvalidOperationException("failure");
+            try
+            {
+                ManageScriptRefreshHelpers.ImportAndRequestCompile("Assets/One.cs");
+            }
+            catch (InvalidOperationException) { }
+            Require(
+                CompilationJobTracker.Reservation.Blocker(0) == "recovery_required" && UnityEditor.Compilation.CompilationPipeline.Requests == 0,
+                "Lost uncertain native ownership."
+            );
+        });
+        Check("immediate refresh cannot borrow a scheduled callback", () =>
+        {
+            RefreshDebounce.Schedule("Assets/Two.cs", TimeSpan.Zero);
+            try
+            {
+                ManageScriptRefreshHelpers.ImportAndRequestCompile("Assets/One.cs");
+            }
+            catch (InvalidOperationException) { }
+            Require(AssetDatabase.Imports == 0 && CompilationJobTracker.Reservation.State == null, "Pending owner bypassed.");
+            EditorApplication.Tick();
+            Require(AssetDatabase.Imports == 1 && AssetDatabase.LastPath == "Assets/Two.cs", "Scheduled owner was lost.");
+        });
+        Check("immediate import can request compilation before a reentrant queue runs", () =>
+        {
+            AssetDatabase.OnImport = () =>
+            {
+                if (AssetDatabase.Imports == 1)
+                    RefreshDebounce.Schedule("Assets/Two.cs", TimeSpan.Zero);
+            };
+            ManageScriptRefreshHelpers.ImportAndRequestCompile("Assets/One.cs");
+            for (int i = 1; i <= 2; i++)
+            {
+                EditorApplication.Tick();
+                Require(AssetDatabase.Imports == i && UnityEditor.Compilation.CompilationPipeline.Requests == i, "Expected one import and request per owner.");
+                var cycle = new object();
+                CompilationJobTracker.Reservation.Started(cycle);
+                CompilationJobTracker.Reservation.Finished(cycle);
+                CompilationJobTracker.Reservation.ObserveQuiescence(true);
+                CompilationJobTracker.Reservation.ObserveQuiescence(true);
+                EditorApplication.Tick();
+            }
+            Require(!Blocked() && AssetDatabase.LastPath == "Assets/Two.cs" && AssetDatabase.Imports == 2, "Later work was lost or repeated.");
+        });
+        Check("stable play still allows an explicit immediate refresh", () =>
+        {
+            EditorApplication.isPlayingOrWillChangePlaymode = true;
+            ManageScriptRefreshHelpers.ImportAndRequestCompile("Assets/One.cs");
+            Require(AssetDatabase.Imports == 1 && UnityEditor.Compilation.CompilationPipeline.Requests == 1, "Explicit immediate import was dropped.");
+        });
+        Check("exit play can unblock an immediate save without releasing its reservation", () =>
+        {
+            EditorApplication.isPlaying = EditorApplication.isPlayingOrWillChangePlaymode = true;
+            ManageScriptRefreshHelpers.ImportAndRequestCompile("Assets/One.cs");
+            var command = new Newtonsoft.Json.Linq.JObject { ["action"] = "stop" };
+            bool CannotExit() => NativeOperationBarriers.TryGetBlocker("manage_editor", command, out _);
+            Require(!CannotExit() && Blocked(), "An idle deferred compile prevented leaving play mode.");
+            Require(
+                NativeOperationBarriers.TryGetBlocker("manage_editor", new Newtonsoft.Json.Linq.JObject { ["action"] = "pause" }, out _),
+                "Pause bypassed ownership."
+            );
+            EditorApplication.isUpdating = true;
+            Require(CannotExit(), "Importing editor allowed exit.");
+            EditorApplication.isUpdating = false;
+            var cycle = new object();
+            CompilationJobTracker.Reservation.Started(cycle);
+            EditorStateCache.ActualCompiling = true;
+            Require(CannotExit(), "Active pipeline allowed exit.");
+            CompilationJobTracker.Reservation.Finished(cycle);
+            EditorStateCache.ActualCompiling = false;
+            CompilationJobTracker.Reservation.ObserveQuiescence(false);
+            CompilationJobTracker.Reservation.ObserveQuiescence(false);
+            Require(!CannotExit() && Blocked(), "Play exit did not remain available during deferred reload.");
+            EditorApplication.isPlaying = EditorApplication.isPlayingOrWillChangePlaymode = false;
+            Require(CannotExit(), "Exit exception outlived Play Mode.");
+            CompilationJobTracker.Reservation.ObserveQuiescence(true);
+            Require(!Blocked(), "Completed work did not settle after Play Mode.");
+        });
         Check("queued refresh blocks admission before native compilation", () =>
         {
             RefreshDebounce.Schedule("Assets/One.cs", TimeSpan.Zero);
@@ -409,6 +517,7 @@ namespace UnityEditor
         public static event Action quitting;
         public static event Action<PlayModeStateChange> playModeStateChanged;
         public static bool isUpdating,
+            isPlaying,
             isPlayingOrWillChangePlaymode;
         public static double timeSinceStartup => 100;
 
@@ -426,7 +535,7 @@ namespace UnityEditor
         public static void Clear()
         {
             delayCall = null;
-            isPlayingOrWillChangePlaymode = isUpdating = false;
+            isPlayingOrWillChangePlaymode = isPlaying = isUpdating = false;
         }
     }
 
@@ -495,6 +604,11 @@ namespace MCPForUnity.Editor.Tools
         internal static bool Consent = true;
 
         internal static object RequireExplicitConsent() => Consent ? null : new object();
+    }
+
+    internal static class PackageQueryJobStore
+    {
+        internal static bool Has(string id) => false;
     }
 
     internal static class ManagePackages
@@ -585,6 +699,10 @@ namespace MCPForUnity.Editor.Services
 
     internal static class TestJobManager
     {
+        internal static string CurrentJobId => null;
+
+        internal static bool OtherNativeAdmissionBlocked(string startingJobId) => NativeAdmissionBlocked;
+
         internal static NativeRecoveryDetails NativeRecoveryDetails;
         internal static bool HasRunningJob,
             NativeAdmissionBlocked;
@@ -600,7 +718,7 @@ namespace MCPForUnity.Editor.Services.Transport
         internal readonly string Reason;
         internal readonly NativeRecoveryDetails Recovery;
 
-        internal NativeAdmissionBlocker(string reason, bool retryable, NativeRecoveryDetails recovery)
+        internal NativeAdmissionBlocker(string reason, bool retryable, NativeRecoveryDetails recovery = null)
         {
             Reason = reason;
             Recovery = recovery;

@@ -123,6 +123,38 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void DeferredPlayExitUsesTrustedExclusiveAdmissionAndKeepsOtherBarriers()
+        {
+            var state = new NativeBarrierState { OwnedCompilation = "native_job_active", CanExitPlayMode = true };
+            var guard = new NativeCommandArbitrator(
+                (candidate, parameters) =>
+                    NativeOperationBarriers.Evaluate(candidate, parameters, state, out var blocker) ? blocker : (NativeAdmissionBlocker?)null
+            );
+            bool Allowed(string action, bool trusted = true)
+            {
+                var parameters = new JObject { ["action"] = action };
+                var mode = ToolOperationPolicy.Resolve("manage_editor", parameters, trusted).Mode;
+                Assert.AreEqual(ToolOperationMode.Exclusive, mode);
+                string candidate = NativeCommandArbitrator.BarrierCandidate("manage_editor", mode, trusted);
+                bool allowed = guard.TryAcquire(mode, candidate, parameters, null, out var lease, out _);
+                lease?.Dispose();
+                return allowed;
+            }
+            Assert.IsTrue(Allowed("stop"));
+            Assert.IsFalse(Allowed("stop", false));
+            Assert.IsFalse(Allowed("pause"));
+            Assert.IsFalse(Allowed("play"));
+            state.PackageQuery = true;
+            Assert.IsFalse(Allowed("stop"));
+            state.PackageQuery = false;
+            state.PackageQueryRecovery = true;
+            Assert.IsFalse(Allowed("stop"));
+            state.PackageQueryRecovery = false;
+            state.OwnedCompilation = "recovery_required";
+            Assert.IsFalse(Allowed("stop"));
+        }
+
+        [Test]
         public void CallbackCapableDiagnosticsCannotCrossRetainedPackageQuery()
         {
             var state = new NativeBarrierState { PackageQuery = true };

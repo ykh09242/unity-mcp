@@ -17,6 +17,7 @@ namespace MCPForUnity.Editor.Services.Transport
         internal bool RecoveryRequired;
         internal NativeRecoveryDetails RecoveryDetails;
         internal string OwnedCompilation;
+        internal bool CanExitPlayMode;
         internal NativeRecoveryDetails CompilationRecovery;
         internal bool PackageMutation;
         internal bool PackageQuery;
@@ -50,12 +51,13 @@ namespace MCPForUnity.Editor.Services.Transport
         internal static bool TryGetScenarioBlocker(string startingJobId, string suiteChildId, out NativeAdmissionBlocker blocker) =>
             Evaluate(null, null, Capture(startingJobId: startingJobId, suiteChildId: suiteChildId), out blocker);
 
-        // A delayed script import excludes only its queued callback and the exact
-        // compilation reservation it acquired. Every foreign owner still fences it.
-        internal static bool TryGetScriptRefreshBlocker(string generation, out NativeAdmissionBlocker blocker)
+        // Deferred callbacks own their queue. An admitted immediate import
+        // also precedes work queued reentrantly during the native call.
+        internal static bool TryGetScriptRefreshBlocker(string generation, out NativeAdmissionBlocker blocker, bool ignoreQueue = true)
         {
             var state = Capture();
-            state.DeferredScriptRefresh = false;
+            if (ignoreQueue)
+                state.DeferredScriptRefresh = false;
             if (generation != null && CompilationJobTracker.Reservation.State?.Generation == generation && state.OwnedCompilation != "recovery_required")
             {
                 state.OwnedCompilation = null;
@@ -138,6 +140,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     || ProjectAuditorJobs.HasNativeOwner,
                 RecoveryRequired = RequiresRecovery(recovery),
                 RecoveryDetails = recovery,
+                CanExitPlayMode = CompilationJobTracker.Reservation.CanExitPlayMode && EditorApplication.isPlaying,
                 OwnedCompilation = CompilationJobTracker.Reservation.Blocker(EditorApplication.timeSinceStartup),
                 CompilationRecovery = CompilationJobTracker.Reservation.Recovery(EditorApplication.timeSinceStartup),
                 PackageMutation = ManagePackages.HasNativeMutation,
@@ -150,6 +153,20 @@ namespace MCPForUnity.Editor.Services.Transport
 
         internal static bool Evaluate(string commandName, JObject parameters, NativeBarrierState state, out NativeAdmissionBlocker blocker)
         {
+            // Recompile After Finished Playing can require a stop before the
+            // pipeline starts or reload settles. Keep the reservation and all
+            // other barriers, including the actual running pipeline.
+            if (
+                commandName == "manage_editor"
+                && parameters?["action"]?.Type == JTokenType.String
+                && string.Equals((string)parameters["action"], "stop", StringComparison.OrdinalIgnoreCase)
+                && state.CanExitPlayMode
+                && state.OwnedCompilation == "native_job_active"
+            )
+            {
+                state.OwnedCompilation = null;
+                state.CompilationRecovery = null;
+            }
             bool packageCandidate = StartsPackageClient(commandName, parameters);
             string reason =
                 state.RecoveryRequired
@@ -224,7 +241,7 @@ namespace MCPForUnity.Editor.Services.Transport
         {
             // Arbitrary code may call Client too. Ordinary scene/cached reads can continue
             // while a retained read-only UPM request runs; another Client method cannot.
-            if (string.IsNullOrEmpty(commandName) || commandName == "execute_code")
+            if (string.IsNullOrEmpty(commandName) || commandName == "execute_code" || commandName == "manage_editor")
                 return true;
             if (!string.Equals(commandName, "manage_packages", StringComparison.Ordinal))
                 return false;

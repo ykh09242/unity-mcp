@@ -5537,73 +5537,26 @@ namespace MCPForUnity.Editor.Tools
                 return;
             }
 
-            string generation = null;
-            bool nativeInvoked = false;
-            bool nativeInvocationFailed = false;
             lock (_lock)
             {
                 _processing = true;
                 _activePaths = _scheduledPaths.ToArray();
                 _scheduledPaths.Clear();
             }
-            void InvokeNative(Action invocation)
-            {
-                // A refusal before the next call does not invalidate completion
-                // evidence for earlier successful imports in this batch.
-                Revalidate(generation);
-                CompilationJobTracker.Reservation.BeginNative(generation);
-                nativeInvoked = true;
-                try
-                {
-                    invocation();
-                }
-                catch
-                {
-                    nativeInvocationFailed = true;
-                    throw;
-                }
-                CompilationJobTracker.Reservation.NativeReturned(generation);
-            }
             try
             {
-                // Publish native ownership before the first import can trigger compilation.
-                generation = CompilationJobTracker.Reservation.Reserve(Guid.NewGuid().ToString("N"), EditorApplication.timeSinceStartup + 60, refreshing: true);
-                ProcessPending(
-                    p => InvokeNative(() => AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport)),
-                    () =>
-                    {
-                        // An import may already have started (and even finished) the
-                        // owned cycle. Do not enqueue an unobservable second request.
-                        if (!CompilationJobTracker.Reservation.CompleteRefreshDecision(generation))
-                        {
-                            InvokeNative(() => UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilation());
-                        }
-                    },
-                    message => McpLog.Error(message)
+                RunReserved(
+                    (import, compile) => ProcessPending(import, compile, message => McpLog.Error(message)),
+                    ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport,
+                    deferred: true
                 );
             }
             catch (Exception error)
             {
-                McpLog.Error("[ManageScript] Deferred refresh could not acquire native ownership: " + error.Message);
+                McpLog.Error("[ManageScript] Deferred refresh could not acquire or settle native ownership: " + error.Message);
             }
             finally
             {
-                try
-                {
-                    if (generation != null)
-                    {
-                        if (nativeInvocationFailed)
-                            CompilationJobTracker.Reservation.InvocationFailed(generation);
-                        else if (!nativeInvoked)
-                            CompilationJobTracker.Reservation.AbortBeforeStart(generation);
-                        else
-                            CompilationJobTracker.Reservation.CompleteRefreshDecision(generation);
-                    }
-                }
-                catch (Exception error)
-                {
-                    McpLog.Error("[ManageScript] Deferred refresh checkpoint update failed: " + error.Message);
-                }
                 DetachCallback();
                 lock (_lock)
                 {
@@ -5614,14 +5567,80 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static void Revalidate(string generation)
+        internal static void ImportNow(string path, ImportAssetOptions options) =>
+            RunReserved(
+                (import, compile) =>
+                {
+                    import(path);
+                    compile();
+                },
+                options,
+                deferred: false
+            );
+
+        private static void RunReserved(Action<Action<string>, Action> run, ImportAssetOptions options, bool deferred)
         {
-            if (_stopped || EditorApplication.isPlayingOrWillChangePlaymode || ManageScript.RequireExplicitConsent() != null)
-                throw new InvalidOperationException("Deferred script refresh was cancelled before its native invocation.");
+            // Imports can start and finish compilation before returning. Publish
+            // ownership before entering Unity and don't request that cycle twice.
+            var reservation = CompilationJobTracker.Reservation;
+            string generation = reservation.Reserve(
+                Guid.NewGuid().ToString("N"),
+                EditorApplication.timeSinceStartup + 60,
+                refreshing: true,
+                requestedDuringPlay: !deferred && EditorApplication.isPlaying
+            );
+            bool nativeInvoked = false;
+            bool nativeInvocationFailed = false;
+            void InvokeNative(Action invocation)
+            {
+                // A refusal before the next call does not invalidate completion
+                // evidence for earlier successful imports in this batch.
+                // A queue created during this import must wait for our cycle.
+                // Only a queue already present at admission can block this owner.
+                Revalidate(generation, deferred, nativeInvoked);
+                reservation.BeginNative(generation);
+                nativeInvoked = true;
+                try
+                {
+                    invocation();
+                }
+                catch
+                {
+                    nativeInvocationFailed = true;
+                    throw;
+                }
+                reservation.NativeReturned(generation);
+            }
+            try
+            {
+                run(
+                    p => InvokeNative(() => AssetDatabase.ImportAsset(p, options)),
+                    () =>
+                    {
+                        if (!reservation.CompleteRefreshDecision(generation))
+                            InvokeNative(() => UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilation());
+                    }
+                );
+            }
+            finally
+            {
+                if (nativeInvocationFailed)
+                    reservation.InvocationFailed(generation);
+                else if (!nativeInvoked)
+                    reservation.AbortBeforeStart(generation);
+                else
+                    reservation.CompleteRefreshDecision(generation);
+            }
+        }
+
+        private static void Revalidate(string generation, bool deferred, bool alreadyStarted)
+        {
+            if (_stopped || (deferred && EditorApplication.isPlayingOrWillChangePlaymode) || ManageScript.RequireExplicitConsent() != null)
+                throw new InvalidOperationException("Script refresh was cancelled before its native invocation.");
             if (CompilationJobTracker.Reservation.State?.Generation != generation)
-                throw new InvalidOperationException("Deferred script refresh no longer owns its compilation reservation.");
-            if (NativeOperationBarriers.TryGetScriptRefreshBlocker(generation, out var blocker))
-                throw new InvalidOperationException("Deferred script refresh blocked: " + blocker.Reason);
+                throw new InvalidOperationException("Script refresh no longer owns its compilation reservation.");
+            if (NativeOperationBarriers.TryGetScriptRefreshBlocker(generation, out var blocker, ignoreQueue: deferred || alreadyStarted))
+                throw new InvalidOperationException("Script refresh blocked: " + blocker.Reason);
         }
 
         private static void ScheduleTick(TimeSpan window)
@@ -5755,10 +5774,7 @@ namespace MCPForUnity.Editor.Tools
             var opts = ImportAssetOptions.ForceUpdate;
             if (synchronous)
                 opts |= ImportAssetOptions.ForceSynchronousImport;
-            AssetDatabase.ImportAsset(sp, opts);
-#if UNITY_EDITOR
-            UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilation();
-#endif
+            RefreshDebounce.ImportNow(sp, opts);
         }
     }
 }

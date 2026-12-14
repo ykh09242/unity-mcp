@@ -111,7 +111,11 @@ namespace MCPForUnity.Editor.Services.Transport
         // OnEnable/OnValidate or import hooks) that start Client requests. Only audited reads
         // can claim a narrower package candidate while another read-only request is retained.
         internal static string BarrierCandidate(string commandName, ToolOperationMode mode, bool trustedBuiltIn) =>
-            trustedBuiltIn && mode != ToolOperationMode.Exclusive ? commandName : null;
+            // Preserve the built-in editor action for Play exit admission.
+            // It retains the same package-query fence as other exclusive commands.
+            trustedBuiltIn && (mode != ToolOperationMode.Exclusive || commandName == "manage_editor")
+                ? commandName
+                : null;
 
         internal object CaptureStatus()
         {
