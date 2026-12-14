@@ -345,6 +345,10 @@ async def manage_gameobject(
             "message": "Missing required parameter 'action'. Valid actions: create, modify, delete, duplicate, move_relative, look_at, placement. To SEARCH for GameObjects use the find_gameobjects tool. To manage COMPONENTS use the manage_components tool.",
         }
 
+    if action not in {"placement", "duplicate"} and (
+        preview is not None or preview_token is not None
+    ):
+        return {"success": False, "message": "preview and preview_token require placement."}
     if action == "create" and not name:
         return {"success": False, "message": "Action 'create' requires parameter 'name'."}
     # Unity permits 'name' as a target alias only when target is omitted.

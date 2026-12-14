@@ -15,7 +15,11 @@ from models.response_limits import ResponseOwner, response_limit_error, response
 from services.credential_lease import CredentialLeaseError, require_credential_lease
 from services.command_progress import claim_command_progress
 from services.animator_actions import guarded_animator_batch_member
-from services.batch_member_checks import check_batch_members, direct_only_member
+from services.batch_member_checks import (
+    check_batch_members,
+    direct_only_member,
+    refused_member_input,
+)
 from services.batch_preview_receipt import preview_reply_is_exact as _preview_reply_is_exact
 from services.operation_permissions import (
     authorize_remote_operation,
@@ -265,6 +269,9 @@ async def batch_execute(
     await authorize_remote_operation("batch_execute", {"commands": normalized_commands}, ctx=ctx)
     # After authorization, so a denied batch still reports its permission error.
     for index, command in enumerate(normalized_commands):
+        error = refused_member_input(command["tool"], command["params"])
+        if error:
+            raise ValueError(f"Command at index {index}: {error}")
         direct = direct_only_member(command["tool"], command["params"])
         if direct is not None:
             raise ValueError(

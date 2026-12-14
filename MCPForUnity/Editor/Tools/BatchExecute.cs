@@ -198,6 +198,8 @@ namespace MCPForUnity.Editor.Tools
                         return InvalidBatch("Nested batch_execute commands are not allowed.", commandsToken, previewScope: previewScope);
                     else if (entry["params"] is JToken parameters && parameters.Type != JTokenType.Null && parameters is not JObject)
                         error = "Command 'params' must be a JSON object or null when provided.";
+                    else if (entry["params"] is JObject inputs && UnsupportedMember(toolName, inputs) is string reason)
+                        error = reason;
                     else if (
                         string.Equals(toolName, "manage_addressables", StringComparison.OrdinalIgnoreCase)
                         && entry["params"] is JObject member
@@ -592,6 +594,34 @@ namespace MCPForUnity.Editor.Tools
             return true;
         }
 
+        private static string UnsupportedMember(string tool, JObject parameters)
+        {
+            string name = tool.ToLowerInvariant();
+            string source = Capabilities.ToolCapabilityCatalog.GetSource(name) ?? name;
+            string action = parameters["action"]?.ToString().Trim().ToLowerInvariant();
+            bool token = parameters["preview_token"] != null || parameters["previewToken"] != null;
+            if (source == "manage_gameobject" && action != "placement" && (token || parameters["preview"] != null))
+                return "preview and preview_token require placement.";
+            if (source == "manage_ui" && (token || (action != "patch_source" && parameters["preview"] != null)))
+                return "Only patch_source accepts preview. UI does not accept preview_token.";
+            if (
+                source == "manage_physics"
+                && parameters["dimension"] != null
+                && (action == "configure_joint" || action == "remove_joint" || action == "assign_physics_material")
+            )
+                return $"{action} cannot select by dimension.";
+            if (
+                (source == "manage_camera" || source == "manage_scene")
+                && action == "screenshot"
+                && (
+                    string.Equals(parameters["captureSource"]?.ToString().Trim(), "scene_view", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(parameters["capture_source"]?.ToString().Trim(), "scene_view", StringComparison.OrdinalIgnoreCase)
+                )
+            )
+                return "Scene View screenshots require their own deadline. Call the camera tool directly.";
+            return null;
+        }
+
         internal static JObject NormalizeParameterKeys(JObject source, string toolName = null)
         {
             if (source == null)
@@ -603,6 +633,21 @@ namespace MCPForUnity.Editor.Tools
             // A name prefix alone is not evidence that a tool uses a native reader contract.
             if (MCPServiceLocator.ToolDiscovery.GetToolMetadata(toolName ?? "")?.IsBuiltIn != true)
                 return (JObject)source.DeepClone();
+
+            string sourceName = Capabilities.ToolCapabilityCatalog.GetSource(toolName) ?? toolName;
+            // Preserve handler-owned fields, but still compare aliases before dispatch.
+            bool preserveSpelling =
+                sourceName
+                is "manage_ui"
+                    or "manage_navigation"
+                    or "manage_netcode"
+                    or "manage_timeline"
+                    or "manage_sprite"
+                    or "capture_prefab"
+                    or "manage_project_auditor"
+                    or "tail_console"
+                    or "manage_simulation_profiles"
+                    or "manage_verification";
 
             // These handlers own exact keys, including snake_case diagnostics and proof keys.
             // Preserve the direct-call contract instead of applying legacy camelCase conversion.
@@ -657,7 +702,23 @@ namespace MCPForUnity.Editor.Tools
                 }
                 // These otherwise legacy handlers also have exact readers for selected fields.
                 bool exactKey =
-                    toolName == "get_test_job" && property.Name == "page_size"
+                    preserveSpelling
+                    || sourceName == "manage_audio" && property.Name is "mixer_path" or "group_id" or "clear_routing" or "clear_override" or "search_method"
+                    || sourceName == "manage_profiler"
+                        && property.Name
+                            is "snapshot_cursor"
+                                or "search_path"
+                                or "snapshot_path"
+                                or "snapshot_a"
+                                or "snapshot_b"
+                                or "max_objects"
+                                or "name_prefix"
+                                or "session_id"
+                                or "frame_count"
+                                or "warmup_frames"
+                                or "timeout_seconds"
+                                or "include_samples"
+                    || toolName == "get_test_job" && property.Name == "page_size"
                     || string.Equals(toolName, "get_compile_job", StringComparison.OrdinalIgnoreCase)
                         && (property.Name == "compile_id" || property.Name == "observe_source")
                     || string.Equals(toolName, "refresh_unity", StringComparison.OrdinalIgnoreCase)

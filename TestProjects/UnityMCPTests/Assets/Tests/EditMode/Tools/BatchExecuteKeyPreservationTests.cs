@@ -17,6 +17,58 @@ namespace MCPForUnityTests.Editor.Tools
     /// </summary>
     public class BatchExecuteKeyPreservationTests
     {
+        [Test]
+        public void UiCaptureAliasesCannotDisagree()
+        {
+            CommandRegistry.Initialize();
+            var original = JObject.Parse(@"{'capture_id':'A','captureId':'B','cancel_capture':true}");
+            Assert.Throws<System.ArgumentException>(() => BatchExecute.NormalizeParameterKeys(original, "manage_ui"));
+        }
+
+        [TestCase("manage_sprite", "filter_mode")]
+        [TestCase("manage_sprite", "base_name")]
+        [TestCase("manage_audio", "mixer_path")]
+        [TestCase("manage_profiler", "snapshot_cursor")]
+        [TestCase("manage_profiler", "warmup_frames")]
+        [TestCase("capture_prefab", "prefab_path")]
+        [TestCase("tail_console", "tail_cursor")]
+        [TestCase("manage_project_auditor", "audit_id")]
+        [TestCase("manage_simulation_profiles", "profile_revision")]
+        [TestCase("manage_verification", "expected_hash")]
+        public void ExactFieldsKeepTheirWireSpelling(string tool, string key)
+        {
+            CommandRegistry.Initialize();
+            var original = new JObject { [key] = "value" };
+            Assert.IsTrue(JToken.DeepEquals(original, BatchExecute.NormalizeParameterKeys(original, tool)));
+        }
+
+        [TestCase("manage_ui")]
+        [TestCase("ui_source")]
+        [TestCase("manage_navigation")]
+        [TestCase("manage_timeline")]
+        [TestCase("manage_netcode")]
+        public void ExactReaderContractsPreserveSelectors(string tool)
+        {
+            CommandRegistry.Initialize();
+            var original = JObject.Parse(@"{'scene_handle':17,'job_id':'b','preview_id':'p','page_size':3,'verify_target':'Absent','strict_style':true}");
+            Assert.IsTrue(JToken.DeepEquals(original, BatchExecute.NormalizeParameterKeys(original, tool)));
+        }
+
+        [TestCase("manage_gameobject", "delete", "preview", "true")]
+        [TestCase("manage_ui", "delete", "preview", "false")]
+        [TestCase("manage_physics", "remove_joint", "dimension", "2d")]
+        [TestCase("manage_scene", " screenshot ", "captureSource", " scene_view ")]
+        [TestCase("manage_camera", "screenshot", "capture_source", "scene_view")]
+        public void UnsupportedMemberStopsTheEntireBatch(string tool, string action, string key, string value)
+        {
+            CommandRegistry.Initialize();
+            var args = new JObject { ["action"] = action, [key] = value };
+            var commands = new JArray(new JObject { ["tool"] = tool, ["params"] = args });
+            var result = JObject.FromObject(BatchExecute.HandleCommand(new JObject { ["commands"] = commands }).GetAwaiter().GetResult());
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("validation", result.ToString().ToLowerInvariant());
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void SelectedComponentProperty(bool batch)
@@ -140,14 +192,16 @@ namespace MCPForUnityTests.Editor.Tools
                 }
                 var functional = SendMediaBatch("manage_cameras", new JObject { ["action"] = "list_cameras", ["include_image"] = false });
                 CollectionAssert.AreEqual(new[] { "include_image" }, functional.SelectToken("data.ignored").ToObject<string[]>());
-                var invalidTimeout = SendMediaBatch(
-                    "manage_camera",
-                    new JObject
-                    {
-                        ["action"] = "screenshot",
-                        ["capture_source"] = "scene_view",
-                        ["timeout_seconds"] = 0,
-                    }
+                // Scene View admission is direct-only. Preserve the native timeout diagnostic separately.
+                var invalidTimeout = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.Cameras.ManageCamera.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "screenshot",
+                            ["capture_source"] = "scene_view",
+                            ["timeout_seconds"] = 0,
+                        }
+                    )
                 );
                 var conflicting = JObject.FromObject(
                     MCPForUnity.Editor.Tools.Cameras.ManageCamera.HandleCommand(

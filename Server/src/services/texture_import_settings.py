@@ -5,6 +5,19 @@ import json
 from typing import Any, Final
 
 
+def integer_pixel(value: Any) -> list[int] | None:
+    """Integer RGB(A) pixel arrays are bytes, including channels whose value is one."""
+    if (
+        isinstance(value, (tuple, list))
+        and len(value) in (3, 4)
+        and all(type(c) is int for c in value)
+    ):
+        if any(c < 0 or c > 255 for c in value):
+            raise ValueError("Integer pixel channels must be between 0 and 255.")
+        return list(value) if len(value) == 4 else [*value, 255]
+    return None
+
+
 IMPORT_FIELD_NAMES: Final = {
     "texture_type": "textureType",
     "texture_shape": "textureShape",

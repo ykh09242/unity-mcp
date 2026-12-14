@@ -19,6 +19,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             var p = new ToolParams(@params);
             string action = p.Get("action")?.ToLowerInvariant();
 
+            if (@params["dimension"] != null && (action == "remove_joint" || action == "configure_joint" || action == "assign_physics_material"))
+                return new ErrorResponse($"{action} cannot select by dimension. Verify the target and omit dimension.");
             if (string.IsNullOrEmpty(action))
                 return new ErrorResponse("'action' parameter is required.");
 

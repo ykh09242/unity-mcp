@@ -15,6 +15,7 @@ from services.registry.action_contracts import used_by_actions
 from services.registry import mcp_for_unity_tool
 from services.texture_actions import IMAGE_GENERATORS, checked_texture_parameters
 from services.texture_import_settings import (
+    integer_pixel,
     IMPORT_FIELD_NAMES as _IMPORT_FIELD_NAMES,
     finalize_import_settings,
 )
@@ -185,6 +186,13 @@ def _normalize_pixels(
 
         normalized = []
         for i, pixel in enumerate(value):
+            try:
+                byte_pixel = integer_pixel(pixel)
+            except ValueError as exc:
+                return None, f"pixels[{i}]: {exc}"
+            if byte_pixel is not None:
+                normalized.append(byte_pixel)
+                continue
             parsed, error = _normalize_color_int(pixel)
             if error:
                 return None, f"pixels[{i}]: {error}"

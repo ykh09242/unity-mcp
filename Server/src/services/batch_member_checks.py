@@ -22,12 +22,49 @@ DIRECT_ONLY_READS = frozenset(
 )
 
 
+def refused_member_input(tool, params):
+    if not isinstance(tool, str) or not isinstance(params, dict):
+        return None
+    tool = tool.lower()
+    source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
+    action = str(params.get("action", "")).lower()
+    if (
+        source == "manage_gameobject"
+        and action != "placement"
+        and {"preview", "previewToken", "preview_token"}.intersection(params)
+    ):
+        return "preview and preview_token require placement."
+    if source == "manage_ui" and (
+        ("preview" in params and action != "patch_source")
+        or {"previewToken", "preview_token"}.intersection(params)
+    ):
+        return "Only patch_source accepts preview. UI does not accept preview_token."
+    if (
+        source == "manage_physics"
+        and "dimension" in params
+        and action in {"remove_joint", "configure_joint", "assign_physics_material"}
+    ):
+        return f"{action} cannot select by dimension."
+    return None
+
+
 def direct_only_member(tool: object, params: object) -> str | None:
     """Name a batch member that must be called on its own, if any."""
     action = params.get("action") if isinstance(params, dict) else None
     if not isinstance(tool, str) or not isinstance(action, str):
         return None
-    action = action.lower()
+    action = action.strip().lower()
+    tool = tool.lower()
+    source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
+    if (
+        source in {"manage_camera", "manage_scene"}
+        and action == "screenshot"
+        and any(
+            str(params.get(key, "")).strip().lower() == "scene_view"
+            for key in ("capture_source", "captureSource")
+        )
+    ):
+        return f"{tool} {action} (Scene View has an independent deadline)"
     if (tool, action) in DIRECT_ONLY_READS or any(
         tool == feature.name
         and action in feature.native_actions

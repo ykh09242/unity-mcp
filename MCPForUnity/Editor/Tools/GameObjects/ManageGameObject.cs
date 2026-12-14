@@ -79,6 +79,12 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 return new ErrorResponse("Action parameter is required.");
             }
 
+            if (
+                action != "placement"
+                && action != "duplicate"
+                && (@params["preview"] != null || @params["previewToken"] != null || @params["preview_token"] != null)
+            )
+                return new ErrorResponse("preview and preview_token require placement.");
             // Parameters used by various actions
             JToken targetToken = @params["target"]; // Can be string (name/path) or int (instanceID)
             string name = @params["name"]?.ToString();

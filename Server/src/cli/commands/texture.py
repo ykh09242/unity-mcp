@@ -12,7 +12,7 @@ from cli.utils.output import format_output, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.input_errors import CLIInputError
 from cli.utils.parsers import parse_json_or_exit as try_parse_json
-from services.texture_import_settings import finalize_import_settings
+from services.texture_import_settings import finalize_import_settings, integer_pixel
 
 
 _TEXTURE_TYPES = {
@@ -169,7 +169,9 @@ def _normalize_pixels(value: Any, width: int, height: int, context: str) -> list
         expected_count = width * height
         if len(value) != expected_count:
             raise ValueError(f"{context} must have {expected_count} entries, got {len(value)}")
-        return [_normalize_color(pixel, f"{context} pixel") for pixel in value]
+        return [
+            integer_pixel(pixel) or _normalize_color(pixel, f"{context} pixel") for pixel in value
+        ]
     raise ValueError(f"{context} must be a list or base64 string")
 
 

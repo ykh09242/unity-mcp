@@ -86,7 +86,10 @@ namespace MCPForUnity.Editor.Helpers
             if (strict != null && strict.Type != JTokenType.Boolean)
                 throw new Failure("invalid_selection", "strict_selection must be a boolean when supplied.");
             JToken id = Alias(parameters, "componentInstanceID", "component_instance_id");
-            return (strict?.Value<bool>() ?? false) || HasValue(id) || (indexIsNew && HasValue(Alias(parameters, "componentIndex", "component_index")));
+            Alias(parameters, "componentType", "component_type");
+            Alias(parameters, "searchMethod", "search_method");
+            JToken index = Alias(parameters, "componentIndex", "component_index");
+            return (strict?.Value<bool>() ?? false) || HasValue(id) || (indexIsNew && HasValue(index));
         }
 
         internal static int? Index(JToken token)

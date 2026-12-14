@@ -72,13 +72,14 @@ PanelSettings keep drawing on screen and a later save cannot persist the render
 target. Every capture releases its render target when it finishes, so a later
 call never reads pixels painted for an earlier one. An immediate image is still
 not proof of the current UI. Use `warmup_updates` when the
-image must include painted content. Deferred warmup marks the panel dirty when it
-restores the target, because other commands or a save can run during warmup.
+image must include painted content. Deferred warmup leaves the PanelSettings target in place.
+Readback temporarily changes the runtime panel and restores its previous state in a finally block.
 
 The UXML `path` form renders through an unsaved copy of the first PanelSettings
 under `Assets` by path (or a new unsaved one), so no project PanelSettings or live
-UI is retargeted and its render target is never written to the project. A component target writes a render target asset under `Assets/UI`
-for the duration of the call and deletes it before the call, or the deferred capture, completes.
+UI is retargeted and its render target is never written to the project. Immediate component capture uses a temporary asset under `Assets/UI` for the call.
+Deferred component capture uses a transient render target and restores the panel on completion or cancellation.
+In Play mode, omit the UXML path. The full Game View cannot establish which UXML source produced its pixels.
 
 To wait before a single readback, supply `warmup_updates` from **1 to 4** on the
 start request. It returns `capture_id`; poll or cancel that ID exactly as above.
@@ -88,12 +89,9 @@ Game view, or promise a completed UI repaint. A zero-alpha result is successful.
 Play-mode starts require zero warmup updates because their existing coroutine
 already waits for the end of a frame.
 
-The panel binding remains owned during warmup. Cancellation, expiry, mode changes,
-reload and shutdown release its temporary resources. After deferred readback, the
-previous target is restored if the panel still points to the owned target. An
-external replacement is preserved and causes that capture to fail instead of
-reading another owner's image. The per-frame dimension limits apply; no render
-target outlives its capture. Completed image retention remains 30 seconds.
+Cancellation, expiry, mode changes, reload and shutdown release the temporary
+resources. The per-frame dimension limits apply. Completed images remain available
+for 30 seconds.
 
 ## Readiness and image evidence
 

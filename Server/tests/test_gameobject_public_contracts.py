@@ -399,7 +399,7 @@ def test_gameobject_registered_sdk_vectors_flags_and_preflight(tmp_path):
                                 result = await client.call_tool('manage_gameobject', payload)
                                 actual = requests[before:]
                                 domain = [row for row in actual if row[1] == 'manage_gameobject']
-                                expected_wire = {**wire, 'world_space': wire.get('world_space', True)}
+                                expected_wire = {**wire, 'world_space': wire.get('world_space', True)} if wire.get('action') == 'move_relative' else wire
                                 label = mode + repr(payload) + str(failed) + str(wrapped)
                                 check(result.structured_content == expected, 'native response ' + label)
                                 check(domain == [('Project@fixture', 'manage_gameobject', expected_wire)],

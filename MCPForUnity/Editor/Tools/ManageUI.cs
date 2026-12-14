@@ -53,6 +53,8 @@ namespace MCPForUnity.Editor.Tools
         public static object HandleCommand(JObject @params)
         {
             string action = @params["action"]?.ToString()?.ToLowerInvariant();
+            if ((action != "patch_source" && @params["preview"] != null) || @params["previewToken"] != null || @params["preview_token"] != null)
+                return new ErrorResponse("Only patch_source accepts preview. UI does not accept preview_token.");
             if (string.IsNullOrEmpty(action))
             {
                 return new ErrorResponse("Action is required");
@@ -1937,6 +1939,8 @@ namespace MCPForUnity.Editor.Tools
             if (maxResolution == 0)
                 maxResolution = 640;
 
+            if (!string.IsNullOrEmpty(target) && !string.IsNullOrEmpty(uxmlPath))
+                return new ErrorResponse("Choose either a component target or a UXML path.");
             if (string.IsNullOrEmpty(target) && string.IsNullOrEmpty(uxmlPath))
             {
                 return new ErrorResponse("Either 'target' (GameObject with UIDocument or PanelRenderer) or 'path' (UXML asset path) is required.");
@@ -1978,6 +1982,8 @@ namespace MCPForUnity.Editor.Tools
             // Each start returns an operation ID; only that ID may poll or cancel its result.
             if (Application.isPlaying)
             {
+                if (!string.IsNullOrEmpty(uxmlPath))
+                    return new ErrorResponse("A UXML path requires Edit mode. Play mode captures the entire Game View.");
                 var request = new PendingUICapture(@params, targetUI, renderComponentType, resolvedFolderSpec);
                 int captureGeneration = BeginPendingCapture();
                 s_pendingCaptureRequest = request;

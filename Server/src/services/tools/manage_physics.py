@@ -204,6 +204,15 @@ async def manage_physics(
     """Manage 3D and 2D physics: settings, collision matrix, materials, joints, queries, validation, simulation."""
 
     action_lower = action.lower()
+    if dimension is not None and action_lower in {
+        "remove_joint",
+        "configure_joint",
+        "assign_physics_material",
+    }:
+        return {
+            "success": False,
+            "message": f"{action_lower} infers the component dimension. Omit dimension and verify the target first.",
+        }
     if action_lower in {"overlap", "raycast_all"} and max_results is not None:
         if type(max_results) is not int or not 1 <= max_results <= 1000:
             return {"success": False, "message": "max_results must be an integer from 1 to 1000."}

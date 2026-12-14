@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, MISSING
 
 from models.ui_layout_diagnostics import validate_ui_layout_diagnostics
 
@@ -174,7 +174,7 @@ async def manage_ui(
     path: Annotated[
         str,
         "Assets-relative path (e.g., 'Assets/UI/MainMenu.uxml' or 'Assets/UI/Styles.uss'). "
-        "For render_ui: optional UXML path to render directly without a scene GameObject.",
+        "For render_ui: Edit mode only. Renders UXML directly without a scene GameObject.",
     ]
     | None = None,
     contents: Annotated[
@@ -196,7 +196,8 @@ async def manage_ui(
             strict=True,
             description="patch_source: true (default) returns SHA256 and exact value edits without writing. False persists source and reimports; live view refresh is separate.",
         ),
-    ] = True,
+    ]
+    | MISSING = MISSING,
     expected_source_hash: Annotated[
         str | None,
         "patch_source apply requires source_hash from preview. Detects changed source before write. UTF8 files <=8 MiB; preserves BOM, surrounding bytes and .meta.",
@@ -453,6 +454,8 @@ async def manage_ui(
     ] = False,
 ) -> dict[str, Any]:
     action_lower = action.lower()
+    if action_lower == "patch_source" and preview is MISSING:
+        preview = True
     if verify_target is not None:
         if (
             action_lower not in {"create", "update", "link_stylesheet", "patch_source"}
@@ -505,7 +508,7 @@ async def manage_ui(
         source_selector is not None
         or source_changes is not None
         or expected_source_hash is not None
-        or preview is not True
+        or preview is not MISSING
     ):
         return {"success": False, "message": "Source patch parameters require patch_source."}
     if type(strict_style) is not bool:
@@ -607,6 +610,8 @@ async def manage_ui(
             return {"success": False, "message": str(exc)}
 
     if action_lower == "render_ui":
+        if path and target is not None:
+            return {"success": False, "message": "Choose either a component target or a UXML path."}
         render_error = render_dimensions_error(
             1920 if width is None else width,
             1080 if height is None else height,

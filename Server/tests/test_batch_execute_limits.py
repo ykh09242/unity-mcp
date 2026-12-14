@@ -53,7 +53,9 @@ async def test_script_verification_capacity_precedes_writes(
                 "params": {
                     "action": "edit",
                     "name": "Script0",
-                    "path": "Assets/Scripts/Script0.cs",
+                    # A matching .cs suffix also denotes a genuine directory and
+                    # consumes a separate verification slot until native resolution.
+                    "path": "Assets/Scripts",
                 },
             },
             {"tool": "manage_script", "params": {"action": "read", "name": "Other"}},
@@ -77,7 +79,7 @@ async def test_script_verification_capacity_precedes_writes(
         (("Runner", "Scripts"), ("Runner", "Assets/scripts")),
         (("Runner", "Scripts"), ("runner", "Scripts")),
         (("Runner", "Assets/Scripts/Runner.cs"), ("runner", r"Assets\Scripts\runner.cs")),
-        (("Runner", "Scripts"), ("runner", r"Other\runner.cs")),
+        (("Runner", "Scripts"), ("runner", r"Scripts\runner.cs")),
         (("Runner", "Scripts"), ("Runner", "C:/Project/Assets/scripts/Runner.cs")),
         (("Runner", "C:/Project/Assets/./Scripts"), ("Runner", "scripts")),
         (("Runner", "/project/Assets/tmp/../Scripts"), ("Runner", "scripts")),
@@ -94,6 +96,17 @@ async def test_case_ambiguous_script_verification_precedes_writes(
     with pytest.raises(ValueError, match="differ only in case"):
         await batch_module.batch_execute(Context("A@hash-a"), commands, verification="scripts")
     assert sends == []
+
+
+@pytest.mark.asyncio
+async def test_distinct_legacy_parent_is_not_a_case_alias(batch_module, monkeypatch):
+    sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 1000})
+    commands = [
+        {"tool": "manage_script", "params": {"action": "update", "name": n, "path": p}}
+        for n, p in (("Runner", "Scripts"), ("runner", r"Other\runner.cs"))
+    ]
+    await batch_module.batch_execute(Context("A@hash-a"), commands, verification="scripts")
+    assert sends[-1][1] == "batch_execute"
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,51 @@ asset = importlib.import_module("services.tools.manage_asset")
 physics = importlib.import_module("services.tools.manage_physics")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preview", [True, False])
+async def test_preview_requires_an_action_that_will_consume_it(monkeypatch, preview):
+    from services.tools.manage_gameobject import manage_gameobject
+    from services.tools.manage_ui import manage_ui
+    from services.batch_member_checks import refused_member_input, direct_only_member
+
+    for tool in (manage_gameobject, manage_ui):
+        result = await tool(None, "delete", target="Body", preview=preview)
+        assert (
+            not result["success"]
+            and "preview" in result["message"].lower()
+            or (not result["success"] and "patch_source" in result["message"])
+        )
+    for name in ("manage_gameobject", "gameobject_edit", "manage_ui"):
+        assert refused_member_input(name, {"action": "delete", "preview": preview})
+        assert not refused_member_input(name, {"action": "delete"})
+    assert direct_only_member(
+        "manage_camera", {"action": "screenshot", "captureSource": "scene_view"}
+    )
+    assert not direct_only_member("manage_camera", {"action": "screenshot"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["configure_joint", "remove_joint", "assign_physics_material"])
+async def test_unsupported_dimension_refused_before_lookup(bridge, action):
+    from services.batch_member_checks import refused_member_input
+
+    for dimension in ("2d", "3d"):
+        args = {"action": action, "dimension": dimension, "target": "Body", "component_index": 0}
+        assert refused_member_input("manage_physics", args)
+        result = await physics.manage_physics(None, **args)
+        assert not result["success"] and "dimension" in result["message"]
+    bridge.assert_not_awaited()
+
+
+def test_rgb_integer_pixels_are_bytes_even_at_one():
+    from cli.commands.texture import _normalize_pixels as cli_pixels
+
+    pixels = [[255, 0, 0, 255], [0, 0, 0, 1], [1, 2, 1], [0.0, 1.0, 0.0, 1.0]]
+    expected = [pixels[0], pixels[1], [1, 2, 1, 255], [0, 255, 0, 255]]
+    assert texture._normalize_pixels(pixels, 2, 2) == (expected, None)
+    assert cli_pixels(pixels, 2, 2, "region") == expected
+
+
 @pytest.fixture
 def bridge(monkeypatch):
     calls = AsyncMock(return_value={"success": True})
