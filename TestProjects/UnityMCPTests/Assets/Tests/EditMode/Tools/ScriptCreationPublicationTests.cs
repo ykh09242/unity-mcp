@@ -15,6 +15,64 @@ namespace MCPForUnityTests.Editor.Tools
     public class ScriptCreationPublicationTests
     {
         [Test]
+        public void DeleteInLigatureDirectoryPreservesTheDistinctParentAndMeta()
+        {
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("manage_script");
+            string folder = "Assets/ScriptIdentity_" + Guid.NewGuid().ToString("N");
+            string parent = folder + "/ffi.cs";
+            string nested = folder + "/\uFB03.cs";
+            string child = nested + "/ffi.cs";
+            Assert.IsFalse(Directory.Exists(folder));
+            AssetDatabase.CreateFolder("Assets", Path.GetFileName(folder));
+            try
+            {
+                AssetDatabase.CreateFolder(folder, "\uFB03.cs");
+                File.WriteAllText(parent, "// parent");
+                File.WriteAllText(child, "// child");
+                AssetDatabase.ImportAsset(parent, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ImportAsset(child, ImportAssetOptions.ForceSynchronousImport);
+                byte[] source = File.ReadAllBytes(parent);
+                byte[] meta = File.ReadAllBytes(parent + ".meta");
+                string guid = AssetDatabase.AssetPathToGUID(parent);
+                Assert.IsNotEmpty(guid);
+                Assert.IsTrue(File.Exists(child + ".meta"));
+                var invalid = JObject.FromObject(
+                    ManageScript.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "delete",
+                            ["name"] = true,
+                            ["path"] = nested,
+                        }
+                    )
+                );
+                Assert.IsFalse(invalid.Value<bool>("success"));
+                StringAssert.Contains("string", invalid.ToString());
+                var result = JObject.FromObject(
+                    ManageScript.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "delete",
+                            ["name"] = "ffi",
+                            ["path"] = nested + "/",
+                        }
+                    )
+                );
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.AreEqual(child, (string)result["data"]["path"]);
+                Assert.IsFalse(File.Exists(child));
+                Assert.IsFalse(File.Exists(child + ".meta"));
+                CollectionAssert.AreEqual(source, File.ReadAllBytes(parent));
+                CollectionAssert.AreEqual(meta, File.ReadAllBytes(parent + ".meta"));
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(parent));
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
         public void DeleteRefreshFailure_RetainsCommittedDeletionWithoutReplayingTrash()
         {
             string folder = "Assets/DeletePublication_" + Guid.NewGuid().ToString("N");

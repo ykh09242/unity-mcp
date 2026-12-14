@@ -479,6 +479,20 @@ def install_http_routes(
             # Runs only for a real dispatch owner. Receipt lookups and duplicate-key
             # requests keep the submitted parameters and retain their original fingerprint.
             from models.unity_response import normalize_unity_response
+            from services.batch_member_checks import prepare_raw_command
+
+            try:
+                params = prepare_raw_command(command_type, params)
+            except ValueError as error:
+                return JSONResponse(
+                    bound_response(
+                        {
+                            "success": False,
+                            "error": str(error),
+                            "data": {"dispatch": "not_dispatched", "command": command_type},
+                        }
+                    )
+                )
 
             request_budget = http_request_budget.get()
             budget = request_budget.command_budget(

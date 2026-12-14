@@ -59,6 +59,25 @@ def batch_transport(monkeypatch, tmp_path):
     assert all(instance.is_closed for instance in clients)
 
 
+@pytest.mark.parametrize("batch", [None, "batch_execute", "batch_validate", "batch_apply_preview"])
+def test_raw_cli_does_not_dispatch_ignored_mutation_inputs(batch_transport, batch):
+    cli, requests, _ = batch_transport
+
+    def invoke(tool, params):
+        body = {"commands": [{"tool": tool, "params": params}]} if batch else params
+        return CliRunner().invoke(cli, ["raw", batch or tool, json.dumps(body)])
+
+    for tool in ("manage_ui", "manage_gameobject"):
+        for value in (True, False):
+            result = invoke(tool, {"action": "delete", "preview": value})
+            assert result.exit_code != 0 and "preview" in result.output
+    assert not requests
+    invoke("manage_script", {"action": "delete", "name": "Foo", "path": "Assets/Nest.cs"})
+    assert len(requests) == 1
+    sent = requests[0]["params"]
+    assert (sent["commands"][0]["params"] if batch else sent)["path"] == "Assets/Nest.cs/"
+
+
 @pytest.mark.parametrize("surface", ["run", "inline", "raw_batch", "raw_animator"])
 @pytest.mark.parametrize("flag", [True, "true"])
 def test_explicit_runtime_setter_at_real_cli_transport(batch_transport, tmp_path, surface, flag):

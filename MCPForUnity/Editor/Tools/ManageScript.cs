@@ -154,6 +154,11 @@ namespace MCPForUnity.Editor.Tools
             if (action == "prepare_change_set" || action == "apply_change_set" || action == "get_change_set" || action == "recover_change_set")
                 return ScriptChangeSet.HandleCommand(@params);
 
+            if (
+                @params["name"] is JToken nameToken && nameToken.Type != JTokenType.String
+                || @params["path"] is JToken pathToken && pathToken.Type != JTokenType.String && pathToken.Type != JTokenType.Null
+            )
+                return new ErrorResponse("Script name and path must be strings.");
             var nameResult = p.GetRequired("name");
             if (!nameResult.IsSuccess)
             {

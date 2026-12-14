@@ -291,6 +291,25 @@ def test_case_only_legacy_script_aliases_refuse_before_batch_dispatch():
     )
 
 
+def test_ligature_directory_is_not_an_ascii_script_filename():
+    from utils.script_paths import (
+        script_source_candidates,
+        observed_script_path,
+        mark_script_directory,
+    )
+
+    folder = "Assets/\ufb03.cs"
+    assert script_source_candidates("ffi", folder) == (folder + "/ffi.cs",)
+    assert structured._normalize_script_locator("ffi", folder) == ("ffi", folder + "/")
+    assert not observed_script_path("ffi", folder, {"data": {"path": "Assets/ffi.cs"}})
+    assert mark_script_directory({"name": "ffi", "path": folder})["path"] == folder + "/"
+    assert (
+        mark_script_directory({"name": "ffi", "path": "Assets/FFI.cs"})["path"] == "Assets/FFI.cs"
+    )
+    with pytest.raises(ValueError, match="strings"):
+        mark_script_directory({"name": True, "path": folder})
+
+
 def test_legacy_file_uses_native_name_and_directory_keeps_its_case():
     from utils.script_paths import observed_script_path, script_source_candidates
 

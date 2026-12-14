@@ -38,6 +38,7 @@ from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.plugin_hub import capture_http_request_budget
 from transport.unity_transport import send_with_unity_instance
 from utils.script_paths import (
+    legacy_script_filename,
     confirmed_script_path,
     observed_script_path,
     script_source_candidates,
@@ -763,7 +764,7 @@ def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
     - name = "SmartReach.cs", path = "Assets/Scripts/Interaction"
     - name = "Assets/Scripts/Interaction/SmartReach.cs", path = ""
     - path = "Assets/Scripts/Interaction/SmartReach.cs" (name empty)
-    - name or path using uri prefixes: mcpforunity://path/..., file://...
+    - name or path using mcpforunity://path-v2/..., mcpforunity://path/... or file://...
     - directories ending in .cs, including the same basename as their child
 
     Returns (name_without_extension, directory_for_editor_containment).
@@ -780,9 +781,8 @@ def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
     )
     if (
         not p.endswith("/")
-        and parsed_directory.casefold().endswith(".cs/")
-        and parsed_directory.rstrip("/").rpartition("/")[2].casefold()
-        == f"{parsed_name}.cs".casefold()
+        and parsed_directory.endswith("/")
+        and legacy_script_filename(parsed_directory.rstrip("/").rpartition("/")[2], parsed_name)
     ):
         return parsed_name, parsed_directory.rstrip("/")
     return parsed_name, parsed_directory

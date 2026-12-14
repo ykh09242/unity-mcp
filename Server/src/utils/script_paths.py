@@ -18,6 +18,11 @@ def script_directory_parameter(directory: str) -> str:
     return directory + "/" if directory.lower().endswith(".cs") else directory
 
 
+def legacy_script_filename(filename: str, name: str) -> bool:
+    """Editor script names are ASCII. Unicode expansion must never select a parent."""
+    return filename.isascii() and name.isascii() and filename.lower() == name.lower() + ".cs"
+
+
 def script_source_candidates(name: str, directory: str) -> tuple[str, ...]:
     """Preserve the historical full-file spelling until the Editor resolves it."""
     base = directory.replace("\\", "/")
@@ -25,11 +30,11 @@ def script_source_candidates(name: str, directory: str) -> tuple[str, ...]:
         base = "Assets/Scripts"
     elif not PureWindowsPath(base).drive and not base.startswith("/"):
         root, separator, tail = base.partition("/")
-        base = "Assets" + separator + tail if root.casefold() == "assets" else "Assets/" + base
+        base = "Assets" + separator + tail if root.lower() == "assets" else "Assets/" + base
     filename = f"{name}.cs"
     child = f"{base.rstrip('/')}/{filename}"
     parent, separator, last = base.rpartition("/")
-    if last.casefold() == filename.casefold():
+    if legacy_script_filename(last, name):
         # Unity rebuilds a file from name, but preserves the spelling of a real directory.
         return (parent + separator + filename, child)
     return (child,)
@@ -52,7 +57,7 @@ def observed_script_path(name: str, directory: str, response) -> str | None:
             # Its reported child components keep their original spelling.
             suffix = expected.parts[-len(observed) :]
             if suffix == observed or (
-                windows.drive and suffix[0].casefold() == "assets" and suffix[1:] == observed[1:]
+                windows.drive and suffix[0].lower() == "assets" and suffix[1:] == observed[1:]
             ):
                 return path
     return None
@@ -75,6 +80,10 @@ def mark_script_member(member):
 
 def mark_script_directory(params):
     name, path = params.get("name"), params.get("path")
+    if (name is not None and not isinstance(name, str)) or (
+        path is not None and not isinstance(path, str)
+    ):
+        raise ValueError("Script name and path must be strings.")
     if (
         isinstance(name, str)
         and isinstance(path, str)

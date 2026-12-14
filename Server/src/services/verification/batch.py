@@ -5,6 +5,7 @@ import posixpath
 
 from models.script_quality import MAX_SELECTED_SCRIPTS
 from services.verification.edits import complete_edit
+from utils.script_paths import legacy_script_filename
 
 _SOURCE_WRITES = {"create", "update", "edit", "apply_text_edits", "delete"}
 
@@ -23,10 +24,7 @@ def _script_selector(params, index, path_style):
     if not isinstance(name, str) or path is not None and not isinstance(path, str):
         return index
     path = path or ""
-    legacy_file = (
-        path.lower().endswith(".cs")
-        and path_style.basename(path).casefold() == (name + ".cs").casefold()
-    )
+    legacy_file = legacy_script_filename(path_style.basename(path), name)
     directory = path.strip().rstrip("/\\") or "Scripts"
     if path_style is ntpath:
         drive, tail = ntpath.splitdrive(directory)

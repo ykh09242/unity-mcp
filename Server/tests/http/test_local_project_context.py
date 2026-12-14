@@ -258,6 +258,46 @@ async def test_hash_default_survives_reconnect_without_selecting_its_namesake(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("batch", [None, "batch_execute", "batch_validate", "batch_apply_preview"])
+async def test_raw_http_guards_script_directories_and_preview_before_native_send(
+    environment, endpoint, batch
+):
+    _, _, a, b, client = environment
+
+    async def post(name, parameters):
+        body = payload(a.root, command=name, params=parameters)
+        if batch:
+            body.update(type=batch, params={"commands": [{"tool": name, "params": parameters}]})
+        if endpoint == "/api/command":
+            body.pop("expected_project")
+        return (await client.post(endpoint, json=body)).json()
+
+    for tool in ("manage_gameobject", "manage_ui", "gameobject_edit", "ui_source"):
+        for preview in (True, False):
+            rejected = await post(tool, {"action": "delete", "preview": preview})
+            assert rejected["success"] is False and "preview" in rejected["error"]
+    assert not a.executes and not b.executes
+    await post("manage_gameobject", {"action": "delete", "target": "Example"})
+    for path, expected in (
+        ("Assets/Nest.cs", "Assets/Nest.cs/"),
+        ("Assets/Nest.cs/", "Assets/Nest.cs/"),
+        ("Assets/Foo.cs", "Assets/Foo.cs"),
+    ):
+        await post("manage_script", {"action": "delete", "name": "Foo", "path": path})
+        sent = a.executes[-1]["params"]
+        assert (sent["commands"][0]["params"] if batch else sent)["path"] == expected
+    rejected = await post(
+        "manage_script", {"action": "delete", "name": True, "path": "Assets/Nest.cs"}
+    )
+    assert not rejected["success"]
+    await post("manage_script", {"action": "delete", "name": "ffi", "path": "Assets/\ufb03.cs"})
+    sent = a.executes[-1]["params"]
+    assert (sent["commands"][0]["params"] if batch else sent)["path"] == "Assets/\ufb03.cs/"
+    assert len(a.executes) == 5 and not b.executes
+
+
+@pytest.mark.asyncio
 async def test_guarded_readiness_rejects_closed_socket_before_disconnect_cleanup(environment):
     from transport.local_project_context import project_root_digest
 

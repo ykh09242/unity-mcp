@@ -27,7 +27,7 @@ def refused_member_input(tool, params):
         return None
     tool = tool.lower()
     source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
-    action = str(params.get("action", "")).lower()
+    action = str(params.get("action", "")).strip().lower()
     if (
         source == "manage_gameobject"
         and action != "placement"
@@ -73,6 +73,36 @@ def direct_only_member(tool: object, params: object) -> str | None:
     ):
         return f"{tool} {action}"
     return None
+
+
+def prepare_raw_command(tool: str, params: dict) -> dict:
+    """Keep native paths and mutation guards intact for CLI and direct local HTTP callers."""
+    from utils.script_paths import mark_script_directory, mark_script_member
+
+    tool = tool.lower()
+    if not isinstance(params, dict):
+        return params
+    if error := refused_member_input(tool, params):
+        raise ValueError(error)
+    if tool == "manage_script":
+        return mark_script_directory(params)
+    if tool not in {"batch_execute", "batch_apply_preview", "batch_validate"}:
+        return params
+    commands = params.get("commands")
+    if not isinstance(commands, list):
+        return params
+
+    def prepare(member):
+        if not isinstance(member, dict):
+            return member
+        name, values = member.get("tool"), member.get("params")
+        if reason := refused_member_input(name, values):
+            raise ValueError(reason)
+        if direct := direct_only_member(name, values):
+            raise ValueError(f"Call {direct} directly.")
+        return mark_script_member(member)
+
+    return {**params, "commands": [prepare(member) for member in commands]}
 
 
 def check_raw_batch(reply, params):
