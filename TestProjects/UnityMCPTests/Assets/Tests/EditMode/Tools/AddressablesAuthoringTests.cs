@@ -692,6 +692,99 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(EditorUtility.IsDirty((UnityEngine.Object)first));
         }
 
+        [Test]
+        public void LargeAddressableGroupCanBeInspectedAndEditedWithoutLosingMembers()
+        {
+            const int total = 10000;
+            string groupId = (string)Get(first, "m_GUID");
+            int existing = ((IEnumerable)Get(first, "entries")).Cast<object>().Count();
+            string prefix = "Characters/Localization/AdditionalContent/" + new string('x', 64);
+            for (int i = existing; i < total; i++)
+            {
+                var item = Invoke(settings, "CreateOrMoveEntry", Guid.NewGuid().ToString("N"), first, false, false);
+                Invoke(item, "SetAddress", prefix + i, false);
+            }
+            AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)first);
+            AssetDatabase.SaveAssetIfDirty((UnityEngine.Object)settings);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var groups = Read("groups");
+            TestContext.WriteLine($"Large group {total} inspect {timer.ElapsedMilliseconds} ms");
+            var summary = groups["items"].Single(item => (string)item["guid"] == groupId);
+            Assert.AreEqual(total, (int)summary["entry_count"]);
+            Assert.IsTrue((bool)summary["entry_guids_omitted"]);
+            Assert.IsNull(summary["entry_guids"]);
+            string revision = (string)groups["revision"];
+            var last = new JObject
+            {
+                ["group_guid"] = groupId,
+                ["page_number"] = total / 100,
+                ["page_size"] = 100,
+                ["expected_revision"] = revision,
+            };
+            var page = Call("inspect", last);
+            Assert.IsTrue(page.Value<bool>("success"), page.ToString());
+            Assert.AreEqual(total, (int)page["data"]["total"]);
+            Assert.IsFalse((bool)page["data"]["has_more"]);
+            var ids = ((IEnumerable)Get(first, "entries")).Cast<object>().Select(item => (string)Get(item, "guid")).OrderBy(id => id, StringComparer.Ordinal);
+            CollectionAssert.AreEqual(ids.Skip(total - 100), page["data"]["items"].Select(row => (string)row["guid"]));
+            var edit = new JObject
+            {
+                ["entry_guid"] = assetGuid,
+                ["address"] = "owned/large",
+                ["expected_revision"] = revision,
+            };
+            timer.Restart();
+            var result = Call("set_address", edit);
+            TestContext.WriteLine($"Large group {total} edit {timer.ElapsedMilliseconds} ms");
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual("owned/large", Get(entry, "address"));
+            StringAssert.Contains("stale_addressables_revision", Call("inspect", last).ToString());
+            edit["expected_revision"] = result["data"]["revision"];
+            var replay = Call("set_address", edit);
+            Assert.IsTrue(replay.Value<bool>("success"), replay.ToString());
+            Assert.IsFalse((bool)replay["data"]["changed"]);
+        }
+
+        [Test]
+        public void SnapshotRevisionMatchesCanonicalUtf8()
+        {
+            var state = AddressablesState.Capture(new JObject { ["settings_path"] = settingsPath });
+            state.Document["extra"] = "줄바꿈\n𐐷";
+            string json = state.Document.ToString(Newtonsoft.Json.Formatting.None);
+            Assert.AreEqual(AddressablesState.Hash(json, "addr1:"), AddressablesState.HashSnapshot(state.Document, "addr1:", out long bytes));
+            Assert.AreEqual(Encoding.UTF8.GetByteCount(json), bytes);
+        }
+
+        [Test]
+        public void RegistrationReservesSnapshotAndLabelGrowth()
+        {
+            var state = AddressablesState.Capture(new JObject { ["settings_path"] = settingsPath });
+            const string path = "Assets/Proposed.prefab";
+            var labels = (JArray)state.Document["entries"].Single(row => (string)row["guid"] == assetGuid)["labels"];
+            while (labels.Count < 64)
+                labels.Add("test" + labels.Count);
+            Assert.Throws<AddressablesException>(() => state.RequireRegistrationCapacity(assetGuid, path, label: "new"));
+            var defined = (JArray)state.Document["labels"];
+            while (defined.Count < 256)
+                defined.Add("test" + defined.Count);
+            Assert.Throws<AddressablesException>(() => state.RequireRegistrationCapacity(null, path, label: "new"));
+            var type = typeof(AddressablesState);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            type.GetField("characters", flags).SetValue(state, 16 * 1024 * 1024 - 72);
+            Assert.Throws<AddressablesException>(() => state.RequireRegistrationCapacity(null, path, "a"));
+            Assert.Throws<AddressablesException>(() => state.RequireReplacement("x", new string('b', 80)));
+            type.GetField("characters", flags).SetValue(state, 0);
+            type.GetField("snapshotBytes", flags).SetValue(state, 64L * 1024 * 1024 - 32);
+            Assert.Throws<AddressablesException>(() => state.RequireRegistrationCapacity(null, path));
+            type.GetField("snapshotBytes", flags).SetValue(state, 0L);
+            while (state.Entries.Count < AddressablesState.ExplicitEntryLimit - 1)
+                state.Entries.Add(state.Entries.Count.ToString(), null);
+            Assert.DoesNotThrow(() => state.RequireRegistrationCapacity(null, path));
+            state.Entries.Add("final", null);
+            Assert.Throws<AddressablesException>(() => state.RequireRegistrationCapacity(null, path));
+            Assert.DoesNotThrow(() => state.RequireRegistrationCapacity(assetGuid, path));
+        }
+
         [TestCase(4095)]
         [TestCase(4096)]
         public void PrefabWorkflowChecksExplicitCapacityBeforeCopy(int count)
@@ -701,21 +794,12 @@ namespace MCPForUnityTests.Editor.Tools
             for (int i = existing; i < count; i++)
                 Assert.IsNotNull(Invoke(settings, "CreateOrMoveEntry", Guid.NewGuid().ToString("N"), first, false, false));
             var result = RequestPreview(key, out string destination);
-            if (count == 4096)
-            {
-                StringAssert.Contains("addressables_budget_exceeded", result.ToString());
-                var state = AddressablesState.Capture(new JObject { ["settings_path"] = settingsPath });
-                Assert.DoesNotThrow(() => state.RequireRegistrationCapacity(state.Entries.Keys.First()));
-                Assert.IsFalse(File.Exists(destination));
-                Assert.IsFalse(EditorUtility.IsDirty((UnityEngine.Object)first));
-                return;
-            }
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
             Assert.AreEqual("created", (string)Workflow(key, "create_prefab").SelectToken("data.state"));
             var registered = Workflow(key, "register_prefab");
             Assert.AreEqual("registered", (string)registered.SelectToken("data.state"), registered.ToString());
             Assert.AreEqual("registered", (string)Workflow(key, "register_prefab").SelectToken("data.state"));
-            Assert.AreEqual(4096, ((IEnumerable)Get(first, "entries")).Cast<object>().Count());
+            Assert.AreEqual(count + 1, ((IEnumerable)Get(first, "entries")).Cast<object>().Count());
         }
 
         private static void SendWorkflow(TcpClient peer, string key, string action)

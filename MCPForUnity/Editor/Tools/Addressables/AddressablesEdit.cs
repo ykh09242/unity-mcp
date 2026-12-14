@@ -46,7 +46,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         );
                 }
                 else
+                {
+                    before.RequireReplacement((string)profile["values"][variableId], value);
                     profile["values"][variableId] = value;
+                }
                 var proposed = new AddressablesState { Document = intended };
                 affectedProfiles = intended["profiles"]
                     .Select(p => (string)p["id"])
@@ -88,6 +91,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     if (address.Contains('[') && address.Contains(']'))
                         AddressablesState.Fail("invalid_addressables_request", "Addressables addresses cannot contain both '[' and ']'.");
                     AddressablesKeys.Read(before, guid, address).RequireAvailable(guid, address);
+                    before.RequireReplacement((string)row["address"], address);
                     row["address"] = address;
                 }
                 else

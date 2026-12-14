@@ -12,8 +12,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
 {
     internal sealed class AddressablesKeys
     {
-        private const int FileSystemEntryLimit = 4096;
-        private const int FolderLimit = 64;
+        private const int FileSystemEntryLimit = 2 * AddressablesState.ExplicitEntryLimit;
+        private const int FolderLimit = 1024;
         private int visited;
         private int folders;
         private string incomplete;

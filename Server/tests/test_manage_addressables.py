@@ -39,6 +39,19 @@ def invoke(wire, **kwargs):
     return asyncio.run(wire[0].manage_addressables(SimpleNamespace(), **kwargs))
 
 
+def test_large_group_membership_is_paged_by_exact_group(wire):
+    group = "a" * 32
+    query = dict(action="inspect", settings_path=SETTINGS, group_guid=group)
+    for options in ({}, {"section": "entries", "page_number": 2, "expected_revision": REV}):
+        assert invoke(wire, **query, **options)["success"]
+        assert wire[1].await_args.args[3]["group_guid"] == group
+    wire[1].reset_mock()
+    for section in ("groups", "profiles"):
+        assert not invoke(wire, **query, section=section)["success"]
+    assert not invoke(wire, **{**query, "group_guid": "bad"})["success"]
+    wire[1].assert_not_awaited()
+
+
 def test_prefab_public_handle_requires_receipt_and_isolates_owner_target_and_server(wire):
     from services.execution_receipt_context import execution_owner
     from services.execution_receipt_identity import ReceiptOptions, ReceiptScope

@@ -27,7 +27,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 if (AddressablesRegistration.IsAction(action))
                     return AddressablesRegistration.Handle(state, request);
                 if (action == "inspect")
-                    return state.Page(request, state.Rows(request.Value<string>("section") ?? "entries"));
+                    return state.Page(request, state.Rows(request));
                 if (action == "preflight")
                     return state.Page(request, AddressablesPreflight.Read(state));
                 if (action == "set_address" || action == "move_entry" || action == "set_profile_value")

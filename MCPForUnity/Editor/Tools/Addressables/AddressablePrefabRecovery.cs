@@ -121,7 +121,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 foreach (var schema in group["schemas"])
                     ((JObject)schema["asset"]).Remove("instance_id");
             }
-            return AddressablesState.Hash(document.ToString(Formatting.None), "addr-persist1:");
+            return AddressablesState.HashSnapshot(document, "addr-persist1:", out _);
         }
 
         private static ErrorResponse Unavailable() =>

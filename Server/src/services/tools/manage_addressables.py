@@ -112,7 +112,15 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
             return (
                 "address must contain1..512 characters and cannot contain both bracket characters."
             )
-    if registration or action == "move_entry":
+    if (
+        registration
+        or action == "move_entry"
+        or (
+            action == "inspect"
+            and args.get("section", "entries") == "entries"
+            and "group_guid" in args
+        )
+    ):
         allowed.add("group_guid")
         if not isinstance(args.get("group_guid"), str) or not _GUID.fullmatch(args["group_guid"]):
             return "group_guid must identify an existing group."
@@ -150,7 +158,9 @@ def _validate(action: str, args: dict[str, Any]) -> str | None:
         "Supply explicit settings_path and exact expected_revision for edits/continuation pages. "
         "A receipt-protected prefab workflow previews copying a source prefab and registering its new GUID. "
         "Use the same operation_id for create_prefab, register_prefab, prefab_status or cancel_prefab. "
-        "Caps128groups/4096entries/32profiles/64variables,256preflightentries,100rows/256KiB per response. "
+        "Inspect entries by group_guid to page membership when a large group omits entry_guids. "
+        "Up to 1,024 groups, 65,536 explicit entries, 16 Mi characters, 64 MiB snapshot, 32 profiles, "
+        "64 variables. Full preflight scans up to 256 entries. Pages hold up to 100 rows or 256 KiB. "
         "Native layout files are bounded to16MiB. " + action_help("manage_addressables")
     ),
     annotations=ToolAnnotations(

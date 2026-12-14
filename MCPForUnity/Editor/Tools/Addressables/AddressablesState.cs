@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -139,12 +140,61 @@ namespace MCPForUnity.Editor.Tools.Addressables
 
     internal sealed class AddressablesState
     {
-        internal const int ExplicitEntryLimit = 4096;
+        internal const int ExplicitEntryLimit = 65536;
+        internal const int GroupLimit = 1024;
+        internal const int GroupFileLimit = 64 * 1024 * 1024;
 
-        internal void RequireRegistrationCapacity(string guid)
+        // A single bounded address and locale label can expand under YAML/JSON escaping.
+        internal const int GroupWriteLimit = GroupFileLimit - 16 * 1024;
+        private const int CharacterLimit = 16 * 1024 * 1024;
+        private const int SnapshotByteLimit = 64 * 1024 * 1024;
+        private const int EntryLabelLimit = 64;
+        private const int SettingsLabelLimit = 256;
+        private long snapshotBytes;
+
+        private static int EncodedSize(string value) => Encoding.UTF8.GetByteCount(JsonConvert.ToString(value));
+
+        private void RequireGrowth(int text, long bytes)
         {
-            if (Entries.Count >= ExplicitEntryLimit && (guid == null || !Entries.ContainsKey(guid)))
-                Fail("addressables_budget_exceeded", $"Registration would exceed {ExplicitEntryLimit} explicit entries.");
+            if (characters + text > CharacterLimit || snapshotBytes + bytes > SnapshotByteLimit)
+                Fail("addressables_budget_exceeded", "The proposed edit would exceed the settings snapshot budget.");
+        }
+
+        internal void RequireReplacement(string current, string proposed) =>
+            RequireGrowth(proposed.Length - current.Length, EncodedSize(proposed) - EncodedSize(current));
+
+        internal void RequireRegistrationCapacity(string guid, string path, string address = null, string label = null)
+        {
+            bool adding = guid == null || !Entries.ContainsKey(guid);
+            int text = 0;
+            int bytes = 0;
+            if (adding)
+            {
+                if (Entries.Count >= ExplicitEntryLimit)
+                    Fail("addressables_budget_exceeded", $"Registration would exceed {ExplicitEntryLimit} explicit entries.");
+                address ??= path;
+                if (path.Length > 512 || address.Length > 512)
+                    Fail("addressables_budget_exceeded", "The new path or address exceeds the snapshot field limit.");
+                // The provider first assigns the path, even when a later rename is requested.
+                text = 32 + path.Length + Math.Max(path.Length, address.Length);
+                // Reserve the fixed row fields, dependency hash, and group membership GUID.
+                bytes = 512 + EncodedSize(path) + Math.Max(EncodedSize(path), EncodedSize(address));
+            }
+            if (label != null)
+            {
+                var labels = adding ? null : (JArray)Document["entries"].Single(e => (string)e["guid"] == guid)["labels"];
+                foreach (JArray set in new[] { labels, (JArray)Document["labels"] })
+                {
+                    if (set != null && set.Values<string>().Contains(label))
+                        continue;
+                    int limit = ReferenceEquals(set, labels) ? EntryLabelLimit : SettingsLabelLimit;
+                    if (label.Length > 128 || (set?.Count ?? 0) >= limit)
+                        Fail("addressables_budget_exceeded", "The proposed label would exceed the settings or entry label budget.");
+                    text += label.Length;
+                    bytes += EncodedSize(label) + 1;
+                }
+            }
+            RequireGrowth(text, bytes);
         }
 
         internal UnityEngine.Object Settings;
@@ -213,7 +263,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
         private string String(object value, int max = 2048)
         {
             string result = value?.ToString() ?? "";
-            if (result.Length > max || (characters += result.Length) > 1048576)
+            if (result.Length > max || (characters += result.Length) > CharacterLimit)
                 Fail("addressables_budget_exceeded", "Settings text exceeds the snapshot budget.");
             return result;
         }
@@ -274,6 +324,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
             {
                 case "inspect":
                     allowed.AddRange(new[] { "settings_path", "section" });
+                    if ((request.Value<string>("section") ?? "entries") == "entries")
+                        allowed.Add("group_guid");
                     break;
                 case "preflight":
                     allowed.Add("settings_path");
@@ -351,7 +403,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["profiles"] = new JArray(),
                 ["variables"] = new JArray(),
             };
-            foreach (object group in List(Get(settings, "groups"), 128).Where(g => g != null))
+            foreach (object group in List(Get(settings, "groups"), GroupLimit).Where(g => g != null))
             {
                 if (Get(group, "m_Settings") as UnityEngine.Object != settings)
                     Fail("addressables_settings_invalid", "A listed group does not belong to the selected settings.");
@@ -400,7 +452,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         Fail("addressables_settings_invalid", "Duplicate entry GUID identity.");
                     state.Entries.Add(guid, entry);
                     string assetPath = state.String(AssetDatabase.GUIDToAssetPath(guid), 512);
-                    var labels = List(Get(entry, "labels"), 64).Select(x => state.String(x, 128)).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                    var labels = List(Get(entry, "labels"), EntryLabelLimit)
+                        .Select(x => state.String(x, 128))
+                        .OrderBy(x => x, StringComparer.Ordinal)
+                        .ToArray();
                     ((JArray)state.Document["entries"]).Add(
                         new JObject
                         {
@@ -420,7 +475,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 groupRow["entry_guids"] = new JArray(((JArray)groupRow["entry_guids"]).Values<string>().OrderBy(x => x, StringComparer.Ordinal));
             }
             state.Document["labels"] = new JArray(
-                List(AddressablesCompatibility.Labels(settings, action), 256).Select(x => state.String(x, 128)).OrderBy(x => x, StringComparer.Ordinal)
+                List(AddressablesCompatibility.Labels(settings, action), SettingsLabelLimit)
+                    .Select(x => state.String(x, 128))
+                    .OrderBy(x => x, StringComparer.Ordinal)
             );
             state.ProfilesObject = Get(settings, "m_ProfileSettings");
             // Public profile getters can create defaults or migrate data. Compatible snapshots require stored schema 1.
@@ -456,13 +513,44 @@ namespace MCPForUnity.Editor.Tools.Addressables
             foreach (string collection in new[] { "groups", "entries", "profiles", "variables" })
             {
                 string key = collection == "profiles" || collection == "variables" ? "id" : "guid";
-                state.Document[collection] = new JArray(((JArray)state.Document[collection]).OrderBy(t => t.Value<string>(key), StringComparer.Ordinal));
+                var rows = (JArray)state.Document[collection];
+                var ordered = rows.OrderBy(t => t.Value<string>(key), StringComparer.Ordinal).ToArray();
+                // Detach before reordering so Json.NET does not clone every entry.
+                rows.Clear();
+                foreach (JToken row in ordered)
+                    rows.Add(row);
             }
-            string json = state.Document.ToString(Formatting.None);
-            if (Encoding.UTF8.GetByteCount(json) > 8388608)
-                Fail("addressables_budget_exceeded", "Settings snapshot exceeds8MiB.");
-            state.Revision = Hash(json, "addr1:");
+            state.Revision = HashSnapshot(state.Document, "addr1:", out state.snapshotBytes);
             return state;
+        }
+
+        // Stream the canonical JSON into SHA-256 without retaining a second string and UTF-8 array.
+        private sealed class SnapshotStream : CryptoStream
+        {
+            internal long Bytes { get; private set; }
+
+            internal SnapshotStream(SHA256 sha)
+                : base(Stream.Null, sha, CryptoStreamMode.Write) { }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                Bytes += count;
+                if (Bytes > SnapshotByteLimit)
+                    Fail("addressables_budget_exceeded", "Settings snapshot exceeds 64 MiB.");
+                base.Write(buffer, offset, count);
+            }
+        }
+
+        internal static string HashSnapshot(JObject document, string prefix, out long bytes)
+        {
+            using var sha = SHA256.Create();
+            using var stream = new SnapshotStream(sha);
+            using (var text = new StreamWriter(stream, new UTF8Encoding(false), 16384, true))
+            using (var json = new JsonTextWriter(text))
+                document.WriteTo(json);
+            stream.FlushFinalBlock();
+            bytes = stream.Bytes;
+            return prefix + BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
         }
 
         internal static string Hash(string value, string prefix)
@@ -485,10 +573,19 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return ProfileValue(profile.Value<string>("parent"), variableId, visited);
         }
 
-        internal JArray Rows(string section)
+        internal IList<JToken> Rows(JObject request)
         {
+            string section = request.Value<string>("section") ?? "entries";
             if (section == "groups" || section == "entries")
-                return (JArray)Document[section].DeepClone();
+            {
+                var source = (JArray)Document[section];
+                if (request.Property("group_guid") == null)
+                    return source;
+                string group = Text(request["group_guid"], "group_guid", 32);
+                if (!Groups.ContainsKey(group))
+                    Fail("addressables_group_not_found", "Exact existing group is required.");
+                return source.Where(row => (string)row["group_guid"] == group).ToList();
+            }
             if (section != "profiles")
                 throw new AddressablesException("invalid_addressables_request", "section must be groups, entries or profiles.");
             var rows = new JArray();
@@ -509,7 +606,19 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return rows;
         }
 
-        internal object Page(JObject request, JArray rows)
+        private static JToken PageRow(JToken row)
+        {
+            // One large group's GUID array alone can exceed the entire wire budget.
+            if (row["entry_guids"] is not JArray ids || ids.Count <= 4096 || row["schemas"] == null)
+                return row;
+            var summary = new JObject(((JObject)row).Properties().Where(p => p.Name != "entry_guids"));
+            summary["entry_count"] = ids.Count;
+            summary["entry_guids_omitted"] = true;
+            summary["entry_lookup"] = "Page inspect section=entries with this group_guid and expected_revision.";
+            return summary;
+        }
+
+        internal object Page(JObject request, IList<JToken> rows)
         {
             string expected = request.Property("expected_revision") == null ? null : Text(request["expected_revision"], "expected_revision", 80);
             int page = Integer(request["page_number"], 1, 1000000),
@@ -528,7 +637,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["total"] = rows.Count,
                 ["page_number"] = page,
                 ["page_size"] = size,
-                ["items"] = new JArray(rows.Skip((int)Math.Min(start, rows.Count)).Take(size)),
+                ["items"] = new JArray(rows.Skip((int)Math.Min(start, rows.Count)).Take(size).Select(PageRow)),
                 ["has_more"] = start + size < rows.Count,
                 ["content_build_started"] = false,
                 ["limitations"] = new JArray(

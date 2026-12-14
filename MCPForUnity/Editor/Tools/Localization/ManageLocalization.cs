@@ -122,17 +122,17 @@ namespace MCPForUnity.Editor.Tools.Localization
 
         private static string Code(Object obj, bool locale) => (string)Get(Get(obj, locale ? "Identifier" : "LocaleIdentifier"), "Code");
 
-        private static string Serialize(Object obj)
+        private static string Serialize(Object obj, int limit = MaxBytes)
         {
             if (obj is ISerializationCallbackReceiver callback)
                 callback.OnBeforeSerialize();
             string json = EditorJsonUtility.ToJson(obj);
-            if (Encoding.UTF8.GetByteCount(json) > MaxBytes)
-                throw new ArgumentException("asset_limit: serialized asset exceeds 16 MiB.");
+            if (Encoding.UTF8.GetByteCount(json) > limit)
+                throw new ArgumentException($"asset_limit: serialized asset exceeds {limit} bytes.");
             return json;
         }
 
-        private static string Revision(Object obj, Object shared = null)
+        private static string Revision(Object obj, Object shared = null, int limit = MaxBytes)
         {
             // Revisions are opaque. Version this digest composition so old observations
             // safely become stale after upgrading, instead of retaining raw file/base64 copies.
@@ -145,12 +145,12 @@ namespace MCPForUnity.Editor.Tools.Localization
                     string path = AssetDatabase.GetAssetPath(asset);
                     string full = AssetPathUtility.GetFullAssetPath(PathValue(path));
                     input.Append(AssetDatabase.AssetPathToGUID(path)).Append('\n');
-                    input.Append(Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(Serialize(asset))))).Append('\n');
+                    input.Append(Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(Serialize(asset, limit))))).Append('\n');
                     using (var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     {
                         long length = stream.Length;
-                        if (length > MaxBytes)
-                            throw new ArgumentException("asset_limit: source asset exceeds 16 MiB.");
+                        if (length > limit)
+                            throw new ArgumentException($"asset_limit: source asset exceeds {limit} bytes.");
                         hash.Initialize();
                         long read = 0;
                         while (read < length)

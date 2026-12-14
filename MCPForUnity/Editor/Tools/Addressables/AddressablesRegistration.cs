@@ -78,7 +78,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     "Registration requires a directly addressable runtime asset and a regular group."
                 );
             JObject existing = before.Document["entries"].OfType<JObject>().SingleOrDefault(e => (string)e["guid"] == guid);
-            before.RequireRegistrationCapacity(guid);
+            before.RequireRegistrationCapacity(guid, path, address);
             if (existing != null && ((string)existing["group_guid"] != groupGuid || (string)existing["address"] != address || (bool)existing["read_only"]))
                 AddressablesState.Fail("addressables_registration_conflict", "An explicit entry already owns this GUID with different metadata.");
             if (expected != null && expected != before.Revision && (!apply || existing == null))

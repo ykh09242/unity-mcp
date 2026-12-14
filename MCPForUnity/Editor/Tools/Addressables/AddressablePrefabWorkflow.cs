@@ -179,7 +179,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     var applied = AddressablesState.Capture(plan.intent);
                     string appliedRevision = applied.Revision;
                     if (
-                        DiskHash(plan.groupPath) != plan.groupFiles
+                        DiskHash(plan.groupPath, AddressablesState.GroupWriteLimit) != plan.groupFiles
                         || (plan.settingsFiles != null && DiskHash((string)plan.intent["settings_path"]) != plan.settingsFiles)
                         || !OnlyPlannedEntryAdded(plan, settings, applied)
                     )
@@ -194,7 +194,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         return Report(key, action, plan, "unknown", "The target group did not confirm the saved entry.");
                     RequirePrefabSlot(savedState, path, plan.guid);
                     plan.stableRevision = StableRevision(savedState);
-                    plan.groupFiles = DiskHash(plan.groupPath);
+                    plan.groupFiles = DiskHash(plan.groupPath, AddressablesState.GroupFileLimit);
                     plan.cancellationRequested = Read()[key].cancellationRequested;
                     plan.phase = "registered";
                 }
@@ -214,13 +214,13 @@ namespace MCPForUnity.Editor.Tools.Addressables
 
         private static string Hash(string path) => AssetDatabase.GetAssetDependencyHash(path) + ":" + DiskHash(path);
 
-        private static string DiskHash(string path)
+        private static string DiskHash(string path, long maxBytes = 16 * 1024 * 1024)
         {
             using var sha = SHA256.Create();
             using var prefab = File.OpenRead(AssetPathUtility.GetFullAssetPath(path));
             using var meta = File.OpenRead(AssetPathUtility.GetFullAssetPath(path + ".meta"));
-            if (prefab.Length + meta.Length > 16 * 1024 * 1024)
-                AddressablesState.Fail("prefab_revision_limit", "A guarded asset and its metadata exceed 16 MiB.");
+            if (prefab.Length + meta.Length > maxBytes)
+                AddressablesState.Fail("prefab_revision_limit", $"A guarded asset and its metadata exceed the {maxBytes} byte budget.");
             return Convert.ToBase64String(sha.ComputeHash(prefab)) + ":" + Convert.ToBase64String(sha.ComputeHash(meta));
         }
 
@@ -280,7 +280,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 sourceHash = Hash(source),
                 parentGuid = AssetDatabase.AssetPathToGUID(parent),
                 groupPath = groupPath,
-                groupFiles = DiskHash(groupPath),
+                groupFiles = DiskHash(groupPath, AddressablesState.GroupWriteLimit),
                 settingsGuid = AssetDatabase.AssetPathToGUID(settingsPath),
                 settingsFiles = DiskHash(settingsPath),
                 stableRevision = StableRevision(state),
@@ -290,7 +290,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
         // The settings revision alone cannot detect a file added under an addressable folder.
         private static void RequirePrefabSlot(AddressablesState state, string path, string guid)
         {
-            state.RequireRegistrationCapacity(guid);
+            state.RequireRegistrationCapacity(guid, path);
             var keys = AddressablesKeys.Read(state);
             keys.RequireComplete();
             if (
@@ -366,7 +366,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 if (files != plan.settingsFiles)
                     return Difference("settings_files", plan.settingsFiles, files, "Saved Addressables settings or metadata changed.");
             }
-            string groupFiles = DiskHash(plan.groupPath);
+            string groupFiles = DiskHash(plan.groupPath, plan.phase == "registered" ? AddressablesState.GroupFileLimit : AddressablesState.GroupWriteLimit);
             if (groupFiles != plan.groupFiles)
                 return Difference("group_files", plan.groupFiles, groupFiles, "Saved Addressables group or metadata changed.");
             return null;

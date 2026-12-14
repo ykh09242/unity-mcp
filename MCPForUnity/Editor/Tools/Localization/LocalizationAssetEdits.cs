@@ -123,7 +123,7 @@ namespace MCPForUnity.Editor.Tools.Localization
             if (schema == null || !(bool)Get(schema, "IncludeInBuild") || !(bool)Get(schema, "IncludeGUIDInCatalog"))
                 throw new ArgumentException("The destination group must include its bundle and GUIDs in the catalog.");
 
-            state.RequireRegistrationCapacity(guid);
+            state.RequireRegistrationCapacity(guid, path, label: localeLabel);
             state.Entries.TryGetValue(guid, out object registration);
             if (registration != null && ((Object)Get(registration, "parentGroup") != group || (bool)Get(registration, "ReadOnly")))
                 throw new ArgumentException("Select the target's existing writable group to preserve its address and group.");
@@ -182,7 +182,11 @@ namespace MCPForUnity.Editor.Tools.Localization
                 ["define_locale_label"] = defineLabel,
                 ["previous_registration_policy"] = "retain",
             };
-            string[] revisions = assets.Select(asset => Revision(asset)).ToArray();
+            string AssetRevision(Object asset) =>
+                asset == group
+                    ? Revision(group, limit: changedAssets.Contains(group) ? AddressablesState.GroupWriteLimit : AddressablesState.GroupFileLimit)
+                    : Revision(asset);
+            string[] revisions = assets.Select(AssetRevision).ToArray();
             string revision = AddressablesState.Hash(
                 "localized-asset-v1\n"
                     + plan.ToString(Formatting.None)
@@ -252,6 +256,8 @@ namespace MCPForUnity.Editor.Tools.Localization
                         save(asset);
                 }
 
+                if (changedAssets.Contains(group))
+                    Revision(group, limit: AddressablesState.GroupFileLimit);
                 var after = AddressablesState.Capture(addrRequest);
                 if (
                     changedAssets.Any(o => EditorUtility.IsDirty(o) || HasDirtySibling(o, changedAssets))
@@ -296,8 +302,7 @@ namespace MCPForUnity.Editor.Tools.Localization
                     }
                     if (skippedPaths.Count > 0)
                         recoveryError = "Pending sibling edits prevented saving: " + string.Join(", ", skippedPaths);
-                    restored =
-                        recoveryError == null && !changedAssets.Any(EditorUtility.IsDirty) && assets.Select(asset => Revision(asset)).SequenceEqual(revisions);
+                    restored = recoveryError == null && !changedAssets.Any(EditorUtility.IsDirty) && assets.Select(AssetRevision).SequenceEqual(revisions);
                 }
                 catch (Exception recovery)
                 {
