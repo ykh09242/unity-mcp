@@ -42,7 +42,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         if (main == null)
                             Add(findings, "missing_entry_asset", new JObject { ["entry_guid"] = guid });
                         else
-                            ObserveReferences(main, entry, findings, ref complete);
+                            ObserveReferences(main, entry, observed, findings, ref complete);
                     }
                     string groupGuid = entry.Value<string>("group_guid");
                     JObject group = ((JArray)state.Document["groups"]).OfType<JObject>().SingleOrDefault(g => g.Value<string>("guid") == groupGuid);
@@ -117,8 +117,34 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return PostEditVerification.Summary(scope, observed, findings, complete);
         }
 
-        private static void ObserveReferences(UnityEngine.Object main, JObject entry, JArray findings, ref bool complete)
+        private static void ObserveReferences(UnityEngine.Object main, JObject entry, JObject observed, JArray findings, ref bool complete)
         {
+            // Incomplete coverage is evidence about the walk, not a confirmed missing reference.
+            var gaps = new JArray();
+            void RecordGap(UnityEngine.Object target, string path, string reason, int? size = null)
+            {
+                if (gaps.Count >= 16)
+                {
+                    observed["reference_gaps_truncated"] = true;
+                    return;
+                }
+                var gap = new JObject
+                {
+                    ["code"] = reason,
+                    ["object_identity"] = AddressablesState.Identity(target),
+                    ["property_path"] = path.Length <= 512 ? path : path.Substring(0, 512),
+                    ["property_path_truncated"] = path.Length > 512,
+                };
+                if (size.HasValue)
+                {
+                    gap["array_size"] = size.Value;
+                    gap["array_element_limit"] = 64;
+                }
+                gaps.Add(gap);
+                if (gaps.Count == 1)
+                    observed["reference_gaps"] = gaps;
+            }
+
             var objects = new List<UnityEngine.Object> { main };
             if (main is GameObject root)
             {
@@ -180,7 +206,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     bool skipped = OversizedArray(property, 64);
                     enter = property.propertyType != SerializedPropertyType.String && !skipped;
                     if (skipped)
+                    {
                         complete = false;
+                        RecordGap(target, property.propertyPath, "reference_scan_array_skipped", property.arraySize);
+                    }
                     if (MissingObjectReference(property))
                         Add(findings, "missing_object_reference", Location(entry, property.propertyPath));
                     if (property.propertyType == SerializedPropertyType.String && property.name == "m_AssetGUID")
@@ -189,9 +218,13 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         // A top-level field belongs to the Unity object, not an inline AssetReference.
                         if (dot < 0)
                             continue;
-                        bool? referenceType = IsAssetReference(serialized.FindProperty(property.propertyPath.Substring(0, dot)));
+                        string parentPath = property.propertyPath.Substring(0, dot);
+                        bool? referenceType = IsAssetReference(serialized.FindProperty(parentPath));
                         if (!referenceType.HasValue)
+                        {
                             complete = false;
+                            RecordGap(target, parentPath, "reference_type_unresolved");
+                        }
                         if (referenceType != true)
                             continue;
                         string reference = property.stringValue;
@@ -357,7 +390,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
                             if (!typed.HasValue)
                             {
                                 unresolvedTypes++;
-                                Add(issues, "reference_type_unresolved", Location(entry, parent?.propertyPath ?? property.propertyPath));
+                                var unresolved = Location(entry, parent?.propertyPath ?? property.propertyPath);
+                                unresolved["object_identity"] = AddressablesState.Identity(value);
+                                Add(issues, "reference_type_unresolved", unresolved);
                             }
                             if (typed != true)
                                 continue;

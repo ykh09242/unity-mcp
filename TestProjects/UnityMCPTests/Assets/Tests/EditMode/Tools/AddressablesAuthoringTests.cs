@@ -2105,6 +2105,59 @@ namespace MCPForUnityTests.Editor.Tools
             );
         }
 
+        [TestCase(65)]
+        [TestCase(257)]
+        public void ScopedCoverageIdentifiesBothPrefabComponentsOnEditAndReplay(int length)
+        {
+            string path = root + "/Pair.prefab";
+            var pair = new GameObject("Pair");
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    var child = new GameObject("Child" + i);
+                    child.transform.SetParent(pair.transform);
+                    child.AddComponent<MeshRenderer>().sharedMaterials = new Material[length];
+                }
+                Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(pair, path));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(pair);
+            }
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            var ids = AssetDatabase
+                .LoadAssetAtPath<GameObject>(path)
+                .GetComponentsInChildren<MeshRenderer>()
+                .Select(component => (string)AddressablesState.Identity(component)["local_id"])
+                .ToArray();
+            Assert.AreEqual(2, ids.Distinct().Count());
+            Invoke(settings, "CreateOrMoveEntry", guid, first, false, false);
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var result = Call(
+                    "set_address",
+                    new JObject
+                    {
+                        ["entry_guid"] = guid,
+                        ["address"] = "owned/pair",
+                        ["include_preflight"] = true,
+                        ["expected_revision"] = Read().Value<string>("revision"),
+                    }
+                );
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                var verification = result["data"]["verification"];
+                Assert.AreEqual("incomplete", (string)verification["status"], verification.ToString());
+                var gaps = verification["observed_values"]["reference_gaps"].Where(row => (string)row["property_path"] == "m_Materials");
+                CollectionAssert.AreEquivalent(ids, gaps.Select(row => (string)row["object_identity"]["local_id"]));
+            }
+            var full = Call("preflight");
+            Assert.IsTrue(full.Value<bool>("success"), full.ToString());
+            var skipped = full["data"]["items"].Where(row => (string)row["property_path"] == "m_Materials");
+            CollectionAssert.AreEquivalent(length == 257 ? ids : Array.Empty<string>(), skipped.Select(row => (string)row["object_identity"]["local_id"]));
+        }
+
         [TestCase(64)]
         [TestCase(65)]
         public void ScopedReferenceArrayBoundaryAndInlineCollisionSurviveReloadAndReplay(int length)
@@ -2136,6 +2189,18 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
                 var verification = reply["data"]["verification"];
                 Assert.AreEqual(length == 64, (bool)verification["complete"]);
+                var gaps = verification["observed_values"]["reference_gaps"];
+                if (length == 64)
+                    Assert.IsNull(gaps);
+                else
+                {
+                    Assert.AreEqual("References", (string)gaps.Single()["property_path"]);
+                    Assert.AreEqual("reference_scan_array_skipped", (string)gaps.Single()["code"]);
+                    Assert.AreEqual(guid, (string)gaps.Single()["object_identity"]["guid"]);
+                    Assert.AreEqual(65, (int)gaps.Single()["array_size"]);
+                    Assert.AreEqual(64, (int)gaps.Single()["array_element_limit"]);
+                    Assert.AreEqual("incomplete", (string)verification["status"]);
+                }
                 Assert.AreEqual(length == 64, verification["findings"].Any(row => (string)row["code"] == "missing_asset_reference"));
                 Assert.IsFalse(verification["findings"].Any(row => (string)row["property_path"] == "Colliding.m_AssetGUID"));
             }
