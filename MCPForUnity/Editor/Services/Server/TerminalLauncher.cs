@@ -36,7 +36,10 @@ namespace MCPForUnity.Editor.Services.Server
         /// </summary>
         public System.Diagnostics.ProcessStartInfo CreateHeadlessProcessStartInfo(string fileName, IReadOnlyList<string> arguments, string logFilePath)
         {
-            return CreateLiteralHeadlessProcessStartInfo(fileName, arguments, logFilePath,
+            return CreateLiteralHeadlessProcessStartInfo(
+                fileName,
+                arguments,
+                logFilePath,
 #if UNITY_EDITOR_WIN
                 true
 #else
@@ -127,13 +130,17 @@ namespace MCPForUnity.Editor.Services.Server
             string launchGate
         )
         {
-            return CreateLiteralHeadlessProcessStartInfo(fileName, arguments, logFilePath,
+            return CreateLiteralHeadlessProcessStartInfo(
+                fileName,
+                arguments,
+                logFilePath,
 #if UNITY_EDITOR_WIN
                 true,
 #else
                 false,
 #endif
-                launchGate);
+                launchGate
+            );
         }
 
         // CRT argument encoding, not cmd escaping. Delayed expansion keeps every encoded value
