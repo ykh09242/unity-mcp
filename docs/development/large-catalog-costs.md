@@ -53,9 +53,35 @@ finally:
 - Every page has `frozen=true`, UTC `captured_at` and `expires_at`, a revision, settings identity, build target and selection. Ordinary edits and Undo do not refresh the captured rows. Use a new live inspection before editing. Mutations reject snapshot arguments and independently recapture settings. A retained revision cannot override a stale live revision.
 - Handles expire 30 minutes after capture. Expiry uses elapsed time and is checked on requests and by an Editor update while the store is occupied. Release, domain reload, Editor replacement, a different owner or path, or loss of the settings GUID at that path makes the handle unavailable. On `addressables_snapshot_unavailable`, open a new snapshot and restart the traversal. A wrong revision returns `stale_addressables_revision`. Avoid combining pages across handles.
 - Each owner can retain two snapshots. The Editor allows four total. A selection has a 64 MiB encoded limit. The store charges at most 80 MiB across all selections including fixed metadata allowances, the offset index and full 64 KiB blocks. `retained_bytes` is that snapshot's charge. Existing handles survive a capacity refusal. On `addressables_snapshot_capacity`, release unused snapshots, wait for expiry or request a smaller group. A single row must fit the 252 KiB item budget and the full response must fit 256 KiB.
-- The retained state contains UTF-8 data and offsets. Opening still validates and hashes the full settings graph once. During that operation, Unity and the temporary JSON graph can use considerably more memory than the store limit. Subsequent pages copy only the requested interval and decode it with date parsing disabled, preserving date-like string values. The live and frozen paths share row selection, order and large-group summaries.
+- The retained state contains UTF-8 data and offsets. Opening still validates and hashes the full settings graph once. The temporary observations, hash input and Unity allocations are outside the store limit. Subsequent pages copy only the requested interval and decode it with date parsing disabled, preserving date-like string values. The live and frozen paths share row selection, order and large-group summaries.
 
-### Measured implementation
+### Opening a large snapshot
+
+The Editor collects the native values in one pass so that an unsaved edit or Undo between frames cannot mix two versions. Each entry stores string values, ordered labels and flags. Reflection metadata is reused within a capture. For at least 256 explicit entries the registered handler hands detached values to a worker for sorting, full revision hashing and encoding. The threshold uses the whole catalog size even for a single-group query. The worker applies the group filter after computing the revision and never holds the provider objects. The Editor rechecks the settings GUID, lifetime, cancellation and first page before publishing a handle.
+
+This leaves the Editor free to update during encoding. The initial native read is still synchronous. Other MCP commands continue to follow the existing operation admission policy. A direct C# call to `ManageAddressables.HandleCommand(JObject)` remains synchronous. Extensions using the registry should await `CommandRegistry.InvokeCommandAsync`. The synchronous-only `GetHandler` lookup cannot return a cooperative command.
+
+### Measured through the command registry
+
+Both runs used the same instrumented opening through `CommandRegistry.InvokeCommandAsync`, the same public page checks and the same workload definitions. The baseline is the implementation at `7339e4383` with the measurement changes only. The Editor ran in Windows batch mode without graphics. Import and warmup were outside the timed interval. The first two columns measure how long the initial call occupied the Editor before returning a task. The full open includes background work and the first verified response. A walk includes opening and excludes closing.
+
+| Workload | Initial call before | Initial call after | Full open before / after | All frozen pages before / after | Retained charge |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 entries, 9,998 imported files | 886 ms | 76 ms | 888 / 448 ms | 1.853 / 1.340 s | 3.99 MiB |
+| 65,536 entries, synthetic bulk GUIDs | 4,954 ms | 305 ms | 4,956 / 2,451 ms | 10.437 / 8.074 s | 21.47 MiB |
+
+All 100 imported page digests matched live inspection. That live walk took 78.037 s before and 60.740 s after. In the synthetic test, the two live boundary pages took 10.408 s before and 6.376 s after. All 656 frozen pages were checked against the provider order. No full live walk was attempted at this size. A separate three-group test checked interleaved GUIDs, escaped text, multibyte addresses, group filtering and terminal pages. The same revision covered all groups. Cancellation, deletion during encoding and editing the provider between capture and publication were exercised.
+
+| Workload | Largest sampled managed heap increase during open, before / after | Largest sampled process working set during frozen walk, before / after | Largest interval between test updates while awaiting the optimized open |
+| --- | ---: | ---: | ---: |
+| 10,000 | 32.13 / 9.91 MiB | 2,237 / 1,388 MiB | 8 ms |
+| 65,536 | 242.57 / 36.18 MiB | 1,490 / 1,204 MiB | 7 ms |
+
+The managed increase is the largest sampled `GC.GetTotalMemory(false)` during opening minus the collected pre-open baseline in each process. The old synchronous call permitted just one post-call sample. The new test also sampled at each yield. The interval column excludes the initial synchronous call. It measures test-runner progress, not rendered frame rate. The process was sampled about every 125 ms across the whole walk including page validation. These samples include the rest of the Editor and previously retained heap space. They cannot isolate the effect on native allocations or establish a peak-memory ceiling. The figures are single-run observations with separate Editor processes. Cold startup, larger real-world multi-group projects, remote round trips and other Editor versions still need measurements.
+
+Run the two explicit tests linked below and compare `SNAPSHOT_OPEN`, `SNAPSHOT_WINDOWS`, `SNAPSHOT_BENCH` and `SNAPSHOT_RELEASE` with the same workload, test order and Editor version. The prior direct-call measurements below use a different boundary.
+
+### Earlier synchronous implementation at 7339e4383
 
 These are elapsed times inside the Editor with handler calls, conversion, verification and compact row digests. Both workloads first warmed settings with a group read. The tests saved the settings, walked live pages first and then used the public open, read and close operations. Opening includes the first page. The traversal time includes opening and excludes release. Initial asset import, MCP transport and client work are outside the interval.
 
