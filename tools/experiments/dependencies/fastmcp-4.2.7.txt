@@ -1,0 +1,3 @@
+# Wheel hashes from the previous reviewed Server lock at 59e5f0099.
+fastmcp==4.2.7 --hash=sha256:551864d5ab78301a4d1c06260a1547c7d3460445af69f9ed0e881d8baad30aad
+fastmcp-slim==4.2.7 --hash=sha256:0b9268d1c30834f19eca4551d01a1ab84589fe8d128232d6c052dcf33a948737

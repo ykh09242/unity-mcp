@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SDK_PAIR = ("fastmcp", "fastmcp-slim")
-ARMS = {"previous": "4.2.6", "reviewed": "4.2.7"}
+ARMS = {"previous": "4.2.7", "reviewed": "4.2.9"}
 
 
 def run(*command, **kwargs):
@@ -80,7 +80,7 @@ def compare(scratch: Path, output: Path):
         inputs = [requirements]
         if arm == "previous":
             omit = [part for pkg in SDK_PAIR for part in ("--no-emit-package", pkg)]
-            inputs.append(HERE / "fastmcp-4.2.6.txt")
+            inputs.append(HERE / "fastmcp-4.2.7.txt")
         run(
             "uv",
             "export",

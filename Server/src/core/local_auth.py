@@ -100,7 +100,8 @@ def _tighten_default_directory(directory: Path) -> None:
         return
     try:
         status = directory.stat()
-        if status.st_uid == os.getuid() and status.st_mode & 0o077:
+        getuid = getattr(os, "getuid", None)
+        if getuid is not None and status.st_uid == getuid() and status.st_mode & 0o077:
             os.chmod(directory, 0o700)
     except OSError:
         pass

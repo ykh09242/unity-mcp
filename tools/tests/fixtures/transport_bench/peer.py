@@ -115,7 +115,10 @@ class PeerState:
                 else None
             )
             result = make_result(
-                request.workload, self.large_bytes, observed_at_unix_ms=observed_at
+                request.workload,
+                self.large_bytes,
+                observed_at_unix_ms=observed_at,
+                job_id=request.correlation,
             )
         envelope: dict[str, JsonValue] = {"status": "success", "result": result}
         if request.id:

@@ -49,7 +49,11 @@ class PeerTiming(BaseModel):
 
 
 def make_result(
-    workload: Workload, large_bytes: int, *, observed_at_unix_ms: int | None = None
+    workload: Workload,
+    large_bytes: int,
+    *,
+    observed_at_unix_ms: int | None = None,
+    job_id: str = "owned-job",
 ) -> dict[str, JsonValue]:
     match workload:
         case Workload.SMALL:
@@ -69,7 +73,7 @@ def make_result(
             data = {"lines": [{"message": "x" * large_bytes, "type": "log"}]}
         case Workload.JOB:
             data = {
-                "job_id": "owned-job",
+                "job_id": job_id,
                 "status": "succeeded",
                 "result": {
                     "mode": "EditMode",

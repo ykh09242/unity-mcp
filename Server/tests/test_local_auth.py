@@ -422,6 +422,25 @@ def test_cli_reaches_a_bind_all_server_through_loopback_with_its_token(
     assert CLIConfig(host="untrusted.example").host == "untrusted.example"
 
 
+@pytest.mark.parametrize("uid,expected", [(None, False), (9, False), (7, True)])
+def test_default_directory_requires_a_matching_owner(monkeypatch, uid, expected):
+    from core import local_auth
+
+    directory = MagicMock()
+    directory.stat.return_value.st_uid = 7
+    directory.stat.return_value.st_mode = 0o755
+    platform = MagicMock()
+    platform.name = "posix"
+    platform.environ = {}
+    platform.getuid = None if uid is None else lambda: uid
+    monkeypatch.setattr(local_auth, "os", platform)
+    local_auth._tighten_default_directory(directory)
+    if expected:
+        platform.chmod.assert_called_once_with(directory, 0o700)
+    else:
+        platform.chmod.assert_not_called()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_launch_narrows_an_existing_default_token_directory(tmp_path, monkeypatch):
     monkeypatch.delenv(LOCAL_AUTH_FILE_ENV, raising=False)

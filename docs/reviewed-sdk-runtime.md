@@ -53,7 +53,7 @@ probe before the locked test suite, covering the published dependency metadata.
 
 ## Tool registration
 
-The reviewed SDK set contains FastMCP 4.2.7, MCP 2.3.0 and MCP Types 2.3.0. The Python Tests server matrix
+The reviewed SDK set contains FastMCP 4.2.9, MCP 2.3.0 and MCP Types 2.3.0. The Python Tests server matrix
 installs the lock on Python 3.11 through 3.15. Its registration regression uses
 both `legacy` and `2026-07-28` clients on each interpreter. It registers the
 original handlers on one server first, then discovers and calls the derived
@@ -78,7 +78,7 @@ validates Windows UNC overrides. [FastMCP 4.2.3 release](https://github.com/Pref
 
 The workflow builds one server wheel per interpreter and installs that wheel twice.
 Both environments use the same hash-verified lock export. The previous arm
-substitutes FastMCP and FastMCP-Slim 4.2.6. The reviewed arm uses 4.2.7.
+substitutes FastMCP and FastMCP-Slim 4.2.7. The reviewed arm uses 4.2.9.
 Neither arm installs Authlib. The comparison checks every shared
 dependency version and records each installed inventory, the wheel hash and the
 packaged manifest. [Installed SDK workflow](../.github/workflows/dependency-sdk-comparison.yml) · [Authlib removal](https://github.com/PrefectHQ/fastmcp/pull/6794)
