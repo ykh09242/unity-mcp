@@ -217,6 +217,22 @@ namespace MCPForUnityTests.Editor.Services
             ledger.Finished(context);
         }
 
+        [Test]
+        public void OnlyAnUnobservedStartKeepsTheMissingStartReason()
+        {
+            var ledger = Ledger();
+            ledger.Begin(Id);
+            ledger.ExplicitRequest(Id);
+            ledger.Dispatched(Id);
+            Assert.AreEqual("explicit_start_not_observed", (string)ledger.Query(Id)["reason"]);
+            ledger.Started(new object());
+            var observed = ledger.Query(Id);
+            Assert.AreEqual("running", (string)observed["state"]);
+            Assert.AreEqual("unknown", (string)observed["outcome"]);
+            Assert.AreEqual("compilation_in_progress", (string)observed["reason"]);
+            Assert.IsNotNull((long?)observed["started_at_unix_ms"]);
+        }
+
         [TestCase(false, "success")]
         [TestCase(true, "failed")]
         public void ExplicitCycleReturnsCompilerOutcomeRegardlessOfReadiness(bool error, string outcome)

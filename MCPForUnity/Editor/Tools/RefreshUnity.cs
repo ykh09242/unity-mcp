@@ -500,7 +500,7 @@ namespace MCPForUnity.Editor.Tools
                         !EditorStateCache.GetActualIsCompiling()
                         && !EditorApplication.isUpdating
                         && !TestRunStatus.IsRunning
-                        && !EditorApplication.isPlayingOrWillChangePlaymode
+                        && !EditorStateCache.IsPlayModeTransition
                     )
                     {
                         Cleanup();

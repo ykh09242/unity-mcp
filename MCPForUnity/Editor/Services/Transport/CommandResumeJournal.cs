@@ -628,6 +628,11 @@ namespace MCPForUnity.Editor.Services.Transport
             "connectedbody",
         };
 
+        private static bool IsCanvasCameraId(JToken value) =>
+            value.Type == JTokenType.Integer
+            || value.Type == JTokenType.String
+                && int.TryParse((string)value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _);
+
         private static bool IsNumericSelector(JToken value) =>
             value is JValue scalar
             && (value.Type == JTokenType.Integer || value.Type == JTokenType.String || value.Type == JTokenType.Float)
@@ -677,6 +682,8 @@ namespace MCPForUnity.Editor.Services.Transport
                         || key == "handle"
                         || key == "objecthandle"
                         || NumericSceneSelectors.Contains(key) && IsNumericSelector(property.Value)
+                        // ManageUGUI.Resolve treats integer strings outside Int32 as object names.
+                        || key == "worldcamera" && IsCanvasCameraId(property.Value)
                         || key == "targets" && property.Value is JArray targets && targets.Any(IsNumericSelector)
                         || key == "name" && nameAlias && IsNumericSelector(property.Value)
                         || key == "id" && commandName?.StartsWith("get_gameobject", StringComparison.Ordinal) == true && IsNumericSelector(property.Value)

@@ -407,6 +407,11 @@ namespace MCPForUnity.Editor.Services
                 result["attribution"] = reason == "interrupted_before_native_dispatch" || reason == "not_dispatched" ? "unconfirmed" : "ambiguous";
                 return result;
             }
+            if (run != null && request.ExplicitGeneration == run.Generation && request.Phase != "closed")
+            {
+                result["reason"] = run.Finished == null ? "compilation_in_progress" : "awaiting_dispatch_confirmation";
+                return result;
+            }
             if (run == null || run.Finished == null || request.Phase != "closed" || request.ExplicitGeneration != run.Generation)
                 return result;
             if (!run.Complete)

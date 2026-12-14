@@ -563,6 +563,32 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [UnityTest, Explicit("Owned disposable Editor only. Enters and exits Play Mode.")]
+        public IEnumerator RefreshWaitAcceptsStablePlayInBothSpellings()
+        {
+            Assert.IsTrue(UnityEngine.Application.isBatchMode);
+            yield return new EnterPlayMode();
+            yield return null;
+            bool success = true;
+            foreach (var key in new[] { "waitForReady", "wait_for_ready" })
+            {
+                var task = RefreshUnity.HandleCommand(
+                    new JObject
+                    {
+                        ["scope"] = "scripts",
+                        ["compile"] = "none",
+                        [key] = true,
+                        ["timeout_seconds"] = 1,
+                    }
+                );
+                while (!task.IsCompleted)
+                    yield return null;
+                success &= !task.IsFaulted && !task.IsCanceled && ToJObject(task.Result).Value<bool>("success");
+            }
+            yield return new ExitPlayMode();
+            Assert.IsTrue(success);
+        }
+
         [UnityTest]
         public IEnumerator HandleCommand_BatchNormalizedWaitForReady_WaitsForEditorUpdate()
         {

@@ -27,12 +27,14 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         private static Task<SourceSnapshot> _capture;
         private static readonly SemaphoreSlim CaptureGate = new(1, 1);
 
+        internal static bool ObservationInProgress => _capture != null && !_capture.IsCompleted;
+
         internal static JObject Cached()
         {
             var value = Ledger.Observation.ToJson(Ledger.ProjectId, Ledger.SessionId);
             value["process_id"] = Process.GetCurrentProcess().Id;
             value["test_job_identity"] = true;
-            value["observation_in_progress"] = _capture != null && !_capture.IsCompleted;
+            value["observation_in_progress"] = ObservationInProgress;
             return value;
         }
 

@@ -770,6 +770,29 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void CanvasCameraSelectorsFenceOldOrigins()
+        {
+            foreach (var selector in new JToken[] { 123, "-123", "-2147483648", "2147483648", "Main Camera", JValue.CreateNull() })
+            foreach (bool batch in new[] { false, true })
+            foreach (bool encoded in new[] { false, true })
+            {
+                Setup();
+                bool numeric = selector.Type == JTokenType.Integer || (string)selector == "-123" || (string)selector == "-2147483648";
+                var properties = new JObject { ["worldCamera"] = selector };
+                var child = new JObject { ["action"] = "set_canvas", ["properties"] = encoded ? new JValue(properties.ToString()) : (JToken)properties };
+                string command = batch ? "batch_execute" : "manage_ugui";
+                var parameters = batch ? new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_ugui", ["params"] = child }) } : child;
+                Assert.IsNotNull(journal.Admit(Request(), command, parameters).Ticket);
+                journal = Open();
+                Assert.AreEqual(!numeric, journal.Admit(Request("resume"), command, parameters).Ticket != null);
+                Setup();
+                var origin = Request();
+                origin["origin_generation"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+                Assert.AreEqual(!numeric, journal.Admit(origin, command, parameters).Ticket != null);
+            }
+        }
+
+        [Test]
         public void PrefabSourceAliasesFenceReloadAndPublicOrigin()
         {
             foreach (string selector in new[] { "target", "name" })

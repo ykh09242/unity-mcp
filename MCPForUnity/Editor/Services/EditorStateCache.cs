@@ -68,8 +68,8 @@ namespace MCPForUnity.Editor.Services
 
         private static bool _domainReloadPending;
         internal static bool IsDomainReloadPending => _domainReloadPending;
-        private static long? _domainReloadBeforeUnixMs;
-        private static long? _domainReloadAfterUnixMs;
+        private const string ReloadBeforeKey = "MCPForUnity.EditorState.ReloadBefore";
+        private const string ReloadAfterKey = "MCPForUnity.EditorState.ReloadAfter";
 
         private static double _lastUpdateTimeSinceStartup;
         private const double MinUpdateIntervalSeconds = 1.0; // Reduced frequency: 1s instead of 0.25s
@@ -422,14 +422,15 @@ namespace MCPForUnity.Editor.Services
             CompilationJobTracker.ObserveNativeCompletion();
             CompilationJobTracker.Reservation.RetryCheckpointBeforeReload();
             _domainReloadPending = true;
-            _domainReloadBeforeUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            SetSessionUnixMs(ReloadBeforeKey, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            SessionState.EraseString(ReloadAfterKey);
             ForceUpdate("before_domain_reload");
         }
 
         private static void OnAfterAssemblyReload()
         {
             _domainReloadPending = false;
-            _domainReloadAfterUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            SetSessionUnixMs(ReloadAfterKey, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             ForceUpdate("after_domain_reload");
         }
 
@@ -512,6 +513,7 @@ namespace MCPForUnity.Editor.Services
                 || _lastTrackedIsPaused != isPaused
                 || _lastTrackedIsChanging != isChanging
                 || _lastTrackedIsUpdating != isUpdating
+                || CaptureStateChanged()
                 || _lastTrackedTestsRunning != testsRunning
                 || _lastTrackedNativeControlUnreleased != nativeControlUnreleased
                 || _lastTrackedNativeBarrierReason != nativeBarrier.Reason
@@ -592,6 +594,8 @@ namespace MCPForUnity.Editor.Services
                 throw new ArgumentNullException(nameof(observer));
             if (Thread.CurrentThread.ManagedThreadId != MainThreadId)
                 throw new InvalidOperationException("Editor-state subscription requires the Unity main thread.");
+            if (_cached != null && CaptureStateChanged())
+                ObserveState(true);
             EditorStateFrame initial;
             lock (LockObj)
             {
@@ -613,6 +617,9 @@ namespace MCPForUnity.Editor.Services
             }
             return new ObservationSubscription(observer);
         }
+
+        private static bool CaptureStateChanged() =>
+            (bool?)_cached["source_freshness"]?["observation_in_progress"] != SourceFreshnessService.ObservationInProgress;
 
         private static EditorStateFrame ObserveLocked()
         {
@@ -784,8 +791,8 @@ namespace MCPForUnity.Editor.Services
                     IsDomainReloadPending = _domainReloadPending,
                     LastCompileStartedUnixMs = GetSessionUnixMs(CompileStartedKey),
                     LastCompileFinishedUnixMs = GetSessionUnixMs(CompileFinishedKey),
-                    LastDomainReloadBeforeUnixMs = _domainReloadBeforeUnixMs,
-                    LastDomainReloadAfterUnixMs = _domainReloadAfterUnixMs,
+                    LastDomainReloadBeforeUnixMs = GetSessionUnixMs(ReloadBeforeKey),
+                    LastDomainReloadAfterUnixMs = GetSessionUnixMs(ReloadAfterKey),
                 },
                 SourceFreshness = SourceFreshnessService.Cached(),
                 Assets = new EditorStateAssets
