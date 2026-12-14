@@ -24,6 +24,15 @@ namespace MCPForUnity.Editor.Services
         // re-spawning the server (StartLocalHttpServer would first stop a still-booting process).
         internal const string ConnectPendingKey = "HttpAutoStartHandler.ConnectPending";
 
+        // A reload during the first local probe still owes the launch decision.
+        private const string InspectionKey = "HttpAutoStartHandler.LocalInspection";
+
+        private static void ClearPending()
+        {
+            SessionState.EraseString(InspectionKey);
+            SessionState.EraseBool(ConnectPendingKey);
+        }
+
         // Bounds the per-frame retry when editor services keep throwing on a fresh launch.
         // Plain static, so every domain reload grants a fresh budget.
         private const int MaxServiceNotReadyRetries = 300;
@@ -77,7 +86,7 @@ namespace MCPForUnity.Editor.Services
         internal static void CancelPendingReconnect()
         {
             _connectGeneration++;
-            SessionState.EraseBool(ConnectPendingKey);
+            ClearPending();
             EditorApplication.update -= WaitForEditorReady;
         }
 
@@ -205,10 +214,20 @@ namespace MCPForUnity.Editor.Services
 
             if (!proceed)
             {
-                SessionState.EraseBool(ConnectPendingKey);
+                ClearPending();
                 return true;
             }
 
+            string inspection = SessionState.GetString(InspectionKey, "");
+            if (!string.IsNullOrEmpty(inspection))
+            {
+                // Recheck only the same endpoint. An in-flight launch must never be repeated.
+                if (HttpEndpointUtility.IsRemoteScope() || inspection != Hash128.Compute(HttpEndpointUtility.GetLocalBaseUrl()).ToString())
+                    ClearPending();
+                else
+                    _ = AutoStartAsync();
+                return true;
+            }
             _ = ReconnectAsync();
             return true;
         }
@@ -233,9 +252,11 @@ namespace MCPForUnity.Editor.Services
                     }
 
                     // Check if server is already reachable (e.g. user started it externally).
+                    SessionState.SetString(InspectionKey, Hash128.Compute(url).ToString());
                     var state = await MCPServiceLocator.Server.InspectLocalHttpServerAsync(url);
                     if (!IsLocalConnectContextCurrent(generation, url))
                         return;
+                    SessionState.EraseString(InspectionKey);
                     if (state == LocalHttpServerState.PortOccupied)
                     {
                         McpLog.Warn("[HTTP Auto-Start] Another application occupies the local HTTP port.");
@@ -269,7 +290,7 @@ namespace MCPForUnity.Editor.Services
                 // Reached on every terminal outcome. A domain reload that kills the task
                 // mid-flight skips this, leaving the key set for the reconnect path.
                 if (generation == _connectGeneration)
-                    SessionState.EraseBool(ConnectPendingKey);
+                    ClearPending();
             }
         }
 
@@ -297,7 +318,7 @@ namespace MCPForUnity.Editor.Services
             finally
             {
                 if (generation == _connectGeneration)
-                    SessionState.EraseBool(ConnectPendingKey);
+                    ClearPending();
             }
         }
 

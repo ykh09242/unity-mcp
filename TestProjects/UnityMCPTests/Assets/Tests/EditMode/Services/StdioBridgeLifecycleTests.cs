@@ -800,8 +800,11 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        [Test]
-        public void Stop_RetiresDeferredInitializationEvenWithoutListener()
+        [TestCase("host")]
+        [TestCase("manager")]
+        [TestCase("all")]
+        [TestCase("force")]
+        public void Stop_RetiresDeferredInitializationEvenWithoutListener(string route)
         {
             AssertIdle();
             // Reconstruct initial domain-load intent without touching Editor preferences.
@@ -827,7 +830,29 @@ namespace MCPForUnityTests.Editor.Services
             int heartbeat = (int)typeof(StdioBridgeHost).GetField("heartbeatSeq", Static).GetValue(null);
             try
             {
-                StdioBridgeHost.Stop();
+                var field = typeof(MCPServiceLocator).GetField("_transportManager", Static);
+                var previous = field.GetValue(null);
+                using (var manager = new TransportManager())
+                {
+                    try
+                    {
+                        field.SetValue(null, manager);
+                        Assert.IsNull(manager.GetClient(TransportMode.Stdio));
+                        if (route == "manager")
+                            manager.StopAsync(TransportMode.Stdio).GetAwaiter().GetResult();
+                        else if (route == "force")
+                            manager.ForceStop(TransportMode.Stdio);
+                        else if (route == "all")
+                            manager.StopAsync().GetAwaiter().GetResult();
+                        else
+                            StdioBridgeHost.Stop();
+                    }
+                    finally
+                    {
+                        field.SetValue(null, previous);
+                    }
+                }
+                Assert.IsTrue(StdioBridgeHost.IsExplicitlyStopped);
                 Assert.IsFalse(
                     (bool)typeof(StdioBridgeHost).GetField("initScheduled", Static).GetValue(null),
                     "Stop must retire startup while no listener exists."

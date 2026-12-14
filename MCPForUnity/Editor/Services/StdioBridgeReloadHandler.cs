@@ -36,6 +36,7 @@ namespace MCPForUnity.Editor.Services
 
         static StdioBridgeReloadHandler()
         {
+            StdioBridgeHost.ExplicitStop += CancelPendingResume;
             if (UnityEngine.Application.isBatchMode && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UNITY_MCP_ALLOW_BATCH")))
             {
                 return;
@@ -203,7 +204,7 @@ namespace MCPForUnity.Editor.Services
             var token = cts.Token;
             int generation = _resumeGeneration;
             TimeSpan[] schedule = scheduleOverride ?? ResumeRetrySchedule;
-            bool OwnsResume() => !token.IsCancellationRequested && generation == _resumeGeneration && IsResumePending;
+            bool OwnsResume() => !token.IsCancellationRequested && generation == _resumeGeneration && !StdioBridgeHost.IsExplicitlyStopped && IsResumePending;
 
             Exception lastException = null;
 

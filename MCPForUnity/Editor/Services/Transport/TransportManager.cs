@@ -142,7 +142,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     UpdateState(mode, TransportState.Disconnected(client.TransportName, reason));
                     try
                     {
-                        await client.StopAsync();
+                        await RetireClientAsync(client);
                     }
                     catch (Exception ex)
                     {
@@ -163,7 +163,7 @@ namespace MCPForUnity.Editor.Services.Transport
                 UpdateState(mode, TransportState.Disconnected(client.TransportName, reason));
                 try
                 {
-                    await client.StopAsync();
+                    await RetireClientAsync(client);
                 }
                 catch (Exception ex)
                 {
@@ -179,6 +179,19 @@ namespace MCPForUnity.Editor.Services.Transport
             return true;
         }
 
+        // Retiring a failed or interrupted listener is not an End Session request.
+        private static Task RetireClientAsync(IMcpTransportClient client) => client is StdioTransportClient stdio ? stdio.RetireAsync() : client.StopAsync();
+
+        private void CancelStdioResume(TransportMode? mode)
+        {
+            if (mode == TransportMode.Http || !ReferenceEquals(this, MCPServiceLocator.ExistingTransportManager))
+                return;
+            StdioBridgeReloadHandler.CancelPendingResume();
+            // InitializeOnLoad can arm the host before the first client is created.
+            if (_stdioClient == null)
+                StdioBridgeHost.Stop();
+        }
+
         public Task StopAsync(TransportMode? mode = null) => StopAsync(mode, false);
 
         internal Task StopStdioForReloadAsync() => StopAsync(TransportMode.Stdio, true);
@@ -187,14 +200,16 @@ namespace MCPForUnity.Editor.Services.Transport
         {
             if (_disposed)
                 return;
+            if (!forReload)
+                CancelStdioResume(mode);
             async Task StopClient(IMcpTransportClient client, TransportMode clientMode, long generation)
             {
                 if (client == null)
                     return;
                 try
                 {
-                    if (forReload && client is StdioTransportClient stdio)
-                        await stdio.StopForReloadAsync();
+                    if (forReload)
+                        await RetireClientAsync(client);
                     else
                         await client.StopAsync();
                 }
@@ -367,6 +382,7 @@ namespace MCPForUnity.Editor.Services.Transport
         {
             if (_disposed)
                 return;
+            CancelStdioResume(mode);
             long generation = EndIntent(mode);
             IMcpTransportClient client = GetClient(mode);
             string transportName = client?.TransportName ?? mode.ToString().ToLowerInvariant();
@@ -457,7 +473,7 @@ namespace MCPForUnity.Editor.Services.Transport
                 if (client is IDisposable disposable)
                     disposable.Dispose();
                 else
-                    _ = ObserveRetirementAsync(client.StopAsync());
+                    _ = ObserveRetirementAsync(RetireClientAsync(client));
             }
             catch (Exception ex)
             {

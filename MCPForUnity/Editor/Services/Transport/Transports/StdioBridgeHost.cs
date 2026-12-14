@@ -297,7 +297,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         internal static Task<StartupResult> StartAutoConnectAndObserve()
         {
-            Stop();
+            StopForReload();
 
             try
             {
@@ -374,10 +374,20 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
         }
 
+        internal static event Action ExplicitStop;
+
         private static void PersistStopIntent()
         {
+            bool stopped;
             lock (startStopLock)
-                SessionState.SetBool(ExplicitStopSessionKey, explicitlyStopped);
+            {
+                stopped = explicitlyStopped;
+                SessionState.SetBool(ExplicitStopSessionKey, stopped);
+            }
+            // Stop can originate on a worker. Notify the reload owner on the
+            // Editor thread only while this is still the current intent.
+            if (stopped)
+                ExplicitStop?.Invoke();
         }
 
         private static void SetStopIntent(bool stopped)

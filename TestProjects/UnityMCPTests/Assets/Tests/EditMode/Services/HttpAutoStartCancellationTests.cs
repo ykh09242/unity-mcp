@@ -143,6 +143,58 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(0, bridge.StartCalls);
         }
 
+        private static readonly bool[] Reachability = { false, true };
+
+        [UnityTest]
+        public IEnumerator InterruptedInitialProbeStillMakesOneLaunchDecision([ValueSource(nameof(Reachability))] bool reachable)
+        {
+            var gate = new TaskCompletionSource<bool>();
+            server.ProbeGate = gate.Task;
+            var first = (Task)typeof(HttpAutoStartHandler).GetMethod("AutoStartAsync", StaticFlags).Invoke(null, null);
+            pendingTasks.Add(first);
+            Assert.AreEqual(1, server.Polls);
+            Assert.AreEqual(0, server.LaunchCalls);
+            // Model retirement of the old domain while preserving the session checkpoint.
+            var generation = typeof(HttpAutoStartHandler).GetField("_connectGeneration", StaticFlags);
+            generation.SetValue(null, (int)generation.GetValue(null) + 1);
+            server.ProbeGate = null;
+            server.Reachable = () => reachable;
+            server.Launch = () =>
+            {
+                server.Reachable = () => true;
+                return true;
+            };
+            Assert.IsTrue(HttpAutoStartHandler.TryBeginReconnect());
+            gate.SetResult(false);
+            yield return Complete(first);
+            Assert.AreEqual(reachable ? 0 : 1, server.LaunchCalls);
+            Assert.AreEqual(1, bridge.StartCalls);
+            Assert.IsFalse(SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false));
+        }
+
+        [UnityTest]
+        public IEnumerator InterruptedAfterLaunchOnlyReconnects()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            server.Launch = () =>
+            {
+                server.ProbeGate = gate.Task;
+                return true;
+            };
+            var first = (Task)typeof(HttpAutoStartHandler).GetMethod("AutoStartAsync", StaticFlags).Invoke(null, null);
+            pendingTasks.Add(first);
+            Assert.AreEqual(1, server.LaunchCalls);
+            var generation = typeof(HttpAutoStartHandler).GetField("_connectGeneration", StaticFlags);
+            generation.SetValue(null, (int)generation.GetValue(null) + 1);
+            server.ProbeGate = null;
+            server.Reachable = () => true;
+            Assert.IsTrue(HttpAutoStartHandler.TryBeginReconnect());
+            gate.SetResult(true);
+            yield return Complete(first);
+            Assert.AreEqual(1, server.LaunchCalls);
+            Assert.AreEqual(1, bridge.StartCalls);
+        }
+
         [UnityTest]
         public IEnumerator CanceledAutoStart_DelayedProbeCannotLaunchOrConnect()
         {
@@ -262,6 +314,7 @@ namespace MCPForUnityTests.Editor.Services
         {
             public int Polls;
             public int LaunchCalls;
+            public Func<bool> Launch;
             public Task<bool> ProbeGate;
             public Func<bool> Reachable = () => false;
             public bool HasManagedServerLaunchHandle => false;
@@ -279,6 +332,8 @@ namespace MCPForUnityTests.Editor.Services
             public bool StartLocalHttpServer(bool quiet = false)
             {
                 LaunchCalls++;
+                if (Launch != null)
+                    return Launch();
                 throw new InvalidOperationException("Reconnect must never launch a server.");
             }
 

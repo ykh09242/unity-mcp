@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
+using MCPForUnity.Editor.Services.Transport.Transports;
 using NUnit.Framework;
 using UnityEditor;
 
@@ -138,6 +139,69 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(0, client.Starts);
             Assert.IsTrue(StdioBridgeReloadHandler.IsResumePending);
             Assert.IsTrue(Array.Exists(EditorApplication.delayCall?.GetInvocationList() ?? Array.Empty<Delegate>(), entry => entry.Equals(replacement)));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void FailedListenerRetirementPreservesNextReloadButManualStopDoesNot(bool fault)
+        {
+            int retirements = 0;
+            int stops = 0;
+            var listener = new MCPForUnity.Editor.Services.Transport.Transports.StdioTransportClient(
+                _ => fault ? Task.FromException<bool>(new InvalidOperationException("start failed")) : Task.FromResult(false),
+                () => stops++,
+                () => retirements++
+            );
+            var manager = new TransportManager();
+            manager.Configure(() => client, () => listener);
+            Assert.IsTrue(StdioBridgeReloadHandler.PersistResumeIntent(true));
+            Assert.IsFalse(manager.StartAsync(TransportMode.Stdio).GetAwaiter().GetResult());
+            Assert.AreEqual(1, retirements);
+            Assert.AreEqual(0, stops);
+            Assert.IsTrue(StdioBridgeReloadHandler.PersistResumeIntent(false));
+            manager.StopAsync(TransportMode.Stdio).GetAwaiter().GetResult();
+            Assert.AreEqual(1, stops);
+            manager.Dispose();
+        }
+
+        [TestCase("manager")]
+        [TestCase("force")]
+        [TestCase("host")]
+        public void DirectStopCancelsBackoffAndNextReload(string route)
+        {
+            const string stopKey = "MCPForUnity.StdioExplicitlyStopped";
+            if (route == "host" && StdioBridgeHost.IsRunning)
+                Assert.Ignore("Never stop an existing listener.");
+            bool savedStop = SessionState.GetBool(stopKey, false);
+            bool hadStop = savedStop == SessionState.GetBool(stopKey, true);
+            try
+            {
+                WithoutContext(() =>
+                {
+                    Assert.IsTrue(StdioBridgeReloadHandler.PersistResumeIntent(true));
+                    client.Completion.SetResult(false);
+                    Task resume = StdioBridgeReloadHandler.ResumeStdioWithRetriesAsync(new[] { TimeSpan.Zero, TimeSpan.FromMinutes(1) });
+                    Assert.AreEqual(1, client.Starts);
+                    Assert.IsFalse(resume.IsCompleted);
+                    if (route == "force")
+                        MCPServiceLocator.TransportManager.ForceStop(TransportMode.Stdio);
+                    else if (route == "host")
+                        StdioBridgeHost.Stop();
+                    else
+                        MCPServiceLocator.TransportManager.StopAsync(TransportMode.Stdio).GetAwaiter().GetResult();
+                    Assert.IsTrue(resume.Wait(TimeSpan.FromSeconds(2)));
+                    Assert.AreEqual(1, client.Starts);
+                    Assert.IsFalse(StdioBridgeReloadHandler.IsResumePending);
+                    Assert.IsFalse(StdioBridgeReloadHandler.PersistResumeIntent(false));
+                });
+            }
+            finally
+            {
+                if (hadStop)
+                    SessionState.SetBool(stopKey, savedStop);
+                else
+                    SessionState.EraseBool(stopKey);
+            }
         }
 
         [Test]

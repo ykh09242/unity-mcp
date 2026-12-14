@@ -15,15 +15,17 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             "execution_unsettled: the stdio listener is stopped, but previous command or cancellation work is still settling.";
         private readonly Func<CancellationToken, Task<bool>> _startAndWait;
         private readonly Action _stopBridge;
+        private readonly Action _retireBridge;
         private CancellationTokenSource _startCancellation;
 
         public StdioTransportClient()
-            : this(StartBridgeAndWaitAsync, StdioBridgeHost.Stop) { }
+            : this(StartBridgeAndWaitAsync, StdioBridgeHost.Stop, StdioBridgeHost.StopForReload) { }
 
-        internal StdioTransportClient(Func<CancellationToken, Task<bool>> startAndWait, Action stopBridge)
+        internal StdioTransportClient(Func<CancellationToken, Task<bool>> startAndWait, Action stopBridge, Action retireBridge = null)
         {
             _startAndWait = startAndWait ?? throw new ArgumentNullException(nameof(startAndWait));
             _stopBridge = stopBridge ?? throw new ArgumentNullException(nameof(stopBridge));
+            _retireBridge = retireBridge ?? _stopBridge;
         }
 
         public bool IsConnected => StdioBridgeHost.IsRunning;
@@ -133,7 +135,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             return StopAsync(_stopBridge);
         }
 
-        internal Task StopForReloadAsync() => StopAsync(StdioBridgeHost.StopForReload);
+        internal Task StopForReloadAsync() => RetireAsync();
+
+        internal Task RetireAsync() => StopAsync(_retireBridge);
 
         private Task StopAsync(Action stopBridge)
         {

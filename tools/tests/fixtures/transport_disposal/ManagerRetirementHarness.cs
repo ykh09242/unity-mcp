@@ -225,7 +225,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         public Task StopAsync() => Task.CompletedTask;
 
-        internal Task StopForReloadAsync() => Task.CompletedTask;
+        internal Task RetireAsync() => Task.CompletedTask;
 
         public Task<bool> VerifyAsync() => Task.FromResult(false);
 
