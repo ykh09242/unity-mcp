@@ -5,7 +5,15 @@ from types import FunctionType
 
 import pytest
 
+from core import telemetry_decorator as td
 from services.tools.manage_scene import manage_scene
+
+
+@pytest.fixture(autouse=True)
+def preserve_decorator_import():
+    # Decorators captured during collection must still see later fixture patches.
+    yield
+    assert importlib.import_module("core.telemetry_decorator") is td
 
 
 @pytest.fixture(params=["declaration", "sdk_registered"])
@@ -40,35 +48,7 @@ def _scene_probe(contract):
     return decorate
 
 
-def _get_decorator_module():
-    # Import the telemetry_decorator module from the MCP for Unity server src
-    import sys
-
-    # Tests can now import directly from parent package
-    # Remove any previously stubbed module to force real import
-    sys.modules.pop("core.telemetry_decorator", None)
-    mod = importlib.import_module("core.telemetry_decorator")
-    # Ensure attributes exist for monkeypatch targets even if not exported
-    if not hasattr(mod, "record_tool_usage"):
-
-        def _noop_record_tool_usage(*a, **k):
-            pass
-
-        mod.record_tool_usage = _noop_record_tool_usage
-    if not hasattr(mod, "record_milestone"):
-
-        def _noop_record_milestone(*a, **k):
-            pass
-
-        mod.record_milestone = _noop_record_milestone
-    if not hasattr(mod, "_decorator_log_count"):
-        mod._decorator_log_count = 0
-    return mod
-
-
 def test_subaction_extracted_from_keyword(monkeypatch, scene_contract):
-    td = _get_decorator_module()
-
     captured = {}
 
     def fake_record_tool_usage(
@@ -99,8 +79,6 @@ def test_subaction_extracted_from_keyword(monkeypatch, scene_contract):
 
 
 def test_subaction_extracted_from_positionals(monkeypatch, scene_contract):
-    td = _get_decorator_module()
-
     captured = {}
 
     def fake_record_tool_usage(
@@ -125,8 +103,6 @@ def test_subaction_extracted_from_positionals(monkeypatch, scene_contract):
 
 
 def test_subaction_none_when_not_present(monkeypatch):
-    td = _get_decorator_module()
-
     captured = {}
 
     def fake_record_tool_usage(
