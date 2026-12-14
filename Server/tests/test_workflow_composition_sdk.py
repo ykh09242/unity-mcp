@@ -51,7 +51,7 @@ async def send(instance, command, params, **kwargs):
             'executionStatus': 'partial',
             'results': [
                 {'tool': 'manage_script', 'result': {'success': True, 'data': {
-                    'path': 'Assets/A.cs', 'bytes_sha256': 'b' * 64, 'source_saved': True}}},
+                    'path': 'Assets/Scripts/A.cs', 'bytes_sha256': 'b' * 64, 'source_saved': True}}},
                 {'tool': 'manage_script', 'result': {'success': False, 'error': 'rejected'}}],
             'outcomes': [{'index': 0, 'state': 'succeeded'}, {'index': 1, 'state': 'failed'}]}}
     if command == 'manage_recording':
@@ -94,8 +94,8 @@ async def main():
             assert body['data'].get('executionStatus') == 'partial', body
             assert body['data']['verification']['run_id'] == 'a' * 32, body
             assert len(checks) == before + 1
-            assert checks[-1]['expected_sources'] == {'Assets/A.cs': {'bytes_sha256': 'b' * 64}}
-            assert checks[-1]['paths'] == ['Assets/A.cs']
+            assert checks[-1]['expected_sources'] == {'Assets/Scripts/A.cs': {'bytes_sha256': 'b' * 64}}
+            assert checks[-1]['paths'] == ['Assets/Scripts/A.cs']
             await client.call_tool('manage_tools', {'action': 'activate', 'tool': 'manage_recording'})
             result = await client.call_tool('manage_recording', {'action': 'start', 'wait_timeout': 2})
             body = result.structured_content

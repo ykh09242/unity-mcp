@@ -85,6 +85,7 @@ async def test_successful_local_auth_marks_only_the_copied_server_scope():
         "outer_running",
         "outer_no_reply",
         "invalid_native",
+        "foreign_native",
     ],
 )
 async def test_captured_ordinary_get_test_job_oracle(
@@ -120,6 +121,8 @@ async def test_captured_ordinary_get_test_job_oracle(
             response = {"success": False, "error": "Existing native job unavailable"}
         elif case == "invalid_native":
             response = {"success": True, "data": {"status": "failed"}}
+        elif case == "foreign_native":
+            response = {"success": True, "data": {"job_id": "another_job", "status": "failed"}}
         await command_hub.endpoint._handle_command_result(
             command_hub.websocket, CommandResultMessage(id=message["id"], result=response)
         )
@@ -145,10 +148,15 @@ async def test_captured_ordinary_get_test_job_oracle(
         if case == "outer_no_reply":
             assert payload["data"]["reason"] == "outcome_unknown"
             assert payload["data"]["command_id"] == native[0]["id"]
-    elif case == "invalid_native":
+    elif case in {"invalid_native", "foreign_native"}:
         assert result.is_error is True
         assert result.content
-        assert result.structured_content is None
+        assert payload["result"]["success"] is False
+        assert payload["result"]["code"] == "job_observation_identity_mismatch"
+        assert payload["result"]["data"] == {
+            "job_id": case,
+            "reason": "job_observation_identity_mismatch",
+        }
     elif case == "tool_error":
         assert set(payload) == {"result"}
         assert payload["result"]["error"] == "Existing native job unavailable"

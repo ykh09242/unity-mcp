@@ -148,6 +148,11 @@ def _capture_cases() -> list[CaptureCase]:
                     "properties": {"fieldOfView": 60},
                     "screenshot_super_size": 2147483647,
                 },
+                "allowed": False,
+            },
+            {
+                "tool": "manage_camera",
+                "arguments": {"action": "set_lens", "properties": {"fieldOfView": 60}},
                 "allowed": True,
             },
             {
