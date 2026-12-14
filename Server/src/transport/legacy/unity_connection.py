@@ -86,21 +86,44 @@ def _discovery_deadline() -> float | None:
 
 
 async def run_discovery(
-    function: Callable[..., _ConnectionResult], /, *args, **kwargs
+    function: Callable[..., _ConnectionResult],
+    /,
+    *args,
+    owner_pool: "UnityConnectionPool | None" = None,
+    **kwargs,
 ) -> _ConnectionResult:
     """Cancel only this metadata worker and retain existing receipt/operation ownership."""
     import asyncio
 
     deadline = _discovery_deadline()
     selection = _ConnectionSelection(deadline)
+    bound = getattr(function, "__self__", None)
+    pool = (
+        owner_pool
+        if owner_pool is not None
+        else bound
+        if isinstance(bound, UnityConnectionPool)
+        else None
+    )
+    if pool is not None:
+        selection.pool_epoch = (pool, pool._selection_epoch)
     try:
         async with asyncio.timeout_at(deadline):
-            selection.check()
-            worker = submit_owned_executor(
-                asyncio.get_running_loop(), None, selection.run, partial(function, *args, **kwargs)
-            )
+            # Close snapshots outstanding workers under this same admission fence.
+            with pool._async_selection_lock if pool is not None else contextlib.nullcontext():
+                selection.check()
+                worker = submit_owned_executor(
+                    asyncio.get_running_loop(),
+                    None,
+                    selection.run,
+                    partial(function, *args, **kwargs),
+                )
+                if pool is not None:
+                    pool._track_resync_worker(worker)
             worker.add_done_callback(_consume_async_exception)
-            return await asyncio.shield(worker)
+            result = await asyncio.shield(worker)
+            selection.check()
+            return result
     finally:
         selection.cancel()
 
@@ -182,6 +205,14 @@ class _ConnectionSelection:
         self.cancelled = threading.Event()
         self._publication_lock = threading.Lock()
         self.pool_epoch: tuple[UnityConnectionPool, int] | None = None
+        self.inventory = None
+        self.resolved = None
+
+    def capture_inventory(self, inventory):
+        # Pool publications replace the dictionary. Retain the snapshot used for the
+        # initial selection even if a subsequent capacity check performs another scan.
+        if self.inventory is None:
+            self.inventory = inventory
 
     def cancel(self) -> None:
         with self._publication_lock:
@@ -1530,6 +1561,8 @@ class UnityConnectionPool:
     def __init__(self):
         self._connections: dict[str, UnityConnection] = {}
         self._known_instances: dict[str, UnityInstanceInfo] = {}
+        self._complete_inventory = None
+        self._exact_inventory = None
         self._last_full_scan: float | None = None
         self._target_refreshes: dict[str, float] = {}
         self._scan_interval: float = 5.0  # Cache for 5 seconds
@@ -1634,6 +1667,7 @@ class UnityConnectionPool:
                 logger.debug(
                     f"Returning cached Unity instances (age: {now - self._last_full_scan:.1f}s)"
                 )
+                selection.capture_inventory(self._known_instances)
                 return list(self._known_instances.values())
 
             # Scan for instances
@@ -1665,9 +1699,11 @@ class UnityConnectionPool:
                 # for later calls until a second scan confirms the disappearance.
                 removed = not self._known_instances.keys() <= known.keys()
                 self._known_instances = known
+                selection.capture_inventory(known)
                 # An ID-keyed cache cannot represent every responding port when
                 # duplicate status variants exist. Keep unbound selection ambiguous.
                 cacheable = not removed and len(known) == len(instances)
+                self._complete_inventory = known if cacheable else None
                 self._last_full_scan = time.monotonic() if cacheable else None
                 self._target_refreshes.clear()
                 now_monotonic = time.monotonic()
@@ -1774,6 +1810,7 @@ class UnityConnectionPool:
                     and self._last_full_scan is not None
                     and now - self._last_full_scan < self._scan_interval
                 ):
+                    selection.capture_inventory(self._known_instances)
                     return list(self._known_instances.values())
                 refreshed = self._target_refreshes.get(identifier)
                 if (
@@ -1781,6 +1818,7 @@ class UnityConnectionPool:
                     and refreshed is not None
                     and now - refreshed < self._scan_interval
                 ):
+                    selection.capture_inventory(self._known_instances)
                     return [self._known_instances[identifier]]
                 candidates = []
                 try:
@@ -1827,6 +1865,8 @@ class UnityConnectionPool:
                         # Publish atomically for resource readers that iterate
                         # metadata without holding the pool's internal locks.
                         self._known_instances = known_instances
+                        self._exact_inventory = (identifier, known_instances, target)
+                        selection.capture_inventory(known_instances)
                         self._target_refreshes[target.id] = time.monotonic()
                         self._missing_since.pop(target.id, None)
                         # A partial refresh cannot certify a global inventory.
@@ -1967,6 +2007,7 @@ class UnityConnectionPool:
                 raise ConnectionError("Unity connection pool generation was retired")
             self._check_selection_epoch(epoch)
         target = self.resolve_instance(instance_identifier)
+        selection.resolved = target
         selection.check()
 
         # At capacity, certify missing targets with a complete inventory before
@@ -2004,8 +2045,11 @@ class UnityConnectionPool:
             while not pending.wait(selection.wait_timeout()):
                 self._check_selection_epoch(epoch)
             selection.check()
-            # Metadata may have changed while this caller waited for its target.
+            # Bind a new snapshot and target together on every resolution attempt.
+            selection.resolved = None
+            selection.inventory = None
             target = self.resolve_instance(instance_identifier)
+            selection.resolved = target
 
         published = False
         try:
@@ -2206,6 +2250,8 @@ class UnityConnectionPool:
             self._missing_since.clear()
             # Replace metadata rather than mutating an existing resource reader's snapshot.
             self._known_instances = {}
+            self._complete_inventory = None
+            self._exact_inventory = None
             self._target_refreshes.clear()
             self._last_full_scan = None
         with self._async_selection_lock:
@@ -2234,6 +2280,10 @@ def get_unity_connection_pool() -> UnityConnectionPool:
         raise RuntimeError("Legacy Unity connections are disabled in remote-hosted mode")
     global _unity_connection_pool
 
+    active = _connection_selection.get()
+    if active is not None and active.pool_epoch is not None:
+        active.check()
+        return active.pool_epoch[0]
     if _unity_connection_pool is not None:
         return _unity_connection_pool
 
@@ -3074,6 +3124,39 @@ class _SharedConnectionSelection:
         else:
             _consume_async_exception(self.task)
 
+    def inventory_changed(self):
+        snapshot = self.selection.inventory
+        current = self.pool._known_instances
+        if snapshot is None:
+            return False
+        now = time.monotonic()
+        full = self.pool._last_full_scan
+        targeted = self.pool._target_refreshes.get(self.key[1])
+        fresh_full = full is not None and now - full < self.pool._scan_interval
+        fresh_target = targeted is not None and now - targeted < self.pool._scan_interval
+        if snapshot is current:
+            return not (fresh_full or fresh_target)
+        original = self.selection.resolved
+        if original is None:
+            return True
+        # Only the selector actually probed may use a partial publication.
+        exact = self.pool._exact_inventory
+        if fresh_target and self.key[1] == original.id and original.id in current:
+            selected = current[original.id]
+        elif exact is not None and exact[1] is current and exact[0] == self.key[1] and fresh_target:
+            selected = exact[2]
+        elif self.pool._complete_inventory is current and fresh_full:
+            try:
+                selected = self.pool._resolve_instance_id(self.instance_id, list(current.values()))
+            except ConnectionError:
+                return True
+        else:
+            return True
+        return self.pool._known_instances is not current or any(
+            getattr(original, field) != getattr(selected, field)
+            for field in ("id", "path", "port", "listener_generation", "status")
+        )
+
     def join(self, deadline):
         """Extend only physical selection; the caller still awaits its own deadline."""
         self.waiters += 1
@@ -3162,7 +3245,11 @@ async def _shared_selection(
         while True:
             pool._check_selection_epoch(epoch)
             owner = group.owners.get(key)
-            if owner is not None and (owner.finished or owner.task.done()):
+            if owner is not None and (
+                owner.finished
+                or owner.task.done()
+                or (not owner.selection.cancelled.is_set() and owner.inventory_changed())
+            ):
                 # Original waiters still own delivery. A new caller needs a fresh observation.
                 del group.owners[key]
                 owner = None
@@ -3185,7 +3272,14 @@ async def _shared_selection(
                     for existing_key, existing in tuple(group.owners.items()):
                         if existing.finished or existing.task.done():
                             del group.owners[existing_key]
-                if len(group.owners) >= pool.MAX_CONNECTIONS:
+                with pool._async_selection_lock:
+                    active = sum(
+                        active_owner.group is group
+                        and not active_owner.finished
+                        and not active_owner.task.done()
+                        for active_owner in pool._async_selection_owners
+                    )
+                if active >= pool.MAX_CONNECTIONS:
                     raise _StdioTargetUnavailable(
                         "Unity connection selection capacity reached", "operation_capacity"
                     )

@@ -1477,7 +1477,9 @@ class CustomToolService:
                     message="No active Unity instance. Call set_active_instance with Name@hash from mcpforunity://instances.",
                 )
 
-            project_id = await run_discovery(resolve_project_id_for_unity_instance, unity_instance)
+            project_id = await run_project_discovery(
+                resolve_project_id_for_unity_instance, unity_instance
+            )
             if project_id is None:
                 return MCPResponse(
                     success=False,
@@ -1592,6 +1594,14 @@ def compute_project_id(project_name: str, project_path: str) -> str:
     """
     combined = f"{project_name}:{project_path}"
     return sha256(combined.encode("utf-8")).hexdigest().upper()[:16]
+
+
+async def run_project_discovery(resolver, unity_instance: str | None) -> str | None:
+    """Capture the stdio pool before scheduling a resolver that looks it up indirectly."""
+    owner = None
+    if unity_instance is not None and config.transport_mode.lower() != "http":
+        owner = get_unity_connection_pool()
+    return await run_discovery(resolver, unity_instance, owner_pool=owner)
 
 
 def resolve_project_id_for_unity_instance(unity_instance: str | None) -> str | None:

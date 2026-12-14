@@ -19,7 +19,7 @@ from models.response_limits import bound_response
 from models.connection_diagnosis import no_unity_instances_response
 from core.server_runtime import ServerRuntime
 from services.addressable_prefab import prefab_parameters
-from services.execution_receipt_context import owned_to_thread
+from services.custom_tool_service import run_project_discovery
 from services.execution_receipt_identity import ReceiptConflict, ReceiptInvalid
 from services.test_selectors import (
     TestCapabilityUnavailable,
@@ -437,7 +437,7 @@ def install_http_routes(
                 if session_details and session_details.hash:
                     unity_instance_hint = session_details.hash
 
-                project_id = await owned_to_thread(
+                project_id = await run_project_discovery(
                     resolve_project_id_for_unity_instance, unity_instance_hint
                 )
                 if not project_id:
@@ -640,7 +640,7 @@ def install_http_routes(
                     if not session_details:
                         return _local_target_refusal(sessions, unity_instance)
 
-                    project_id = await owned_to_thread(
+                    project_id = await run_project_discovery(
                         resolve_project_id_for_unity_instance,
                         session_details.hash or unity_instance,
                     )

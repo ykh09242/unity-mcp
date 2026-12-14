@@ -1,5 +1,3 @@
-from transport.legacy.unity_connection import run_discovery
-
 from fastmcp import Context
 from pydantic import BaseModel
 
@@ -8,6 +6,7 @@ from services.custom_tool_service import (
     CustomToolService,
     get_user_id_from_context,
     resolve_project_id_for_unity_instance,
+    run_project_discovery,
     ToolDefinitionModel,
 )
 from services.registry import mcp_for_unity_resource
@@ -43,7 +42,7 @@ async def get_custom_tools(ctx: Context) -> CustomToolsResourceResponse | MCPRes
             ),
         )
 
-    project_id = await run_discovery(resolve_project_id_for_unity_instance, unity_instance)
+    project_id = await run_project_discovery(resolve_project_id_for_unity_instance, unity_instance)
     if project_id is None:
         return MCPResponse(
             success=False,

@@ -1016,6 +1016,207 @@ async def test_finished_selection_does_not_admit_late_waiters(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selector", [None, "Main", "dead", "Main@dead", "Main@deadbeef", "6400", "expired"]
+)
+async def test_inventory_replacement_during_connect_forces_new_resolution(
+    selection_pool, monkeypatch, selector
+):
+    pool, targets = selection_pool
+    first, other = targets.values()
+    first = first.model_copy(
+        update={
+            "id": "Main@deadbeef01234567",
+            "hash": "deadbeef01234567",
+            "legacy_hash": "deadbeef",
+        }
+    )
+    other = other.model_copy(
+        update={
+            "name": "Main",
+            "id": "Main@deadbeef89abcdef",
+            "hash": "deadbeef89abcdef",
+            "legacy_hash": "deadbeef",
+        }
+    )
+    monkeypatch.setattr(uc.PortDiscovery, "discover_unity_instance", lambda _: first)
+    inventory = [first]
+    expired = selector == "expired"
+    if expired:
+        selector = None
+    monkeypatch.setattr(
+        pool, "resolve_instance", uc.UnityConnectionPool.resolve_instance.__get__(pool)
+    )
+    monkeypatch.setattr(uc.PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
+    entered, release = Event(), Event()
+
+    def connect(connection, **kwargs):
+        if connection.instance_id == first.id:
+            entered.set()
+            assert release.wait(watchdog_timeout(5))
+        connection.sock = Mock()
+        return True
+
+    monkeypatch.setattr(uc.UnityConnection, "connect", connect)
+    early = asyncio.create_task(uc._select_connection(selector, None, pool))
+    try:
+        assert await asyncio.to_thread(entered.wait, watchdog_timeout(5))
+        inventory.append(other)
+        if expired:
+            pool._last_full_scan -= pool._scan_interval + 1
+        else:
+            await asyncio.to_thread(pool.discover_all_instances, True)
+        if selector == "6400":
+            late = []
+            for _ in range(4):
+                await asyncio.to_thread(pool.discover_all_instances, True)
+                late.append(asyncio.create_task(uc._select_connection(selector, None, pool)))
+                await asyncio.sleep(0)
+            assert len(pool._async_selection_owners) == 1
+        else:
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(
+                    uc._select_connection(selector, None, pool), watchdog_timeout(2)
+                )
+        assert (await uc._select_connection(other.id, None, pool)).instance_id == other.id
+    finally:
+        release.set()
+    assert (await early).instance_id == first.id
+    if selector == "6400":
+        assert all(conn.instance_id == first.id for conn in await asyncio.gather(*late))
+
+
+@pytest.mark.asyncio
+async def test_repeated_exact_preflights_preserve_one_physical_connect(selection_pool, monkeypatch):
+    pool, targets = selection_pool
+    first, other = targets.values()
+    monkeypatch.setattr(
+        pool, "resolve_instance", uc.UnityConnectionPool.resolve_instance.__get__(pool)
+    )
+    monkeypatch.setattr(uc.PortDiscovery, "discover_unity_instance", targets.get)
+    entered, release = Event(), Event()
+
+    def connect(connection, **kwargs):
+        if connection.instance_id == first.id:
+            entered.set()
+            assert release.wait(watchdog_timeout(5))
+        connection.sock = Mock()
+        return True
+
+    monkeypatch.setattr(uc.UnityConnection, "connect", connect)
+    calls = []
+    try:
+        for _ in range(5):
+            assert await pool.discover_exact_instance(first.id) == [first]
+            assert await pool.discover_exact_instance(other.id) == [other]
+            calls.append(asyncio.create_task(uc._select_connection(first.id, None, pool)))
+            await asyncio.sleep(0)
+            assert await asyncio.to_thread(entered.wait, watchdog_timeout(5))
+        assert len(pool._async_selection_owners) == 1
+        assert (
+            await asyncio.wait_for(uc._select_connection(other.id, None, pool), watchdog_timeout(2))
+        ).instance_id == other.id
+    finally:
+        release.set()
+        await asyncio.gather(*calls)
+
+
+@pytest.mark.asyncio
+async def test_waiting_selector_tracks_its_new_target_on_a_second_inventory_change(
+    selection_pool, monkeypatch
+):
+    pool, targets = selection_pool
+    first, second = targets.values()
+    inventory = [first]
+    pending, entered, release = Event(), Event(), Event()
+    pool._selection_owners[first.id] = pending
+    resolved = Event()
+
+    wait = pending.wait
+
+    def waiting(timeout):
+        resolved.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(pending, "wait", waiting)
+    resolve = uc.UnityConnectionPool.resolve_instance.__get__(pool)
+
+    def connect(connection, **kwargs):
+        if connection.instance_id == second.id:
+            entered.set()
+            assert release.wait(watchdog_timeout(5))
+        connection.sock = Mock()
+        return True
+
+    monkeypatch.setattr(pool, "resolve_instance", resolve)
+    monkeypatch.setattr(uc.PortDiscovery, "discover_all_unity_instances", lambda: list(inventory))
+    monkeypatch.setattr(uc.UnityConnection, "connect", connect)
+    early = asyncio.create_task(uc._select_connection(None, None, pool))
+    try:
+        assert await asyncio.to_thread(resolved.wait, watchdog_timeout(5))
+        inventory[:] = [second]
+        await asyncio.to_thread(pool.discover_all_instances, True)
+        pool._selection_owners.pop(first.id)
+        pending.set()
+        assert await asyncio.to_thread(entered.wait, watchdog_timeout(5))
+        inventory[:] = [first]
+        for _ in range(2):
+            await asyncio.to_thread(pool.discover_all_instances, True)
+        late = await asyncio.wait_for(uc._select_connection(None, None, pool), watchdog_timeout(2))
+        assert late.instance_id == first.id
+    finally:
+        pending.set()
+        release.set()
+    assert (await early).instance_id == second.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_pool_close_drains_generic_discovery_and_fences_delivery(
+    selection_pool, monkeypatch, queued
+):
+    pool, targets = selection_pool
+    release, entered = Event(), Event()
+    calls = []
+
+    def block():
+        entered.set()
+        assert release.wait(watchdog_timeout(5))
+
+    def discover():
+        calls.append(True)
+        if not queued:
+            block()
+        return list(targets.values())
+
+    monkeypatch.setattr(uc.PortDiscovery, "discover_all_unity_instances", discover)
+    loop = asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        real_submit = uc.submit_owned_executor
+        monkeypatch.setattr(
+            uc, "submit_owned_executor", lambda loop, _, *args: real_submit(loop, executor, *args)
+        )
+        if queued:
+            executor.submit(block)
+        task = asyncio.create_task(uc.run_discovery(pool.discover_all_instances))
+        try:
+            await asyncio.sleep(0)
+            assert await asyncio.to_thread(entered.wait, watchdog_timeout(5))
+            close = loop.run_in_executor(None, lambda: asyncio.run(pool.aclose()))
+            async with asyncio.timeout(watchdog_timeout(5)):
+                while not pool._retired:
+                    await asyncio.sleep(0)
+            assert not close.done()
+        finally:
+            release.set()
+        await close
+        with pytest.raises(ConnectionError):
+            await task
+    assert calls == ([] if queued else [True])
+    assert not pool._known_instances and not pool._resync_workers
+
+
+@pytest.mark.asyncio
 async def test_eager_completed_selectors_leave_no_pending_owners_or_workers(
     selection_pool, monkeypatch
 ):
