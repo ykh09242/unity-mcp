@@ -123,6 +123,28 @@ shows the terminal task path that skips the public finish event.
 
 ## Refresh response observations
 
+Keep the original `compile_id` when a refresh reply is lost. A foreground change
+can coincide with another import or a domain reload. A running request whose
+start is known reports `compilation_in_progress`. If a reload interrupted the
+request before its native call, `interrupted_before_native_dispatch` leaves its
+outcome unknown. Inspect the same job with `observe_source=true` and compare the
+imported source with current compiler evidence before deciding on a fresh request.
+An unrelated import may have completed.
+
+The CLI identifies its compilation observation as `acknowledgement` or `same_job`.
+The latter requires the original ID and compilation session within the remaining
+time budget. `--no-wait` validates the acknowledgement without polling. Source
+preflight can report `requested_compile_id` separately when the global source
+observation describes a different compile. A definite pre-dispatch refusal has
+no outstanding requested compile to poll.
+
+Immediate script creation and editing reserve compilation ownership before import.
+If the import starts its own cycle, the same operation skips the explicit request.
+While Play Mode defers that work until exit, the built-in `manage_editor` stop
+action can leave Play once the native call has returned. The reservation still
+blocks other ordinary work until completion and quiescence. Import, active
+compilation, package operations and recovery barriers continue to apply.
+
 When `refresh_unity` waits for readiness, `resulting_state` follows the latest
 available Editor activity phase. The top-level `native_coordination` follows the
 latest validated compilation coordination snapshot. A compiler finish can precede
