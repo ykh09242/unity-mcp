@@ -116,6 +116,8 @@ namespace MCPForUnity.Editor.Tools.Localization
             RequireActiveSettings(state.Settings);
             if (!state.Groups.TryGetValue(groupId, out object owner) || (bool)Get(owner, "ReadOnly"))
                 throw new ArgumentException("A writable existing destination group is required.");
+            if (state.IsPlayerDataGroup(groupId))
+                throw new ArgumentException("Localized assets require a regular bundle group without a Player Data schema.");
             var group = (Object)owner;
             object schema = ((IEnumerable)Get(group, "Schemas"))
                 .Cast<object>()

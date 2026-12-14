@@ -109,6 +109,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
                         AddressablesState.Fail("addressables_group_not_found", "Exact existing target group is required.");
                     if ((bool)AddressablesState.Get(group, "ReadOnly"))
                         AddressablesState.Fail("addressables_read_only", "Target group is read-only.");
+                    // A schema change would also change dependency evidence and preflight coverage.
+                    if ((bool)row["builtin"] != before.IsPlayerDataGroup(groupGuid))
+                        AddressablesState.Fail("addressables_move_unsupported", "Cannot move entries between Player Data and regular groups.");
                     string previous = (string)row["group_guid"];
                     if (previous != groupGuid)
                         project = snapshot =>

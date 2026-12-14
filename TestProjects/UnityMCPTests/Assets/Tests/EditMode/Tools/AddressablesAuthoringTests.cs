@@ -1047,6 +1047,16 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        private static void SimulatePriorPrefabSession(string key, bool cancelled)
+        {
+            var workflowType = typeof(ManageAddressables).Assembly.GetType("MCPForUnity.Editor.Tools.Addressables.AddressablePrefabWorkflow", true);
+            const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+            object record = workflowType.GetMethod("ReadEvidence", PrivateStatic).Invoke(null, new object[] { key });
+            record.GetType().GetField("session").SetValue(record, Guid.NewGuid().ToString("N"));
+            record.GetType().GetField("cancellationRequested").SetValue(record, cancelled);
+            workflowType.GetMethod("PersistEvidence", PrivateStatic).Invoke(null, new[] { key, record, null, null });
+        }
+
         [Test]
         public void ReconciliationVerifiesSavedRegistrationWhenCancellationArrivedTooLate()
         {
@@ -1057,12 +1067,7 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("registered", (string)saved.SelectToken("data.state"), saved.ToString());
             // Model the terminal record with a late cancellation from a previous process. Keep the
             // actual saved entry, GUID and digests so the public reconciliation must verify them.
-            var workflowType = typeof(ManageAddressables).Assembly.GetType("MCPForUnity.Editor.Tools.Addressables.AddressablePrefabWorkflow", true);
-            const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
-            object record = workflowType.GetMethod("ReadEvidence", PrivateStatic).Invoke(null, new object[] { key });
-            record.GetType().GetField("session").SetValue(record, Guid.NewGuid().ToString("N"));
-            record.GetType().GetField("cancellationRequested").SetValue(record, true);
-            workflowType.GetMethod("PersistEvidence", PrivateStatic).Invoke(null, new[] { key, record, null, null });
+            SimulatePriorPrefabSession(key, true);
             var observed = Workflow(key, "reconcile_prefab");
             Assert.AreEqual("registered", (string)observed.SelectToken("data.state"), observed.ToString());
             Assert.IsTrue((bool)observed.SelectToken("data.cancellation_requested"));
@@ -1270,9 +1275,6 @@ namespace MCPForUnityTests.Editor.Tools
         {
             if (settingsType.Assembly.GetType("UnityEditor.AddressableAssets.Build.Layout.BuildLayout") != null)
                 Assert.Ignore("This profile exercises the installed provider without a native JSON BuildLayout.");
-            var readOnlyGroup = Invoke(settings, "CreateGroup", "OwnedReadOnly", false, true, false, null, Array.Empty<Type>());
-            string groupGuid = (string)Get(readOnlyGroup, "m_GUID");
-            Assert.IsTrue(Read("groups")["items"].Single(g => g.Value<string>("guid") == groupGuid).Value<bool>("read_only"));
             CheckRefusalPreservesNativeSettings(before =>
             {
                 JObject response = JObject.FromObject(
@@ -1283,6 +1285,17 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsFalse(response.Value<bool>("success"), response.ToString());
                 Assert.AreEqual("addressables_api_unsupported", response.Value<string>("code"), response.ToString());
                 StringAssert.Contains("analyze_layout", response["data"].Value<string>("message"));
+            });
+        }
+
+        [Test]
+        public void MoveToReadOnlyGroupFailsBeforeUndo()
+        {
+            var readOnlyGroup = Invoke(settings, "CreateGroup", "OwnedReadOnly", false, true, false, null, Array.Empty<Type>());
+            string groupGuid = (string)Get(readOnlyGroup, "m_GUID");
+            Assert.IsTrue(Read("groups")["items"].Single(g => g.Value<string>("guid") == groupGuid).Value<bool>("read_only"));
+            CheckRefusalPreservesNativeSettings(before =>
+            {
                 var move = Call(
                     "move_entry",
                     new JObject
@@ -1863,6 +1876,129 @@ namespace MCPForUnityTests.Editor.Tools
             );
             Assert.AreEqual("addressables_key_coverage_incomplete", result.Value<string>("code"));
             Assert.AreEqual("owned/first", Get(entry, "address"));
+        }
+
+        private void AddPlayerDataSchema(object group)
+        {
+            var schemaType = settingsType.Assembly.GetType("UnityEditor.AddressableAssets.Settings.GroupSchemas.PlayerDataGroupSchema", true);
+            Assert.IsNotNull(Invoke(group, "AddSchema", schemaType, false));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void RejectMovesAcrossPlayerDataSchemaBeforeUndo(bool toPlayerData)
+        {
+            AddPlayerDataSchema(toPlayerData ? second : first);
+            bool destinationDirty = EditorUtility.IsDirty((UnityEngine.Object)second);
+            CheckRefusalPreservesNativeSettings(before =>
+            {
+                var move = Call(
+                    "move_entry",
+                    new JObject
+                    {
+                        ["entry_guid"] = assetGuid,
+                        ["group_guid"] = (string)Get(second, "m_GUID"),
+                        ["expected_revision"] = before["revision"],
+                    }
+                );
+                Assert.IsFalse(move.Value<bool>("success"), move.ToString());
+                Assert.AreSame(first, Get(entry, "parentGroup"), move.ToString());
+                Assert.AreEqual("addressables_move_unsupported", move.Value<string>("code"), move.ToString());
+            });
+            Assert.AreEqual(destinationDirty, EditorUtility.IsDirty((UnityEngine.Object)second));
+        }
+
+        [TestCase("preview_registration")]
+        [TestCase("register_existing")]
+        public void ExistingRegistrationRefusesPlayerDataGroup(string action)
+        {
+            AddPlayerDataSchema(second);
+            string path = root + "/Logo.asset";
+            AssetDatabase.CreateAsset(new Texture2D(2, 2), path);
+            CheckRefusalPreservesNativeSettings(before =>
+            {
+                var args = RegistrationIntent(path);
+                args["expected_revision"] = before["revision"];
+                var response = Call(action, args);
+                Assert.AreEqual("addressables_registration_unsupported", response.Value<string>("code"), response.ToString());
+                Assert.IsNull(Invoke(settings, "FindAssetEntry", (string)args["entry_guid"]));
+            });
+        }
+
+        [TestCase("preview_prefab")]
+        [TestCase("create_prefab")]
+        [TestCase("register_prefab")]
+        [TestCase("prefab_status")]
+        public void PrefabWorkflowRequiresRegularGroup(string stage)
+        {
+            string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            if (stage == "preview_prefab")
+                AddPlayerDataSchema(first);
+            var result = RequestPreview(key, out string destination);
+            if (stage != "preview_prefab")
+            {
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                if (stage == "register_prefab" || stage == "prefab_status")
+                    Assert.AreEqual("created", (string)Workflow(key, "create_prefab").SelectToken("data.state"));
+                if (stage == "prefab_status")
+                    Assert.AreEqual("registered", (string)Workflow(key, "register_prefab").SelectToken("data.state"));
+                AddPlayerDataSchema(first);
+                result = Workflow(key, stage);
+                Assert.AreEqual("conflict", (string)result.SelectToken("data.state"), result.ToString());
+            }
+            StringAssert.Contains("prefab_group_unavailable", result.ToString());
+            Assert.AreEqual(stage == "register_prefab" || stage == "prefab_status", File.Exists(destination));
+            var registered = ((IEnumerable)Get(first, "entries")).Cast<object>().Any(item => (string)Get(item, "address") == destination);
+            Assert.AreEqual(stage == "prefab_status", registered);
+        }
+
+        [Test]
+        public void PlayerDataMoveWithinCategoryPreservesBuiltinEvidenceAndReplay()
+        {
+            AddPlayerDataSchema(first);
+            AddPlayerDataSchema(second);
+            var args = new JObject
+            {
+                ["entry_guid"] = assetGuid,
+                ["group_guid"] = (string)Get(second, "m_GUID"),
+                ["expected_revision"] = Read()["revision"],
+            };
+            var moved = Call("move_entry", args);
+            Assert.IsTrue(moved.Value<bool>("success"), moved.ToString());
+            Assert.IsTrue((bool)moved["data"]["changed"]);
+            Assert.AreSame(second, Get(entry, "parentGroup"));
+            var current = Read("entries")["items"].Single(e => (string)e["guid"] == assetGuid);
+            Assert.IsTrue((bool)current["builtin"]);
+            Assert.AreEqual("", (string)current["dependency_hash"]);
+            args["expected_revision"] = moved["data"]["revision"];
+            int undo = Undo.GetCurrentGroup();
+            var replay = Call("move_entry", args);
+            Assert.IsTrue(replay.Value<bool>("success"), replay.ToString());
+            Assert.IsFalse((bool)replay["data"]["changed"]);
+            Assert.AreEqual(undo, Undo.GetCurrentGroup());
+        }
+
+        [Test]
+        public void PriorPrefabPlanRefusesPlayerDataGroupOnReconcileAndReplan()
+        {
+            string key = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            string next = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            string destination = PreviewPrefab(key);
+            Assert.AreEqual("created", (string)Workflow(key, "create_prefab").SelectToken("data.state"));
+            SimulatePriorPrefabSession(key, false);
+            var observed = Workflow(key, "reconcile_prefab");
+            Assert.IsTrue((bool)observed.SelectToken("data.reconciliation.replan_available"), observed.ToString());
+            var approval = new JObject { ["previous_checkpoint"] = key, ["expected_observation"] = observed.SelectToken("data.reconciliation.observation") };
+            AddPlayerDataSchema(first);
+            foreach (var response in new[] { Workflow(key, "reconcile_prefab"), Workflow(next, "replan_prefab", approval) })
+            {
+                Assert.AreEqual("conflict", (string)response.SelectToken("data.state"), response.ToString());
+                StringAssert.Contains("prefab_group_unavailable", response.ToString());
+                Assert.IsFalse((bool)response.SelectToken("data.reconciliation.replan_available"));
+            }
+            Assert.AreEqual("unknown", (string)Workflow(next, "prefab_status").SelectToken("data.state"));
+            Assert.IsTrue(File.Exists(destination));
+            Assert.IsNull(Invoke(settings, "FindAssetEntry", AssetDatabase.AssetPathToGUID(destination)));
         }
 
         [Test]

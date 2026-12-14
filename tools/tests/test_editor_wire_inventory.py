@@ -30,7 +30,7 @@ def test_native_project_uri_producers_share_the_script_encoder():
     assert len(re.findall(r"\buri\s*=\s*ScriptUri\(", source)) == 14
 
 
-def test_addressable_entry_writers_have_an_explicit_capacity_policy():
+def test_addressable_entry_writers_have_an_explicit_capacity_and_group_policy():
     # The public capability binder returns a MethodInfo, including for moves.
     # Inventory its callers as well as direct and reflected provider calls.
     writes = re.compile(r"\bCreateOrMoveEntry\b|\bAddressablesCapabilities\s*\.\s*Writer\s*\(")
@@ -46,6 +46,9 @@ def test_addressable_entry_writers_have_an_explicit_capacity_policy():
         "Tools/Addressables/AddressablePrefabWorkflow.cs": 1,
         "Tools/Localization/LocalizationAssetEdits.cs": 1,
     }
+    for path in callers:
+        if path != "Tools/Addressables/AddressablesCapabilities.cs":
+            assert ".IsPlayerDataGroup(" in (EDITOR / path).read_text(encoding="utf-8-sig"), path
 
 
 # Explicit top-level JObject reads in annotated handlers. Indirect reads and

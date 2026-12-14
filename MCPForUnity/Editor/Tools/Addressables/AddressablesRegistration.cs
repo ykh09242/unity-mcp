@@ -60,9 +60,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 || new FileInfo(AssetPathUtility.GetFullAssetPath(groupPath)).IsReadOnly
             )
                 AddressablesState.Fail("addressables_read_only", "Target group must be a writable Assets group.");
-            JObject groupRow = before.Document["groups"].OfType<JObject>().Single(g => (string)g["guid"] == groupGuid);
             if (
-                groupRow["schemas"].Any(s => (string)s["type"] == "UnityEditor.AddressableAssets.Settings.GroupSchemas.PlayerDataGroupSchema")
+                before.IsPlayerDataGroup(groupGuid)
                 || !(bool)PathValidator(before.Settings.GetType()).Invoke(null, new object[] { path })
                 || path.Split('/')
                     .Any(s =>

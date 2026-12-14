@@ -204,10 +204,13 @@ namespace MCPForUnity.Editor.Tools.Addressables
         internal JObject Document;
         internal readonly Dictionary<string, object> Entries = new Dictionary<string, object>(StringComparer.Ordinal);
         internal readonly Dictionary<string, object> Groups = new Dictionary<string, object>(StringComparer.Ordinal);
+        private readonly HashSet<string> playerDataGroups = new HashSet<string>(StringComparer.Ordinal);
         private int characters;
         internal int ProfileTokenWork;
         internal JObject PreflightCoverage;
         internal JObject KeyCoverage;
+
+        internal bool IsPlayerDataGroup(string groupGuid) => playerDataGroups.Contains(groupGuid);
 
         internal static void Fail(string code, string message) => throw new AddressablesException(code, message);
 
@@ -432,6 +435,8 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     schemas.Add(row);
                 }
                 bool builtin = schemas.Any(s => s.Value<string>("type") == "UnityEditor.AddressableAssets.Settings.GroupSchemas.PlayerDataGroupSchema");
+                if (builtin)
+                    state.playerDataGroups.Add(groupId);
                 var groupRow = new JObject
                 {
                     ["guid"] = groupId,
