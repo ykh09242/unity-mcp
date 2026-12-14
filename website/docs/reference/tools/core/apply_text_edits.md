@@ -34,7 +34,7 @@ Apply small text edits to a C# script identified by URI.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `uri` | `str` | yes | URI of the script to edit under Assets/ directory, mcpforunity://path/Assets/... or file://... or Assets/... |
+| `uri` | `str` | yes | Use a literal Assets/... path, file:// URI or the returned mcpforunity://path-v2/... or mcpforunity://path/... URI unchanged. For legacy path/ URIs containing %, use the literal Assets path. |
 | `edits` | `list[dict[str, Any]]` | yes | List of edits to apply to the script, i.e. a list of {startLine,startCol,endLine,endCol,newText} (1-indexed!) |
 | `precondition_sha256` | `str \| None` | — | SHA256 from get_sha or a read; required by the Editor. Without it the call writes nothing and returns precondition_required with current_sha256. |
 | `strict` | `bool \| None` | — | Optional strict flag, used to enforce strict mode |

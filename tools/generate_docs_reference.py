@@ -47,6 +47,7 @@ from types import GenericAlias, ModuleType, UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from fastmcp import Context
+from pydantic import MISSING
 
 if __package__:
     from .cli_reference import prepare_cli_reference
@@ -151,7 +152,12 @@ def _render_type(annotation: Any) -> str:
         return _render_type(get_args(annotation)[0])
 
     if origin in (Union, UnionType):
-        parts = [_render_type(a) for a in get_args(annotation) if a is not type(None)]
+        # Omission is a property of the parameter, never a JSON value.
+        parts = [
+            _render_type(a)
+            for a in get_args(annotation)
+            if a is not type(None) and a is not MISSING
+        ]
         has_none = type(None) in get_args(annotation) or any(
             part.endswith(" | None") or part == "None" for part in parts
         )

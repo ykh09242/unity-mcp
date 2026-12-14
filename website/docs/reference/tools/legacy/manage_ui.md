@@ -28,7 +28,7 @@ For render_ui, Play Mode queues end-of-frame capture and returns pending=true. R
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['ping', 'create', 'read', 'update', 'delete', 'attach_ui_document', 'detach_ui_document', 'create_panel_settings', 'update_panel_settings', 'get_visual_tree', 'diagnose', 'render_ui', 'link_stylesheet', 'list', 'modify_visual_element', 'patch_source']` | yes | Action to perform. |
-| `path` | `str \| None` | — | Assets-relative path (e.g., 'Assets/UI/MainMenu.uxml' or 'Assets/UI/Styles.uss'). For render_ui: optional UXML path to render directly without a scene GameObject. |
+| `path` | `str \| None` | — | Assets-relative path (e.g., 'Assets/UI/MainMenu.uxml' or 'Assets/UI/Styles.uss'). For render_ui: Edit mode only. Renders UXML directly without a scene GameObject. |
 | `contents` | `str \| None` | — | File content (UXML or USS markup). Plain text - encoding handled automatically. |
 | `source_selector` | `str \| None` | — | patch_source: unique UXML #name, or exact simple USS type/.class/#name rule. |
 | `source_changes` | `dict[str, str] \| None` | — | patch_source: 1..32 existing UXML text/tooltip/class attributes or USS declarations; values <=4096 characters. No insertion/removal or template ownership. |

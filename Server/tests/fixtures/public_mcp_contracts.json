@@ -26641,7 +26641,6 @@
                 "default": null
               },
               "preview": {
-                "default": true,
                 "type": "boolean"
               },
               "reference_resolution": {
@@ -32119,7 +32118,6 @@
                 "default": null
               },
               "preview": {
-                "default": true,
                 "type": "boolean"
               },
               "source_changes": {
@@ -59321,7 +59319,6 @@
                 "default": null
               },
               "preview": {
-                "default": true,
                 "type": "boolean"
               },
               "reference_resolution": {
@@ -64799,7 +64796,6 @@
                 "default": null
               },
               "preview": {
-                "default": true,
                 "type": "boolean"
               },
               "source_changes": {

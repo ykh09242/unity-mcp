@@ -292,7 +292,7 @@ async def apply_text_edits(
     ctx: Context,
     uri: Annotated[
         str,
-        "URI of the script to edit under Assets/ directory, mcpforunity://path/Assets/... or file://... or Assets/...",
+        "Use a literal Assets/... path, file:// URI or the returned mcpforunity://path-v2/... or mcpforunity://path/... URI unchanged. For legacy path/ URIs containing %, use the literal Assets path.",
     ],
     edits: Annotated[
         list[dict[str, Any]],
@@ -820,7 +820,7 @@ async def delete_script(
     ctx: Context,
     uri: Annotated[
         str,
-        "URI of the script to delete under Assets/ directory, mcpforunity://path/Assets/... or file://... or Assets/...",
+        "Use a literal Assets/... path, file:// URI or the returned mcpforunity://path-v2/... or mcpforunity://path/... URI unchanged. For legacy path/ URIs containing %, use the literal Assets path.",
     ],
     verification: Annotated[
         Literal["auto", "off"], "Bounded post-delete compile/source observations."
@@ -886,7 +886,7 @@ async def validate_script(
     ctx: Context,
     uri: Annotated[
         str,
-        "URI of the script to validate under Assets/ directory, mcpforunity://path/Assets/... or file://... or Assets/...",
+        "Use a literal Assets/... path, file:// URI or the returned mcpforunity://path-v2/... or mcpforunity://path/... URI unchanged. For legacy path/ URIs containing %, use the literal Assets path.",
     ],
     level: Annotated[
         Literal["basic", "standard"],
@@ -1208,7 +1208,7 @@ async def manage_script_capabilities(ctx: Context) -> dict[str, Any]:
 
 @mcp_for_unity_tool(
     unity_target="manage_script",
-    description="Get SHA256 and basic metadata for a Unity C# script without returning file contents. Requires uri (script path under Assets/ or mcpforunity://path/Assets/... or file://...).",
+    description="Get SHA256 and basic metadata for a Unity C# script without returning file contents. Requires a script path under Assets/ or a script URI.",
     annotations=ToolAnnotations(
         title="Get SHA",
         readOnlyHint=True,
@@ -1221,7 +1221,7 @@ async def get_sha(
     ctx: Context,
     uri: Annotated[
         str,
-        "URI of the script to edit under Assets/ directory, mcpforunity://path/Assets/... or file://... or Assets/...",
+        "Use a literal Assets/... path, file:// URI or the returned mcpforunity://path-v2/... or mcpforunity://path/... URI unchanged. For legacy path/ URIs containing %, use the literal Assets path.",
     ],
 ) -> dict[str, Any]:
     logger.info("Processing get_sha")

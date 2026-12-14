@@ -7,7 +7,7 @@ from typing import Annotated, Union
 
 import pytest
 from fastmcp import Context
-from pydantic import BeforeValidator, Field
+from pydantic import BeforeValidator, Field, MISSING
 
 _TOOLS_DIR = Path(__file__).resolve().parents[1]
 if str(_TOOLS_DIR) not in sys.path:
@@ -15,6 +15,11 @@ if str(_TOOLS_DIR) not in sys.path:
 
 import generate_docs_reference as docs  # noqa: E402
 from generate_docs_reference import _annotation_description, _diff_trees, _render_type  # noqa: E402
+
+
+def test_render_omitted_parameter_exposes_only_wire_values():
+    assert _render_type(bool | MISSING) == "bool"
+    assert _render_type(bool | None | MISSING) == "bool | None"
 
 
 @pytest.mark.parametrize("annotation", [Context, Annotated[Context, "Injected context"]])

@@ -21,7 +21,7 @@ Create, read or edit UXML/USS assets, link stylesheets or preview source patches
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['create', 'read', 'update', 'delete', 'link_stylesheet', 'list', 'patch_source']` | yes | Feature action to perform. |
-| `path` | `str \| None` | — | Assets-relative path (e.g., 'Assets/UI/MainMenu.uxml' or 'Assets/UI/Styles.uss'). For render_ui: optional UXML path to render directly without a scene GameObject. |
+| `path` | `str \| None` | — | Assets-relative path (e.g., 'Assets/UI/MainMenu.uxml' or 'Assets/UI/Styles.uss'). For render_ui: Edit mode only. Renders UXML directly without a scene GameObject. |
 | `contents` | `str \| None` | — | File content (UXML or USS markup). Plain text - encoding handled automatically. |
 | `source_selector` | `str \| None` | — | patch_source: unique UXML #name, or exact simple USS type/.class/#name rule. |
 | `source_changes` | `dict[str, str] \| None` | — | patch_source: 1..32 existing UXML text/tooltip/class attributes or USS declarations; values <=4096 characters. No insertion/removal or template ownership. |
