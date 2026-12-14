@@ -6,6 +6,7 @@ import pytest
 
 from services import source_freshness as service
 from tests.test_source_freshness_contracts import current
+from tests.timing import watchdog_timeout
 
 
 @pytest.fixture
@@ -20,7 +21,8 @@ async def ensure(**kwargs):
     return await service.ensure_source_freshness(
         object(),
         instance="project@exact",
-        deadline=time.monotonic() + 1,
+        # Protocol tests expect a complete transcript. Deadline cases below set their own clock.
+        deadline=time.monotonic() + watchdog_timeout(),
         refresh_policy="if_needed",
         **kwargs,
     )
@@ -119,7 +121,14 @@ async def test_bootstrap_imports_then_requests_one_clean_cycle(transport, initia
         {"success": True, "source_freshness": current()},
     ]
     result = await ensure()
-    assert result.status == "observed_current"
+    assert result.status == "observed_current", result.reason
+    assert [c.args[2] for c in transport.await_args_list] == [
+        "get_compile_job",
+        "refresh_unity",
+        "get_compile_job",
+        "refresh_unity",
+        "get_compile_job",
+    ]
     calls = [c for c in transport.await_args_list if c.args[2] == "refresh_unity"]
     assert len(calls) == 2
     assert calls[0].args[3]["compile"] == "none"

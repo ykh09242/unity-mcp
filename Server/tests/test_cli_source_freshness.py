@@ -13,6 +13,7 @@ from cli.utils import connection
 from cli.utils.config import CLIConfig
 from cli.utils.connection import UnityCommandError
 from tests.test_source_freshness_contracts import current
+from tests.timing import watchdog_timeout
 
 
 @pytest.mark.asyncio
@@ -34,7 +35,7 @@ async def test_cli_start_imports_compiles_and_keeps_exact_target_and_project_gua
     params, selected, remaining = await prepare_test_start(
         {"mode": "EditMode"},
         config,
-        deadline=time.monotonic() + 2,
+        deadline=time.monotonic() + watchdog_timeout(),
         send=send,
         inventory=inventory,
     )
@@ -62,7 +63,7 @@ async def test_cli_auto_target_is_frozen_before_source_observation():
     _, selected, _ = await prepare_test_start(
         {},
         CLIConfig(),
-        deadline=time.monotonic() + 1,
+        deadline=time.monotonic() + watchdog_timeout(),
         send=send,
         inventory=inventory,
     )
@@ -79,7 +80,7 @@ async def test_cli_target_deadline_is_a_structured_refusal_before_dispatch():
         await prepare_test_start(
             {},
             CLIConfig(),
-            deadline=time.monotonic() + 1,
+            deadline=time.monotonic() + watchdog_timeout(),
             send=send,
             inventory=AsyncMock(side_effect=TimeoutError()),
         )
@@ -99,7 +100,11 @@ async def test_cli_ambiguous_target_and_uncertain_refresh_never_start_tests():
     send = AsyncMock()
     with pytest.raises(UnityCommandError):
         await prepare_test_start(
-            {}, CLIConfig(), deadline=time.monotonic() + 1, send=send, inventory=inventory
+            {},
+            CLIConfig(),
+            deadline=time.monotonic() + watchdog_timeout(),
+            send=send,
+            inventory=inventory,
         )
     send.assert_not_awaited()
     send.side_effect = [
@@ -110,7 +115,7 @@ async def test_cli_ambiguous_target_and_uncertain_refresh_never_start_tests():
         await prepare_test_start(
             {},
             CLIConfig(unity_instance="A@" + "a" * 16),
-            deadline=time.monotonic() + 1,
+            deadline=time.monotonic() + watchdog_timeout(),
             send=send,
             inventory=inventory,
         )
@@ -461,7 +466,7 @@ async def test_clean_compile_refusal_does_not_publish_an_unissued_id(case):
         await prepare_test_start(
             {"mode": "EditMode"},
             CLIConfig(unity_instance="Fixture@" + "a" * 16),
-            deadline=time.monotonic() + 3,
+            deadline=time.monotonic() + watchdog_timeout(),
             send=send,
             inventory=AsyncMock(),
         )
