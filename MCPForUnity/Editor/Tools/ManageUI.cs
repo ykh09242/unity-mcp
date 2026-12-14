@@ -238,10 +238,15 @@ namespace MCPForUnity.Editor.Tools
                     string path = data.Value<string>("path");
                     string digest = AtomicAssetFile.DigestFile(AssetPathUtility.GetFullAssetPath(path));
                     var findings = new JArray();
+                    string published = data.Value<string>("bytes_sha256") ?? data.Value<string>("result_hash");
+                    bool replaced = published != null && published != digest;
+                    if (replaced)
+                        findings.Add(new JObject { ["code"] = "source_changed_after_save", ["saved_bytes_sha256"] = published });
                     if (data["validationWarnings"] is JArray warnings)
                         foreach (JToken warning in warnings.Take(PostEditVerification.MaxFindings))
                             findings.Add(new JObject { ["code"] = "source_validation_warning", ["message"] = BoundObservationText(warning.ToString()) });
-                    bool complete = data["validationWarnings"] is not JArray allWarnings || allWarnings.Count <= PostEditVerification.MaxFindings;
+                    bool complete =
+                        !replaced && (data["validationWarnings"] is not JArray allWarnings || allWarnings.Count <= PostEditVerification.MaxFindings);
                     verification = PostEditVerification.Summary(
                         "saved_ui_source",
                         new JObject { ["path"] = path, ["bytes_sha256"] = digest },
@@ -383,13 +388,18 @@ namespace MCPForUnity.Editor.Tools
             {
                 var response = new SuccessResponse(
                     $"Created {ext} file at {path} with {validationWarnings.Count} warning(s)",
-                    new { path, validationWarnings }
+                    new
+                    {
+                        path,
+                        validationWarnings,
+                        bytes_sha256 = AtomicAssetFile.Digest(savedBytes),
+                    }
                 );
                 folders.Complete();
                 return response;
             }
 
-            var created = new SuccessResponse($"Created {ext} file at {path}", new { path });
+            var created = new SuccessResponse($"Created {ext} file at {path}", new { path, bytes_sha256 = AtomicAssetFile.Digest(savedBytes) });
             folders.Complete();
             return created;
         }
@@ -482,10 +492,18 @@ namespace MCPForUnity.Editor.Tools
             string ext = Path.GetExtension(path).TrimStart('.');
             if (validationWarnings.Count > 0)
             {
-                return new SuccessResponse($"Updated {ext} file at {path} with {validationWarnings.Count} warning(s)", new { path, validationWarnings });
+                return new SuccessResponse(
+                    $"Updated {ext} file at {path} with {validationWarnings.Count} warning(s)",
+                    new
+                    {
+                        path,
+                        validationWarnings,
+                        bytes_sha256 = AtomicAssetFile.Digest(savedBytes),
+                    }
+                );
             }
 
-            return new SuccessResponse($"Updated {ext} file at {path}", new { path });
+            return new SuccessResponse($"Updated {ext} file at {path}", new { path, bytes_sha256 = AtomicAssetFile.Digest(savedBytes) });
         }
 
         private static object AttachUIDocument(JObject @params)
@@ -2301,8 +2319,7 @@ namespace MCPForUnity.Editor.Tools
             if (!File.Exists(fullPath))
                 return new ErrorResponse($"UXML file not found: {uxmlPath}");
 
-            string originalDigest = AtomicAssetFile.DigestFile(fullPath);
-            string content = File.ReadAllText(fullPath, Encoding.UTF8);
+            string content = AtomicAssetFile.ReadTextSnapshot(fullPath, out string originalDigest);
 
             string xmlError = ReadUxmlContent(content, new List<string>(), out var document, stylesheetPath);
             if (xmlError != null)
@@ -2335,7 +2352,15 @@ namespace MCPForUnity.Editor.Tools
             if (importError != null)
                 return importError;
 
-            return new SuccessResponse($"Linked stylesheet '{stylesheetPath}' to '{uxmlPath}'.", new { path = uxmlPath, stylesheet = stylesheetPath });
+            return new SuccessResponse(
+                $"Linked stylesheet '{stylesheetPath}' to '{uxmlPath}'.",
+                new
+                {
+                    path = uxmlPath,
+                    stylesheet = stylesheetPath,
+                    bytes_sha256 = AtomicAssetFile.Digest(savedBytes),
+                }
+            );
         }
 
         // ---- Delete ----

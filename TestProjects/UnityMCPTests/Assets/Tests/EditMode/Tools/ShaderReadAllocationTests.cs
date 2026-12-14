@@ -13,6 +13,9 @@ namespace MCPForUnityTests.Editor.Tools
 {
     public class ShaderReadAllocationTests
     {
+        // This measurement traverses the 16 MiB file twice. Each independent page
+        // hashes the entire file, so the 64 KiB traversal alone reads over 4 GiB.
+        [Timeout(600000)]
         [TestCase(false)]
         [TestCase(true)]
         public void MeasureLargeSourceRead(bool unicode)

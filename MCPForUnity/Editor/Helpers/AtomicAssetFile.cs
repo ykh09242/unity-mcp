@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using MCPForUnity.Runtime.Helpers;
 using UnityEngine;
 
@@ -15,9 +16,22 @@ namespace MCPForUnity.Editor.Helpers
             return Hex(sha.ComputeHash(bytes));
         }
 
+        internal static FileStream OpenRead(string path) => OpenSource(Checked(path));
+
+        internal static string ReadTextSnapshot(string path, out string digest)
+        {
+            using var source = OpenRead(path);
+            using var sha = SHA256.Create();
+            using var hashed = new CryptoStream(source, sha, CryptoStreamMode.Read);
+            using var reader = new StreamReader(hashed, Encoding.UTF8, true);
+            string text = reader.ReadToEnd();
+            digest = Hex(sha.Hash);
+            return text;
+        }
+
         internal static string DigestFile(string path)
         {
-            using var stream = OpenSource(Checked(path));
+            using var stream = OpenRead(path);
             return DigestStream(stream);
         }
 
@@ -33,7 +47,7 @@ namespace MCPForUnity.Editor.Helpers
 
         private static string Checked(string path) => SafePathUtility.ResolveWithinRoot(Application.dataPath, Path.GetFullPath(path));
 
-        private static string Hex(byte[] value) => BitConverter.ToString(value).Replace("-", "").ToLowerInvariant();
+        internal static string Hex(byte[] value) => BitConverter.ToString(value).Replace("-", "").ToLowerInvariant();
 
         private static string DigestStream(Stream stream)
         {

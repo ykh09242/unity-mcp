@@ -18,6 +18,7 @@ namespace MCPForUnity.Editor.Tools
     [McpForUnityTool("manage_shader", AutoRegister = false, Group = "vfx")]
     public static class ManageShader
     {
+        internal static Action AfterSourceOpenForTests;
         private static readonly System.Text.UTF8Encoding StrictUtf8 = new System.Text.UTF8Encoding(false, true);
 
         /// <summary>
@@ -231,9 +232,9 @@ namespace MCPForUnity.Editor.Tools
                     : null;
                 if (outputEncoding != "text" && outputEncoding != "base64" && outputEncoding != "legacy")
                     throw new ArgumentException("readEncoding must be text, base64, or legacy.");
-                // Digest first: a later change makes this value stale for update, never newer than the page.
-                string bytesSha256 = AtomicAssetFile.DigestFile(fullPath);
-                var page = ShaderSourceReader.Read(fullPath, offset, limit);
+                using var source = AtomicAssetFile.OpenRead(fullPath);
+                AfterSourceOpenForTests?.Invoke();
+                var page = ShaderSourceReader.Read(source, offset, limit);
                 bool encoded = outputEncoding == "base64" || (outputEncoding == "legacy" && page.Text.Length > 10000);
                 var responseData = new
                 {
@@ -248,7 +249,7 @@ namespace MCPForUnity.Editor.Tools
                     returnedBytes = page.Next - offset,
                     hasMore = page.Next < page.Size,
                     nextOffset = page.Next < page.Size ? (long?)page.Next : null,
-                    bytesSha256,
+                    bytesSha256 = page.BytesSha256,
                 };
                 return new SuccessResponse($"Shader '{Path.GetFileName(relativePath)}' page read successfully.", responseData);
             }

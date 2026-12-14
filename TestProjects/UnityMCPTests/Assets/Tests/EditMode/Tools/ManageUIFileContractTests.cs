@@ -126,7 +126,7 @@ namespace MCPForUnityTests.Editor.Tools
                 File.WriteAllText(FullPath(path), ".title { color: red; }");
             if (action == "link_stylesheet")
             {
-                File.WriteAllText(FullPath(path), "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Kept\" /></ui:UXML>");
+                File.WriteAllText(FullPath(path), "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Kept\" /></ui:UXML>", Encoding.Unicode);
                 File.WriteAllText(FullPath(stylePath), ".title { color: blue; }");
                 request["stylesheet"] = stylePath;
             }
@@ -163,6 +163,38 @@ namespace MCPForUnityTests.Editor.Tools
             finally
             {
                 hook.SetValue(null, null);
+            }
+        }
+
+        [Test]
+        public void ImportReplacementDoesNotCertifyAnotherWritersBytes()
+        {
+            string path = Folder + "/Source.uss";
+            const string original = ".title { color: red; }";
+            const string replacement = ".title { color: blue; }";
+            ManageUI.BeforeSourceImportForTests = changed => File.WriteAllText(FullPath(changed), replacement);
+            try
+            {
+                var result = Send(
+                    new JObject
+                    {
+                        ["action"] = "create",
+                        ["path"] = path,
+                        ["contents"] = original,
+                    }
+                );
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                var evidence = result["data"]["verification"];
+                Assert.AreEqual("issues_found", (string)evidence["status"]);
+                Assert.IsFalse((bool)evidence["complete"]);
+                Assert.AreEqual("source_changed_after_save", (string)evidence["findings"][0]["code"]);
+                Assert.AreEqual(MCPForUnity.Editor.Helpers.AtomicAssetFile.Digest(Encoding.UTF8.GetBytes(original)), (string)result["data"]["bytes_sha256"]);
+                Assert.AreEqual(MCPForUnity.Editor.Helpers.AtomicAssetFile.DigestFile(FullPath(path)), (string)evidence["observed_values"]["bytes_sha256"]);
+                Assert.AreEqual(replacement, File.ReadAllText(FullPath(path)));
+            }
+            finally
+            {
+                ManageUI.BeforeSourceImportForTests = null;
             }
         }
 

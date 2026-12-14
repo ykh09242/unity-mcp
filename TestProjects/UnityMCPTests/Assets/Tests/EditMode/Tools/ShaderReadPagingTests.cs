@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -55,6 +56,7 @@ namespace MCPForUnityTests.Editor.Tools
                 for (int page = 0; page < 100; page++)
                 {
                     JObject data = Read(offset, limit);
+                    Assert.AreEqual(AtomicAssetFile.Digest(File.ReadAllBytes(file)), (string)data["bytesSha256"]);
                     string contents = (string)data["contents"];
                     Assert.That(data["hasMore"], Is.Not.Null);
                     Assert.That(data["encodedContents"]?.Type, Is.EqualTo(JTokenType.Null));
@@ -71,6 +73,50 @@ namespace MCPForUnityTests.Editor.Tools
                 }
                 Assert.That(assembled.ToString(), Is.EqualTo(expected));
             }
+        }
+
+        [Test]
+        public void ReplacementCannotPairANewPageWithAnOldDigest()
+        {
+            string swap = file + ".swap";
+            File.WriteAllText(file, new string('x', 65530) + "old page", new UTF8Encoding(true));
+            string original = AtomicAssetFile.DigestFile(file);
+            try
+            {
+                File.WriteAllText(swap, "new page", new UTF8Encoding(true));
+                ManageShader.AfterSourceOpenForTests = () => File.Replace(swap, file, null);
+                var page = Read(65530, 8);
+                ManageShader.AfterSourceOpenForTests = null;
+                Assert.IsFalse(File.Exists(swap));
+                Assert.AreEqual("old page", (string)page["contents"]);
+                Assert.AreEqual(original, (string)page["bytesSha256"]);
+                var current = Read(0, 8);
+                Assert.AreEqual("new page", (string)current["contents"]);
+                Assert.AreEqual(AtomicAssetFile.DigestFile(file), (string)current["bytesSha256"]);
+                var update = Request();
+                update["action"] = "update";
+                update["contents"] = "// stale";
+                update["expectedBytesSha256"] = (string)page["bytesSha256"];
+                var refused = JObject.FromObject(ManageShader.HandleCommand(update));
+                StringAssert.Contains("stale_file", refused.ToString());
+                Assert.AreEqual("new page", File.ReadAllText(file));
+            }
+            finally
+            {
+                ManageShader.AfterSourceOpenForTests = null;
+                File.Delete(swap);
+            }
+        }
+
+        [TestCase("")]
+        [TestCase("abc")]
+        public void EndOfFileRetainsFullDigest(string text)
+        {
+            File.WriteAllText(file, text, new UTF8Encoding(false));
+            var data = Read(text.Length, 4);
+            Assert.AreEqual("", (string)data["contents"]);
+            Assert.AreEqual(AtomicAssetFile.DigestFile(file), (string)data["bytesSha256"]);
+            Assert.IsFalse((bool)data["hasMore"]);
         }
 
         [Test]
