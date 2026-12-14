@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using System.Threading;
 using MCPForUnity.Editor.Dependencies.Models;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
@@ -50,6 +51,14 @@ namespace MCPForUnityTests.Editor.Windows
             }
         }
 
+        [TestCase("updateCheckQueued")]
+        [TestCase("updateCheckPending")]
+        [TestCase("updateCheckInFlight")]
+        public void UpdateCheck_DomainLocalFlagsCannotOutliveCallbacks(string field)
+        {
+            Assert.IsTrue(typeof(MCPForUnityEditorWindow).GetField(field, InstanceFlags).IsNotSerialized);
+        }
+
         [Test]
         public void UpdateCheck_RefreshDuringFetchKeepsPendingIntent()
         {
@@ -66,6 +75,58 @@ namespace MCPForUnityTests.Editor.Windows
             finally
             {
                 UnityEngine.Object.DestroyImmediate(window);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator UpdateCheck_ReplacingWindowUsesSameLookup()
+        {
+            var locator = typeof(MCPServiceLocator).GetField("_packageUpdateService", StaticFlags);
+            var previous = locator.GetValue(null);
+            var type = typeof(MCPForUnityEditorWindow);
+            var inFlight = type.GetField("updateCheckInFlight", InstanceFlags);
+            var gate = new ManualResetEventSlim();
+            int calls = 0;
+            var service = new FakeUpdateService
+            {
+                Fetch = () =>
+                {
+                    Interlocked.Increment(ref calls);
+                    gate.Wait(TimeSpan.FromSeconds(10));
+                    return null;
+                },
+            };
+            MCPForUnityEditorWindow window = null;
+            void Open()
+            {
+                window = ScriptableObject.CreateInstance<MCPForUnityEditorWindow>();
+                type.GetField("updateNotification", InstanceFlags).SetValue(window, new VisualElement());
+                type.GetField("updateNotificationText", InstanceFlags).SetValue(window, new Label());
+                type.GetMethod("CheckForPackageUpdates", InstanceFlags).Invoke(window, null);
+                Assert.IsTrue((bool)inFlight.GetValue(window));
+            }
+            try
+            {
+                MCPServiceLocator.Register<IPackageUpdateService>(service);
+                Open();
+                var until = DateTime.UtcNow.AddSeconds(8);
+                while (Volatile.Read(ref calls) == 0 && DateTime.UtcNow < until)
+                    yield return null;
+                Assert.AreEqual(1, Volatile.Read(ref calls));
+                UnityEngine.Object.DestroyImmediate(window);
+                Open();
+                gate.Set();
+                while ((bool)inFlight.GetValue(window) && DateTime.UtcNow < until)
+                    yield return null;
+                Assert.IsFalse((bool)inFlight.GetValue(window));
+                Assert.AreEqual(1, Volatile.Read(ref calls));
+            }
+            finally
+            {
+                gate.Set();
+                locator.SetValue(null, previous);
+                if (window != null)
+                    UnityEngine.Object.DestroyImmediate(window);
             }
         }
 
@@ -238,7 +299,9 @@ namespace MCPForUnityTests.Editor.Windows
 
             public UpdateCheckResult FetchAndCompare(string version) => null;
 
-            public UpdateCheckResult FetchAndCompare(string version, bool git, string branch) => null;
+            public Func<UpdateCheckResult> Fetch;
+
+            public UpdateCheckResult FetchAndCompare(string version, bool git, string branch) => Fetch?.Invoke();
 
             public void CacheFetchResult(string current, string fetched) { }
 

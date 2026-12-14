@@ -78,8 +78,15 @@ namespace MCPForUnity.Editor.Windows
         private bool resourcesLoaded = false;
         private double lastRefreshTime = 0;
         private const double RefreshDebounceSeconds = 0.5;
+
+        // The callbacks and Task belong to this domain, including during hot reload.
+        [NonSerialized]
         private bool updateCheckQueued = false;
+
+        [NonSerialized]
         private bool updateCheckInFlight = false;
+
+        [NonSerialized]
         private bool updateCheckPending = false;
         private ActivePanel activePanel;
 
@@ -465,6 +472,37 @@ namespace MCPForUnity.Editor.Windows
             EditorApplication.delayCall += CheckForPackageUpdates;
         }
 
+        // Accessed on the Editor thread. A replacement window can join the
+        // same lookup while an old window is waiting on the network.
+        private static readonly Dictionary<(IPackageUpdateService service, string version, bool git, string branch), Task<UpdateCheckResult>> UpdateChecks =
+            new();
+
+        private static async Task<UpdateCheckResult> FetchUpdateAsync(IPackageUpdateService service, string version, bool git, string branch)
+        {
+            var key = (service, version, git, branch);
+            if (UpdateChecks.TryGetValue(key, out var running))
+                return await running;
+
+            var pending = Task.Run(() => service.FetchAndCompare(version, git, branch));
+            UpdateChecks.Add(key, pending);
+            try
+            {
+                var result = await pending;
+                if (
+                    result != null
+                    && result.CheckSucceeded
+                    && !string.IsNullOrEmpty(result.LatestVersion)
+                    && IsUpdateCheckCurrent(service, version, git, branch)
+                )
+                    service.CacheFetchResult(version, result.LatestVersion);
+                return result;
+            }
+            finally
+            {
+                UpdateChecks.Remove(key);
+            }
+        }
+
         private async void CheckForPackageUpdates()
         {
             updateCheckQueued = false;
@@ -498,16 +536,8 @@ namespace MCPForUnity.Editor.Windows
             updateCheckInFlight = true;
             try
             {
-                var result = await Task.Run(() =>
-                {
-                    return updateService.FetchAndCompare(currentVersion, isGitInstallation, gitBranch);
-                });
-
+                var result = await FetchUpdateAsync(updateService, currentVersion, isGitInstallation, gitBranch);
                 bool current = IsUpdateCheckCurrent(updateService, currentVersion, isGitInstallation, gitBranch);
-                if (current && result != null && result.CheckSucceeded && !string.IsNullOrEmpty(result.LatestVersion))
-                {
-                    updateService.CacheFetchResult(currentVersion, result.LatestVersion);
-                }
                 if (this == null || !guiCreated || updateNotification == null || updateNotificationText == null)
                     return;
 

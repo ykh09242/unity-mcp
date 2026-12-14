@@ -197,6 +197,21 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [Test]
+        public void StdioResumeCanBeCanceledBeforeListenerConnects()
+        {
+            var section = CreateSection();
+            SessionState.SetBool(StdioBridgeReloadHandler.ResumeSessionKey, true);
+            section.UpdateConnectionStatus();
+            var toggle = Get<Button>(section, "connectionToggleButton");
+            Assert.IsTrue(toggle.enabledSelf);
+            Assert.AreEqual("Stop Reconnecting", toggle.text);
+            Invoke(section, "OnConnectionToggleClicked");
+            Assert.AreEqual(1, bridge.StopCalls);
+            Assert.Zero(bridge.StartCalls);
+            Assert.IsFalse(StdioBridgeReloadHandler.IsResumePending);
+        }
+
+        [Test]
         public void LocalLaunch_UnchangedContextConnectsWithoutRequiringAttachedWindow()
         {
             var section = CreateSection();
@@ -515,6 +530,42 @@ namespace MCPForUnityTests.Editor.Windows
                 client.StopGate.TrySetResult(true);
                 manager.StopAsync().GetAwaiter().GetResult();
             }
+        }
+
+        [UnityTest]
+        public IEnumerator LocalProbe_SameEndpointReplacementDrainsPreviousObservation()
+        {
+            var section = CreateSection();
+            UseHttp("local");
+            var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
+            Get<EnumField>(section, "transportDropdown").SetValueWithoutNotify((Enum)Enum.Parse(protocol, "HTTPLocal"));
+            Set(section, "startHttpServerButton", new Button());
+            var service = new ServerManagementService();
+            var probes = new List<TaskCompletionSource<(bool, string)>>();
+            Func<Uri, CancellationToken, Task<(bool, string)>> probe = (_, _) =>
+            {
+                var completion = new TaskCompletionSource<(bool, string)>();
+                probes.Add(completion);
+                return completion.Task;
+            };
+            typeof(ServerManagementService).GetField("_probeEndpoint", InstanceFlags).SetValue(service, probe);
+            MCPServiceLocator.Register<IServerManagementService>(service);
+            bridge.Running = true;
+            section.UpdateConnectionStatus();
+            var original = Get<Task<LocalHttpServerState>>(section, "localProbe");
+            Set(section, "consecutiveServerDownPolls", 2);
+            var replacement = new FakeBridge { Running = true };
+            MCPServiceLocator.Register<IBridgeControlService>(replacement);
+            section.UpdateConnectionStatus();
+            Assert.AreEqual(1, probes.Count);
+            probes[0].SetResult((false, null));
+            yield return Complete(original);
+            section.UpdateConnectionStatus();
+            Assert.Zero(replacement.StopCalls);
+            Assert.Zero(Get<int>(section, "consecutiveServerDownPolls"));
+            Assert.AreEqual(2, probes.Count);
+            probes[1].SetResult((true, "fresh"));
+            yield return Complete(Get<Task<LocalHttpServerState>>(section, "localProbe"));
         }
 
         [UnityTest]

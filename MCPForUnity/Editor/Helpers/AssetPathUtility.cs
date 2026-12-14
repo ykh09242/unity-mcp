@@ -328,7 +328,9 @@ namespace MCPForUnity.Editor.Helpers
         /// if the path doesn't contain pyproject.toml but Server/pyproject.toml exists.
         /// </summary>
         /// <returns>Package source string for uvx --from argument</returns>
-        public static string GetMcpServerPackageSource()
+        public static string GetMcpServerPackageSource() => ResolveMcpServerPackageSource(persistCorrection: true);
+
+        internal static string ResolveMcpServerPackageSource(bool persistCorrection)
         {
             // Check for override first (supports git URLs, file:// paths, local paths)
             string sourceOverride = EditorPrefs.GetString(EditorPrefKeys.GitUrlOverride, "");
@@ -336,7 +338,7 @@ namespace MCPForUnity.Editor.Helpers
             {
                 string resolved = ResolveLocalServerPath(sourceOverride);
                 // Persist the corrected path so future reads are consistent
-                if (resolved != sourceOverride)
+                if (persistCorrection && resolved != sourceOverride)
                 {
                     EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, resolved);
                     McpLog.Info($"Auto-corrected server source override from '{sourceOverride}' to '{resolved}'");

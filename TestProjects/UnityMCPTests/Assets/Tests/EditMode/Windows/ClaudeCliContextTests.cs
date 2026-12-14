@@ -300,6 +300,22 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator ForceRefreshChangeDiscardsAnActionBeforeRegistration()
+        {
+            var section = CreateSection();
+            yield return WaitFor(() => Label(section) == "Configured", "Initial project A status");
+            ControlWork(section);
+            Invoke(section, "OnConfigureClicked");
+            Assert.AreEqual(1, pending.Count);
+            EditorPrefs.SetBool(EditorPrefKeys.DevModeForceServerRefresh, false);
+            pending[0].Complete();
+            yield return null;
+            yield return null;
+            Assert.IsEmpty(client.Calls);
+            Assert.AreEqual(1, pending.Count, "A stale operation must not submit a write.");
+        }
+
+        [UnityTest]
         public IEnumerator ActionProbeDiscardedAfterTargetChanges()
         {
             var section = CreateSection();

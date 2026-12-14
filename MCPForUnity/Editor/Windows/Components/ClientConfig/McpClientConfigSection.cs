@@ -90,6 +90,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 StartupProfile,
                 UserConfigPath;
             internal bool UseHttp,
+                ForceRefresh,
                 Remote,
                 HasProjectOverride;
             internal RuntimePlatform Platform;
@@ -107,6 +108,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 && StartupProfile == other.StartupProfile
                 && UserConfigPath == other.UserConfigPath
                 && UseHttp == other.UseHttp
+                && ForceRefresh == other.ForceRefresh
                 && Remote == other.Remote
                 && HasProjectOverride == other.HasProjectOverride
                 && Platform == other.Platform
@@ -151,6 +153,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 PackageSource = http ? null : GetExpectedPackageSourceForCurrentPackage(),
                 UvxPath = http ? null : MCPServiceLocator.Paths.GetUvxPath(),
                 StartupProfile = http ? null : StartupToolProfile.Selection,
+                ForceRefresh = !http && AssetPathUtility.ShouldForceUvxRefresh(),
                 HttpUrl = http ? HttpEndpointUtility.GetMcpRpcUrl() : null,
                 UserConfigPath = ClaudeCliMcpConfigurator.GetUserConfigPath(),
                 Headers = headers,
@@ -875,12 +878,10 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                     uvxDevFlags = null,
                     source = null;
                 IList<string> fromArgs = null;
-                bool forceRefresh = false;
                 if (!unregister && !context.UseHttp)
                 {
                     (uvxPath, source, packageName) = AssetPathUtility.GetUvxCommandParts();
                     fromArgs = AssetPathUtility.GetBetaServerFromArgsList();
-                    forceRefresh = AssetPathUtility.ShouldForceUvxRefresh();
                 }
                 string apiKey =
                     context.UseHttp
@@ -903,7 +904,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 catch { }
 
                 if (!unregister && !context.UseHttp)
-                    uvxDevFlags = await AssetPathUtility.GetUvxDevFlagsAsync(uvxPath, source, forceRefresh, state.Token);
+                    uvxDevFlags = await AssetPathUtility.GetUvxDevFlagsAsync(uvxPath, source, context.ForceRefresh, state.Token);
                 state.Token.ThrowIfCancellationRequested();
                 if (!IsCurrentCliState(client, state) || (source != null && (source != context.PackageSource || uvxPath != context.UvxPath)))
                     return;

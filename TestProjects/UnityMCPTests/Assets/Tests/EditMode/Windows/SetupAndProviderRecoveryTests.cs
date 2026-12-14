@@ -92,7 +92,9 @@ namespace MCPForUnityTests.EditMode.Windows
 
             public string GetConfigureActionLabel() => "Configure";
 
-            public string GetConfigPath() => "synthetic";
+            public string Destination = "synthetic";
+
+            public string GetConfigPath() => Destination;
 
             public McpStatus CheckStatus(bool attemptAutoRewrite = true) => default;
 
@@ -764,6 +766,127 @@ namespace MCPForUnityTests.EditMode.Windows
                 if (window != null)
                     UnityEngine.Object.DestroyImmediate(window);
                 probe.SetValue(null, old);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SetupFreezesEveryDestinationBeforeFirstWrite(bool changed)
+        {
+            WithReadySetup(
+                (window, _) =>
+                {
+                    var a = new Client { Id = "a" };
+                    var b = new Client { Id = "b" };
+                    var pending = new TaskCompletionSource<IMcpClientConfigurator>();
+                    var paths = new List<string>();
+                    Set(window, "getClients", (Func<IReadOnlyList<IMcpClientConfigurator>>)(() => new[] { a, b }));
+                    Set(window, "finishSetup", (Action)(() => { }));
+                    Set(
+                        window,
+                        "configureClientAsync",
+                        (Func<IMcpClientConfigurator, System.Threading.CancellationToken, Task<IMcpClientConfigurator>>)(
+                            (client, token) =>
+                            {
+                                paths.Add(client.GetConfigPath());
+                                return client == a ? pending.Task : Task.FromResult(client);
+                            }
+                        )
+                    );
+                    Invoke(window, "ShowClientsStep");
+                    Invoke(window, "OnConfigureSelectedClicked");
+                    if (changed)
+                        b.Destination = "replacement";
+                    pending.SetResult(a);
+                    Invoke(window, "PollClientConfiguration");
+                    Assert.AreEqual(changed ? 1 : 2, paths.Count);
+                    if (changed)
+                    {
+                        Invoke(window, "OnConfigureSelectedClicked");
+                        CollectionAssert.AreEqual(new[] { "synthetic", "replacement" }, paths);
+                    }
+                }
+            );
+        }
+
+        [TestCase("unchanged")]
+        [TestCase("profile")]
+        [TestCase("source")]
+        [TestCase("refresh")]
+        public void SetupRetryRechecksStdioLaunchProfile(string changed)
+        {
+            string key = StartupToolProfile.PreferenceKey(ProjectIdentityUtility.GetProjectHash());
+            bool had = EditorPrefs.HasKey(key);
+            string saved = EditorPrefs.GetString(key, "");
+            string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "setup-stdio-" + Guid.NewGuid().ToString("N"));
+            string sourceKey = EditorPrefKeys.GitUrlOverride;
+            string refreshKey = EditorPrefKeys.DevModeForceServerRefresh;
+            string originalSource = EditorPrefs.HasKey(sourceKey) ? EditorPrefs.GetString(sourceKey) : null;
+            bool? originalRefresh = EditorPrefs.HasKey(refreshKey) ? EditorPrefs.GetBool(refreshKey) : null;
+            System.IO.Directory.CreateDirectory(root);
+            try
+            {
+                EditorPrefs.SetString(sourceKey, root);
+                EditorPrefs.SetBool(refreshKey, false);
+                StartupToolProfile.Selection = "minimal";
+                WithReadySetup(
+                    (window, _) =>
+                    {
+                        var clients = new[]
+                        {
+                            new Client { Id = "first", SupportedTransports = new[] { ConfiguredTransport.Stdio } },
+                            new Client { Id = "second", SupportedTransports = new[] { ConfiguredTransport.Stdio } },
+                        };
+                        var writes = new List<string>();
+                        Set(window, "getClients", (Func<IReadOnlyList<IMcpClientConfigurator>>)(() => clients));
+                        Set(window, "finishSetup", (Action)(() => { }));
+                        Set(
+                            window,
+                            "configureClient",
+                            (Action<IMcpClientConfigurator>)(
+                                client =>
+                                {
+                                    writes.Add(client.Id + StartupToolProfile.Selection);
+                                    if (writes.Count == 2)
+                                        throw new InvalidOperationException();
+                                    var args = ConfigJsonBuilder.BuildUvxArgs("uvx", AssetPathUtility.GetMcpServerPackageSource(), "mcp-for-unity");
+                                    System.IO.File.WriteAllLines(System.IO.Path.Combine(root, client.Id), args);
+                                }
+                            )
+                        );
+                        Invoke(window, "ShowClientsStep");
+                        Invoke(window, "OnConfigureSelectedClicked");
+                        if (changed == "profile")
+                            StartupToolProfile.Selection = "full";
+                        if (changed == "source")
+                            EditorPrefs.SetString(sourceKey, System.IO.Path.Combine(root, "local"));
+                        if (changed == "refresh")
+                            EditorPrefs.SetBool(refreshKey, true);
+                        Invoke(window, "OnConfigureSelectedClicked");
+                        Assert.AreEqual(changed == "unchanged" ? 3 : 4, writes.Count);
+                        var expected = ConfigJsonBuilder.BuildUvxArgs("uvx", AssetPathUtility.GetMcpServerPackageSource(), "mcp-for-unity");
+                        foreach (var client in clients)
+                            CollectionAssert.AreEqual(expected, System.IO.File.ReadAllLines(System.IO.Path.Combine(root, client.Id)));
+                    }
+                );
+            }
+            finally
+            {
+                if (originalSource == null)
+                    EditorPrefs.DeleteKey(sourceKey);
+                else
+                    EditorPrefs.SetString(sourceKey, originalSource);
+                if (originalRefresh.HasValue)
+                    EditorPrefs.SetBool(refreshKey, originalRefresh.Value);
+                else
+                    EditorPrefs.DeleteKey(refreshKey);
+                foreach (string clientId in new[] { "first", "second" })
+                    System.IO.File.Delete(System.IO.Path.Combine(root, clientId));
+                System.IO.Directory.Delete(root);
+                if (had)
+                    EditorPrefs.SetString(key, saved);
+                else
+                    EditorPrefs.DeleteKey(key);
             }
         }
 

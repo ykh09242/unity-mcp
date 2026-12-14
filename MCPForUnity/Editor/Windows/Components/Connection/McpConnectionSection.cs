@@ -93,7 +93,18 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private PendingLaunchState pendingLaunch;
         private bool localProbeHasResult;
         private int consecutiveServerDownPolls;
-        private bool sessionWasRunning;
+        private (IBridgeControlService bridge, TransportManager manager, TransportState state, IServerManagementService server, bool running) probeOwner;
+        private bool awaitingFreshProbe;
+
+        private static (IBridgeControlService, TransportManager, TransportState, IServerManagementService, bool) CurrentProbeOwner()
+        {
+            var manager = MCPServiceLocator.TransportManager;
+            var bridge = MCPServiceLocator.Bridge;
+            return (bridge, manager, manager.GetState(TransportMode.Http), MCPServiceLocator.Server, bridge.IsRunning);
+        }
+
+        private bool ProbeOwnerCurrent() =>
+            probeOwner.Equals(CurrentProbeOwner()) && string.Equals(localProbeUrl, HttpEndpointUtility.GetLocalBaseUrl(), StringComparison.Ordinal);
 
         // Reference to Advanced section for health status updates
         private Action<bool, string> onHealthStatusUpdate;
@@ -450,16 +461,15 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             bool stdioSelected = !EditorConfigurationCache.Instance.UseHttpTransport;
             bool httpConnectionIntent = !stdioSelected && MCPServiceLocator.TransportManager.HasConnectionIntent(TransportMode.Http);
 
-            // A fresh session needs its own observations, including a probe that starts after it connects.
-            if (isRunning != sessionWasRunning)
-                ResetLocalProbe();
-            sessionWasRunning = isRunning;
             UpdateStartHttpButtonState();
 
             // Detect orphaned session: if HTTP Local session thinks it's running but the server is gone,
             // automatically end the session to keep UI in sync with reality.
             bool editorBusy = EditorApplication.isCompiling || EditorApplication.isUpdating;
-            if (ShouldEndOrphanedSession(showLocalServerControls, isRunning, connectionToggleInProgress, editorBusy, consecutiveServerDownPolls))
+            if (
+                ShouldEndOrphanedSession(showLocalServerControls, isRunning, connectionToggleInProgress, editorBusy, consecutiveServerDownPolls)
+                && ProbeOwnerCurrent()
+            )
             {
                 McpLog.Info("Server no longer running; ending orphaned session.");
                 _ = EndOrphanedSessionAsync();
@@ -520,8 +530,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     // Keep the indicator in a neutral/transitional state
                     statusIndicator.RemoveFromClassList("connected");
                     statusIndicator.RemoveFromClassList("disconnected");
-                    connectionToggleButton.text = stdioSelected ? "Start Session" : "Connect";
-                    connectionToggleButton.SetEnabled(isHttpResuming && !connectionToggleInProgress);
+                    connectionToggleButton.text = isStdioResuming ? "Stop Reconnecting" : "Connect";
+                    connectionToggleButton.SetEnabled(!connectionToggleInProgress);
                 }
                 else
                 {
@@ -840,6 +850,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         {
             otherLaunchProbe = null;
             otherLaunch = default;
+            probeOwner = default;
             localProbeUrl = null;
             localProbe = null;
             lastLocalServerState = LocalHttpServerState.Unavailable;
@@ -852,11 +863,19 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private void PollLocalServer()
         {
             string url = HttpEndpointUtility.GetLocalBaseUrl();
-            if (!string.Equals(url, localProbeUrl, StringComparison.Ordinal))
+            var owner = CurrentProbeOwner();
+            if (!string.Equals(url, localProbeUrl, StringComparison.Ordinal) || !probeOwner.Equals(owner))
             {
                 ResetLocalProbe();
                 localProbeUrl = url;
+                probeOwner = owner;
+                awaitingFreshProbe = true;
             }
+            // The server coalesces pending work by URL. Drain an older generation's
+            // observation before starting the first counted sample for this session.
+            if (awaitingFreshProbe && probeOwner.server is ServerManagementService shared && shared.HasPendingProbe(url))
+                return;
+            awaitingFreshProbe = false;
 
             double now = EditorApplication.timeSinceStartup;
             if (localProbe == null && now - lastLocalServerRunningPollTime >= 0.75)
@@ -874,6 +893,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             if (localProbe == null || !localProbe.IsCompleted)
                 return;
 
+            if (!ProbeOwnerCurrent())
+            {
+                ResetLocalProbe();
+                return;
+            }
             bool sampled = localProbe.Status == TaskStatus.RanToCompletion;
             if (sampled)
             {
@@ -1197,6 +1221,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                 if (
                     bridgeService.IsRunning
+                    || (!EditorConfigurationCache.Instance.UseHttpTransport && StdioBridgeReloadHandler.IsResumePending)
                     || (EditorConfigurationCache.Instance.UseHttpTransport && MCPServiceLocator.TransportManager.HasConnectionIntent(TransportMode.Http))
                 )
                 {
@@ -1296,6 +1321,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 connectionToggleInProgress = true;
                 connectionToggleButton?.SetEnabled(false);
 
+                if (!ProbeOwnerCurrent())
+                    return;
+                var bridge = probeOwner.bridge;
                 // Clear resume flags to prevent getting stuck in "Resuming..." state
                 try
                 {
@@ -1305,7 +1333,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 HttpBridgeReloadHandler.CancelPendingResume();
                 HttpAutoStartHandler.CancelPendingReconnect();
 
-                await MCPServiceLocator.Bridge.StopAsync();
+                if (ProbeOwnerCurrent())
+                    await bridge.StopAsync();
             }
             catch (Exception ex)
             {

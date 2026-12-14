@@ -852,9 +852,12 @@ namespace MCPForUnity.Editor.Services
 
         public async Task<bool> ProbeLocalHttpServerAsync(string localUrl) => (await InspectLocalHttpServerAsync(localUrl)).IsCompatible();
 
+        internal bool HasPendingProbe(string localUrl) =>
+            _probeTask != null && !_probeTask.IsCompleted && string.Equals(localUrl, _probeUrl, StringComparison.Ordinal);
+
         public Task<LocalHttpServerState> InspectLocalHttpServerAsync(string localUrl)
         {
-            if (_probeTask != null && !_probeTask.IsCompleted && string.Equals(localUrl, _probeUrl, StringComparison.Ordinal))
+            if (HasPendingProbe(localUrl))
                 return _probeTask;
 
             _probeCancellation?.Cancel();

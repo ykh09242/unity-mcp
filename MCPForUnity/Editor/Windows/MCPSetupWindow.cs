@@ -55,8 +55,39 @@ namespace MCPForUnity.Editor.Windows
         private Button openConnectionControlsButton;
         private readonly List<(IMcpClientConfigurator client, Toggle toggle)> clientToggles = new();
 
+        private readonly struct ConfigurationContext
+        {
+            internal readonly ConfiguredTransport Transport;
+            private readonly (string endpoint, string destination, string project, string cli) target;
+            private readonly (string profile, string executable, string source, bool forceRefresh) launch;
+
+            internal ConfigurationContext(ConfiguredTransport transport, string endpoint, string destination, bool claude)
+            {
+                Transport = transport;
+                target = (
+                    endpoint,
+                    destination,
+                    claude ? ClaudeCliMcpConfigurator.GetClientProjectDir() : null,
+                    claude ? MCPServiceLocator.Paths.GetClaudeCliPath() : null
+                );
+                // Do not run the optional offline probe or persist preference corrections
+                // when comparing a queued destination or a previously successful write.
+                launch =
+                    transport == ConfiguredTransport.Stdio
+                        ? (
+                            StartupToolProfile.Selection,
+                            MCPServiceLocator.Paths.GetUvxPath(),
+                            AssetPathUtility.ResolveMcpServerPackageSource(persistCorrection: false),
+                            AssetPathUtility.ShouldForceUvxRefresh()
+                        )
+                        : default;
+            }
+
+            internal bool Matches(ConfigurationContext other) => Transport == other.Transport && target == other.target && launch == other.launch;
+        }
+
         private Label clientsResult;
-        private readonly Dictionary<string, (ConfiguredTransport transport, string endpoint, string destination, string project)> configuredClients = new();
+        private readonly Dictionary<string, ConfigurationContext> configuredClients = new();
         private readonly HashSet<string> localServerRequiredClients = new();
         private bool stdioBridgeSwitchPending;
         private readonly Dictionary<string, bool> clientSelections = new();
@@ -67,10 +98,10 @@ namespace MCPForUnity.Editor.Windows
         private Func<IMcpClientConfigurator, CancellationToken, Task<IMcpClientConfigurator>> configureClientAsync = null;
         private CancellationTokenSource configurationLifetime = new();
         private readonly HashSet<string> inspectionRequiredClients = new();
-        private readonly Queue<IMcpClientConfigurator> configurationQueue = new();
+        private readonly Queue<(IMcpClientConfigurator client, ConfigurationContext context)> configurationQueue = new();
         private Task<IMcpClientConfigurator> configurationTask;
         private IMcpClientConfigurator configuringClient;
-        private (ConfiguredTransport transport, string endpoint, string destination, string project)? configuringContext;
+        private ConfigurationContext? configuringContext;
         private Func<bool> configurationContextIsCurrent;
         private bool configurationInProgress;
         private int configurationSuccess,
@@ -420,9 +451,7 @@ namespace MCPForUnity.Editor.Windows
                 );
         }
 
-        private static (ConfiguredTransport transport, string endpoint, string destination, string project) CaptureConfigurationContext(
-            IMcpClientConfigurator client
-        )
+        private static ConfigurationContext CaptureConfigurationContext(IMcpClientConfigurator client)
         {
             var transport = HttpEndpointUtility.GetCurrentServerTransport();
             var claude = client is ClaudeCliMcpConfigurator;
@@ -432,7 +461,7 @@ namespace MCPForUnity.Editor.Windows
                 transport = HttpEndpointUtility.IsRemoteScope() ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Http;
             // Comparing a saved destination is a passive read. The actual writer validates the
             // endpoint and owns any policy rejection, including a blank or disallowed remote URL.
-            return (
+            return new ConfigurationContext(
                 transport,
                 transport switch
                 {
@@ -441,18 +470,15 @@ namespace MCPForUnity.Editor.Windows
                     _ => null,
                 },
                 claude ? ClaudeCliMcpConfigurator.GetUserConfigPath() : client.GetConfigPath(),
-                claude ? ClaudeCliMcpConfigurator.GetClientProjectDir() : null
+                claude
             );
         }
 
-        private static bool ConfigurationContextMatches(
-            IMcpClientConfigurator client,
-            (ConfiguredTransport transport, string endpoint, string destination, string project) captured
-        )
+        private static bool ConfigurationContextMatches(IMcpClientConfigurator client, ConfigurationContext captured)
         {
             try
             {
-                return captured.Equals(CaptureConfigurationContext(client));
+                return captured.Matches(CaptureConfigurationContext(client));
             }
             catch (Exception)
             {
@@ -469,7 +495,7 @@ namespace MCPForUnity.Editor.Windows
                 // Row refresh runs on focus, submission and completion, never on repaint. Static
                 // headers need a passive disk readback because authentication can rotate at the same URL.
                 bool usesStaticHeaders =
-                    completed.transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote
+                    completed.Transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote
                     && client is JsonFileMcpConfigurator or Clients.Configurators.OpenCodeConfigurator or Clients.Configurators.OpenClawConfigurator;
                 if (!usesStaticHeaders || ClientConfigurationService.IsConfigurationComplete(client.CheckStatus(attemptAutoRewrite: false)))
                     return true;
@@ -500,6 +526,13 @@ namespace MCPForUnity.Editor.Windows
             }
         }
 
+        private void RejectQueuedConfiguration(IMcpClientConfigurator client)
+        {
+            configurationFailure++;
+            clientSelections[client.Id] = true;
+            clientResults[client.Id] = "Configuration settings changed or could not be verified. Review the selected destination and submit again.";
+        }
+
         private void OnConfigureSelectedClicked()
         {
             if (configurationInProgress || configurationLifetime.IsCancellationRequested)
@@ -510,7 +543,16 @@ namespace MCPForUnity.Editor.Windows
             foreach (var (client, toggle) in clientToggles)
             {
                 if (client.SupportsAutoConfigure && toggle.value && !configuredClients.ContainsKey(client.Id) && !inspectionRequiredClients.Contains(client.Id))
-                    configurationQueue.Enqueue(client);
+                {
+                    try
+                    {
+                        configurationQueue.Enqueue((client, CaptureConfigurationContext(client)));
+                    }
+                    catch (Exception)
+                    {
+                        RejectQueuedConfiguration(client);
+                    }
+                }
             }
             configurationInProgress = true;
             configureSelectedButton.SetEnabled(false);
@@ -625,12 +667,17 @@ namespace MCPForUnity.Editor.Windows
                 }
                 if (configurationQueue.Count == 0)
                     break;
-                configuringClient = configurationQueue.Dequeue();
-                configuringContext = null;
+                var queued = configurationQueue.Dequeue();
+                if (!ConfigurationContextMatches(queued.client, queued.context))
+                {
+                    RejectQueuedConfiguration(queued.client);
+                    continue;
+                }
+                configuringClient = queued.client;
+                configuringContext = queued.context;
                 clientsResult.text = "Configuring " + configuringClient.DisplayName + "...";
                 try
                 {
-                    configuringContext = CaptureConfigurationContext(configuringClient);
                     configurationTask =
                         configureClientAsync != null
                             ? configureClientAsync(configuringClient, configurationLifetime.Token)
@@ -697,6 +744,7 @@ namespace MCPForUnity.Editor.Windows
             var connection = http ? HttpEndpointUtility.CaptureConnectionSettings() : null;
             var transport = HttpEndpointUtility.GetCurrentServerTransport();
             string profile = http ? null : StartupToolProfile.Selection;
+            bool refresh = !http && AssetPathUtility.ShouldForceUvxRefresh();
             string uvx = null,
                 source = null,
                 package = null,
@@ -720,7 +768,7 @@ namespace MCPForUnity.Editor.Windows
                         && (
                             http
                                 ? connection.McpRpcUrl == currentConnection.McpRpcUrl && connection.ApiKey == currentConnection.ApiKey
-                                : profile == StartupToolProfile.Selection
+                                : profile == StartupToolProfile.Selection && refresh == AssetPathUtility.ShouldForceUvxRefresh()
                         );
                 }
                 catch
@@ -736,12 +784,10 @@ namespace MCPForUnity.Editor.Windows
             if (!string.IsNullOrEmpty(executableDirectory))
                 prepend = string.IsNullOrEmpty(prepend) ? executableDirectory : executableDirectory + ":" + prepend;
             IList<string> fromArguments = null;
-            bool refresh = false;
             if (!http)
             {
                 (uvx, source, package) = AssetPathUtility.GetUvxCommandParts();
                 fromArguments = AssetPathUtility.GetBetaServerFromArgsList();
-                refresh = AssetPathUtility.ShouldForceUvxRefresh();
                 flags = await AssetPathUtility.GetUvxDevFlagsAsync(uvx, source, refresh, token);
             }
             token.ThrowIfCancellationRequested();
