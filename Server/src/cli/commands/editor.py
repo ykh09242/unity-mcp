@@ -1,6 +1,5 @@
 """Editor CLI commands."""
 
-import re
 import sys
 import time
 from dataclasses import replace
@@ -825,19 +824,61 @@ def _poll_test_job(
         sys.exit(exit_code)
 
 
-def _refresh_target(data: object) -> tuple[str, str] | None:
-    target = data.get("editor_target") if isinstance(data, dict) else None
-    if not isinstance(target, dict):
-        return None
-    instance, generation = target.get("instance"), target.get("generation")
-    if (
-        isinstance(instance, str)
-        and re.fullmatch(r"[^\x00-\x1f\x7f-\x9f]{1,256}@[0-9a-f]{16}", instance)
-        and isinstance(generation, str)
-        and re.fullmatch(r"[0-9a-f]{32}", generation)
-    ):
-        return instance, generation
-    return None
+def _refresh_compilation(result, compile_id, config, deadline=None):
+    """Validate the acknowledgement before any wait, then refresh only the same job."""
+    from services.tools.get_compile_job import (
+        parse_compile_job,
+        compile_follow_up,
+        observed_compile_cycle,
+        reconcile_compile_history,
+    )
+
+    data = result["data"]
+    if deadline is None:
+        initial = parse_compile_job(
+            data.get("compilation"),
+            compile_id,
+            last_successful_compilation=data.get("last_successful_compilation"),
+        )
+        reconcile_compile_history(initial)
+        data["last_successful_compilation"] = initial["last_successful_compilation"]
+        data["compilation"] = initial
+        data["compilation_observation"] = "acknowledgement"
+        data["follow_up"] = compile_follow_up(initial, config.unity_instance)
+        data["compilation_goal_satisfied"] = observed_compile_cycle(initial)
+        return
+    initial = data["compilation"]
+    remaining = deadline - time.monotonic()
+    if not initial["session_id"] or remaining <= 0 or initial["state"] == "finished":
+        return
+    try:
+        reply = run_command(
+            "get_compile_job", {"compile_id": compile_id}, config, timeout=remaining
+        )
+    except (UnityConnectionError, UnityCommandError):
+        data["compilation_observation_error"] = "observation_unavailable"
+        return
+    if time.monotonic() >= deadline:
+        data["compilation_observation_error"] = "observation_deadline"
+        return
+    observed = parse_compile_job(
+        reply.get("data"),
+        compile_id,
+        last_successful_compilation=reply.get("last_successful_compilation"),
+    )
+    if reply.get("success") is not True or observed["session_id"] != initial["session_id"]:
+        data["compilation_observation_error"] = "unverified_job"
+        return
+    for key in ("native_coordination", "source_freshness"):
+        data.pop(key, None)
+        if isinstance(reply.get(key), dict):
+            data[key] = reply[key]
+    reconcile_compile_history(observed, initial)
+    data["last_successful_compilation"] = observed["last_successful_compilation"]
+    data["compilation"] = observed
+    data["compilation_goal_satisfied"] = observed_compile_cycle(observed)
+    data["compilation_observation"] = "same_job"
+    data["follow_up"] = compile_follow_up(observed, config.unity_instance)
 
 
 @editor.command("refresh")
@@ -878,11 +919,41 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
     if config.format != "json":
         click.echo("Refreshing Unity...")
     deadline = time.monotonic() + config.timeout
-    result = run_command("refresh_unity", params, config)
+    if compile:
+        params["compile_id"] = uuid4().hex
+    try:
+        result = run_command("refresh_unity", params, config)
+    except UnityCommandError as error:
+        if not compile:
+            raise
+        from models.unity_response import start_was_refused, result_delivery_uncertain
+        from services.tools.get_compile_job import compile_follow_up, unknown_compile_job
+        from services.tools.refresh_unity import is_connection_lost_after_send
+
+        failure = error.response
+        detail = failure.get("data") if isinstance(failure.get("data"), dict) else {}
+        if start_was_refused(failure) or not (
+            result_delivery_uncertain(detail) or is_connection_lost_after_send(failure)
+        ):
+            raise
+        job = unknown_compile_job(params["compile_id"], "observation_unavailable")
+        raise UnityCommandError(
+            {
+                **failure,
+                "data": {
+                    **detail,
+                    "compilation": job,
+                    "follow_up": compile_follow_up(job, config.unity_instance),
+                },
+            }
+        ) from error
+    if compile and isinstance(result.get("data"), dict) and "compilation" in result["data"]:
+        _refresh_compilation(result, params["compile_id"], config)
     if not no_wait and result.get("success") is True:
         # Use the canonical resource's pure advice calculation on authoritative
         # native snapshots; the CLI HTTP boundary exposes commands, not resources.
         from services.resources.editor_state import _enrich_advice_and_staleness
+        from models.unity_response import parse_editor_target
 
         def unverified() -> UnityCommandError:
             return UnityCommandError(
@@ -895,7 +966,7 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
                 }
             )
 
-        target = _refresh_target(result.get("data"))
+        target = parse_editor_target(result.get("data"))
         if target is None:
             raise unverified()
         instance, generation = target
@@ -922,6 +993,8 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
                 if str(error).startswith("HTTP error from server:") and not str(error).startswith(
                     ("HTTP error from server: 404", "HTTP error from server: 503")
                 ):
+                    if compile:
+                        raise unverified() from error
                     raise
                 pass  # Read-only retries can survive a domain reload disconnect.
             except UnityCommandError as error:
@@ -951,6 +1024,8 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
                         )
                     )
                 ):
+                    if compile:
+                        raise unverified() from error
                     raise
             else:
                 if time.monotonic() >= deadline:
@@ -960,6 +1035,8 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
                     not isinstance(data, dict)
                     or data.get("schema_version") != "unity-mcp/editor_state@2"
                 ):
+                    if compile:
+                        raise unverified()
                     raise UnityCommandError(
                         {
                             "success": False,
@@ -967,7 +1044,7 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
                             "message": "Readiness requires a canonical editor state snapshot.",
                         }
                     )
-                if _refresh_target(data) != target:
+                if parse_editor_target(data) != target:
                     raise unverified()
                 advice = _enrich_advice_and_staleness(data)["advice"]
                 if "recovery_required" in advice["blocking_reasons"]:
@@ -1009,6 +1086,13 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
                     },
                     "hint": "Check editor state before deciding whether to refresh again.",
                 }
+            )
+        if compile and isinstance(result["data"].get("compilation"), dict):
+            _refresh_compilation(result, params["compile_id"], selected, deadline)
+            result["data"]["resulting_state"] = data.get("activity", {}).get("phase") or "idle"
+            result["data"]["readiness"] = {"ready": True}
+            result["data"]["hint"] = (
+                "Readiness and compilation are separate. Inspect compilation_observation and compilation.outcome."
             )
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":

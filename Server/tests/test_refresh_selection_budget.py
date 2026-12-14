@@ -67,9 +67,12 @@ async def test_public_refresh_includes_middleware_selection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "stdio"])
 async def test_blocked_public_selection_expires_without_entering_refresh(
-    monkeypatch, routed_refresh
+    monkeypatch, routed_refresh, mode
 ):
+    monkeypatch.setattr(config, "transport_mode", mode)
+    monkeypatch.setattr(PluginHub, "is_configured", lambda: mode == "http")
     cancelled = asyncio.Event()
 
     async def discover(_ctx):

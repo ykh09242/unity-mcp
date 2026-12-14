@@ -19,7 +19,7 @@ from cli.utils.input_errors import CLIInputError
 from cli.utils.instance_inventory import InstanceInventory
 from cli.utils.project_context import exact_hash, is_loopback
 from core.local_auth import LOCAL_AUTH_HEADER, read_local_auth_token
-from models.unity_response import normalize_unity_response
+from models.unity_response import normalize_unity_response, start_was_refused
 from models.connection_diagnosis import no_unity_instances_response
 from services.animator_actions import guarded_animator_batch_member, guarded_animator_parameters
 from services.execution_receipt_identity import ReceiptOptions
@@ -282,6 +282,7 @@ async def send_command(
         params = prepare_raw_command(native_command, params)
     except ValueError as error:
         raise click.UsageError(str(error)) from error
+    starting_compile = native_command == "refresh_unity" and params.get("compile") == "request"
     starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
     if starting_tests:
         require_valid_test_selectors(params)
@@ -372,6 +373,20 @@ async def send_command(
         payload["unity_instance"] = cfg.unity_instance
         source_admitted = True
 
+    def compile_transport_failure(refused=False):
+        # Preserve classification without exposing a guarded response body.
+        return UnityCommandError(
+            {
+                "success": False,
+                "error": "Refresh was refused before dispatch."
+                if refused
+                else "Refresh acknowledgement unavailable. Inspect the original Editor before retrying.",
+                "data": {"reason": "command_not_dispatched", "dispatch": "not_dispatched"}
+                if refused
+                else {"reason": "outcome_unknown"},
+            }
+        )
+
     def uncertain_test_start(reason, http_status=None):
         from services.test_selectors import test_start_recovery
 
@@ -401,12 +416,15 @@ async def send_command(
         visible = {**payload, "expected_project": "<redacted>"} if guarded else payload
         click.echo(f"> POST {url} {json.dumps(visible)}", err=True)
 
+    entered_post = False
     try:
         async with _http_client(cfg) as client:
+            headers = _auth_headers(cfg)
+            entered_post = True
             response = await client.post(
                 url,
                 json=payload,
-                headers=_auth_headers(cfg),
+                headers=headers,
                 timeout=timeout or cfg.timeout,
             )
             if cfg.verbose:
@@ -477,6 +495,8 @@ async def send_command(
     except UnityCommandError:
         raise
     except httpx.ConnectError as e:
+        if starting_compile:
+            raise compile_transport_failure(refused=True) from None
         raise UnityConnectionError(
             f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "
             f"Make sure the server is running and Unity is connected.\n"
@@ -484,11 +504,15 @@ async def send_command(
         )
     except httpx.HTTPStatusError as e:
         _raise_known_no_editor(e.response)
-        if starting_tests and e.response.status_code in {500, 502, 503, 504}:
+        if (starting_tests or starting_compile) and e.response.status_code in {500, 502, 503, 504}:
             try:
                 rejected = e.response.json()
             except ValueError:
                 rejected = None
+            if starting_compile:
+                raise compile_transport_failure(
+                    isinstance(rejected, dict) and start_was_refused(rejected)
+                ) from None
             if (
                 isinstance(rejected, dict)
                 and isinstance(rejected.get("data"), dict)
@@ -505,7 +529,13 @@ async def send_command(
             f"HTTP error from server: {e.response.status_code} - {e.response.text}"
         )
     except Exception as error:
-        if starting_tests and isinstance(
+        if starting_compile and (
+            not entered_post or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
+        ):
+            raise compile_transport_failure(refused=True) from None
+        if starting_compile and isinstance(error, httpx.WriteError):
+            raise compile_transport_failure() from None
+        if (starting_tests or starting_compile) and isinstance(
             error,
             (
                 httpx.TimeoutException,
@@ -514,6 +544,8 @@ async def send_command(
                 json.JSONDecodeError,
             ),
         ):
+            if starting_compile:
+                raise compile_transport_failure() from None
             raise uncertain_test_start(type(error).__name__) from error
         if isinstance(error, httpx.TimeoutException):
             raise UnityCommandTimeoutError(

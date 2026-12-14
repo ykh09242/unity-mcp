@@ -527,8 +527,9 @@ def test_cached_resource_reads_reuse_push_but_strict_and_stale_reads_use_rpc(cli
 
 @pytest.mark.parametrize("clock_offset_ms", [-30_000, 30_000])
 @pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("bound", [False, True])
 def test_hosted_state_uses_its_registered_editor_clock(
-    client, monkeypatch, clock_offset_ms, queued
+    client, monkeypatch, clock_offset_ms, queued, bound
 ):
     import services.resources.editor_state as resource
     from transport import plugin_hub
@@ -537,7 +538,9 @@ def test_hosted_state_uses_its_registered_editor_clock(
 
     ctx = SimpleNamespace(get_state=AsyncMock(return_value="alice"))
     monkeypatch.setattr(
-        resource, "get_unity_instance_from_context", AsyncMock(return_value="owner")
+        resource,
+        "get_unity_instance_from_context",
+        AsyncMock(return_value="Fixture@0123456789abcdef" if bound else "owner"),
     )
     # Registration samples UTC after acceptance. Model three seconds of Editor
     # initialization before sampling without sleeping or changing the loop clock.
@@ -554,7 +557,8 @@ def test_hosted_state_uses_its_registered_editor_clock(
         wire.send_json(
             {
                 "type": "register",
-                "project_hash": "owner",
+                "project_name": "Fixture",
+                "project_hash": "0123456789abcdef" if bound else "owner",
                 "capabilities": [
                     "editor_state_v1",
                     "native_arbitration_v1",
@@ -570,7 +574,19 @@ def test_hosted_state_uses_its_registered_editor_clock(
         assert "command_resume_clock_v1" in wire.receive_json()["capabilities"]
         client.app.state.clock["mono"] = time.monotonic()
 
+        generation = "b" * 32
+        instance = "Fixture@0123456789abcdef"
+
+        async def bound_state(context):
+            return await resource.get_editor_state_authoritative(
+                context, expected_target=(instance, generation)
+            )
+
         def rpc(reader, observed, *, prior_state=None):
+            if bound:
+                reader = bound_state
+            expected_params = {"expected_editor_generation": generation} if bound else {}
+
             async def read():
                 token = queued_origin.set("c" * 32 if queued else None)
                 try:
@@ -581,7 +597,7 @@ def test_hosted_state_uses_its_registered_editor_clock(
             task = client.portal.start_task_soon(read)
             request = wire.receive_json()
             assert request["name"] == "get_editor_state"
-            assert request["params"] == {}
+            assert request["params"] == expected_params
             assert request["editor_clock_request"] == request["id"]
             first_id = request["id"]
             if queued:
@@ -593,9 +609,11 @@ def test_hosted_state_uses_its_registered_editor_clock(
                     request = wire.receive_json()
                     action = "status" if prior_state == "executing" else "resume"
                     assert request["resume"] == {**resume, "action": action}
-                    assert request["params"] == {}
+                    assert request["params"] == expected_params
                     assert request["editor_clock_request"] == request["id"] != first_id
             state = state_message(99, observed)["state"]
+            if bound:
+                state["editor_target"] = {"instance": instance, "generation": generation}
             state["_editor_clock"] = {
                 # A restored result still carries the earlier handler's witness.
                 "request_id": first_id if prior_state == "executing" else request["id"],
@@ -635,7 +653,7 @@ def test_hosted_state_uses_its_registered_editor_clock(
             fresh = rpc(resource.get_editor_state, sample)
         assert fresh["advice"]["ready_for_tools"]
         assert fresh["observed_at_unix_ms"] == sample
-        assert cached(client) is None
+        assert cached(client, "0123456789abcdef" if bound else "owner") is None
         stale = rpc(resource.get_editor_state, sample - 35_000)
         assert stale["sequence"] == 99
         assert stale["diagnostics"]["status"] == "unresponsive"

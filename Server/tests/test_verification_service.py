@@ -271,6 +271,8 @@ async def test_bound_queue_refusal_settles_only_the_current_native_child(
             else:
                 evidence = await io.freshness("if_needed", monotonic() + 5)
                 assert evidence["reason"] == "refresh_not_dispatched"
+                assert evidence.get("compile_id") is None
+                assert evidence.get("requested_compile_id") is None
             assert connection.send_command("ping", {}) == {"message": "pong"}
         finally:
             connection.disconnect()

@@ -321,6 +321,56 @@ async def read_compile_job(
     return result
 
 
+def reconcile_compile_history(compilation: dict, previous: dict | None = None) -> None:
+    """Keep validated same-session history on peers that omit the optional field."""
+    if (
+        previous
+        and compilation["session_id"]
+        and previous["session_id"] == compilation["session_id"]
+        and compilation["last_successful_compilation"] is None
+    ):
+        compilation["last_successful_compilation"] = previous["last_successful_compilation"]
+    history = compilation["last_successful_compilation"]
+    if compilation["outcome"] == "success" and (
+        history is None or history["generation"] < compilation["generation"]
+    ):
+        # Native v1 peers can prove success without supplying optional history.
+        history = {
+            key: compilation[key]
+            for key in (
+                "session_id",
+                "generation",
+                "started_at_unix_ms",
+                "finished_at_unix_ms",
+                "assembly_count",
+                "warning_count",
+            )
+        }
+        compilation["last_successful_compilation"] = history
+
+
+def observed_compile_cycle(compilation: dict) -> bool:
+    """A single attributable start proves a cycle, independently of its outcome."""
+    return (
+        compilation["state"] in ("running", "finished")
+        and (
+            compilation["attribution"] == "observed_after_request"
+            or (
+                compilation["state"] == "running"
+                and compilation["attribution"] == "unconfirmed"
+                and compilation["reason"] == "compilation_in_progress"
+                and compilation["finished_at_unix_ms"] is None
+            )
+        )
+        and compilation["session_id"] is not None
+        and compilation["generation"] is not None
+        and compilation["candidate_generations"] == [compilation["generation"]]
+        and compilation["requested_at_unix_ms"] is not None
+        and compilation["started_at_unix_ms"] is not None
+        and compilation["requested_at_unix_ms"] <= compilation["started_at_unix_ms"]
+    )
+
+
 def compile_follow_up(
     job: dict,
     instance: str | None,
@@ -351,6 +401,7 @@ def compile_follow_up(
         "invalid_evidence": "inspect_evidence_diagnostics",
         "job_identity_mismatch": "inspect_job_identity",
         "observation_rejected": "inspect_observation_rejection",
+        "interrupted_before_native_dispatch": "inspect_source_and_compilation",
         "not_found": "inspect_job_identity",
     }
     follow_up = {
@@ -358,7 +409,10 @@ def compile_follow_up(
     }
     if (
         not source_observed
-        and (job["outcome"] == "success" or job["reason"] == "result_unavailable")
+        and (
+            job["outcome"] == "success"
+            or job["reason"] in {"result_unavailable", "interrupted_before_native_dispatch"}
+        )
         and (source is None or source.reason == "reload_requires_observation")
     ):
         arguments = {"compile_id": job["compile_id"], "observe_source": True}

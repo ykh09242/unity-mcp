@@ -424,3 +424,158 @@ async def test_nonwaiting_or_rejected_refresh_does_not_invent_ready_state(
     assert "poll" in result.data["hint"]
     assert summary_peer.commands == ["refresh_unity"]
     summary_peer.state_reader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compile", ["none", "request"])
+@pytest.mark.parametrize("reason", ["command_not_dispatched", "command_resume_capacity"])
+async def test_refusal_wins_over_disconnect_text_for_refresh_and_mutations(
+    monkeypatch, summary_peer, compile, reason
+):
+    refusal = {
+        "success": False,
+        "error": "Plugin disconnected before dispatch (timeout)",
+        "data": {"reason": reason, "execution": "not_started"},
+    }
+    send = AsyncMock(return_value=refusal)
+    verify = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
+    result = await refresh.refresh_unity(None, compile=compile, timeout_seconds=1)
+    assert not result.success
+    assert result.data["reason"] == reason
+    for command in ("manage_script", "apply_text_edits", "script_apply_edits"):
+        response = await refresh._send_mutation(
+            None, None, command, {}, verify_after_disconnect=verify
+        )
+        assert response == refusal
+    verify.assert_not_awaited()
+    summary_peer.state_reader.assert_not_awaited()
+    assert send.await_count == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", ["unknown", "unavailable", None])
+async def test_interrupted_resume_keeps_same_job_without_claiming_dispatch(
+    monkeypatch, summary_peer, resume
+):
+    response = {
+        "success": False,
+        "error": "Original command result is unavailable",
+        "data": {"reason": "outcome_unknown", "native_resume_state": resume},
+    }
+    if resume is None:
+        response["data"] = {"reason": "outcome_unknown", "cause": "resume_target_changed"}
+    send = AsyncMock(return_value=response)
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
+    result = await refresh.refresh_unity(None, compile="request", timeout_seconds=1)
+    assert not result.success
+    assert result.data["compilation"]["reason"] == "observation_unavailable"
+    assert (
+        result.data["follow_up"]["next_call"]["arguments"]["compile_id"]
+        == send.await_args.args[3]["compile_id"]
+    )
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["same", "missing", "other", "rejected"])
+async def test_bound_refresh_checks_original_owner_before_acknowledging(
+    monkeypatch, summary_peer, replacement
+):
+    from unittest.mock import Mock
+    from services.resources import editor_state
+
+    target = {"instance": "Retest@1234567890abcdef", "generation": "a" * 32}
+    scanner = Mock()
+    monkeypatch.setattr(refresh, "external_changes_scanner", scanner)
+    monkeypatch.setattr(editor_state, "get_editor_state_authoritative", _bound_state_read)
+    commands = []
+
+    async def send(_sender, instance, command, params, **kwargs):
+        commands.append((command, instance, params))
+        if command == "refresh_unity":
+            return {"success": True, "data": {"editor_target": target, "refresh_triggered": True}}
+        if replacement == "rejected":
+            return {"success": False, "error": "editor_generation_mismatch"}
+        data = {"sequence": 1}
+        if replacement != "missing":
+            data["editor_target"] = (
+                target if replacement == "same" else {**target, "generation": "b" * 32}
+            )
+        return {"success": True, "data": data}
+
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
+    monkeypatch.setattr(
+        editor_state, "get_unity_instance_from_context", AsyncMock(return_value=target["instance"])
+    )
+    result = await refresh.refresh_unity(None, timeout_seconds=2)
+    assert result.success is (replacement == "same")
+    assert scanner.clear_dirty.call_count == int(replacement == "same")
+    assert commands[1:] == [
+        (
+            "get_editor_state",
+            target["instance"],
+            {"expected_editor_generation": target["generation"]},
+        )
+    ]
+    if not result.success:
+        assert result.error == "refresh_editor_identity_unverified"
+
+
+_bound_state_read = refresh.editor_state.get_editor_state_authoritative
+
+
+@pytest.mark.asyncio
+async def test_interrupted_before_native_dispatch_inspects_only_original_job(monkeypatch):
+    from services.tools import get_compile_job as status
+
+    compile_id = "b" * 32
+    job = status.unknown_compile_job(compile_id, "interrupted_before_native_dispatch")
+    send = AsyncMock(return_value={"success": True, "data": job})
+    monkeypatch.setattr(
+        status, "get_unity_instance_from_context", AsyncMock(return_value="Fixture@one")
+    )
+    monkeypatch.setattr(status.unity_transport, "send_with_unity_instance", send)
+    observed = await status.get_compile_job(None, compile_id)
+    assert observed.data["outcome"] == "unknown"
+    assert observed.follow_up == {
+        "action": "inspect_source_and_compilation",
+        "next_call": {
+            "tool": "get_compile_job",
+            "arguments": {
+                "compile_id": compile_id,
+                "unity_instance": "Fixture@one",
+                "observe_source": True,
+            },
+        },
+    }
+    send.assert_awaited_once()
+    assert send.await_args.args[2] == "get_compile_job"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completed", [True, False])
+async def test_mcp_result_loss_keeps_job_and_delivery_classification(
+    monkeypatch, summary_peer, completed
+):
+    from transport.command_resume import completed_delivery_error
+
+    response = (
+        completed_delivery_error("refresh_unity", "result_capacity")
+        if completed
+        else {
+            "success": False,
+            "error": "Result capacity exceeded",
+            "data": {"reason": "result_capacity", "dispatch": "dispatched", "outcome": "unknown"},
+        }
+    )
+    send = AsyncMock(return_value=response)
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
+    result = await refresh.refresh_unity(None, compile="request", timeout_seconds=1)
+    assert not result.success and result.data["reason"] == "result_capacity"
+    assert (
+        result.data["follow_up"]["next_call"]["arguments"]["compile_id"]
+        == send.await_args.args[3]["compile_id"]
+    )
+    send.assert_awaited_once()
+    summary_peer.state_reader.assert_not_awaited()

@@ -245,3 +245,68 @@ async def test_permission_observation_uses_the_same_deadline(transport, monkeypa
     )
     assert result.reason == "observation_deadline"
     transport.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError(), ConnectionError(), "replacement", "invalid"])
+async def test_post_compile_observation_loss_keeps_recovery_id(transport, failure):
+    stale = {"success": True, "source_freshness": {**current(), "status": "incomplete"}}
+    if failure == "replacement":
+        failure = {"success": True, "source_freshness": {**current(), "session_id": "other"}}
+    if failure == "invalid":
+        failure = {"success": False}
+    transport.side_effect = [stale, {"success": True}, stale, {"success": True}, failure]
+    result = await ensure()
+    assert transport.await_count == 5
+    assert result.status == "unavailable"
+    assert result.compile_id == transport.await_args_list[3].args[3]["compile_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [None, "c" * 32])
+async def test_request_id_is_separate_from_global_observation(transport, observed):
+    stale = {
+        "success": True,
+        "source_freshness": {**current(), "status": "incomplete", "compile_id": observed},
+    }
+    transport.side_effect = [stale, {"success": True}, stale, {"success": True}, stale]
+    result = await ensure()
+    assert transport.await_count == 5
+    assert result.compile_id == observed
+    assert (
+        result.model_dump(by_alias=True)["requested_compile_id"]
+        == transport.await_args_list[3].args[3]["compile_id"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied", [True, False])
+async def test_pre_dispatch_refusal_does_not_claim_a_compile_id(transport, monkeypatch, denied):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    stale = {"success": True, "source_freshness": {**current(), "status": "incomplete"}}
+    transport.side_effect = [stale, {"success": True}, stale]
+    now = [1.0]
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    refusal = Mock()
+
+    async def before(command, params):
+        if command == "refresh_unity" and params["compile"] == "request":
+            if denied:
+                raise ValueError("refresh tool unavailable")
+            now[0] = 10.0
+            return refusal
+        return None
+
+    result = await service.ensure_source_freshness(
+        object(),
+        instance="exact",
+        deadline=10.0,
+        refresh_policy="if_needed",
+        before_dispatch=before,
+    )
+    assert result.reason == "refresh_not_dispatched"
+    assert result.compile_id is None and result.requested_compile_id is None
+    assert refusal.call_count == int(not denied)
+    assert transport.await_count == 3

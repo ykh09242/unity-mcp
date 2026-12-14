@@ -42,8 +42,9 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        [Test]
-        public async Task EditorStateClockRequestIsScopedToMatchingExecuteFrame()
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task EditorStateClockRequestIsScopedToMatchingExecuteFrame(bool bound)
         {
             RequireOwnedProgressEditor();
             using var peer = new ProgressWirePeer();
@@ -52,6 +53,7 @@ namespace MCPForUnityTests.Editor.Services
             {
                 Assert.IsTrue(await client.StartAsync());
                 await peer.Negotiate(false);
+                var target = ProjectIdentityUtility.CaptureEditorTarget();
                 string firstId = Guid.NewGuid().ToString("D");
                 foreach (string id in new[] { firstId, Guid.NewGuid().ToString("D") })
                 {
@@ -60,7 +62,7 @@ namespace MCPForUnityTests.Editor.Services
                         {
                             ["type"] = "execute",
                             ["name"] = "get_editor_state",
-                            ["params"] = new JObject(),
+                            ["params"] = bound ? new JObject { ["expected_editor_generation"] = target["generation"] } : new JObject(),
                             ["id"] = id,
                             ["editor_clock_request"] = firstId,
                         }
@@ -68,6 +70,8 @@ namespace MCPForUnityTests.Editor.Services
                     var reply = await peer.Result(id);
                     var state = (JObject)reply.SelectToken("result.result.data");
                     Assert.IsNotNull(state);
+                    if (bound)
+                        Assert.IsTrue(JToken.DeepEquals(target, state["editor_target"]));
                     Assert.IsNotNull(state["observed_at_unix_ms"]);
                     Assert.AreEqual(id == firstId ? firstId : null, (string)state.SelectToken("_editor_clock.request_id"));
                 }

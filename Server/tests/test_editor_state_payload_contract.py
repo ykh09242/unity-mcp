@@ -295,3 +295,33 @@ def test_editor_state_keeps_native_snapshot_when_optional_discovery_fails():
                 raise AssertionError("Optional discovery must propagate cancellation")
         anyio.run(scenario)
     """)
+
+
+@pytest.mark.parametrize(
+    "section,key",
+    [
+        ("compilation", "is_compiling"),
+        ("compilation", "is_domain_reload_pending"),
+        ("tests", "is_running"),
+        ("tests", "native_control_unreleased"),
+        ("assets", "is_updating"),
+        ("assets.refresh", "is_refresh_in_progress"),
+        ("editor.play_mode", "is_changing"),
+    ],
+)
+def test_noncanonical_blocker_cannot_grant_readiness(section, key):
+    from services.resources.editor_state import _enrich_advice_and_staleness
+
+    for value, ready in [
+        (True, False),
+        (False, True),
+        ("true", False),
+        ("false", False),
+        (1, False),
+    ]:
+        data = {}
+        container = data
+        for part in section.split("."):
+            container = container.setdefault(part, {})
+        container[key] = value
+        assert _enrich_advice_and_staleness(data)["advice"]["ready_for_tools"] is ready

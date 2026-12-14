@@ -1049,6 +1049,10 @@ class UnityInstanceMiddleware(Middleware):
         token = http_request_budget.set(_HttpRequestBudget(started_at, budget, scope))
         try:
             async with scope:
+                if name == "refresh_unity":
+                    return await self._call_refresh_with_selection_budget(
+                        context, call_next, user_id, public_params, public_custom, receipt
+                    )
                 return await self._call_selected_tool(
                     context,
                     call_next,

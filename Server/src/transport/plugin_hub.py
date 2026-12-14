@@ -2653,7 +2653,7 @@ class PluginHub(WebSocketEndpoint):
             )
             request_clock = (
                 command_type == "get_editor_state"
-                and not params
+                and (not params or params.keys() == {"expected_editor_generation"})
                 and _catalog_guard is None
                 and isinstance(
                     getattr(websocket.state, "plugin_editor_state_clock", None), EditorStateClock

@@ -15,6 +15,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from models import MCPResponse
+from models.unity_response import parse_editor_target, start_was_refused, result_delivery_uncertain
 from models.response_lifetime import ResponsePollLifetime
 from models.source_freshness import parse_freshness
 from services.registry import mcp_for_unity_tool
@@ -33,6 +34,8 @@ import services.resources.editor_state as editor_state
 from models.native_recovery import parse_coordination
 from services.tools.get_compile_job import (
     compile_follow_up,
+    observed_compile_cycle,
+    reconcile_compile_history,
     parse_compile_job,
     read_compile_job,
     unknown_compile_job,
@@ -56,6 +59,10 @@ def refresh_selection_timeout() -> MCPResponse:
     )
 
 
+class _EditorChanged(Exception):
+    """The acknowledgement and follow-up refer to different Editor processes."""
+
+
 class _ObservationUnavailable(Exception):
     """Reject a replacement without retaining its payload or losing prior evidence."""
 
@@ -69,6 +76,7 @@ async def wait_for_editor_ready(
     ctx: Context,
     timeout_s: float | None = None,
     *,
+    expected_target: tuple[str, str] | None = None,
     on_observation: Callable[[dict[str, Any] | None], Awaitable[None]] | None = None,
 ) -> tuple[bool, float]:
     """Poll editor_state until Unity is ready for tool calls.
@@ -106,10 +114,18 @@ async def wait_for_editor_ready(
     async def read_state():
         try:
             response = await asyncio.wait_for(
-                editor_state.get_editor_state_authoritative(ctx),
+                editor_state.get_editor_state_authoritative(
+                    ctx, **({"expected_target": expected_target} if expected_target else {})
+                ),
                 timeout=max(0.0, deadline - time.monotonic()),
             )
             state = response.model_dump() if hasattr(response, "model_dump") else response
+            if (
+                expected_target
+                and isinstance(state, dict)
+                and state.get("error") == "editor_generation_mismatch"
+            ):
+                raise _EditorChanged()
             data = (
                 state.get("data")
                 if isinstance(state, dict) and state.get("success") is True
@@ -117,6 +133,8 @@ async def wait_for_editor_ready(
             )
             if not isinstance(data, dict) or not isinstance(data.get("advice"), dict):
                 raise _ObservationUnavailable()
+        except _EditorChanged:
+            raise
         except Exception:
             raise _ObservationUnavailable() from None
         remaining = deadline - time.monotonic()
@@ -179,7 +197,9 @@ def is_reloading_rejection(resp: Any) -> bool:
     if not isinstance(resp, dict) or resp.get("success"):
         return False
     data = resp.get("data") or {}
-    return data.get("reason") == "reloading" and resp.get("hint") == "retry"
+    return (
+        isinstance(data, dict) and data.get("reason") == "reloading" and resp.get("hint") == "retry"
+    )
 
 
 def _is_preflight_reload(resp: Any) -> bool:
@@ -188,12 +208,23 @@ def _is_preflight_reload(resp: Any) -> bool:
     return isinstance(resp, MCPResponse) and is_reloading_rejection(resp)
 
 
+def _refused(response: Any) -> bool:
+    value = response.model_dump() if isinstance(response, MCPResponse) else response
+    return (
+        isinstance(value, dict)
+        and value.get("success") is False
+        and (start_was_refused(value) or is_reloading_rejection(value))
+    )
+
+
 def is_connection_lost_after_send(resp: Any) -> bool:
     """True when a mutation's response indicates TCP was lost after command was sent.
 
     Script mutations trigger domain reload which kills the TCP connection.
     The mutation was likely executed but the response was lost.
     """
+    if _refused(resp):
+        return False
     if isinstance(resp, dict):
         if resp.get("success"):
             return False
@@ -275,6 +306,8 @@ async def _send_mutation(
         and resp["data"].get("reason") == "instance_selection_required"
     ):
         # Selection failed before dispatch; polling cannot select an instance.
+        return resp
+    if _refused(resp) and not is_reloading_rejection(resp):
         return resp
     raw_error = str(
         (resp.get("error") or resp.get("message") or "")
@@ -468,7 +501,7 @@ async def refresh_unity(
         "compile": compile,
         # Explicit compilation needs the native start barrier. For an asset refresh,
         # wait on the server instead: the native wait cannot survive domain reload
-        # and also waits for an otherwise-ready Play Mode session to end.
+        # while a server-side wait can reconnect to the original Editor.
         "wait_for_ready": bool(wait_for_ready and compile == "request"),
         "timeout_seconds": remaining,
     }
@@ -516,24 +549,8 @@ async def refresh_unity(
                     else "Editor is ready for tools."
                 )
         if compile_id is not None:
-            history = compilation["last_successful_compilation"]
-            if compilation["outcome"] == "success" and (
-                history is None or history["generation"] < compilation["generation"]
-            ):
-                # Native v1 peers can prove success without supplying optional history.
-                history = {
-                    key: compilation[key]
-                    for key in (
-                        "session_id",
-                        "generation",
-                        "started_at_unix_ms",
-                        "finished_at_unix_ms",
-                        "assembly_count",
-                        "warning_count",
-                    )
-                }
-                compilation["last_successful_compilation"] = history
-            data["last_successful_compilation"] = history
+            reconcile_compile_history(compilation)
+            data["last_successful_compilation"] = compilation["last_successful_compilation"]
             data["compilation"] = compilation
             data["follow_up"] = compile_follow_up(
                 compilation,
@@ -547,16 +564,7 @@ async def refresh_unity(
             data["source_revision_confirmed"] = False
             # The goal is an observed request-associated pipeline cycle, not a
             # successful compiler outcome or proof of the loaded source revision.
-            if (
-                compilation["state"] in ("running", "finished")
-                and compilation["attribution"] == "observed_after_request"
-                and compilation["session_id"] is not None
-                and compilation["generation"] is not None
-                and compilation["candidate_generations"] == [compilation["generation"]]
-                and compilation["requested_at_unix_ms"] is not None
-                and compilation["started_at_unix_ms"] is not None
-                and compilation["requested_at_unix_ms"] <= compilation["started_at_unix_ms"]
-            ):
+            if observed_compile_cycle(compilation):
                 data["compilation_goal_satisfied"] = True
             if native_coordination is None and compilation["native_coordination"] is not None:
                 data["native_coordination"] = compilation["native_coordination"]
@@ -616,6 +624,21 @@ async def refresh_unity(
         else (response.model_dump() if hasattr(response, "model_dump") else response.__dict__)
     )
     native_data = response_dict.get("data")
+    target = parse_editor_target(native_data)
+
+    def identity_error():
+        return with_compilation(
+            MCPResponse(
+                success=False,
+                error="refresh_editor_identity_unverified",
+                message="Refresh was acknowledged, but the original Editor could not be verified. Inspect its state before retrying.",
+                data={
+                    **(native_data if isinstance(native_data, dict) else {}),
+                    "reason": "editor_generation_mismatch",
+                },
+            )
+        )
+
     if compile_id and isinstance(native_data, dict):
         compilation = parse_compile_job(
             native_data.get("compilation"),
@@ -627,13 +650,16 @@ async def refresh_unity(
     if not response_dict.get("success", True):
         err = (response_dict.get("error") or response_dict.get("message") or "").lower()
         outcome = response_dict.get("data")
-        deadline_after_dispatch = (
-            isinstance(outcome, dict)
-            and outcome.get("reason") == "outcome_unknown"
-            and outcome.get("cause") == "timeout"
-        )
+        if _refused(response_dict):
+            if compile_id and compilation["reason"] == "tracking_unsupported":
+                compilation = unknown_compile_job(compile_id, "not_dispatched")
+            return with_compilation(response_dict)
+        if result_delivery_uncertain(outcome):
+            if compile_id and compilation["reason"] == "tracking_unsupported":
+                compilation = unknown_compile_job(compile_id, "observation_unavailable")
+            return with_compilation(response_dict)
         is_connection_lost = is_connection_lost_after_send(response_dict) or (
-            (deadline_after_dispatch or "timeout" in err) and compile == "request"
+            ("timeout" in err or "timed out" in err) and compile == "request"
         )
         if (
             compile_id is not None
@@ -648,11 +674,23 @@ async def refresh_unity(
             return with_compilation(MCPResponse(**response_dict))
         recovered_from_disconnect = True
 
+    if wait_for_ready and isinstance(native_data, dict) and "editor_target" in native_data:
+        if target is None or (
+            dirty_instance and "@" in dirty_instance and dirty_instance != target[0]
+        ):
+            return identity_error()
     compile_polled = False
     last_compile_poll = None
 
     async def read_observed_compile():
-        observed = await read_compile_job(unity_instance, compile_id)
+        observed = await read_compile_job(target[0] if target else unity_instance, compile_id)
+        if (
+            target
+            and compilation["session_id"]
+            and observed["session_id"]
+            and observed["session_id"] != compilation["session_id"]
+        ):
+            raise _EditorChanged()
         if (
             observed["outcome"] == "unknown"
             and observed["state"] == "finished"
@@ -708,17 +746,13 @@ async def refresh_unity(
             observed = await compile_observations.fetch(
                 read_observed_compile(), timeout=min(1.0, remaining)
             )
-            if (
-                observed["last_successful_compilation"] is None
-                and observed["session_id"] == compilation["session_id"]
-            ):
-                # Older v1 peers omit history; retain already validated evidence only
-                # within the same compilation session, never across an Editor restart.
-                observed["last_successful_compilation"] = compilation["last_successful_compilation"]
+            reconcile_compile_history(observed, compilation)
             compilation = observed
             compilation_observed_at = time.monotonic()
             compilation_observation_error = None
             compile_polled = True
+        except _EditorChanged:
+            raise
         except _ObservationUnavailable as error:
             compilation_observation_error = str(error)
         except Exception:
@@ -735,8 +769,13 @@ async def refresh_unity(
             if remaining > 0:
                 try:
                     ready_confirmed, _ = await wait_for_editor_ready(
-                        ctx, timeout_s=remaining, on_observation=observe_refresh
+                        ctx,
+                        timeout_s=remaining,
+                        on_observation=observe_refresh,
+                        **({"expected_target": target} if target else {}),
                     )
+                except _EditorChanged:
+                    return identity_error()
                 except TimeoutError:
                     pass  # The observer shares the readiness deadline; never extend it.
             readiness["ready"] = ready_confirmed
@@ -785,7 +824,10 @@ async def refresh_unity(
             and not compile_polled
             and (recovered_from_disconnect or compilation["reason"] != "tracking_unsupported")
         ):
-            await observe_refresh(None)
+            try:
+                await observe_refresh(None)
+            except _EditorChanged:
+                return identity_error()
 
         # A dispatch-only response does not confirm import. Acknowledge only the edits
         # observed before dispatch, leaving concurrent or subsequently sampled edits dirty.

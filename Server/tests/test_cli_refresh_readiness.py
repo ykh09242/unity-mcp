@@ -39,13 +39,16 @@ def refresh_cli(monkeypatch):
         handler, args=(), timeout=30, output_format="json", selector="Fixture@0123456789abcdef"
     ):
         def respond(request):
-            assert request.url.path == "/api/command"
             payload = json.loads(request.content)
+            assert request.url.path == (
+                "/api/context-command" if "expected_project" in payload else "/api/command"
+            )
             if payload["type"] == "refresh_unity":
                 assert payload.get("unity_instance") == selector
             else:
                 assert payload["unity_instance"] == TARGET["instance"]
-                assert payload["params"]["expected_editor_generation"] == TARGET["generation"]
+                if payload["type"] == "get_editor_state":
+                    assert payload["params"]["expected_editor_generation"] == TARGET["generation"]
             requests.append((payload, request.extensions["timeout"]["read"]))
             return handler(payload)
 
@@ -436,3 +439,249 @@ assert _enrich_advice_and_staleness({})["advice"]["ready_for_tools"] is True
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("switch", ["background", "focus", "reload"])
+@pytest.mark.parametrize(
+    "outcome", ["success", "failed", "other_session", "lost", "late", "wrong_ack"]
+)
+def test_cli_refresh_observes_only_the_acknowledged_cycle(refresh_cli, switch, outcome):
+    from tests.test_compile_job_contracts import native_job
+
+    invoke, requests, now = refresh_cli
+    issued = []
+
+    def send(payload):
+        if payload["type"] == "refresh_unity":
+            issued.append(payload["params"]["compile_id"])
+            job = native_job(issued[0], "unknown")
+            job.update(state="running", finished_at_unix_ms=None, collection_complete=False)
+            if outcome == "wrong_ack":
+                job = native_job("c" * 32, "success")
+            return httpx.Response(
+                200,
+                json={
+                    **ACKNOWLEDGED,
+                    "data": {
+                        **ACKNOWLEDGED["data"],
+                        "compile_requested": True,
+                        "resulting_state": "compiling",
+                        "compilation": job,
+                    },
+                },
+            )
+        if payload["type"] == "get_compile_job":
+            assert payload["params"] == {"compile_id": issued[0]}
+            if outcome == "late":
+                now[0] += 40
+            if outcome == "lost":
+                return httpx.Response(503)
+            job = native_job(issued[0], "failed" if outcome == "failed" else "success")
+            if outcome == "other_session":
+                job["session_id"] = "d" * 32
+            return httpx.Response(200, json={"success": True, "data": job})
+        state = ready_state(
+            compiling=len(requests) == 2, reloading=switch == "reload" and len(requests) == 3
+        )
+        state["data"]["editor"]["is_focused"] = switch != "background" and len(requests) > 2
+        state["data"]["observed_at_unix_ms"] = 100000 + int(now[0] * 1000)
+        return httpx.Response(200, json=state)
+
+    result = invoke(send, ["--compile"])
+    assert result.exit_code == 0, (result.stdout, result.exception)
+    data = json.loads(result.stdout)["data"]
+    verified = outcome in ("success", "failed")
+    assert data["compilation"]["outcome"] == (outcome if verified else "unknown")
+    assert data["compilation_observation"] == ("same_job" if verified else "acknowledgement")
+    assert data["resulting_state"] == "idle"
+    if verified:
+        assert data["compilation_goal_satisfied"] is True
+    assert len(issued) == 1
+
+
+@pytest.mark.parametrize("cause", ["timeout", "resume_target_changed", "preflight"])
+def test_first_refresh_loss_retains_only_possibly_issued_id(refresh_cli, cause):
+    invoke, requests, _ = refresh_cli
+
+    def send(payload):
+        if cause == "timeout":
+            raise httpx.ReadTimeout("response lost")
+        reason = "command_not_dispatched" if cause == "preflight" else "outcome_unknown"
+        return httpx.Response(
+            200,
+            json={
+                "success": False,
+                "error": "disconnected",
+                "data": {"reason": reason, "cause": cause},
+            },
+        )
+
+    result = invoke(send, ["--compile"])
+    assert result.exit_code == 1
+    assert len(requests) == 1
+    data = json.loads(result.stdout)["data"]
+    if cause == "preflight":
+        assert "follow_up" not in data
+    else:
+        assert data["compilation"]["outcome"] == "unknown"
+        assert (
+            data["follow_up"]["next_call"]["arguments"]["compile_id"]
+            == requests[0][0]["params"]["compile_id"]
+        )
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize(
+    "failure", ["refused", "lost", "unavailable", "connect", "pool", "connect_error", "write"]
+)
+def test_refresh_first_http_failure_keeps_dispatch_classification(
+    refresh_cli, monkeypatch, guarded, failure
+):
+    from dataclasses import replace
+
+    editor = importlib.import_module("cli.commands.editor")
+    if guarded:
+        config = editor.get_config
+        monkeypatch.setattr(
+            editor, "get_config", lambda: replace(config(), expected_project_root=str(Path.cwd()))
+        )
+    invoke, requests, _ = refresh_cli
+
+    def send(payload):
+        assert ("expected_project" in payload) == guarded
+        errors = {
+            "connect": httpx.ConnectTimeout,
+            "pool": httpx.PoolTimeout,
+            "connect_error": httpx.ConnectError,
+            "write": httpx.WriteError,
+            "lost": httpx.ReadError,
+        }
+        if failure in errors:
+            raise errors[failure]("sensitive response")
+        if failure == "refused":
+            return httpx.Response(
+                503,
+                json={
+                    "success": False,
+                    "error": "sensitive response",
+                    "data": {"dispatch": "not_dispatched", "reason": "command_not_dispatched"},
+                },
+            )
+        return httpx.Response(502, text="sensitive response")
+
+    result = invoke(send, ["--compile"])
+    assert len(requests) == 1 and result.exit_code == 1, (result.output, result.exception)
+    assert "sensitive response" not in result.output
+    data = json.loads(result.stdout)["data"]
+    if failure in {"refused", "connect", "pool", "connect_error"}:
+        assert data["dispatch"] == "not_dispatched"
+        assert "follow_up" not in data
+    else:
+        assert (
+            data["follow_up"]["next_call"]["arguments"]["compile_id"]
+            == requests[0][0]["params"]["compile_id"]
+        )
+
+
+def test_no_wait_checks_identity_without_sending_a_second_command(refresh_cli):
+    from tests.test_compile_job_contracts import native_job
+
+    invoke, requests, _ = refresh_cli
+    result = invoke(
+        lambda _payload: httpx.Response(
+            200, json={"success": True, "data": {"compilation": native_job("e" * 32, "success")}}
+        ),
+        ["--compile", "--no-wait"],
+    )
+    assert result.exit_code == 0 and len(requests) == 1
+    data = json.loads(result.stdout)["data"]
+    assert data["compilation"]["reason"] == "job_identity_mismatch"
+    assert data["compilation_goal_satisfied"] is False
+
+
+@pytest.mark.parametrize("completed", [True, False])
+def test_cli_result_loss_keeps_job_and_delivery_classification(refresh_cli, completed):
+    from transport.command_resume import completed_delivery_error
+
+    invoke, requests, _ = refresh_cli
+    response = (
+        completed_delivery_error("refresh_unity", "result_capacity")
+        if completed
+        else {
+            "success": False,
+            "error": "Result capacity exceeded",
+            "data": {"reason": "result_capacity", "dispatch": "dispatched", "outcome": "unknown"},
+        }
+    )
+    result = invoke(lambda _: httpx.Response(200, json=response), ["--compile"])
+    assert result.exit_code == 1 and len(requests) == 1
+    data = json.loads(result.stdout)["data"]
+    assert data["reason"] == "result_capacity"
+    assert (
+        data["follow_up"]["next_call"]["arguments"]["compile_id"]
+        == requests[0][0]["params"]["compile_id"]
+    )
+
+
+@pytest.mark.parametrize("matching", [True, False])
+@pytest.mark.parametrize("wait", [True, False])
+def test_cli_import_started_goal_and_same_session_history(refresh_cli, matching, wait):
+    from tests.test_compile_job_contracts import native_job
+
+    invoke, requests, _ = refresh_cli
+    history = dict(
+        session_id=("b" if matching else "c") * 32,
+        generation=2,
+        started_at_unix_ms=0,
+        finished_at_unix_ms=1,
+        assembly_count=1,
+        warning_count=0,
+    )
+
+    def send(payload):
+        if payload["type"] == "refresh_unity":
+            job = native_job(payload["params"]["compile_id"], "unknown")
+            job.update(
+                state="running",
+                attribution="unconfirmed",
+                reason="compilation_in_progress",
+                finished_at_unix_ms=None,
+                collection_complete=False,
+            )
+            return httpx.Response(
+                200,
+                json={
+                    **ACKNOWLEDGED,
+                    "data": {
+                        **ACKNOWLEDGED["data"],
+                        "compilation": job,
+                        "compile_requested": False,
+                        "compile_started": True,
+                        "compilation_trigger": "refresh",
+                        "compilation_goal_satisfied": True,
+                        "last_successful_compilation": history,
+                    },
+                },
+            )
+        if payload["type"] == "get_compile_job":
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": native_job(payload["params"]["compile_id"], "failed"),
+                },
+            )
+        return httpx.Response(200, json=ready_state())
+
+    result = invoke(send, ["--compile"] if wait else ["--compile", "--no-wait"])
+    assert result.exit_code == 0, (result.stdout, result.exception)
+    data = json.loads(result.stdout)["data"]
+    assert data["compilation_goal_satisfied"] is True
+    assert data["compilation"]["state"] == ("finished" if wait else "running")
+    assert (
+        data["last_successful_compilation"]
+        == data["compilation"]["last_successful_compilation"]
+        == (history if matching else None)
+    )
+    if not wait:
+        assert len(requests) == 1

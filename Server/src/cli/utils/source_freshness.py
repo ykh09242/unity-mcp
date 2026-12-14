@@ -5,6 +5,7 @@ from dataclasses import replace
 from time import monotonic
 
 from cli.utils.connection import UnityCommandError
+from models.unity_response import start_was_refused
 from cli.utils.project_context import exact_hash
 from services.source_freshness import observe_source_freshness
 
@@ -42,9 +43,16 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
 
     async def dispatch(command, arguments):
         remaining = max(0, deadline - monotonic())
-        return await asyncio.wait_for(
-            send(command, arguments, selected, timeout=remaining), remaining
-        )
+        if remaining <= 0 and command == "refresh_unity":
+            return {"success": False, "dispatch": "not_dispatched"}
+        try:
+            return await asyncio.wait_for(
+                send(command, arguments, selected, timeout=remaining), remaining
+            )
+        except UnityCommandError as error:
+            if command == "refresh_unity" and start_was_refused(error.response):
+                return error.response
+            raise
 
     if "source_token" in params:
         from services.test_selectors import bind_supported_test_start, TestCapabilityUnavailable

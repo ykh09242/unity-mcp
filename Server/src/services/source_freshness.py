@@ -5,6 +5,7 @@ import time
 import uuid
 from typing import Literal
 
+from models.unity_response import start_was_refused
 from models.source_freshness import SourceFreshness, parse_freshness
 from services.operation_permissions import remote_operation_allowed
 from services.test_selectors import legacy_test_capability, normalize_capability_probe
@@ -40,11 +41,22 @@ async def ensure_source_freshness(
             return None
 
     async def send(command, params):
-        on_refusal = await before_dispatch(command, params) if before_dispatch is not None else None
+        try:
+            on_refusal = (
+                await before_dispatch(command, params) if before_dispatch is not None else None
+            )
+        except Exception:
+            # Authorization and child registration run before native transport.
+            # This local refusal does not settle a verification child by receipt.
+            if command == "refresh_unity":
+                return {"success": False, "dispatch": "not_dispatched"}
+            raise
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             if on_refusal is not None:
                 on_refusal()
+            if command == "refresh_unity":
+                return {"success": False, "dispatch": "not_dispatched"}
             raise TimeoutError()
         response = await asyncio.wait_for(
             unity_transport.send_with_unity_instance(
@@ -83,32 +95,41 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
     imported = False
     compiled = False
 
+    def unavailable(reason):
+        return SourceFreshness(
+            reason=reason,
+            compile_id=compile_id if compiled else None,
+            requested_compile_id=compile_id if compiled else None,
+        )
+
     while time.monotonic() < deadline:
         permission = await permitted("get_compile_job", {})
         if permission is None:
-            return SourceFreshness(reason="observation_deadline")
+            return unavailable("observation_deadline")
         if not permission:
-            return SourceFreshness(reason="read_permission_required")
+            return unavailable("read_permission_required")
         try:
             reply = await send(
                 "get_compile_job", {"compile_id": compile_id, "observe_source": True}
             )
         except TimeoutError:
-            return SourceFreshness(reason="observation_deadline")
+            return unavailable("observation_deadline")
         except Exception:
             # A disconnected observer does not authorize another compilation.
-            return SourceFreshness(reason="observation_unavailable")
+            return unavailable("observation_unavailable")
         reply = normalize_capability_probe(reply)
         if (
             reply.get("success") is not True
             or reply.get("source_freshness") is None
             and not legacy_test_capability(reply.get("data"), compile_id)
         ):
-            return SourceFreshness(reason="observation_unavailable")
+            return unavailable("observation_unavailable")
         evidence = parse_freshness(reply.get("source_freshness"))
+        if compiled:
+            evidence = evidence.model_copy(update={"requested_compile_id": compile_id})
         pair = (evidence.project_id, evidence.session_id)
         if identity is not None and pair != identity:
-            return SourceFreshness(reason="editor_identity_changed")
+            return unavailable("editor_identity_changed")
         if all(pair):
             identity = pair
         if evidence.status in ("observed_current", "compile_failed", "unavailable"):
@@ -136,9 +157,11 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
             params.update(force_recompile=True, compile_id=compile_id)
         permission = await permitted("refresh_unity", params)
         if permission is None:
-            return SourceFreshness(reason="observation_deadline")
+            return unavailable("observation_deadline")
         if not permission:
-            return SourceFreshness(reason="refresh_permission_required")
+            return unavailable("refresh_permission_required")
+        if time.monotonic() >= deadline:
+            return unavailable("observation_deadline")
         try:
             reply = await send("refresh_unity", params)
         except Exception:
@@ -146,14 +169,15 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
                 reason="refresh_outcome_unknown", compile_id=compile_id if imported else None
             )
         if not isinstance(reply, dict) or reply.get("success") is not True:
+            if isinstance(reply, VerifiedNotDispatched) or (
+                isinstance(reply, dict) and start_was_refused(reply)
+            ):
+                return SourceFreshness(reason="refresh_not_dispatched")
             return SourceFreshness(
-                reason="refresh_not_dispatched"
-                if isinstance(reply, VerifiedNotDispatched)
-                else "refresh_not_confirmed",
-                compile_id=compile_id if imported else None,
+                reason="refresh_not_confirmed", compile_id=compile_id if imported else None
             )
         if imported:
             compiled = True
         else:
             imported = True
-    return SourceFreshness(reason="observation_deadline")
+    return unavailable("observation_deadline")

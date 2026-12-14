@@ -437,3 +437,72 @@ async def test_legacy_compile_ledger_is_bound_to_the_probe(matching):
     else:
         with pytest.raises(TestCapabilityUnavailable):
             await bind_supported_test_start(params, dispatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["refused", "no_editor", "lost"])
+async def test_clean_compile_refusal_does_not_publish_an_unissued_id(case):
+    from cli.utils.source_freshness import prepare_test_start
+    from models.connection_diagnosis import no_unity_instances_response
+
+    refused = case != "lost"
+
+    stale = {"success": True, "source_freshness": {**current(), "status": "changed"}}
+    error = UnityCommandError(
+        {
+            "success": False,
+            "data": {"reason": "command_not_dispatched" if refused else "outcome_unknown"},
+        }
+    )
+    if case == "no_editor":
+        error = UnityCommandError(no_unity_instances_response())
+    send = AsyncMock(side_effect=[stale, {"success": True}, stale, error])
+    with pytest.raises(UnityCommandError) as caught:
+        await prepare_test_start(
+            {"mode": "EditMode"},
+            CLIConfig(unity_instance="Fixture@" + "a" * 16),
+            deadline=time.monotonic() + 3,
+            send=send,
+            inventory=AsyncMock(),
+        )
+    assert send.await_count == 4
+    evidence = caught.value.response["data"]["source_freshness"]
+    assert evidence["reason"] == (
+        "refresh_not_dispatched" if refused else "refresh_outcome_unknown"
+    )
+    assert evidence.get("compile_id") == (
+        None if refused else send.await_args.args[1]["compile_id"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_cli_source_gate_losing_credentials_before_compile_has_no_issued_id(monkeypatch):
+    commands = []
+
+    def handler(request):
+        command = json.loads(request.content)["type"]
+        commands.append(command)
+        if command == "get_compile_job":
+            return httpx.Response(
+                200, json={"success": True, "source_freshness": {**current(), "status": "changed"}}
+            )
+        return httpx.Response(200, json={"success": True})
+
+    monkeypatch.setattr(
+        connection, "read_local_auth_token", lambda *_: "fixture" if len(commands) < 3 else None
+    )
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(UnityCommandError) as caught:
+        await connection.send_command(
+            "run_tests",
+            {"mode": "EditMode"},
+            CLIConfig(unity_instance="Fixture@" + "a" * 16, expected_project_root="/Owned"),
+        )
+    assert commands == ["get_compile_job", "refresh_unity", "get_compile_job"]
+    evidence = caught.value.response["data"]["source_freshness"]
+    assert evidence["reason"] == "refresh_not_dispatched"
+    assert evidence.get("compile_id") is None and evidence.get("requested_compile_id") is None

@@ -1687,7 +1687,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 resume = payload["resume"] as JObject,
                 EditorClockRequest =
                     commandName == "get_editor_state"
-                    && !parameters.HasValues
+                    && (!parameters.HasValues || parameters.Count == 1 && parameters["expected_editor_generation"]?.Type == JTokenType.String)
                     && payload["editor_clock_request"]?.Type == JTokenType.String
                     && (string)payload["editor_clock_request"] == commandId
                         ? commandId

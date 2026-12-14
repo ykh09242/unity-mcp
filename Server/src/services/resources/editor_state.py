@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from core.config import config
 from models import MCPResponse
+from models.unity_response import parse_editor_target
 from models.native_recovery import NativeRecovery, parse_coordination
 from models.response_limits import response_limit_error
 from services.registry import mcp_for_unity_resource
@@ -328,6 +329,20 @@ def _enrich_advice_and_staleness(
                 "reason": "unknown",
                 "retryable": None,
             }
+    editor = state_v2.get("editor") or {}
+    play_mode = editor.get("play_mode") or {}
+    # CLI consumes this advice before model validation. A coerced blocker must
+    # never appear alongside a recommendation to proceed.
+    for section, keys in (
+        (compilation, ("is_compiling", "is_domain_reload_pending")),
+        (tests, ("is_running", "native_control_unreleased")),
+        (refresh, ("is_refresh_in_progress",)),
+        (assets, ("is_updating",)),
+        (play_mode, ("is_changing",)),
+    ):
+        if any(section.get(k) is not None and type(section[k]) is not bool for k in keys):
+            blocking.append("invalid_editor_state")
+            break
     if compilation.get("is_compiling") is True:
         blocking.append("compiling")
     if compilation.get("is_domain_reload_pending") is True:
@@ -355,7 +370,7 @@ def _enrich_advice_and_staleness(
         )
     activity = state_v2.get("activity") or {}
     phase = activity.get("phase")
-    if phase == "playmode_transition":
+    if phase == "playmode_transition" or play_mode.get("is_changing") is True:
         blocking.append("playmode_transition")
     if is_stale:
         blocking.append("stale_status")
@@ -483,10 +498,15 @@ async def get_editor_state(ctx: Context) -> MCPResponse:
 
 
 async def get_editor_state_authoritative(
-    ctx: Context, *, command_deadline: float | None = None
+    ctx: Context,
+    *,
+    command_deadline: float | None = None,
+    expected_target: tuple[str, str] | None = None,
 ) -> MCPResponse:
     """Read through the editor RPC for strict preflight and mutation workflows."""
-    return await _read_editor_state(ctx, require_fresh=True, command_deadline=command_deadline)
+    return await _read_editor_state(
+        ctx, require_fresh=True, command_deadline=command_deadline, expected_target=expected_target
+    )
 
 
 def unavailable_editor_state(response: dict) -> MCPResponse:
@@ -514,9 +534,15 @@ def unavailable_editor_state(response: dict) -> MCPResponse:
 
 
 async def _read_editor_state(
-    ctx: Context, *, require_fresh: bool, command_deadline: float | None = None
+    ctx: Context,
+    *,
+    require_fresh: bool,
+    command_deadline: float | None = None,
+    expected_target: tuple[str, str] | None = None,
 ) -> MCPResponse:
-    unity_instance = await get_unity_instance_from_context(ctx)
+    unity_instance = (
+        expected_target[0] if expected_target else await get_unity_instance_from_context(ctx)
+    )
 
     editor_clock = None
 
@@ -562,13 +588,13 @@ async def _read_editor_state(
                     read_options["on_editor_state_clock"] = capture_clock
             elif command_deadline is not None:
                 read_options["_deadline"] = command_deadline
-            if command_deadline is not None:
+            if command_deadline is not None or expected_target is not None:
                 read_options["retry_on_reload"] = False
             value = await unity_transport.send_with_unity_instance(
                 async_send_command_with_retry,
                 unity_instance,
                 "get_editor_state",
-                {},
+                {"expected_editor_generation": expected_target[1]} if expected_target else {},
                 **read_options,
             )
             return value.model_dump() if isinstance(value, MCPResponse) else value
@@ -620,6 +646,8 @@ async def _read_editor_state(
             message="Editor state response must contain a data object.",
         )
 
+    if expected_target and parse_editor_target(response["data"]) != expected_target:
+        return MCPResponse(success=False, error="editor_generation_mismatch")
     state_v2 = dict(response["data"])
     state_v2.setdefault("schema_version", "unity-mcp/editor_state@2")
     state_v2.setdefault("sequence", 0)

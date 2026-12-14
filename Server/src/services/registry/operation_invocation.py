@@ -9,6 +9,7 @@ import asyncio  # noqa: ANYIO_OK -- share the existing public request budget.
 import inspect
 import importlib
 import logging
+import re
 import time
 from pathlib import Path
 from typing import ParamSpec, TypeVar, get_args
@@ -139,6 +140,9 @@ def is_observational_continuation(
     """Only reviewed native observations may cross an owned wrapper's reload fence."""
     if not public and _console_read_retry.get() == (name, params):
         return True
+    if not public and name == "get_editor_state" and set(params) == {"expected_editor_generation"}:
+        generation = params["expected_editor_generation"]
+        return isinstance(generation, str) and re.fullmatch(r"[0-9a-f]{32}", generation) is not None
     if name in {"ping", "get_editor_state"}:
         return not params
     key = {"get_compile_job": "compile_id", "get_test_job": "job_id"}.get(name)

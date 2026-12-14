@@ -524,3 +524,34 @@ async def test_unavailable_preparation_requires_an_unambiguous_structured_target
     else:
         assert result["code"] == "unconfirmed_script_path"
         writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["create", "delete"])
+@pytest.mark.parametrize("generic", [True, False])
+async def test_script_pre_dispatch_disconnect_cannot_verify_preexisting_state(
+    monkeypatch, action, generic
+):
+    refusal = {
+        "success": False,
+        "error": "Plugin disconnected before dispatch",
+        "data": {"reason": "command_not_dispatched", "execution": "not_started"},
+    }
+    sender = AsyncMock(return_value=refusal)
+    ready = AsyncMock(return_value=(True, 0))
+    monkeypatch.setattr(scripts, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(scripts, "send_with_unity_instance", sender)
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", sender)
+    monkeypatch.setattr(refresh, "wait_for_editor_ready", ready)
+    contents = "class Foo {}" if action == "create" else None
+    if generic:
+        result = await scripts.manage_script(AsyncMock(), action, "Foo", "Assets", contents)
+    elif action == "create":
+        result = await scripts.create_script(AsyncMock(), "Assets/Foo.cs", contents)
+    else:
+        result = await scripts.delete_script(AsyncMock(), "Assets/Foo.cs")
+    assert not result["success"]
+    assert result["data"]["reason"] == "command_not_dispatched"
+    sender.assert_awaited_once()
+    assert sender.await_args.args[3]["action"] == action
+    ready.assert_not_awaited()

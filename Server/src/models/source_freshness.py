@@ -46,6 +46,10 @@ class SourceFreshness(BaseModel):
     unity_version: str | None = Field(default=None, max_length=64)
     observed_at_unix_ms: int | None = Field(default=None, ge=0)
     compile_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    # Server issuance is separate from the observed global ledger's compile_id.
+    requested_compile_id: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{32}$", exclude_if=lambda value: value is None
+    )
     compile_generation: int | None = Field(default=None, ge=0)
     source_revision_confirmed: Literal[False] = False
     reason: str = Field(default="unsupported", max_length=512)
@@ -116,7 +120,11 @@ def parse_freshness(value) -> SourceFreshness:
                 evidence_diagnostics=EvidenceDiagnostics(code="payload_limit_exceeded"),
             )
         return SourceFreshness.model_validate(
-            {key: item for key, item in value.items() if key != "evidence_diagnostics"}
+            {
+                key: item
+                for key, item in value.items()
+                if key not in ("evidence_diagnostics", "requested_compile_id")
+            }
         )
     except ValidationError as error:
         return SourceFreshness(

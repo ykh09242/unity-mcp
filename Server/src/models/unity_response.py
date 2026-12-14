@@ -2,14 +2,44 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Type
 
 from models.models import MCPResponse
 from models.response_limits import bound_response
 
 
+def parse_editor_target(data: object) -> tuple[str, str] | None:
+    target = data.get("editor_target") if isinstance(data, dict) else None
+    if not isinstance(target, dict):
+        return None
+    instance, generation = target.get("instance"), target.get("generation")
+    if (
+        isinstance(instance, str)
+        and re.fullmatch(r"[^\x00-\x1f\x7f-\x9f]{1,256}@[0-9a-f]{16}", instance)
+        and isinstance(generation, str)
+        and re.fullmatch(r"[0-9a-f]{32}", generation)
+    ):
+        return instance, generation
+    return None
+
+
+def result_delivery_uncertain(detail: object) -> bool:
+    """A missing result can follow either an uncertain dispatch or verified completion."""
+    return isinstance(detail, dict) and (
+        detail.get("reason") == "outcome_unknown"
+        or (detail.get("dispatch") == "dispatched" and detail.get("outcome") == "unknown")
+        or (
+            detail.get("execution") == "completed"
+            and detail.get("native_resume_state") == "completed"
+        )
+    )
+
+
 def start_was_refused(response: dict) -> bool:
     """Check for an explicit native start refusal or a transport refusal before dispatch."""
+    if response.get("dispatch") == "not_dispatched":
+        return True
     data = response.get("data")
     return isinstance(data, dict) and (
         data.get("started") is False

@@ -207,10 +207,13 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(0, calls);
         }
 
-        [Test]
-        public void EditorClockSampleBelongsToActualResumedHandlerAndNeverChangesJournalFingerprint()
+        [TestCase(true)]
+        [TestCase(false)]
+        public void EditorClockSampleBelongsToActualResumedHandlerAndNeverChangesJournalFingerprint(bool bound)
         {
             var original = new JObject();
+            if (bound)
+                original["expected_editor_generation"] = new string('b', 32);
             var request = Request();
             request["origin_generation"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             JObject Inspect(string action)
@@ -225,6 +228,7 @@ namespace MCPForUnityTests.Editor.Services
                 parameters =>
                 {
                     calls++;
+                    Assert.IsTrue(JToken.DeepEquals(original["expected_editor_generation"], parameters["expected_editor_generation"]));
                     Assert.AreEqual(currentId, (string)parameters["_editor_clock_request"]);
                     Assert.AreEqual("executing", journal.Admit(Inspect("status"), Name, original).State);
                     return new { clock_request = parameters["_editor_clock_request"] };
@@ -252,7 +256,7 @@ namespace MCPForUnityTests.Editor.Services
             var completed = JObject.Parse(result.Response.Result.ToJson());
             Assert.AreEqual("completed", (string)completed["command_resume"]["state"]);
             Assert.AreEqual(currentId, (string)completed["payload"]["payload"]["result"]["clock_request"]);
-            Assert.IsFalse(original.HasValues);
+            Assert.IsNull(original["_editor_clock_request"]);
             journal.Release(resumed.Ticket);
             journal = Open();
             foreach (string action in new[] { "new", "resume", "status" })
