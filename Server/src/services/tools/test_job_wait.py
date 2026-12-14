@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack
 from contextvars import ContextVar
 
 from core.config import config
+from services.test_selectors import lost_test_job_read
 from models import MCPResponse
 from models.response_lifetime import ResponsePollLifetime
 from models.response_limits import response_limit_error
@@ -52,17 +53,6 @@ async def _poll_generation(ctx, unity_instance, user_id):
         target = await capture_target(unity_instance, user_id=user_id)
         return target.scope.generation if target is not None and target.is_current() else None
     return await ctx.get_state("unity_session_id")
-
-
-def lost_test_job_read(data):
-    """Only used for a get_test_job reply; native interruption payloads omit command."""
-    return (
-        isinstance(data, dict)
-        and data.get("reason") == "outcome_unknown"
-        and data.get("command", "get_test_job") == "get_test_job"
-        and data.get("cause")
-        in (None, "disconnected", "timeout", "send_cancelled", "transport_error")
-    )
 
 
 def unobserved_test_job(job_id, last_error=None):

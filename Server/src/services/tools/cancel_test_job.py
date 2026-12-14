@@ -58,6 +58,9 @@ async def cancel_test_job(
     value = response.model_dump() if isinstance(response, MCPResponse) else response
     if not isinstance(value, dict):
         return MCPResponse(success=False, error="Invalid native test cancellation response")
+    from services.test_selectors import normalize_requested_job
+
+    value = normalize_requested_job(value, {"job_id": job_id})
     try:
         return (
             await complete_job(

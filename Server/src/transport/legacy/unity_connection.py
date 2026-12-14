@@ -1421,7 +1421,14 @@ class UnityConnection:
                         )
                     if (
                         wire_reply.payload.get("status") == "success"
-                        and command_type in {"get_test_job", "get_editor_state", "get_compile_job"}
+                        and command_type
+                        in {
+                            "get_test_job",
+                            "cancel_test_job",
+                            "run_tests",
+                            "get_editor_state",
+                            "get_compile_job",
+                        }
                         and any(
                             key in wire_reply.payload for key in ("_mcp_status", "error", "success")
                         )

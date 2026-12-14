@@ -75,8 +75,23 @@ def direct_only_member(tool: object, params: object) -> str | None:
     return None
 
 
+def check_raw_batch(reply, params):
+    """Retain the transport envelope while validating members in an executed raw batch."""
+    commands = params.get("commands") if isinstance(params, dict) else None
+    if isinstance(commands, list) and all(isinstance(command, dict) for command in commands):
+        if (
+            isinstance(reply, dict)
+            and reply.get("status") == "success"
+            and isinstance(reply.get("result"), dict)
+        ):
+            check_batch_members(reply["result"], commands)
+        else:
+            check_batch_members(reply, commands)
+    return reply
+
+
 def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
-    """Apply the standalone capture_ui_snapshot checks to each batched capture."""
+    """Bind native job and UI evidence to the original indexed batch member."""
     data = reply.get("data") if isinstance(reply, dict) else None
     results = data.get("results") if isinstance(data, dict) else None
     outcomes = data.get("outcomes") if isinstance(data, dict) else None
@@ -108,6 +123,21 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         outcome = outcomes[index] if isinstance(outcomes, list) and index < len(outcomes) else None
         # Validation-failure envelopes list only failing members, so a row is
         # used only when its tool and outcome index match this command.
+        if isinstance(item, dict) and item.get("tool") in ("get_test_job", "cancel_test_job"):
+            from services.test_selectors import normalize_requested_job
+
+            if item.get("notExecuted") is True or item.get("callSucceeded") is not True:
+                continue
+            aligned = command.get("tool") == item["tool"] and (
+                legacy_aligned or isinstance(outcome, dict) and outcome.get("index") == index
+            )
+            checked = normalize_requested_job(
+                item.get("result"), command.get("params") or {} if aligned else {}
+            )
+            if checked.get("success") is not True:
+                item["result"] = checked
+                _fail_member(reply, item, outcome if aligned else None)
+            continue
         if not isinstance(item, dict) or item.get("tool") != "capture_ui_snapshot":
             continue
         params = command.get("params") or {}
@@ -167,17 +197,22 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         item["result"] = checked
         if checked.get("success") is True or item.get("callSucceeded") is not True:
             continue
-        # The Editor counted this capture as succeeded before the server checks.
-        # Later members already ran, even with fail_fast.
-        item["callSucceeded"] = False
-        if isinstance(outcome, dict) and aligned:
-            outcome["state"] = "failed"
-            outcome["reason"] = "result_validation_failed"
-        for key, change in (("callSuccessCount", -1), ("callFailureCount", 1)):
-            if isinstance(data.get(key), int):
-                data[key] += change
-        if reply.get("success") is True:
-            reply["success"] = False
-            reply.pop("message", None)
-            reply["error"] = "One or more commands failed."
+        _fail_member(reply, item, outcome if aligned else None)
     return reply
+
+
+def _fail_member(reply, item, outcome):
+    data = reply["data"]
+    # The Editor counted this member as succeeded before the server checks.
+    # Later members already ran, even with fail_fast.
+    item["callSucceeded"] = False
+    if isinstance(outcome, dict):
+        outcome["state"] = "failed"
+        outcome["reason"] = "result_validation_failed"
+    for key, change in (("callSuccessCount", -1), ("callFailureCount", 1)):
+        if isinstance(data.get(key), int):
+            data[key] += change
+    if reply.get("success") is True:
+        reply["success"] = False
+        reply.pop("message", None)
+        reply["error"] = "One or more commands failed."

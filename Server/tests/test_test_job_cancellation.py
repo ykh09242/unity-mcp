@@ -20,6 +20,73 @@ from tests.test_source_freshness_contracts import current
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "outer", [{"status": "error"}, {"_mcp_status": "pending", "success": True}]
+)
+async def test_cancel_rejected_outer_envelope_never_waits(monkeypatch, outer):
+    module = importlib.import_module("services.tools.cancel_test_job")
+    import services.job_completion as completion
+
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value="Editor"))
+    monkeypatch.setattr(completion, "prepare_wait", AsyncMock(return_value=None))
+    follow = AsyncMock()
+    monkeypatch.setattr(completion, "complete_job", follow)
+    data = {"job_id": "a" * 32, "status": "cancelled"}
+    reply = {**outer, "result": {"success": True, "data": data}, "data": data}
+    monkeypatch.setattr(module, "send_with_unity_instance", AsyncMock(return_value=reply))
+    result = await module.cancel_test_job(None, "a" * 32, 10)
+    assert not result.success
+    follow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actual", ["B", "", None])
+async def test_cancel_cannot_follow_an_unconfirmed_job(monkeypatch, actual):
+    module = importlib.import_module("services.tools.cancel_test_job")
+    import services.job_completion as completion
+
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value="Editor"))
+    monkeypatch.setattr(completion, "prepare_wait", AsyncMock(return_value=None))
+    follow = AsyncMock()
+    monkeypatch.setattr(completion, "complete_job", follow)
+    monkeypatch.setattr(
+        module,
+        "send_with_unity_instance",
+        AsyncMock(
+            return_value={"success": True, "data": {"job_id": actual, "status": "cancelled"}}
+        ),
+    )
+    result = await module.cancel_test_job(None, "a" * 32, 10)
+    assert not result.success and result.code == "job_observation_identity_mismatch"
+    follow.assert_not_awaited()
+
+
+@pytest.mark.parametrize("tool", ["get_test_job", "cancel_test_job"])
+@pytest.mark.parametrize("key", ["job_id", "jobId"])
+@pytest.mark.parametrize("actual", ["A", "B", "", None])
+def test_batch_job_is_bound_before_counting_success(tool, key, actual):
+    from services.batch_member_checks import check_batch_members
+
+    row = {
+        "tool": tool,
+        "callSucceeded": True,
+        "result": {"success": True, "data": {"job_id": actual}},
+    }
+    data = {
+        "results": [row],
+        "outcomes": [{"index": 0, "state": "succeeded"}],
+        "callSuccessCount": 1,
+        "callFailureCount": 0,
+    }
+    reply = {"success": True, "data": data}
+    check_batch_members(reply, [{"tool": tool, "params": {key: "A"}}])
+    assert reply["success"] is (actual == "A")
+    assert row["callSucceeded"] is reply["success"]
+    assert data["callFailureCount"] == int(actual != "A")
+    assert data["outcomes"][0]["state"] == ("succeeded" if actual == "A" else "failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "status,control",
     [
         ("running", {"request_state": "accepted", "termination": "cleanup_pending"}),

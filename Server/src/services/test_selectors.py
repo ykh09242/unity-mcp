@@ -7,6 +7,17 @@ import re
 TERMINAL_TEST_STATUSES = frozenset({"succeeded", "failed", "cancelled", "inconclusive"})
 
 
+def lost_test_job_read(data):
+    """Only used for a get_test_job reply; native interruption payloads omit command."""
+    return (
+        isinstance(data, dict)
+        and data.get("reason") == "outcome_unknown"
+        and data.get("command", "get_test_job") == "get_test_job"
+        and data.get("cause")
+        in (None, "disconnected", "timeout", "send_cancelled", "transport_error")
+    )
+
+
 def checked_test_job_observation(response: dict, requested: str) -> dict:
     """Bind a successful read to its requested job before consuming any evidence."""
     if response.get("success") is not False:

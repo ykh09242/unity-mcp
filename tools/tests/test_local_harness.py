@@ -837,6 +837,74 @@ class TestStartUtfTestsRunning:
 # Unity's main thread, so get_test_job times out mid-run; the poll/start loops
 # must treat a raised transport error as non-terminal, not crash the harness.
 # ===========================================================================
+@pytest.mark.parametrize("now", [0.8, 1.0, 1.5])
+def test_smoke_admission_uses_only_remaining_budget(monkeypatch, tmp_path, now):
+    calls = []
+    monkeypatch.setattr(lh.time, "monotonic", lambda: now)
+
+    def run(*args, **kwargs):
+        calls.append(kwargs["timeout"])
+        raise lh.subprocess.TimeoutExpired("smoke", kwargs["timeout"])
+
+    monkeypatch.setattr(lh.subprocess, "run", run)
+    result = lh.run_smoke_leg("A", tmp_path / "smoke.xml", 1, 0, deadline=1.0)
+    assert result.exit_code != 0
+    assert calls == ([pytest.approx(0.2)] if now < 1 else [])
+
+
+@pytest.mark.parametrize("command", [None, "get_test_job", "run_tests"])
+def test_pinned_legacy_bridge_poll_retries_only_its_read(monkeypatch, command):
+    seen = []
+    monkeypatch.setattr(lh.time, "sleep", lambda *_: None)
+
+    def legacy(cmd, params, *, instance_id, max_retries, retry_ms, retry_on_reload):
+        seen.append((cmd, params.get("job_id")))
+        if len(seen) == 1:
+            return {
+                "success": False,
+                "data": {
+                    "reason": "outcome_unknown",
+                    "cause": "timeout",
+                    **({"command": command} if command else {}),
+                },
+            }
+        return {
+            "success": True,
+            "data": {"job_id": "A", "status": "cancelled", "result": {"hint": "retry"}},
+        }
+
+    result = lh._poll_utf(legacy, "A", "Editor", lh.time.monotonic() + 5, 0, 0)
+    assert seen == [("get_test_job", "A")] * (1 if command == "run_tests" else 2)
+    assert result.get("success") is (command != "run_tests")
+
+
+def test_legacy_start_never_uses_diagnostic_job_id(monkeypatch):
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: None)
+
+    def legacy(cmd, params, *, instance_id, max_retries, retry_ms, retry_on_reload):
+        return {"success": True, "data": {"status": "running"}, "diagnostics": {"job_id": "B"}}
+
+    assert lh._start_utf(legacy, "EditMode", "Editor", None, 0, 0)[0] is None
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_diagnostic_refusal_never_replays_a_start(monkeypatch, success):
+    calls = []
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: None)
+
+    def send(cmd, params, **kwargs):
+        calls.append(cmd)
+        return {
+            "success": success,
+            "data": {"job_id": "A"} if success else {"reason": "outcome_unknown"},
+            "diagnostics": {"error": "tests_running", "test_job_created": False},
+        }
+
+    job, _ = lh._start_utf(send, "EditMode", "Editor", None, 1, 50)
+    assert job == ("A" if success else None)
+    assert calls == ["run_tests"]
+
+
 class TestUtfTransportResilience:
     def test_poll_tolerates_timeout_then_returns_terminal(self, monkeypatch):
         monkeypatch.setattr(lh.time, "sleep", lambda *_a, **_k: None)
@@ -867,6 +935,8 @@ class TestUtfTransportResilience:
 
         terminal = lh._poll_utf(fake_send, "J1", "inst@hash", lh.time.monotonic() + 0.3, 8, 50)
         assert isinstance(terminal, dict) and terminal.get("_wedge") is True
+        outcome = lh._outcome_from_terminal("editmode", "EditMode", terminal, True)
+        assert "J1" in outcome.detail and "J1" in outcome.junit_suite.cases[0].failure
 
     def test_start_recovers_bound_id_without_resubmitting_after_transport_exception(
         self, monkeypatch

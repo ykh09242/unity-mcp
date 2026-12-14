@@ -206,7 +206,7 @@ async def send_with_unity_instance(
             transport_returned = True
             if config.http_remote_hosted:
                 await lease.check()
-            if command_type == "get_test_job":
+            if command_type in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job
 
                 raw = normalize_requested_job(_public_response_value(raw), params)
@@ -267,7 +267,7 @@ async def send_with_unity_instance(
         kwargs.setdefault("instance_id", unity_instance)
     result = await send_fn(*args, **kwargs)
     public = _public_response_value(result)
-    if args and args[0] == "get_test_job":
+    if args and args[0] in {"get_test_job", "cancel_test_job"}:
         from services.test_selectors import normalize_requested_job
 
         params = args[1] if len(args) > 1 else kwargs.get("params", {})

@@ -69,6 +69,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import inspect
+import runpy
+from concurrent.futures import Future
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -1504,8 +1507,10 @@ def run_smoke_leg(
             "--retry-ms",
             str(retry_ms),
         ]
-        timeout = max(1.0, deadline - time.monotonic()) if deadline is not None else None
         try:
+            timeout = deadline - time.monotonic() if deadline is not None else None
+            if timeout is not None and timeout <= 0:
+                raise subprocess.TimeoutExpired(argv, 0)
             rc = subprocess.run(argv, check=False, timeout=timeout).returncode
             suite = _read_smoke_report(report)
         except subprocess.TimeoutExpired:
@@ -1601,6 +1606,32 @@ def _completed_probe_envelope(reply):
     )
 
 
+def _bounded_send(send, command, params, *, deadline, **kwargs):
+    """Negotiate the immutable bridge signature before dispatch. Never replay a start."""
+    signature = inspect.signature(send)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Harness dispatch deadline expired")
+    if "deadline" in signature.parameters or any(
+        p.kind == p.VAR_KEYWORD for p in signature.parameters.values()
+    ):
+        return send(command, params, deadline=deadline, **kwargs)
+
+    # Older installed servers have no deadline parameter. Bound the outer wait
+    # independently. Timeout leaves this one dispatch uncertain and never retries it.
+    result = Future()
+
+    def invoke():
+        try:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Harness dispatch deadline expired")
+            result.set_result(send(command, params, **kwargs))
+        except BaseException as error:
+            result.set_exception(error)
+
+    threading.Thread(target=invoke, name="unity-bridge-legacy-send", daemon=True).start()
+    return result.result(timeout=max(0, deadline - time.monotonic()))
+
+
 def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
     """Observe one Editor and, when necessary, request one import and one identified compile."""
     compile_id = uuid.uuid4().hex
@@ -1614,7 +1645,9 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             retry_on_reload=False,
             deadline=deadline,
         )
-        reply = send("get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts)
+        reply = _bounded_send(
+            send, "get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts
+        )
         if hasattr(reply, "model_dump"):
             reply = reply.model_dump()
         nested = reply.get("result") if isinstance(reply, dict) else None
@@ -1684,7 +1717,7 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             params.update(force_recompile=True, compile_id=compile_id)
         if time.monotonic() >= deadline:
             return {"status": "unavailable", "reason": "source_admission_deadline"}
-        answer = send("refresh_unity", params, **{**opts, "max_retries": 0})
+        answer = _bounded_send(send, "refresh_unity", params, **{**opts, "max_retries": 0})
         if hasattr(answer, "model_dump"):
             answer = answer.model_dump()
         if not _ok(answer):
@@ -1736,7 +1769,8 @@ def _start_utf(
         if time.monotonic() >= deadline:
             return None, {"error": "test_start_deadline", "dispatch": "not_dispatched"}
         try:
-            start = send(
+            start = _bounded_send(
+                send,
                 "run_tests",
                 params,
                 instance_id=instance_id,
@@ -1756,28 +1790,37 @@ def _start_utf(
         if (
             isinstance(start, dict)
             and start.get("status") == "success"
+            and _completed_probe_envelope(start)
             and isinstance(start.get("result"), dict)
             and "success" in start["result"]
         ):
             start = start["result"]
-        err = None
-        if isinstance(start, dict):
-            err = start.get("error") or start.get("code") or _dig(start, "error")
-        if err == "tests_running" and _dig(start, "test_job_created") is False:
-            back = _dig(start, "retry_after_ms") or 1000
+        envelope = start if isinstance(start, dict) else {}
+        data = envelope.get("data")
+        data = data if isinstance(data, dict) else {}
+        err = envelope.get("error") or envelope.get("code")
+        if (
+            envelope.get("success") is False
+            and err == "tests_running"
+            and data.get("test_job_created") is False
+            and data.get("reason") != "outcome_unknown"
+            and data.get("dispatch") != "dispatched"
+        ):
+            back = data.get("retry_after_ms") or 1000
+            if type(back) not in (float, int):
+                return None, start
             time.sleep(max(0.0, min(float(back) / 1000.0, 5.0, deadline - time.monotonic())))
             continue
-        if not _ok(start):
+        if not _ok(start) or not _completed_probe_envelope(start):
             refused = (
-                _dig(start, "test_job_created") is False
-                or _dig(start, "dispatch") == "not_dispatched"
+                data.get("test_job_created") is False or data.get("dispatch") == "not_dispatched"
             )
             uncertain = (
                 not isinstance(start, dict)
                 or not start
-                or _dig(start, "reason") == "outcome_unknown"
-                or _dig(start, "dispatch") == "dispatched"
-                and _dig(start, "phase") == "result_delivery"
+                or data.get("reason") == "outcome_unknown"
+                or data.get("dispatch") == "dispatched"
+                and data.get("phase") == "result_delivery"
             ) or str(err).startswith("Failed to start test job:")
             if identity and uncertain and not refused:
                 return identity, {
@@ -1790,7 +1833,10 @@ def _start_utf(
                     },
                 }
             return None, start
-        job_id = _dig(start, "job_id")
+        data = start.get("data")
+        job_id = (
+            data.get("job_id") if isinstance(data, dict) and start.get("success") is True else None
+        )
         if identity and job_id != identity:
             return identity, {
                 "error": "test_start_not_confirmed",
@@ -1801,7 +1847,7 @@ def _start_utf(
                     "unity_instance": instance_id,
                 },
             }
-        if isinstance(job_id, (str, int)):
+        if type(job_id) in (str, int) and str(job_id).strip():
             return str(job_id), start
         return None, start
     return None, {"error": "tests_running (exhausted)"}
@@ -1817,13 +1863,18 @@ def _poll_utf(
     marker dict when the deadline expires).
     """
     _ensure_src_on_path()
-    from services.test_selectors import checked_test_job_observation, TERMINAL_TEST_STATUSES
+    # Load only the checkout's stdlib-only response rules as harness policy.
+    # Never prepend checkout modules to an installed transport's import path.
+    contract = runpy.run_path(str(SERVER_SRC / "services" / "test_selectors.py"))
+    checked_test_job_observation = contract["checked_test_job_observation"]
+    terminal_statuses = contract["TERMINAL_TEST_STATUSES"]
 
     while time.monotonic() < deadline:
         try:
             # Running jobs have no result payload. Request complete rows for the terminal
             # response so JUnit represents passes as well as failures and ignored tests.
-            poll = send(
+            poll = _bounded_send(
+                send,
                 "get_test_job",
                 {"job_id": job_id, "includeDetails": True},
                 deadline=deadline,
@@ -1843,19 +1894,22 @@ def _poll_utf(
         if not isinstance(poll, dict):
             time.sleep(min(2, max(0, deadline - time.monotonic())))
             continue
-        reason = _dig(poll, "reason")
-        hint = _dig(poll, "hint")
-        lost = poll.get("data")
-        lost_read = (
-            poll.get("success") is False
-            and isinstance(lost, dict)
-            and lost.get("reason") == "outcome_unknown"
-            and lost.get("command") == "get_test_job"
+        inner = (
+            _result(poll)
+            if poll.get("status") == "success" and _completed_probe_envelope(poll)
+            else poll
         )
-        if reason == "reloading" or hint == "retry" or lost_read:
-            time.sleep(min(2, max(0, deadline - time.monotonic())))
-            continue
-        inner = _result(poll) if poll.get("status") == "success" else poll
+        if inner.get("success") is False:
+            data = inner.get("data")
+            data = data if isinstance(data, dict) else {}
+            if data.get("command", "get_test_job") == "get_test_job" and (
+                contract["lost_test_job_read"](data)
+                or data.get("reason") == "reloading"
+                or inner.get("hint") == "retry"
+                and data.get("reason") != "outcome_unknown"
+            ):
+                time.sleep(min(2, max(0, deadline - time.monotonic())))
+                continue
         if (
             not _ok(poll)
             or not _completed_probe_envelope(poll)
@@ -1869,10 +1923,10 @@ def _poll_utf(
         checked = checked_test_job_observation(inner, job_id)
         if checked.get("success") is False:
             return checked
-        if checked["data"].get("status") in TERMINAL_TEST_STATUSES:
+        if checked["data"].get("status") in terminal_statuses:
             return checked
         time.sleep(min(2, max(0, deadline - time.monotonic())))
-    return {"_wedge": True}
+    return {"_wedge": True, "data": {"job_id": job_id}}
 
 
 def _outcome_from_terminal(
@@ -1891,14 +1945,16 @@ def _outcome_from_terminal(
     status = data.get("status")
 
     if isinstance(terminal, dict) and terminal.get("_wedge"):
+        owned_job = data.get("job_id")
+        recovery = f" (poll job {owned_job})" if owned_job else ""
         suite.cases.append(
-            JUnitCase(name=f"{mode}.wedge", failure="no terminal status within budget")
+            JUnitCase(name=f"{mode}.wedge", failure="no terminal status within budget" + recovery)
         )
         return LegOutcome(
             name,
             "fail",
             blocking=blocking,
-            detail="wedge (no terminal status)",
+            detail="wedge (no terminal status)" + recovery,
             exit_code=1,
             junit_suite=suite,
         )
@@ -2054,7 +2110,8 @@ def _ensure_clean_editmode(
     end = deadline
     while time.monotonic() < end:
         try:
-            resp = send(
+            resp = _bounded_send(
+                send,
                 "get_editor_state",
                 {},
                 deadline=deadline,
@@ -2636,6 +2693,7 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
 
         # --- Smoke leg ---
+        require_execution()
         if "smoke" in legs:
             record_outcome(
                 run_smoke_leg(

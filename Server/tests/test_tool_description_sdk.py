@@ -571,8 +571,35 @@ async def test_single_read_deadline_closes_without_later_operations(monkeypatch)
     from cli.utils.config import CLIConfig
     import cli.utils.tool_description as inspection
 
-    connection = ScriptedConnection(block=True)
-    monkeypatch.setattr(inspection, "_READ_TIMEOUT_SECONDS", 0.03)
+    import anyio
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    scopes = []
+
+    @contextmanager
+    def capture(delay):
+        with anyio.fail_after(delay) as scope:
+            scopes.append(scope)
+            try:
+                yield scope
+            finally:
+                scopes.pop()
+
+    class BlockedRead(ScriptedConnection):
+        async def list_tools_mcp(self, **kwargs):
+            scopes[-1].deadline = anyio.current_time()
+            return await super().list_tools_mcp(**kwargs)
+
+    connection = BlockedRead(block=True)
+    monkeypatch.setattr(
+        inspection,
+        "anyio",
+        SimpleNamespace(
+            current_time=anyio.current_time, fail_after=capture, to_thread=anyio.to_thread
+        ),
+    )
+    monkeypatch.setattr(inspection, "_READ_TIMEOUT_SECONDS", 30.0)
     monkeypatch.setattr(inspection, "_auth_headers", lambda _: {})
     monkeypatch.setattr(inspection, "DiagnosticClient", lambda *_: connection)
     receipt = await inspection.inspect_tool(CLIConfig(), "fixture")

@@ -522,7 +522,7 @@ def _run_test_job_command(
                 "data": result,
             }
         )
-    if command == "get_test_job":
+    if command in {"get_test_job", "cancel_test_job"}:
         return checked_test_job_observation(result, params["job_id"])
     return result
 
@@ -649,7 +649,9 @@ def run_tests(
 def cancel_test(job_id: str):
     """Request native cancellation; accepted intent is not confirmed termination."""
     config = get_config()
-    result = run_command("cancel_test_job", {"job_id": job_id}, config)
+    result = _run_test_job_command("cancel_test_job", {"job_id": job_id}, config)
+    if not result.get("success") and result.get("error") != "unsupported_native_test_control":
+        raise UnityCommandError(result)
     click.echo(format_output(result, config.format))
 
 

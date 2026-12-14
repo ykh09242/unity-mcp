@@ -35,6 +35,18 @@ def test_cancel_cli_preserves_accepted_or_unsupported_result(monkeypatch, suppor
     send.assert_called_once()
 
 
+@pytest.mark.parametrize("actual", ["B", "", None])
+def test_cancel_cli_refuses_wrong_job(monkeypatch, actual):
+    module = importlib.import_module("cli.commands.editor")
+    monkeypatch.setattr(module, "get_config", lambda: CLIConfig(format="json"))
+    sender = Mock(return_value={"success": True, "data": {"job_id": actual, "status": "cancelled"}})
+    monkeypatch.setattr(module, "run_command", sender)
+    result = CliRunner().invoke(module.editor, ["cancel-test", "A"])
+    assert result.exit_code != 0
+    assert "job_observation_identity_mismatch" in result.output
+    sender.assert_called_once()
+
+
 def test_native_deadline_cli_forwards_opt_in_without_wait(monkeypatch):
     module = importlib.import_module("cli.commands.editor")
     monkeypatch.setattr(module, "get_config", lambda: CLIConfig(format="json"))

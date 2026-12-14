@@ -422,17 +422,25 @@ async def send_command(
                 from services.test_selectors import normalize_capability_probe
 
                 result = normalize_capability_probe(raw_result)
-            elif native_command == "get_test_job":
+            elif native_command in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job
 
                 result = normalize_requested_job(raw_result, params)
             else:
                 result = normalize_unity_response(raw_result)
+            if native_command in {"batch_execute", "batch_apply_preview"}:
+                from services.batch_member_checks import check_raw_batch
+
+                result = check_raw_batch(result, params)
             if starting_tests and (
                 not isinstance(result, dict) or type(result.get("success")) is not bool
             ):
                 raise uncertain_test_start("invalid_start_response")
             # The receipt owner negotiates the native ID after admitting the original fingerprint.
+            if native_command in {"batch_execute", "batch_apply_preview"}:
+                from services.batch_member_checks import check_raw_batch
+
+                result = check_raw_batch(result, params)
             if starting_tests and (execution is None or has_job_identity or result["success"]):
                 from services.test_selectors import project_test_start
 
