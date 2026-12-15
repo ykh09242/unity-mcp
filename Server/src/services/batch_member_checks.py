@@ -24,7 +24,7 @@ DIRECT_ONLY_READS = frozenset(
 
 
 def gameobject_input_error(action, target, name, removals) -> str | None:
-    if action == "create" and removals is not None:
+    if action == "create" and removals is not None and removals != []:
         return "components_to_remove requires modify."
     if action == "delete":
         selector = target if target is not None else name
@@ -46,16 +46,15 @@ def refused_member_input(tool, params):
     ):
         return "preview and preview_token require placement."
     if source == "manage_gameobject":
-        removals = params.get("componentsToRemove")
-        if removals is None:
-            removals = params.get("components_to_remove")
-        if error := gameobject_input_error(
-            "create" if tool == "gameobject_create" else action,
-            params.get("target"),
-            params.get("name"),
-            removals,
-        ):
-            return error
+        # An empty canonical list must not mask an actual removal under the other spelling.
+        for key in ("componentsToRemove", "components_to_remove"):
+            if error := gameobject_input_error(
+                "create" if tool == "gameobject_create" else action,
+                params.get("target"),
+                params.get("name"),
+                params.get(key),
+            ):
+                return error
     if source == "manage_ui" and (
         ("preview" in params and action != "patch_source")
         or {"previewToken", "preview_token"}.intersection(params)

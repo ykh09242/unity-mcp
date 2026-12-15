@@ -315,3 +315,14 @@ def test_refuses_unusable_selector_or_ignored_removal(mock_unity, params):
     response = asyncio.run(manage_gameobject(SimpleNamespace(), **params))
     assert response["success"] is False
     assert not mock_unity
+
+
+@pytest.mark.parametrize("empty", [[], "[]", " [  ] "])
+def test_create_accepts_empty_removal_list(mock_unity, empty):
+    reply = asyncio.run(
+        manage_gameobject(
+            SimpleNamespace(), action="create", name="Empty", components_to_remove=empty
+        )
+    )
+    assert reply["success"] is True
+    assert mock_unity["params"]["componentsToRemove"] == []

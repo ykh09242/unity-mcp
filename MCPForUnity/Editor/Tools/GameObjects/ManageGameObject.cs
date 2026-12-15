@@ -46,7 +46,12 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
         private static string InputError(JObject parameters, ActionKind action)
         {
-            if (action == ActionKind.Create && parameters["componentsToRemove"] is JToken removal && removal.Type != JTokenType.Null)
+            if (
+                action == ActionKind.Create
+                && parameters["componentsToRemove"] is JToken removal
+                && removal.Type != JTokenType.Null
+                && removal is not JArray { Count: 0 }
+            )
                 return "components_to_remove requires modify.";
             if (action != ActionKind.Delete)
                 return null;
@@ -98,14 +103,14 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 return new ErrorResponse("Action parameter is required.");
             }
 
-            if (InputError(@params, ResolveAction(action)) is string errorMessage)
-                return new ErrorResponse(errorMessage);
             if (
                 action != "placement"
                 && action != "duplicate"
                 && (@params["preview"] != null || @params["previewToken"] != null || @params["preview_token"] != null)
             )
                 return new ErrorResponse("preview and preview_token require placement.");
+            if (InputError(@params, ResolveAction(action)) is string errorMessage)
+                return new ErrorResponse(errorMessage);
             // Parameters used by various actions
             JToken targetToken = @params["target"]; // Can be string (name/path) or int (instanceID)
             string name = @params["name"]?.ToString();

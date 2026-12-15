@@ -352,6 +352,11 @@ async def manage_gameobject(
         return {"success": False, "message": "preview and preview_token require placement."}
     if action == "create" and not name:
         return {"success": False, "message": "Action 'create' requires parameter 'name'."}
+    components_to_remove, remove_error = normalize_string_list(
+        components_to_remove, "components_to_remove"
+    )
+    if remove_error:
+        return {"success": False, "message": remove_error}
     if problem := gameobject_input_error(action, target, name, components_to_remove):
         return {"success": False, "message": problem}
     # Unity permits 'name' as a target alias only when target is omitted.
@@ -509,16 +514,10 @@ async def manage_gameobject(
     if comp_props_error:
         return {"success": False, "message": comp_props_error}
 
-    # --- Normalize components_to_add and components_to_remove ---
+    # --- Normalize components_to_add ---
     components_to_add, add_error = _normalize_components_to_add(components_to_add)
     if add_error:
         return {"success": False, "message": add_error}
-
-    components_to_remove, remove_error = normalize_string_list(
-        components_to_remove, "components_to_remove"
-    )
-    if remove_error:
-        return {"success": False, "message": remove_error}
 
     try:
         # Prepare parameters, removing None values

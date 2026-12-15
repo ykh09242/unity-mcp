@@ -763,3 +763,27 @@ def test_raw_gameobject_admission(envelope, tool, params):
     with pytest.raises(ValueError, match="target|components_to_remove"):
         prepare(params)
     assert prepare({"action": "delete", "target": None, "name": "valid"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool,key",
+    [("manage_gameobject", "components_to_remove"), ("gameobject_create", "componentsToRemove")],
+)
+async def test_create_admits_only_empty_removals_in_raw_and_batch(
+    batch_module, monkeypatch, tool, key
+):
+    from services.batch_member_checks import prepare_raw_command
+
+    sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 500})
+    params = {"action": "create", "name": "Empty", key: []}
+    assert prepare_raw_command(tool, dict(params))
+    for invalid in (False, 0, "", {}, ["BoxCollider"]):
+        with pytest.raises(ValueError, match="components_to_remove"):
+            prepare_raw_command(tool, {**params, key: invalid})
+    with pytest.raises(ValueError, match="components_to_remove|[Cc]onflict"):
+        prepare_raw_command(
+            tool, {**params, "componentsToRemove": [], "components_to_remove": ["Collider"]}
+        )
+    await batch_module.batch_execute(Context("A@hash-a"), [{"tool": tool, "params": params}])
+    assert sends[-1][1] == "batch_execute"

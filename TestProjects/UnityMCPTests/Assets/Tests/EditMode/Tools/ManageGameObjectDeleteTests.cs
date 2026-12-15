@@ -502,5 +502,56 @@ namespace MCPForUnityTests.Editor.Tools
                     Object.DestroyImmediate(obj);
             }
         }
+
+        [TestCase("delete")]
+        [TestCase("create")]
+        public void InvalidPreviewPrecedesSelectorOrRemovalErrors(string action)
+        {
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["preview"] = false,
+                ["target"] = JValue.CreateNull(),
+                ["componentsToRemove"] = new JArray("BoxCollider"),
+            };
+            var result = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            Assert.IsFalse(result.Value<bool>("success"));
+            StringAssert.Contains("preview", result.Value<string>("error"));
+        }
+
+        [Test]
+        public void BatchCreationAllowsOnlyAbsentRemovals(
+            [Values("manage_gameobject", "gameobject_create")] string tool,
+            [Values("empty", "null", "remove", "conflict")] string shape
+        )
+        {
+            CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_gameobject", "gameobject_create");
+            string name = Guid.NewGuid().ToString();
+            var request = new JObject
+            {
+                ["action"] = "create",
+                ["name"] = name,
+                ["primitive_type"] = "Cube",
+                ["components_to_remove"] = shape switch
+                {
+                    "null" => JValue.CreateNull(),
+                    "empty" => new JArray(),
+                    _ => new JArray("BoxCollider"),
+                },
+            };
+            if (shape == "conflict")
+                request["componentsToRemove"] = new JArray();
+            var batch = new JObject { ["commands"] = new JArray(new JObject { ["tool"] = tool, ["params"] = request }) };
+            var result = JObject.FromObject(BatchExecute.HandleCommand(batch).GetAwaiter().GetResult());
+            var created = GameObject.Find(name);
+            if (created)
+                testObjects.Add(created);
+            bool allowed = shape == "null" || shape == "empty";
+            Assert.AreEqual(allowed, result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(allowed, created != null);
+            if (allowed)
+                Assert.IsNotNull(created.GetComponent<BoxCollider>());
+        }
     }
 }
