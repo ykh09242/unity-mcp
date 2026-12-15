@@ -238,7 +238,7 @@ def candidates(db, backing):
         )
 
 
-def prepare(reader, identity, probes, complete):
+def prepare(reader, identity, probes, complete, *, appending=True):
     reader.execute("CREATE TEMP TABLE new_mutation_owners(owner TEXT PRIMARY KEY) WITHOUT ROWID")
     reader.execute(
         "CREATE TEMP TABLE new_targets(path TEXT PRIMARY KEY,payload TEXT NOT NULL) WITHOUT ROWID"
@@ -249,10 +249,16 @@ def prepare(reader, identity, probes, complete):
         )
     else:
         reader.executemany(
-            f"INSERT INTO new_targets SELECT ?2,?3 WHERE NOT EXISTS "
-            f"(SELECT 1 FROM graph_mutation_targets WHERE path=?2 AND receipt IN {MEMBERS})",
-            ((identity, probe["path"], _json(probe)) for probe in probes),
+            "INSERT INTO new_targets VALUES (?,?)",
+            ((probe["path"], _json(probe)) for probe in probes),
         )
+        if appending:
+            reader.execute(
+                "DELETE FROM new_targets WHERE path IN (SELECT path FROM graph_mutation_targets "
+                f"WHERE receipt IN {MEMBERS} AND path BETWEEN (SELECT min(path) FROM new_targets) AND (SELECT max(path) FROM new_targets) "
+                "AND +path IN (SELECT path FROM new_targets))",
+                (identity,),
+            )
         reader.executemany(
             "INSERT OR IGNORE INTO new_mutation_owners VALUES (?)",
             (("asset:" + probe["guid"],) for probe in probes if probe.get("guid")),
@@ -270,10 +276,11 @@ def prepare(reader, identity, probes, complete):
             f"WHERE receipt IN {MEMBERS}",
             (identity,),
         )
-    else:
+    elif appending:
         reader.execute(
-            "DELETE FROM new_mutation_owners WHERE EXISTS (SELECT 1 FROM graph_mutation_owners old "
-            f"WHERE old.owner=new_mutation_owners.owner AND old.receipt IN {MEMBERS})",
+            "DELETE FROM new_mutation_owners WHERE owner IN (SELECT owner FROM graph_mutation_owners "
+            f"WHERE receipt IN {MEMBERS} AND owner BETWEEN (SELECT min(owner) FROM new_mutation_owners) AND (SELECT max(owner) FROM new_mutation_owners) "
+            "AND +owner IN (SELECT owner FROM new_mutation_owners))",
             (identity,),
         )
 
@@ -425,7 +432,7 @@ def capture(receipts, mode, identity, probes, native, revision, token):
         ):
             raise RevisionConflict("Legacy mutation target collection is pending")
         sources = _json(GraphQueries._sources(reader)) if not before else None
-        prepare(reader, identity, probes, mode == "complete")
+        prepare(reader, identity, probes, mode == "complete", appending=mode == "add")
         target_count = None
         if mode != "complete":
             target_count = reader.execute("SELECT count(*) FROM new_targets").fetchone()[0]

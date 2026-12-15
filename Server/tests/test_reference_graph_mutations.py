@@ -1716,3 +1716,94 @@ def test_small_packet_cancellation_at_publication_rolls_back(graph, monkeypatch)
     with workspace.store._connect() as db:
         assert db.execute("SELECT count(*) FROM graph_mutations").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM graph_snapshots").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("batch_size", [128, 129])
+def test_validation_work_scales_with_requested_paths(tmp_path, monkeypatch, batch_size):
+    from contextlib import contextmanager
+
+    def cost(groups):
+        w, r = graph.__wrapped__(tmp_path / str(groups))
+        baseline = {"epoch": "epoch", "revision": 3}
+        size = groups * batch_size
+        probes = [{**probe(present=False), "path": f"Assets/{i}.asset"} for i in range(size)]
+        receipt = r.begin(probes[:batch_size], baseline)["id"]
+        for start in range(batch_size, size, batch_size):
+            r.add(receipt, probes[start : start + batch_size], baseline)
+        r.finish(receipt, "accepted")
+        r.events(receipt, [{"path": f"Assets/other/{i}"} for i in range(size)], "epoch", size + 3)
+        connect = w.store._connect
+        steps = 0
+
+        def progress():
+            nonlocal steps
+            steps += 100
+            return 0
+
+        @contextmanager
+        def counted(*args, **kwargs):
+            with connect(*args, **kwargs) as db:
+                db.set_progress_handler(progress, 100)
+                yield db
+
+        with monkeypatch.context() as mp:
+            mp.setattr(w.store, "_connect", counted)
+            for start in range(0, size, 128):
+                assert (
+                    r.check_targets(receipt, probes[start : start + 128], replacement_epoch=False)
+                    is None
+                )
+        return steps
+
+    assert cost(16) < 3 * cost(8)
+
+
+@pytest.mark.parametrize("mode", ["folder", "delete", "file"])
+def test_descendant_event_eligibility_and_status_precedence(graph, mode):
+    w, r = graph
+    base = {"epoch": "epoch", "revision": 3}
+    path = "Assets/Candidate"
+    old = {**probe(), "path": path, "folder": mode == "folder"}
+    current = {
+        **probe("changed", present=mode != "delete"),
+        "path": path,
+        "folder": mode == "folder",
+    }
+    identity = r.begin([old], base)["id"]
+    r.finish(identity, "accepted")
+    r.events(identity, [{"path": path + "Other/child"}], "epoch", 4)
+    unknown = {**current, "path": "Assets/Unknown"}
+    assert (
+        r.check_targets(identity, [current, unknown], replacement_epoch=False) == "awaiting_import"
+    )
+    r.events(identity, [{"path": path + "/child"}], "epoch", 5)
+    if mode == "file":
+        assert r.check_targets(identity, [current], replacement_epoch=False) == "awaiting_import"
+        assert r.check_targets(identity, [current], replacement_epoch=True) == "awaiting_collection"
+    else:
+        assert r.check_targets(identity, [current], replacement_epoch=False) is None
+        with pytest.raises(RevisionConflict):
+            r.check_targets(identity, [current, unknown], replacement_epoch=False)
+
+
+def test_target_validation_ignores_unrelated_receipts_at_same_path(graph):
+    w, r = graph
+    receipt = begin(r)
+    with w.store._connect(write=True) as db:
+        db.executemany(
+            "INSERT INTO graph_mutation_targets VALUES (?,?,?)",
+            ((f"older{i}", PATH, "{}") for i in range(1024)),
+        )
+    from contextlib import contextmanager
+
+    connect = w.store._connect
+
+    @contextmanager
+    def bounded(*args, **kw):
+        with connect(*args, **kw) as db:
+            db.set_progress_handler(lambda: 1, 3000)
+            yield db
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(w.store, "_connect", bounded)
+        assert r.check_targets(receipt, [probe()], replacement_epoch=True) == "awaiting_collection"

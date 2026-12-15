@@ -7,6 +7,7 @@ confirmed write. Large batches append target pages and retain their state on dis
 from __future__ import annotations
 
 from contextlib import ExitStack
+from itertools import islice
 import json
 import re
 import uuid
@@ -223,63 +224,72 @@ class MutationReceipts:
         with self.store._connect() as connection:
             self._require_token(connection, token)
             self._row(connection, identity)
-            for probe in probes:
-                path = probe["path"]
-                row = connection.execute(
-                    f"SELECT probe FROM graph_mutation_targets WHERE receipt IN {mutation_capture.MEMBERS} AND path=?2",
-                    (identity, path),
-                ).fetchone()
-                if row is None:
-                    raise RevisionConflict("Native probe did not match registered targets")
-                before = json.loads(row[0])
-                changed = any(
-                    before.get(key) != probe.get(key)
-                    for key in ("stamp", "present", "guid", "folder")
+            pending = iter(probes)
+            while page := list(islice(pending, mutation_capture.ROWS)):
+                # Materialize only this page. Validate in native order so an
+                # earlier pending status still takes precedence over later rows.
+                paths = [p["path"] for p in page]
+                # Native pages are ordered by path. Seek the range once per
+                # published member, then filter the exact (possibly sparse)
+                # request. Unary + keeps SQLite from expanding the two IN
+                # clauses into one primary-key seek per member per path.
+                registered = dict(
+                    connection.execute(
+                        f"SELECT path,probe FROM graph_mutation_targets WHERE receipt IN {mutation_capture.MEMBERS} "
+                        "AND path BETWEEN ?2 AND ?3 AND +path IN (SELECT value FROM json_each(?4))",
+                        (identity, min(paths), max(paths), _json(paths)),
+                    )
                 )
-                imported = (
-                    replacement_epoch
-                    or connection.execute(
-                        "SELECT 1 FROM graph_mutation_events WHERE receipt=? AND (path=? OR (path>=? AND path<?)) LIMIT 1",
-                        (identity, path, path + "/", path + "0"),
-                    ).fetchone()
-                )
-                if (changed or probe.get("folder")) and not imported:
-                    return "awaiting_import"
-                if (
-                    changed
-                    and probe["present"]
-                    and not probe.get("folder")
-                    and not replacement_epoch
-                ):
-                    event = connection.execute(
-                        "SELECT payload FROM graph_mutation_events WHERE receipt=? AND path=?",
-                        (identity, path),
-                    ).fetchone()
-                    if event is None or json.loads(event[0]).get("file_stamp") != probe.get(
-                        "stamp"
-                    ):
-                        return "awaiting_import"
-                if not probe["present"]:
-                    if connection.execute(
-                        "SELECT 1 FROM graph_assets WHERE path=? OR (path>=? AND path<?) LIMIT 1",
-                        (path, path + "/", path + "0"),
-                    ).fetchone():
-                        return "awaiting_collection"
-                elif not probe.get("folder"):
-                    current = connection.execute(
-                        "SELECT a.dirty,a.path,v.payload FROM graph_assets a LEFT JOIN graph_collected_versions v USING(guid) WHERE a.guid=?",
-                        (probe["guid"],),
-                    ).fetchone()
-                    if (
-                        current is None
-                        or current["dirty"]
-                        or current["path"] != path
-                        or current["payload"] is None
-                    ):
-                        return "awaiting_collection"
-                    version = json.loads(current["payload"])
-                    if any(version.get(key) != probe.get(key) for key in ("stamp", "dependency")):
-                        return "awaiting_collection"
+                for probe in page:
+                    path = probe["path"]
+                    if path not in registered:
+                        raise RevisionConflict("Native probe did not match registered targets")
+                    before = json.loads(registered[path])
+                    changed = any(
+                        before.get(key) != probe.get(key)
+                        for key in ("stamp", "present", "guid", "folder")
+                    )
+                    if not replacement_epoch and (changed or probe.get("folder")):
+                        event = connection.execute(
+                            "SELECT payload FROM graph_mutation_events WHERE receipt=? AND path=?",
+                            (identity, path),
+                        ).fetchone()
+                        if probe["present"] and not probe.get("folder"):
+                            if event is None or json.loads(event[0]).get("file_stamp") != probe.get(
+                                "stamp"
+                            ):
+                                return "awaiting_import"
+                        elif (
+                            event is None
+                            and not connection.execute(
+                                "SELECT 1 FROM graph_mutation_events WHERE receipt=? AND path>=? AND path<? LIMIT 1",
+                                (identity, path + "/", path + "0"),
+                            ).fetchone()
+                        ):
+                            return "awaiting_import"
+                    if not probe["present"]:
+                        if connection.execute(
+                            "SELECT 1 FROM graph_assets WHERE path=? OR (path>=? AND path<?) LIMIT 1",
+                            (path, path + "/", path + "0"),
+                        ).fetchone():
+                            return "awaiting_collection"
+                    elif not probe.get("folder"):
+                        current = connection.execute(
+                            "SELECT a.dirty,a.path,v.payload FROM graph_assets a LEFT JOIN graph_collected_versions v USING(guid) WHERE a.guid=?",
+                            (probe["guid"],),
+                        ).fetchone()
+                        if (
+                            current is None
+                            or current["dirty"]
+                            or current["path"] != path
+                            or current["payload"] is None
+                        ):
+                            return "awaiting_collection"
+                        version = json.loads(current["payload"])
+                        if any(
+                            version.get(key) != probe.get(key) for key in ("stamp", "dependency")
+                        ):
+                            return "awaiting_collection"
         return None
 
     def request_collection(self, identity, probes, *, token=None):
