@@ -48,6 +48,7 @@ def _in_pytest() -> bool:
 @dataclass
 class ExternalChangesState:
     project_root: str | None = None
+    binding: object | None = None
     last_scan_unix_ms: int | None = None
     last_seen_mtime_ns: int | None = None
     dirty: bool = False
@@ -78,6 +79,24 @@ class ExternalChangesSnapshot:
     state: ExternalChangesState
     last_seen_mtime_ns: int | None
     revision: int = 0
+
+    def observed_change(self, other: "ExternalChangesSnapshot") -> bool:
+        # Only the first binding of this exact unbound state may establish
+        # a clean baseline. A replacement project or an eviction is different.
+        if (
+            (
+                (self.state.project_root is None and other.state.binding is self.state)
+                or (
+                    self.state is other.state
+                    and self.last_seen_mtime_ns is None
+                    and self.revision == 0
+                )
+            )
+            and not other.state.dirty
+            and other.revision == 0
+        ):
+            return False
+        return not self.matches(other)
 
     def matches(self, other: "ExternalChangesSnapshot") -> bool:
         return (
@@ -161,7 +180,10 @@ class ExternalChangesScanner:
                 # Cached package paths, timestamps and dirty state belong to this project.
                 self._release_state(st)
                 self._states[instance_id] = ExternalChangesState(
-                    project_root=project_root, scan_complete=False, scan_limited=False
+                    project_root=project_root,
+                    scan_complete=False,
+                    scan_limited=False,
+                    binding=st if st.project_root is None else None,
                 )
 
     def capture_dirty_state(self, instance_id: str) -> ExternalChangesSnapshot | None:

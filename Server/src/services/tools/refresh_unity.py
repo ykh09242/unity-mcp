@@ -581,7 +581,7 @@ async def refresh_unity(
                 data["compilation_observation_error"] = compilation_observation_error
         if compile_id is not None and dirty_snapshot is not None:
             current = external_changes_scanner.capture_dirty_state(dirty_instance)
-            if current is not None and not dirty_snapshot.matches(current):
+            if current is not None and dirty_snapshot.observed_change(current):
                 data["concurrent_external_changes"] = True
         payload["data"] = data
         return MCPResponse(**payload)

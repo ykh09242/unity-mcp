@@ -6,7 +6,6 @@ from pathlib import Path
 from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import Callable, Iterable
 
-SKIPPED = {"library", "temp", "logs", "obj", ".git", "node_modules"}
 CHUNK_BYTES = 65536
 
 
@@ -81,7 +80,7 @@ class ScanCursor:
                 self.visited.add(key)
                 yield None, self._fingerprint(key, f"directory:{info.st_dev}:{info.st_ino}")
                 for entry in children:
-                    if entry.name.startswith(".") or entry.name.lower() in SKIPPED:
+                    if entry.name.startswith(".") or entry.name.endswith("~"):
                         yield None, None
                         continue
                     path = Path(entry.path)

@@ -12,6 +12,34 @@ namespace MCPForUnityTests.Editor.Services
 {
     public class SourceFreshnessTests
     {
+        [TestCase("Temp")]
+        [TestCase("Library")]
+        [TestCase("obj")]
+        [TestCase("Scripts")]
+        [TestCase("bin")]
+        [TestCase("logs")]
+        [TestCase("node_modules")]
+        [TestCase("temp")]
+        public void ExistingNestedDirectoryParticipatesInSnapshot(string name)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mcp-test8-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Combine(root, "Assets", name);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var scope = new SourceScope(root, "session", "context");
+                var first = SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
+                File.WriteAllText(Path.Combine(dir, "New.cs"), "class A {}");
+                var second = SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
+                Assert.IsTrue(first.Complete && second.Complete);
+                Assert.AreNotEqual(first.Token, second.Token);
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
         [TestCase("discovery")]
         [TestCase("root")]
         [TestCase("input")]

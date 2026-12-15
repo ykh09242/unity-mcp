@@ -18,6 +18,9 @@ from services.tools import refresh_unity as refresh_module
 @pytest.mark.parametrize(
     "case",
     [
+        "first_bound",
+        "first_scan",
+        "first_edit",
         "rejected",
         "rejected_disconnect",
         "retry_rejected",
@@ -44,11 +47,14 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
     target = root / "Assets" / "script.cs"
     target.write_text("// original", encoding="utf-8")
     os.utime(target, ns=(100_000_000_000, 100_000_000_000))
-    scanner.set_project_root(instance, str(root))
-    scanner.update_and_get(instance)
-    target.write_text("// import this edit", encoding="utf-8")
-    os.utime(target, ns=(200_000_000_000, 200_000_000_000))
-    assert scanner.update_and_get(instance)["external_changes_dirty"] is True
+    if case == "first_bound":
+        scanner.set_project_root(instance, str(root))
+    elif not case.startswith("first_"):
+        scanner.set_project_root(instance, str(root))
+        scanner.update_and_get(instance)
+        target.write_text("// import this edit", encoding="utf-8")
+        os.utime(target, ns=(200_000_000_000, 200_000_000_000))
+        assert scanner.update_and_get(instance)["external_changes_dirty"] is True
     monkeypatch.setattr(refresh_module, "external_changes_scanner", scanner)
     requests = []
     polls = []
@@ -76,7 +82,10 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
 
     async def state(ctx):
         polls.append(True)
-        if case in ("new_sampled", "new_unsampled", "same_time", "earlier"):
+        if case.startswith("first_"):
+            scanner.set_project_root(instance, str(root))
+            scanner.update_and_get(instance)
+        if case in ("new_sampled", "new_unsampled", "same_time", "earlier", "first_edit"):
             target.write_text("// newer concurrent edit", encoding="utf-8")
             stamp = {"same_time": 200, "earlier": 150}.get(case, 300) * 1_000_000_000
             os.utime(target, ns=(stamp, stamp))
@@ -116,7 +125,14 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
         assert polls == []
     else:
         assert response["success"] is True
-        if compile_mode == "request" and case in ("same_time", "earlier", "new_sampled"):
+        if case in ("first_scan", "first_bound"):
+            assert not response["data"].get("concurrent_external_changes")
+        if compile_mode == "request" and case in (
+            "same_time",
+            "earlier",
+            "new_sampled",
+            "first_edit",
+        ):
             assert response["data"]["concurrent_external_changes"] is True
         assert bool(polls) is (case != "no_wait")
     if case == "lost_response":
@@ -124,7 +140,7 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
         assert "execution is unconfirmed" in response["message"]
         assert scanner.update_and_get(instance)["external_changes_dirty"] is True
         return
-    if case == "unchanged":
+    if case in ("unchanged", "first_scan", "first_bound"):
         assert scanner.update_and_get(instance)["external_changes_dirty"] is False
         target.write_text("// edit after acknowledgement", encoding="utf-8")
         os.utime(target, ns=(300_000_000_000, 300_000_000_000))

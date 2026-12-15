@@ -4,6 +4,34 @@ import time
 from pathlib import Path
 
 
+def test_nested_directories_are_project_inputs(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    from services.state.external_changes_scanner import ExternalChangesScanner
+
+    scanner = ExternalChangesScanner(scan_interval_ms=0)
+    try:
+        for root in ["Assets", "Packages/com.example.test"]:
+            for folder in (
+                "Library",
+                "Temp",
+                "temp",
+                "obj",
+                "bin",
+                "logs",
+                "node_modules",
+                "Scripts",
+            ):
+                parent = tmp_path / root / folder
+                parent.mkdir(parents=True, exist_ok=True)
+                scanner.set_project_root("a", str(tmp_path))
+                scanner.update_and_get("a")
+                scanner.clear_dirty("a")
+                (parent / f"New_{folder}_{len(list(parent.iterdir()))}.cs").write_text("class A {}")
+                assert scanner.update_and_get("a")["external_changes_dirty"], parent
+    finally:
+        scanner.close()
+
+
 def test_external_changes_scanner_marks_dirty_and_clears(tmp_path, monkeypatch):
     # Ensure the scanner is active for this unit-style test (not gated by PYTEST_CURRENT_TEST).
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)

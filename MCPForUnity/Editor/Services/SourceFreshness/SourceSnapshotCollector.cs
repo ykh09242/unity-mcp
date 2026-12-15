@@ -143,15 +143,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                             continue;
                         if (scope.FileSystem.DirectoryExists(child))
                         {
-                            if (
-                                !leaf.StartsWith(".", StringComparison.Ordinal)
-                                && !leaf.EndsWith("~", StringComparison.Ordinal)
-                                && leaf != "Library"
-                                && leaf != "Temp"
-                                && leaf != "obj"
-                                && leaf != "bin"
-                                && leaf != "node_modules"
-                            )
+                            if (!leaf.StartsWith(".", StringComparison.Ordinal) && !leaf.EndsWith("~", StringComparison.Ordinal))
                                 Walk(relative, child);
                         }
                         else if (Relevant(relative))
