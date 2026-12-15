@@ -166,6 +166,35 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void UnpagedCountStopsAtTheNewestFilteredSuffix(bool collapse)
+        {
+            var flags = Entries.GetProperty("consoleFlags", Flags);
+            int saved = (int)flags.GetValue(null);
+            var marker = "Suffix_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                flags.SetValue(null, collapse ? saved | 1 : saved & ~1);
+                for (int i = 0; i < 100; i++)
+                    Debug.Log(marker + (i % 5 == 0 ? " hit " : " miss ") + i);
+                var metrics = new ConsoleReadMetrics();
+                var result = JObject.FromObject(
+                    ReadConsole.GetConsoleEntries(new List<string> { "log" }, 3, null, null, marker + " hit ", "json", false, null, true, metrics)
+                );
+                Assert.IsTrue((bool)result["success"], result.ToString());
+                Assert.AreEqual(3, result["data"].Count());
+                for (int i = 0; i < 3; i++)
+                    StringAssert.Contains(marker + " hit " + (85 + 5 * i), (string)result["data"][i]["message"]);
+                Assert.Less(metrics.EntryReads, 30);
+                Assert.AreEqual(collapse, ((int)flags.GetValue(null) & 1) != 0);
+            }
+            finally
+            {
+                flags.SetValue(null, saved);
+            }
+        }
+
         [Test]
         public void ActualDuplicateRowsSurviveCollapseAndUiFiltersAreRestored()
         {
