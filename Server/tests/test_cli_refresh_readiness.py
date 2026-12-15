@@ -685,3 +685,16 @@ def test_cli_import_started_goal_and_same_session_history(refresh_cli, matching,
     )
     if not wait:
         assert len(requests) == 1
+
+
+def test_missing_compile_identity_cannot_confirm_cli_goal(refresh_cli):
+    invoke, requests, _ = refresh_cli
+    result = invoke(
+        lambda payload: httpx.Response(
+            200, json={"success": True, "data": {"compilation_goal_satisfied": True}}
+        ),
+        ["--compile", "--no-wait"],
+    )
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["data"]["compilation_goal_satisfied"] is False
+    assert len(requests) == 1

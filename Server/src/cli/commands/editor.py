@@ -947,7 +947,11 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
                 },
             }
         ) from error
-    if compile and isinstance(result.get("data"), dict) and "compilation" in result["data"]:
+    if (
+        compile
+        and isinstance(result.get("data"), dict)
+        and ("compilation" in result["data"] or "compilation_goal_satisfied" in result["data"])
+    ):
         _refresh_compilation(result, params["compile_id"], config)
     if not no_wait and result.get("success") is True:
         # Use the canonical resource's pure advice calculation on authoritative

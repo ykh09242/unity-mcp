@@ -201,6 +201,35 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         outcome = outcomes[index] if isinstance(outcomes, list) and index < len(outcomes) else None
         # Validation-failure envelopes list only failing members, so a row is
         # used only when its tool and outcome index match this command.
+        if isinstance(item, dict) and item.get("tool") == "refresh_unity":
+            import re
+            from services.tools.get_compile_job import parse_compile_job, observed_compile_cycle
+
+            result = item.get("result")
+            member_data = result.get("data") if isinstance(result, dict) else None
+            if not isinstance(member_data, dict) or not {
+                "compilation",
+                "compilation_goal_satisfied",
+            }.intersection(member_data):
+                continue
+            aligned = command.get("tool") == item["tool"] and (
+                legacy_aligned or isinstance(outcome, dict) and outcome.get("index") == index
+            )
+            params = command.get("params")
+            requested = params.get("compile_id") if aligned and isinstance(params, dict) else None
+            member_data["compilation_goal_satisfied"] = False
+            member_data["source_revision_confirmed"] = False
+            if isinstance(requested, str) and re.fullmatch(r"[a-f0-9]{32}", requested):
+                job = parse_compile_job(
+                    member_data.get("compilation"),
+                    requested,
+                    last_successful_compilation=member_data.get("last_successful_compilation"),
+                )
+                member_data["compilation"] = job
+                member_data["compilation_goal_satisfied"] = observed_compile_cycle(job)
+            else:
+                member_data.pop("compilation", None)
+            continue
         if isinstance(item, dict) and str(item.get("tool")).lower() in JOB_COMMANDS:
             if item.get("notExecuted") is True or item.get("callSucceeded") is not True:
                 continue

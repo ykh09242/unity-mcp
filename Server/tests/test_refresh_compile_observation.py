@@ -593,3 +593,26 @@ async def test_unrelated_job_cannot_confirm_peer_goal(summary_peer, wait):
     assert data["compilation"]["reason"] == "job_identity_mismatch"
     assert data["compilation_goal_satisfied"] is False
     assert data["source_revision_confirmed"] is False
+
+
+@pytest.mark.parametrize("actual", ["a" * 32, "b" * 32, None])
+def test_batch_refresh_matches_requested_job(actual):
+    from services.batch_member_checks import check_batch_members
+
+    result = {"compilation_goal_satisfied": True}
+    if actual:
+        result["compilation"] = native_job(actual, "success")
+    reply = {
+        "success": True,
+        "data": {
+            "results": [
+                {
+                    "tool": "refresh_unity",
+                    "callSucceeded": True,
+                    "result": {"success": True, "data": result},
+                }
+            ]
+        },
+    }
+    check_batch_members(reply, [{"tool": "refresh_unity", "params": {"compile_id": "a" * 32}}])
+    assert result["compilation_goal_satisfied"] is (actual == "a" * 32)
