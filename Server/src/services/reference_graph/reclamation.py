@@ -154,6 +154,8 @@ def reclaim(connection, budget, query_backing):
 
 
 def staging(connection, limit, now):
+    if limit <= 0:
+        return 0, connection.execute("SELECT 1 FROM graph_staging LIMIT 1").fetchone() is not None
     worker = connection.execute(
         "SELECT owner FROM graph_worker WHERE id=1 AND expires>?", (now,)
     ).fetchone()

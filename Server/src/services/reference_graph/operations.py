@@ -346,7 +346,7 @@ def cleanup(workspace, *, before, limit=100):
         )
         reclaimed, released_remain = reclamation.reclaim(db, budget, query_tables)
         scratch += reclaimed
-        abandoned, staging_remain = reclamation.staging(db, limit, time.time())
+        abandoned, staging_remain = reclamation.staging(db, max(0, budget - reclaimed), time.time())
         mutation_removed, mutation_remain = mutation_capture.cleanup_page(
             workspace, db, gate, max(0, budget - reclaimed - abandoned)
         )

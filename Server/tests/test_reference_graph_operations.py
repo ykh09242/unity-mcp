@@ -1282,8 +1282,12 @@ async def test_cleanup_rolls_back_partial_reclamation(setup, monkeypatch):
                 == 1
             )
         # The edge and its backing reference are separate bounded cleanup rows.
+        with store._connect(write=True) as db:
+            db.execute("INSERT INTO graph_staging VALUES ('orphan','x',0,'a','x','{}',0)")
         first = cleanup(workspace, before=time.time() + 1, limit=1)
         second = cleanup(workspace, before=time.time() + 1, limit=1)
+        assert first["abandoned_staging_removed"] == second["abandoned_staging_removed"] == 0
+        assert cleanup(workspace, before=time.time() + 1, limit=1)["abandoned_staging_removed"] == 1
         assert first["obsolete_queries_removed"] + second["obsolete_queries_removed"] == 1
     finally:
         await service.aclose()

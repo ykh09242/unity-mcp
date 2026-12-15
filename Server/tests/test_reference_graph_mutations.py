@@ -22,6 +22,25 @@ GUID = "a" * 32
 PATH = "Assets/Receipt.asset"
 
 
+def test_shared_cleanup_limit_defers_interrupted_capture(graph):
+    from services.reference_graph.operations import cleanup
+
+    w, r = graph
+    begin(r)
+    with w.store._connect(write=True) as db:
+        backing = db.execute("select before_snapshot from graph_mutations").fetchone()[0]
+        db.execute("insert into graph_mutation_stage values ('interrupted')")
+        db.execute(
+            "insert into graph_mutation_append values (?,?,?)", ("interrupted", backing, "newedge")
+        )
+        db.execute("insert into graph_snapshot_edges values (?,?,?)", (backing, "newedge", "{}"))
+        db.execute("insert into graph_staging values ('expired','x',0,'a','x','{}',0)")
+    progress = cleanup(w, before=0, limit=1)
+    assert progress["more"]
+    with w.store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_mutation_append").fetchone()[0] == 1
+
+
 @pytest.fixture
 def graph(tmp_path):
     workspace = GraphWorkspace(GraphStore.open(tmp_path, GraphScope("user", "editor", "project")))

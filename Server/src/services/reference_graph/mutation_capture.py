@@ -110,6 +110,8 @@ def cleanup_page(workspace, db, gate, limit):
     ).fetchone()
     if not stage and not repairs:
         return 0, False
+    if limit <= 0:
+        return 0, True
     try:
         gate.enter_context(
             file_lock(workspace.store.path.with_suffix(".mutation.lock"), wait=False)
