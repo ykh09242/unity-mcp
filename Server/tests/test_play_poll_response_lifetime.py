@@ -1,14 +1,12 @@
 """Play readiness keeps only its deliverable observation charged and reachable."""
 
-from tests.timing import await_signal
+from tests.sdk_scenarios import run_sdk_scenario, sdk_scenario_host  # noqa: F401
+from tests.timing import await_signal, watchdog_timeout
 
 import asyncio
 from datetime import datetime, timezone
 import gc
 import os
-from pathlib import Path
-import subprocess
-import sys
 from types import SimpleNamespace
 from tests.transport_socket import JsonSocket
 from unittest.mock import AsyncMock
@@ -279,12 +277,10 @@ async def test_play_preserves_sibling_response_owned_by_same_request(polling):
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
 def test_sdk_cancel_releases_play_results(tmp_path, mode):
     # Existing integration tests replace SDK modules during collection: isolate real SDK.
-    source = r"""import asyncio, gc, sys
-from unittest.mock import patch
-sys.path[:0] = ["src", "tests"]
+    source = r"""import asyncio, gc
 from fastmcp import Client, FastMCP
 from pytest import MonkeyPatch
-import test_play_poll_response_lifetime as regression
+from tests import test_play_poll_response_lifetime as regression
 from transport.response_limit_middleware import ResponseLimitMiddleware
 
 async def scenario():
@@ -297,7 +293,7 @@ async def scenario():
         server.tool(regression.module.manage_editor)
         async with Client(server, mode=MODE) as client:
             call = asyncio.create_task(client.call_tool("manage_editor", {"action":"play", "wait_until":"first_frame"}))
-            await asyncio.wait_for(state.blocked.wait(), 2)
+            await regression.await_signal(state.blocked, "third SDK poll", timeout=regression.watchdog_timeout(2), producers=(call,))
             call.cancel()
             await asyncio.gather(call, return_exceptions=True)
             for _ in range(100):
@@ -317,12 +313,5 @@ asyncio.run(scenario())
         "APPDATA": str(tmp_path / "appdata"),
         "XDG_DATA_HOME": str(tmp_path / "data"),
     }
-    result = subprocess.run(
-        [sys.executable, "-c", source],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
+    result = run_sdk_scenario(source, env=env, timeout=watchdog_timeout())
     assert result.returncode == 0, result.stdout + result.stderr

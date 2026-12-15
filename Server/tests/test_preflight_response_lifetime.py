@@ -1,6 +1,6 @@
 """Canonical preflight observations use a separate response ownership scope."""
 
-from tests.timing import await_signal
+from tests.timing import await_signal, watchdog_timeout
 
 import asyncio
 from datetime import datetime, timezone
@@ -365,7 +365,7 @@ async def scenario():
                 async with Client(app, mode=MODE) as client:
                     call = asyncio.create_task(client.call_tool("manage_prefabs", {"action":"get_info", "prefab_path":"Assets/Fixture.prefab"}))
                     if CANCEL:
-                        await asyncio.wait_for(state.blocked.wait(), 2)
+                        await regression.await_signal(state.blocked, "third SDK poll", timeout=regression.watchdog_timeout(2), producers=(call,))
                         call.cancel()
                         await asyncio.gather(call, return_exceptions=True)
                         for _ in range(100):
@@ -391,6 +391,6 @@ asyncio.run(scenario())
     result = run_sdk_scenario(
         source,
         env=env,
-        timeout=20,
+        timeout=watchdog_timeout(),
     )
     assert result.returncode == 0, result.stdout + result.stderr
