@@ -178,7 +178,7 @@ def _asset_hashes(db, project, commit, paths):
             for name in (path, path + ".meta")
             if name in selected
         }
-        digests, guids, fields = {}, {}, {}
+        digests, guids, contents = {}, {}, {}
         try:
             with git.blobs(blobs) as results:
                 for name, data in results:
@@ -188,7 +188,9 @@ def _asset_hashes(db, project, commit, paths):
                         if len(ids) == 1:
                             guids[name[:-5]] = "asset:" + ids[0].decode()
                     else:
-                        fields[name] = serialized_slots(data)
+                        # Keep bounded raw blobs until all meta identities are known.
+                        # Expanding every nested YAML path in a batch can dwarf the blobs.
+                        contents[name] = data
         except ValueError as error:
             if not str(error).startswith("candidate_draft_source_byte_limit") or len(batch) <= 4:
                 raise
@@ -206,7 +208,7 @@ def _asset_hashes(db, project, commit, paths):
                 )
                 db.executemany(
                     "INSERT INTO slots VALUES (?,?,?,?)",
-                    ((node, *slot) for slot in fields[path]),
+                    ((node, *slot) for slot in serialized_slots(contents.pop(path))),
                 )
 
 

@@ -25,6 +25,38 @@ def test_property_locator_preserves_unity_segments():
     assert _property_path([*owner, "ambiguous.name"]) is None
 
 
+def test_slot_expansion_lifetime_is_one_asset(monkeypatch, tmp_path):
+    import sqlite3
+    from contextlib import closing, nullcontext
+    from services.verification import dependency_scan as scan
+
+    paths = [f"Assets/{i}.asset" for i in range(32)]
+    blobs = {p: b"body" for p in paths}
+    blobs.update({p + ".meta": f"guid: {i + 1:032x}\n".encode() for i, p in enumerate(paths)})
+    monkeypatch.setattr(
+        scan, "_blob_ids", lambda git, commit, names: dict.fromkeys(names, "0" * 40)
+    )
+    monkeypatch.setattr(
+        scan._Git,
+        "blobs",
+        lambda git, selected: nullcontext(((p, blobs[p]) for p in sorted(selected))),
+    )
+    expanded = []
+    with closing(sqlite3.connect(":memory:")) as db:
+        scan._setup(db)
+        scan._initialize(db)
+
+        def parse(data):
+            assert data == b"body"
+            assert db.execute("SELECT count(*) FROM slots").fetchone()[0] == len(expanded)
+            expanded.append(data)
+            return [("field", "asset:" + "a" * 32, "1")]
+
+        monkeypatch.setattr(scan, "serialized_slots", parse)
+        scan._asset_hashes(db, tmp_path, "b" * 40, paths)
+        assert db.execute("SELECT count(*) FROM slots").fetchone()[0] == len(paths)
+
+
 def _assets(project, paths):
     (project / "Assets").mkdir(parents=True)
     git(project, "init")
