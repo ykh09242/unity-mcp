@@ -238,3 +238,25 @@ def test_save_upgrade_verdict_uses_fresh_processes_and_disk_state(
         assert runs["candidate"]["state_status"] == "passed"
     else:
         assert runs["candidate"]["status"] == runs["restart"]["status"] == "failed"
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_invalid_committed_reference_stops_pair_before_launch(
+    review, tmp_path, monkeypatch, upgrade
+):
+    from tests.test_verification_reproduce import run
+    from services.verification import reproduce
+
+    review[-1]["serialized_references"][0]["field"] = "InvalidCurve"
+    monkeypatch.setattr(reproduce, "run_player", lambda *args: pytest.fail("unexpected launch"))
+    if upgrade:
+        manifest, pin = _prepare_upgrade(review)
+        output = tmp_path / "evidence"
+        code = invoke(
+            "save-upgrade", review[0], "--manifest", manifest, "--sha256", pin, "--output", output
+        ).exit_code
+        report = json.loads((output / "save-upgrade.json").read_bytes())
+    else:
+        code, report = run(review, tmp_path)
+    assert code == 2 and not report["runs"]
+    assert "serialized_reference_mismatch" in report["reason"]

@@ -43,7 +43,14 @@ def review(tmp_path, registered, monkeypatch):
     root = tmp_path / "registrations"
     pair = {"schema_version": 1, "kind": "verification_player_pair", "scenario": "wind-cycle"}
     dependency = project / "Assets/WindCurve.asset"
-    dependency.write_bytes(b"curve")
+    dependency.write_bytes(
+        b"%YAML 1.1\r\n--- !u!114 &7\r\nMonoBehaviour:\r\n"
+        b"  Curve: {fileID: 72, guid: 00000000000000000000000000000004, type: 3}\r\n"
+        b"  InvalidCurve: {fileID: 72, guid: 00000000000000000000000000000004, type: 99}\r\n"
+    )
+    pair["serialized_references"] = [
+        {"source": "Assets/WindCurve.asset", "target": "Assets/WindCurve.asset", "field": "Curve"}
+    ]
     metadata = project / "Assets/WindCurve.asset.meta"
     metadata.write_bytes(b"guid: 00000000000000000000000000000004\n")
     additions = {

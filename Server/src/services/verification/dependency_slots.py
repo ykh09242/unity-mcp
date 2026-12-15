@@ -10,9 +10,13 @@ _HEADER = re.compile(rb"(?m)^--- !u!(\d+) &(-?\d+)(?: stripped)?\r?$")
 _GUID = re.compile(r"[0-9a-fA-F]{32}")
 
 
-def serialized_slots(data):
+def serialized_slots(data, *, required_fields=None):
     """Return field paths scoped to Unity class/local file ID. Ambiguity yields no claim."""
-    if len(data) > 512 * 1024 or b"guid:" not in data or not data.startswith(b"%YAML "):
+    # Pair admission already bounds each Git blob. Keep the smaller default for
+    # broad change analysis; a pair extracts only the explicitly named fields.
+    limit = 512 * 1024 if required_fields is None else 4 * 1024 * 1024
+    matched = set()
+    if len(data) > limit or b"guid:" not in data or not data.startswith(b"%YAML "):
         return []
     headers = list(_HEADER.finditer(data))
     seen_objects = set()
@@ -31,6 +35,10 @@ def serialized_slots(data):
             )
         except (yaml.YAMLError, UnicodeError, RecursionError):
             return []
+        if required_fields is not None and (
+            not isinstance(tree, MappingNode) or len(tree.value) != 1
+        ):
+            return []
         pending = [(tree, obj)]
         seen = set()
         while pending:
@@ -42,9 +50,26 @@ def serialized_slots(data):
                 fields = {k.value: v for k, v in node.value if isinstance(k, ScalarNode)}
                 if len(fields) != len(node.value) or any(len(k) > 256 for k in fields):
                     return []
+                if required_fields is not None and len(path) == 3:
+                    for key, value in node.value:
+                        if key.value not in required_fields:
+                            continue
+                        # A reproduction claim addresses exactly one plain top-level
+                        # field, even across multiple objects in a scene.
+                        if (
+                            key.value in matched
+                            or key.style
+                            or key.start_mark.column != 2
+                            or not isinstance(value, MappingNode)
+                            or not value.flow_style
+                            or value.end_mark.line != key.start_mark.line
+                        ):
+                            return []
+                        matched.add(key.value)
                 guid, file_id, kind = fields.get("guid"), fields.get("fileID"), fields.get("type")
                 if (
-                    set(fields) == {"fileID", "guid", "type"}
+                    (required_fields is None or (len(path) == 4 and path[-1] in matched))
+                    and set(fields) == {"fileID", "guid", "type"}
                     and isinstance(kind, ScalarNode)
                     and kind.value in {"0", "1", "2", "3"}
                     and isinstance(guid, ScalarNode)

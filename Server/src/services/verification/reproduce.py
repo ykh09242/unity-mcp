@@ -14,6 +14,7 @@ from cli.utils.play_scenario_player import run_player
 from models.play_scenarios import JobId, ScenarioName
 from models.script_quality import QualityOptions
 from services.verification.checkout_diagnostics import CheckoutDivergence, CheckoutInputs
+from services.verification.dependency_slots import serialized_slots
 from services.verification.git_draft import _Git, _blob_ids, _snapshot
 from services.verification.input_chunks import (
     Digest,
@@ -178,30 +179,36 @@ def _serialized_references(git, blobs, assets, references):
         return []
     if any(ref.source not in blobs or ref.target not in assets for ref in references):
         raise ValueError("reproduction_serialized_reference_inputs_required")
-    with git.blobs({ref.source: blobs[ref.source] for ref in references}) as files:
-        documents = dict(files)
+    requested = {}
+    for ref in references:
+        requested.setdefault(ref.source, set()).add(ref.field)
+    fields = {}
+    with git.blobs({path: blobs[path] for path in requested}) as files:
+        for path, body in files:
+            # The pair format requires Unity's canonical single-line spelling
+            # in addition to the typed, unique YAML slot used by change analysis.
+            if not re.match(rb"%YAML 1\.1\r?\n", body):
+                raise ValueError("reproduction_serialized_reference_mismatch: " + path)
+            for key, target, local_id in serialized_slots(body, required_fields=requested[path]):
+                name = json.loads(key)[-1]
+                guid = target.removeprefix("asset:")
+                line = (
+                    rb"^  "
+                    + name.encode()
+                    + rb": \{fileID: "
+                    + local_id.encode()
+                    + rb", guid: "
+                    + guid.encode()
+                    + rb", type: [0-3]\}\r?$"
+                )
+                if re.search(line, body, re.MULTILINE):
+                    fields[path, name] = (guid, local_id)
     observed = []
     for ref in references:
-        # Unity text serialization writes top-level fields exactly two spaces in.
-        # Require one reference and a nonzero fileID in this admitted scene or asset.
-        pattern = (
-            rb"^  "
-            + ref.field.encode()
-            + rb": \{fileID: (-?[0-9]{1,20}), guid: ([0-9a-f]{32}), type: [0-9]+\}\r?$"
-        )
-        body = documents[ref.source]
-        hits = re.findall(pattern, body, re.MULTILINE)
-        if (
-            not body.startswith(b"%YAML 1.1")
-            or len(re.findall(rb"^  " + ref.field.encode() + rb":", body, re.MULTILINE)) != 1
-            or len(hits) != 1
-            or int(hits[0][0]) == 0
-            or hits[0][1].decode() != assets[ref.target]
-        ):
+        target = fields.get((ref.source, ref.field))
+        if target is None or target[0] != assets[ref.target]:
             raise ValueError("reproduction_serialized_reference_mismatch: " + ref.source)
-        observed.append(
-            {**ref.model_dump(), "guid": assets[ref.target], "file_id": hits[0][0].decode()}
-        )
+        observed.append({**ref.model_dump(), "guid": target[0], "file_id": target[1]})
     return observed
 
 

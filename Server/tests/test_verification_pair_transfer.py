@@ -86,6 +86,7 @@ def native_stamp(project, package, source, row):
     "fault",
     [
         None,
+        "invalid-reference",
         "wrong-closure",
         "mixed-capture",
         "tampered-build",
@@ -163,11 +164,17 @@ def test_capture_and_pack_real_files_in_fresh_directories(review, tmp_path, monk
             / "TestProjects/UnityMCPTests/Verification/prefab-pair-expectations.json"
         ).read_bytes()
     )
+    spec = {s: maintained[s] for s in reproduce.SIDES}
+    spec["serialized_references"] = pair["serialized_references"]
+    if fault == "invalid-reference":
+        spec["serialized_references"][0]["field"] = "InvalidCurve"
     write(
         expected,
-        {s: maintained[s] for s in reproduce.SIDES},
+        spec,
     )
     result = invoke("pack-pair", project, "--artifacts", destination, "--expectations", expected)
+    if fault == "invalid-reference":
+        assert "serialized_reference_mismatch" in result.output
     if fault:
         assert result.exit_code != 0 and not (destination / "pair.json").exists()
     else:
@@ -199,7 +206,14 @@ def test_serialized_reference_requires_committed_nonzero_reference_to_target(rev
     )
     for expected, body in (
         (True, data),
+        (True, data + b"#" + b" " * 524288),
         (False, data.replace(b"72", b"0")),
+        (False, data.replace(b"72", b"9223372036854775808")),
+        (False, data.replace(b"72", b"-9223372036854775809")),
+        (False, data.replace(b"type: 3", b"type: 99")),
+        (False, data.replace(b"Behaviour:", b"Behaviour: |")),
+        (False, data + b"  Curve: 1\n"),
+        (False, data + b'  "Curve": 1\n'),
         (False, data.replace(guid.encode(), b"9" * 32)),
     ):
         (project / source).write_bytes(body)
