@@ -88,6 +88,8 @@ namespace MCPForUnity.Editor.Tools
         {
             var suggestions = new List<string>();
             var cleanedInput = userInput.ToLowerInvariant().Replace(" ", "").Replace("-", "").Replace("_", "");
+            var inputWords = userInput.ToLowerInvariant().Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
+            int threshold = Math.Max(2, cleanedInput.Length / 4);
 
             foreach (var property in availableProperties)
             {
@@ -99,14 +101,13 @@ namespace MCPForUnity.Editor.Tools
                     continue;
                 }
 
-                var inputWords = userInput.ToLowerInvariant().Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
-                if (inputWords.All(word => cleanedProperty.Contains(word.ToLowerInvariant())))
+                if (inputWords.All(word => cleanedProperty.Contains(word)))
                 {
                     suggestions.Add(property);
                     continue;
                 }
 
-                if (LevenshteinDistance(cleanedInput, cleanedProperty) <= Math.Max(2, cleanedInput.Length / 4))
+                if (Math.Abs(cleanedInput.Length - cleanedProperty.Length) <= threshold && LevenshteinDistance(cleanedInput, cleanedProperty) <= threshold)
                 {
                     suggestions.Add(property);
                 }
@@ -125,23 +126,24 @@ namespace MCPForUnity.Editor.Tools
             if (string.IsNullOrEmpty(s2))
                 return s1.Length;
 
-            var matrix = new int[s1.Length + 1, s2.Length + 1];
-
-            for (int i = 0; i <= s1.Length; i++)
-                matrix[i, 0] = i;
+            if (s2.Length > s1.Length)
+                (s1, s2) = (s2, s1);
+            // Only the previous row and the left neighbor participate in the recurrence.
+            var row = new int[s2.Length + 1];
             for (int j = 0; j <= s2.Length; j++)
-                matrix[0, j] = j;
-
+                row[j] = j;
             for (int i = 1; i <= s1.Length; i++)
             {
+                int diagonal = row[0];
+                row[0] = i;
                 for (int j = 1; j <= s2.Length; j++)
                 {
-                    int cost = (s2[j - 1] == s1[i - 1]) ? 0 : 1;
-                    matrix[i, j] = Math.Min(Math.Min(matrix[i - 1, j] + 1, matrix[i, j - 1] + 1), matrix[i - 1, j - 1] + cost);
+                    int above = row[j];
+                    row[j] = Math.Min(Math.Min(above, row[j - 1]) + 1, diagonal + (s1[i - 1] == s2[j - 1] ? 0 : 1));
+                    diagonal = above;
                 }
             }
-
-            return matrix[s1.Length, s2.Length];
+            return row[s2.Length];
         }
     }
 }

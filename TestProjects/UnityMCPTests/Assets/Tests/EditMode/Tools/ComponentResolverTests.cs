@@ -8,6 +8,14 @@ namespace MCPForUnityTests.Editor.Tools
     public class ComponentResolverTests
     {
         [Test]
+        public void FuzzySuggestionsPreserveRankingAndRejectLongMisses()
+        {
+            var names = new System.Collections.Generic.List<string> { "color", "colorValue", "col", "colour" };
+            CollectionAssert.AreEqual(new[] { "color", "colour", "col" }, ComponentResolver.GetFuzzyPropertySuggestions("color", names));
+            Assert.IsEmpty(ComponentResolver.GetFuzzyPropertySuggestions(new string('q', 8192), names));
+        }
+
+        [Test]
         public void TryResolve_ReturnsTrue_ForBuiltInComponentShortName()
         {
             bool result = ComponentResolver.TryResolve("Transform", out Type type, out string error);
