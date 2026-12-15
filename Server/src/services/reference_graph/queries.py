@@ -24,6 +24,7 @@ from services.reference_graph.store import (
 )
 from services.reference_graph import path_proof, reclamation, snapshot_storage
 from services.reference_graph.response_budget import (
+    MAX_PAGE_BYTES,
     MAX_REPLAY_BYTES,
     GraphResponseTooLarge,
     PageBudget,
@@ -31,6 +32,10 @@ from services.reference_graph.response_budget import (
     require_response,
 )
 
+
+# Reserve space for the ID, version, timestamps and bounded_rows overhead.
+# A scalar may need six JSON bytes for each stored byte.
+_SNAPSHOT_NAME_BYTES = (MAX_PAGE_BYTES - 2048) // 6
 
 _SELECT = f"""SELECT e.*,o.state,n.present,n.path AS target_path,src.path AS source_path,
  c.published AS provenance FROM edges e JOIN sources s ON s.provider=e.provider
@@ -411,17 +416,6 @@ class GraphQueries:
                     "reason": "excluded_by_collection_policy",
                     "sources": self._sources(connection),
                 }
-            # Preserve snapshot-only stores with small reservations. Exact object paths
-            # install their indexes atomically when that feature is first used.
-            if (
-                objects
-                and connection.execute("SELECT version FROM graph_queries_schema").fetchone()[0] < 8
-            ):
-                _install_object_indexes(connection)
-                connection.execute(
-                    "CREATE TABLE IF NOT EXISTS graph_query_coarse(job TEXT NOT NULL,asset TEXT NOT NULL,PRIMARY KEY(job,asset))"
-                )
-                connection.execute("UPDATE graph_queries_schema SET version=8")
             job, replay, created = self._job(
                 connection,
                 "path" if target is not None else "impact",
@@ -444,6 +438,17 @@ class GraphQueries:
                     )
             if replay is not None:
                 return replay
+            # Preserve snapshot-only stores with small reservations. Exact object paths
+            # install their indexes atomically when that feature is first used.
+            if (
+                objects
+                and connection.execute("SELECT version FROM graph_queries_schema").fetchone()[0] < 8
+            ):
+                _install_object_indexes(connection)
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS graph_query_coarse(job TEXT NOT NULL,asset TEXT NOT NULL,PRIMARY KEY(job,asset))"
+                )
+                connection.execute("UPDATE graph_queries_schema SET version=8")
             start = _object_key(node, objects["node_file_id"]) if objects else node
             goal = _object_key(target, objects["target_file_id"]) if objects else target
             visited = job["visited"]
@@ -687,6 +692,10 @@ class GraphQueries:
         self._page_size(limit)
         if not isinstance(name, str):
             raise InvalidGraphRequest("Snapshot name must be a string")
+        if cursor is None and (
+            len(name) > _SNAPSHOT_NAME_BYTES or len(name.encode("utf-8")) > _SNAPSHOT_NAME_BYTES
+        ):
+            raise InvalidGraphRequest("Snapshot name exceeds the listing byte budget")
         if type(include_local_references) is not bool:
             raise InvalidGraphRequest("include_local_references must be a boolean")
         options = {"include_local_references": True} if include_local_references else {}
@@ -1047,18 +1056,26 @@ class GraphQueries:
 
     def snapshots(self, *, after: str = "", limit: int = 100) -> dict:
         with self.store._connect() as connection:
-            rows, next_after = self.store._id_page(
-                connection,
-                "SELECT s.id,s.name,s.revision,s.created,r.version FROM graph_snapshots s "
+            suffix = (
+                "s.revision,s.created,r.version FROM graph_snapshots s "
                 "LEFT JOIN graph_snapshot_refs r ON r.snapshot=s.id WHERE s.id>? "
-                "AND s.state='ready' AND s.visibility='user' ORDER BY s.id LIMIT ?",
-                after,
-                limit,
+                "AND s.state='ready' AND s.visibility='user' ORDER BY s.id LIMIT ?"
             )
+            try:
+                rows, next_after = self.store._id_page(
+                    connection, "SELECT s.id,s.name," + suffix, after, limit
+                )
+            except GraphResponseTooLarge:
+                # Older stores may contain a name that cannot fit even on its own.
+                # Recover just that identity without dropping names of other rows.
+                rows, next_after = self.store._id_page(
+                    connection, "SELECT s.id,NULL AS name," + suffix, after, 1
+                )
             return {
                 "snapshots": [
                     {
                         **{key: row[key] for key in ("id", "name", "revision", "created")},
+                        **({"name_omitted": True} if row["name"] is None else {}),
                         **snapshot_storage.capture_options(row["version"]),
                     }
                     for row in rows

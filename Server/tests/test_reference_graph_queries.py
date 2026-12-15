@@ -647,3 +647,53 @@ def test_exclusion_cannot_hide_invalid_or_stale_traversal_cursor(graph, path):
         page(cursor)
     with pytest.raises(query_module.InvalidGraphRequest):
         page("broken")
+
+
+def test_snapshot_listing_recovers_legacy_names_after_restart(graph, tmp_path):
+    store, queries = graph
+    bound = query_module._SNAPSHOT_NAME_BYTES
+    for name in ["x" * (bound + 1), "é" * (bound // 2 + 1)]:
+        with pytest.raises(ValueError, match="listing"):
+            queries.snapshot(name=name)
+    assert not queries.snapshots()["snapshots"]
+    name = "\n" * bound
+    identity = snapshot(queries, name)
+    assert queries.snapshots()["snapshots"][0]["name"] == name
+    second = snapshot(queries, "short")
+    with store._connect(write=True) as db:
+        db.execute("UPDATE graph_snapshots SET name=? WHERE id=?", ("x" * (bound + 1), identity))
+    assert queries.snapshots(after=second if second < identity else "", limit=1)["snapshots"][0][
+        "name"
+    ] == "x" * (bound + 1)
+    with store._connect(write=True) as db:
+        db.execute("UPDATE graph_snapshots SET name=? WHERE id=?", ("x" * 1500000, identity))
+    reopened = GraphQueries(GraphStore.open(tmp_path, GraphScope("user", "editor", "project")))
+    first = reopened.snapshots(limit=1)
+    last = reopened.snapshots(after=first["next_after"], limit=1)
+    rows = {row["id"]: row for page in (first, last) for row in page["snapshots"]}
+    assert rows[second]["name"] == "short" and rows[identity]["name"] is None
+    assert rows[identity]["name_omitted"] and last["next_after"] is None
+    assert reopened.delete_snapshot(identity)
+    assert [s["id"] for s in reopened.snapshots()["snapshots"]] == [second]
+
+
+def test_object_path_authenticates_cursor_before_building_indexes(graph, monkeypatch):
+    _, queries = graph
+    calls = []
+    original = query_module._install_object_indexes
+
+    def install(connection):
+        calls.append(True)
+        original(connection)
+
+    monkeypatch.setattr(query_module, "_install_object_indexes", install)
+    node = "asset:" + "a" * 32
+    for cursor in ("broken", "broken", None, "broken"):
+        if cursor:
+            with pytest.raises(ValueError, match="cursor"):
+                queries.path(node, node, node_file_id="1", target_file_id="2", cursor=cursor)
+            assert len(calls) <= 1
+        else:
+            assert not calls
+            queries.path(node, node, node_file_id="1", target_file_id="2")
+            assert len(calls) == 1
