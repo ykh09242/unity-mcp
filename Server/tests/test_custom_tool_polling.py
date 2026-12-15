@@ -389,7 +389,10 @@ def test_poll_observation_does_not_retain_large_replaced_payload(service):
 
 
 @pytest.mark.asyncio
-async def test_initial_dispatch_timeout_retains_caller_job_and_poll_action(service, monkeypatch):
+@pytest.mark.parametrize("caller", ["owned-job", "x" * 100000], ids=["owned", "oversized"])
+async def test_initial_dispatch_timeout_retains_caller_job_and_poll_action(
+    service, monkeypatch, caller
+):
     # Given: the caller already owns a job ID when the initial request times out.
     monkeypatch.setattr(
         service,
@@ -404,12 +407,29 @@ async def test_initial_dispatch_timeout_retains_caller_job_and_poll_action(servi
     monkeypatch.setattr(module, "send_with_unity_instance", send)
     # When: the initial dispatch expires without a response.
     result = await service.execute_tool(
-        "project", "build", "Project@hash", {"action": "start", "job_id": "owned-job"}
+        "project", "build", "Project@hash", {"action": "start", "job_id": caller}
     )
     # Then: recovery still addresses the caller's known job and never restarts it.
     assert result.hint == "inspect_state_before_retry"
+    if len(caller) > 256:
+        assert result.data == {"reason": "invalid_custom_job_id", "started": None}
+        send.assert_awaited_once()
+        return
     assert result.data["job_id"] == "owned-job"
     assert result.data["poll_action"] == "inspect"
     assert result.data["next_action"] == "poll_same_job"
     send.assert_awaited_once()
     assert service._active_polls == 0
+
+
+@pytest.mark.asyncio
+async def test_late_start_response_cannot_escape_job_id_bound(service):
+    result = await service._poll_until_complete(
+        "build",
+        "Project@hash",
+        {"action": "start"},
+        {"_mcp_status": "pending", "data": {"job_id": "x" * 100000}},
+        "inspect",
+        deadline=0.0,
+    )
+    assert result.data == {"reason": "invalid_custom_job_id", "started": True}

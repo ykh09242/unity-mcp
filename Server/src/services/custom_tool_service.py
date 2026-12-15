@@ -597,9 +597,28 @@ class CustomToolService:
             if user_count:
                 self._polls_by_user[user_id] = user_count
 
+    @staticmethod
+    def _poll_identity_error(identity, *, started: bool | None) -> MCPResponse | None:
+        # Only bounded identities may outlive a charged response, including a
+        # late start or an ambiguous timeout on the first request.
+        if identity is None or (
+            type(identity) is str and 1 <= len(identity) <= 256 and identity.strip()
+        ):
+            return None
+        return MCPResponse(
+            success=False,
+            message="Cannot safely poll this custom job identifier.",
+            hint="inspect_state_before_retry",
+            data={"reason": "invalid_custom_job_id", "started": started},
+        )
+
     def _poll_timeout(
-        self, tool_name: str, response, poll_params=None, last_observation=None
+        self, tool_name: str, response, poll_params=None, last_observation=None, *, started=None
     ) -> MCPResponse:
+        if poll_params is not None:
+            error = self._poll_identity_error(poll_params.get("job_id"), started=started)
+            if error is not None:
+                return error
         data = self._safe_response(response)
         if poll_params is not None:
             data = {
@@ -665,7 +684,9 @@ class CustomToolService:
             ):
                 data = initial_response.get("data")
                 job_id = data.get("job_id") if isinstance(data, dict) else None
-                if job_id is not None:
+                if job_id is not None and (
+                    type(job_id) is not str or len(job_id) > 256 or job_id.strip()
+                ):
                     poll_params["job_id"] = job_id
             job_id = None
 
@@ -715,20 +736,9 @@ class CustomToolService:
                             response, output_schema, poll_params.get("job_id")
                         )
 
-                    # This identity survives replacement of the charged response.
-                    # Keep the same limit as the detached schema diagnostic.
-                    identity = poll_params.get("job_id")
-                    if identity is not None and (
-                        type(identity) is not str
-                        or not 1 <= len(identity) <= 256
-                        or not identity.strip()
-                    ):
-                        return MCPResponse(
-                            success=False,
-                            message="Cannot safely poll this custom job identifier.",
-                            hint="inspect_state_before_retry",
-                            data={"reason": "invalid_custom_job_id", "started": started},
-                        )
+                    error = self._poll_identity_error(poll_params.get("job_id"), started=started)
+                    if error is not None:
+                        return error
 
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -779,7 +789,9 @@ class CustomToolService:
                             "message": f"Retrying after transient error: {exc}",
                         }
 
-                return self._poll_timeout(tool_name, response, poll_params, last_observation)
+                return self._poll_timeout(
+                    tool_name, response, poll_params, last_observation, started=started
+                )
             finally:
                 # Cancelled tasks may retain their traceback after this frame exits.
                 response = failure_data = last_observation = None
