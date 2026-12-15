@@ -99,7 +99,23 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             }
         }
 
+        private static readonly SemaphoreSlim ObservationGate = new(1, 1);
+
         internal static async Task<JObject> ObserveAsync(CancellationToken cancellation)
+        {
+            // Serialize both capture phases. One caller may be checking a different source token.
+            await ObservationGate.WaitAsync(cancellation);
+            try
+            {
+                return await ObserveOwnedAsync(cancellation);
+            }
+            finally
+            {
+                ObservationGate.Release();
+            }
+        }
+
+        private static async Task<JObject> ObserveOwnedAsync(CancellationToken cancellation)
         {
             if (EditorStateCache.GetActualIsCompiling() || EditorApplication.isUpdating || EditorStateCache.IsDomainReloadPending)
             {
@@ -108,15 +124,17 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 busy["reason"] = "editor_transition_in_progress";
                 return busy;
             }
+            var started = Ledger.Observation;
             var snapshot = await CaptureAsync(cancellation);
             cancellation.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(started, Ledger.Observation))
+                return Cached();
             if (Ledger.CompileId == null)
                 Ledger.ObserveSnapshot(snapshot);
             else
             {
                 CompilationJobTracker.ObserveNativeCompletion();
                 var query = CompilationJobTracker.Ledger.Query(Ledger.CompileId);
-                var summary = CompilationJobTracker.Ledger.Summary();
                 var observation = new CompileObservation
                 {
                     CompileId = Ledger.CompileId,
@@ -130,6 +148,8 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                     ReloadObserved = Domain != Ledger.RequestDomain,
                     Assemblies = await CaptureIdentitiesAsync(cancellation),
                 };
+                cancellation.ThrowIfCancellationRequested();
+                var summary = CompilationJobTracker.Ledger.Summary();
                 if ((long?)summary["generation"] != observation.Generation)
                 {
                     observation.Complete = false;
@@ -139,7 +159,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 }
                 if (EditorStateCache.GetActualIsCompiling() || EditorApplication.isUpdating || EditorStateCache.IsDomainReloadPending)
                     observation.Finished = false;
-                Ledger.ObserveCompilation(snapshot, observation);
+                Ledger.ObserveIfUnchanged(started, snapshot, observation);
             }
             Save();
             EditorStateCache.ForceUpdate("source_freshness_observed");
@@ -148,8 +168,9 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
 
         internal static async Task<bool> CheckAdmissionAsync(string sourceToken, CancellationToken cancellation)
         {
-            await ObserveAsync(cancellation);
-            return !EditorStateCache.GetActualIsCompiling()
+            var observed = await ObserveAsync(cancellation);
+            return (string)observed["status"] == "observed_current"
+                && !EditorStateCache.GetActualIsCompiling()
                 && !EditorApplication.isUpdating
                 && !EditorStateCache.IsDomainReloadPending
                 && Ledger.CheckAdmission(sourceToken);

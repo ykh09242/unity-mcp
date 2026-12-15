@@ -109,6 +109,10 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             Set("pending", "compilation_requested", snapshot);
         }
 
+        // Identity capture yields to the Editor. A newer request or invalidation owns the observation.
+        internal FreshnessObservation ObserveIfUnchanged(FreshnessObservation started, SourceSnapshot snapshot, CompileObservation compilation) =>
+            ReferenceEquals(started, Observation) ? ObserveCompilation(snapshot, compilation) : Observation;
+
         internal FreshnessObservation ObserveCompilation(SourceSnapshot snapshot, CompileObservation compilation)
         {
             if (!Owns(snapshot) || _before == null || compilation.CompileId != CompileId)

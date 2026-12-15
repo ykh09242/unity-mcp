@@ -339,6 +339,22 @@ namespace MCPForUnityTests.Editor.Services
             };
 
         [Test]
+        public void LaterInvalidationWinsOverPendingIdentityCapture()
+        {
+            var ledger = new SourceFreshnessLedger("project", "session");
+            ledger.BeginCompilation(Compilation().CompileId, Snapshot(), "domain");
+            var started = ledger.Observation;
+            ledger.Invalidate("compilation_started");
+            var invalidated = ledger.Observation;
+            Assert.AreSame(invalidated, ledger.ObserveIfUnchanged(started, Snapshot(), Compilation()));
+            Assert.IsFalse(ledger.CheckAdmission(Snapshot().Token));
+            ledger.BeginCompilation(Compilation().CompileId, Snapshot(), "next");
+            var next = ledger.Observation;
+            Assert.AreSame(next, ledger.ObserveIfUnchanged(started, Snapshot(), Compilation()));
+            Assert.AreEqual("observed_current", ledger.ObserveIfUnchanged(next, Snapshot(), Compilation()).Status);
+        }
+
+        [Test]
         public void CurrentRequiresStableInputsAttributedCompilationAndMatchingLoadedOutputs()
         {
             var ledger = new SourceFreshnessLedger("project", "session");
