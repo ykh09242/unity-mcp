@@ -86,7 +86,12 @@ def native_stamp(project, package, source, row):
     "fault",
     [
         None,
-        "invalid-reference",
+        "invalid-InvalidCurve",
+        "invalid-Zero",
+        "invalid-Huge",
+        "invalid-Text",
+        "invalid-Repeated",
+        "invalid-Quoted",
         "wrong-closure",
         "mixed-capture",
         "tampered-build",
@@ -166,14 +171,14 @@ def test_capture_and_pack_real_files_in_fresh_directories(review, tmp_path, monk
     )
     spec = {s: maintained[s] for s in reproduce.SIDES}
     spec["serialized_references"] = pair["serialized_references"]
-    if fault == "invalid-reference":
-        spec["serialized_references"][0]["field"] = "InvalidCurve"
+    if fault and fault.startswith("invalid-"):
+        spec["serialized_references"][0]["field"] = fault.split("-")[1]
     write(
         expected,
         spec,
     )
     result = invoke("pack-pair", project, "--artifacts", destination, "--expectations", expected)
-    if fault == "invalid-reference":
+    if fault and fault.startswith("invalid-"):
         assert "serialized_reference_mismatch" in result.output
     if fault:
         assert result.exit_code != 0 and not (destination / "pair.json").exists()
@@ -206,6 +211,13 @@ def test_serialized_reference_requires_committed_nonzero_reference_to_target(rev
     )
     for expected, body in (
         (True, data),
+        (True, data.replace(b"  Curve:", "  Title: 北風\n  Curve:".encode())),
+        (
+            False,
+            data.replace(b"72", b'"72"')
+            + b"--- !u!114 &8\nMonoBehaviour: |\n"
+            + data[data.index(b"  Curve:") :],
+        ),
         (True, data + b"#" + b" " * 524288),
         (False, data.replace(b"72", b"0")),
         (False, data.replace(b"72", b"9223372036854775808")),

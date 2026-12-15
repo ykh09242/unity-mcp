@@ -190,19 +190,7 @@ def _serialized_references(git, blobs, assets, references):
             if not re.match(rb"%YAML 1\.1\r?\n", body):
                 raise ValueError("reproduction_serialized_reference_mismatch: " + path)
             for key, target, local_id in serialized_slots(body, required_fields=requested[path]):
-                name = json.loads(key)[-1]
-                guid = target.removeprefix("asset:")
-                line = (
-                    rb"^  "
-                    + name.encode()
-                    + rb": \{fileID: "
-                    + local_id.encode()
-                    + rb", guid: "
-                    + guid.encode()
-                    + rb", type: [0-3]\}\r?$"
-                )
-                if re.search(line, body, re.MULTILINE):
-                    fields[path, name] = (guid, local_id)
+                fields[path, json.loads(key)[-1]] = (target.removeprefix("asset:"), local_id)
     observed = []
     for ref in references:
         target = fields.get((ref.source, ref.field))

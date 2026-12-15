@@ -260,13 +260,14 @@ def test_save_upgrade_verdict_uses_fresh_processes_and_disk_state(
 
 
 @pytest.mark.parametrize("upgrade", [False, True])
+@pytest.mark.parametrize("field", ["InvalidCurve", "Zero", "Huge", "Text", "Repeated", "Quoted"])
 def test_invalid_committed_reference_stops_pair_before_launch(
-    review, tmp_path, monkeypatch, upgrade
+    review, tmp_path, monkeypatch, upgrade, field
 ):
     from tests.test_verification_reproduce import run
     from services.verification import reproduce
 
-    review[-1]["serialized_references"][0]["field"] = "InvalidCurve"
+    review[-1]["serialized_references"][0]["field"] = field
     monkeypatch.setattr(reproduce, "run_player", lambda *args: pytest.fail("unexpected launch"))
     if upgrade:
         manifest, pin = _prepare_upgrade(review)

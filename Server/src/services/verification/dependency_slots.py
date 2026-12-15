@@ -8,6 +8,10 @@ from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 _HEADER = re.compile(rb"(?m)^--- !u!(\d+) &(-?\d+)(?: stripped)?\r?$")
 _GUID = re.compile(r"[0-9a-fA-F]{32}")
+_INLINE_REFERENCE = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]{0,127}: \{fileID: -?[1-9][0-9]{0,18}, guid: [0-9a-f]{32}, type: [0-3]\}\r?$",
+    re.MULTILINE,
+)
 
 
 def serialized_slots(data, *, required_fields=None):
@@ -30,9 +34,10 @@ def serialized_slots(data, *, required_fields=None):
         # Strip only the Unity tag/header. Compose scalar data without constructing
         # tagged objects. Reject aliases and duplicate keys instead of expanding them.
         try:
-            tree = yaml.compose(
-                data[header.end() : end], Loader=getattr(yaml, "CBaseLoader", yaml.BaseLoader)
-            )
+            document = data[header.end() : end]
+            if required_fields is not None:
+                document = document.decode("utf-8")
+            tree = yaml.compose(document, Loader=getattr(yaml, "CBaseLoader", yaml.BaseLoader))
         except (yaml.YAMLError, UnicodeError, RecursionError):
             return []
         if required_fields is not None and (
@@ -60,6 +65,9 @@ def serialized_slots(data, *, required_fields=None):
                             key.value in matched
                             or key.style
                             or key.start_mark.column != 2
+                            # Match exactly this node, never similar text from
+                            # another object or a YAML block scalar.
+                            or not _INLINE_REFERENCE.match(document, key.start_mark.index)
                             or not isinstance(value, MappingNode)
                             or not value.flow_style
                             or value.end_mark.line != key.start_mark.line
