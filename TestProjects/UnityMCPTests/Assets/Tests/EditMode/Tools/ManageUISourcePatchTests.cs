@@ -270,15 +270,95 @@ namespace MCPForUnityTests.Editor.Tools
         {
             string source =
                 "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\" xmlns:p=\"urn:fixture\">\n<ui:Label name='title' " + attr + "='Before' />\n</ui:UXML>";
-            string path = Create("uxml", source, import: false);
-            var preview = Send(Request(path, "#title", new JObject { ["text"] = "After" }));
+            string path = Create("uxml", source);
+            byte[] original = File.ReadAllBytes(Full(path));
+            byte[] metadata = File.ReadAllBytes(Full(path) + ".meta");
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            Assert.IsNotEmpty(guid);
+            var changes = new JObject { ["text"] = "After" };
+            var preview = Send(Request(path, "#title", changes));
             Assert.AreEqual(attr == "text", preview.Value<bool>("success"), preview.ToString());
-            if (preview.Value<bool>("success"))
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string hash = BitConverter.ToString(sha.ComputeHash(original)).Replace("-", "").ToLowerInvariant();
+            int imports = 0;
+            var previous = ManageUI.BeforeSourceImportForTests;
+            ManageUI.BeforeSourceImportForTests = _ => imports++;
+            try
             {
-                var reply = Send(Request(path, "#title", new JObject { ["text"] = "After" }, false, preview["data"].Value<string>("source_hash")));
-                Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+                var reply = Send(Request(path, "#title", changes, false, hash));
+                Assert.AreEqual(attr == "text", reply.Value<bool>("success"), reply.ToString());
+            }
+            finally
+            {
+                ManageUI.BeforeSourceImportForTests = previous;
+            }
+            Assert.AreEqual(attr == "text" ? 1 : 0, imports);
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+            if (attr != "text")
+            {
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(Full(path)));
+                CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Full(path) + ".meta"));
             }
             Assert.AreEqual(attr == "text" ? source.Replace("Before", "After") : source, File.ReadAllText(Full(path)));
+        }
+
+        [Test]
+        public void LargeUnchangedUxmlAttributeDoesNotHideTheRequestedValue()
+        {
+            string source =
+                "<ui:UXML xmlns:ui='UnityEngine.UIElements'><ui:Label name='title' tooltip='"
+                + new string('x', 5 * 1024 * 1024)
+                + "' text='Before' /></ui:UXML>";
+            string path = Create("uxml", source, import: false);
+            var result = Send(Request(path, "#title", new JObject { ["text"] = "After" }));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(source.IndexOf("Before", StringComparison.Ordinal), (int)result["data"]["changes"][0]["offset"]);
+            Assert.AreEqual(source, File.ReadAllText(Full(path)));
+            var applied = Send(Request(path, "#title", new JObject { ["text"] = "After" }, false, result["data"].Value<string>("source_hash")));
+            Assert.IsTrue(applied.Value<bool>("success"), applied.ToString());
+            Assert.AreEqual(source.Replace("Before", "After"), File.ReadAllText(Full(path)));
+        }
+
+        [TestCase("\n")]
+        [TestCase("\r\n")]
+        [TestCase("\r")]
+        public void UxmlUsesRawValueOffsetsAcrossMixedMarkup(string newline)
+        {
+            string source = string.Join(
+                newline,
+                new[]
+                {
+                    "<?xml version='1.0'?>",
+                    "<ui:UXML xmlns:ui='UnityEngine.UIElements' xmlns:p='urn:fixture'>",
+                    "<!-- <ui:Label name='title' text='ignored'/> -->",
+                    "<ui:Template><ui:Label name='other'/></ui:Template>",
+                    "<?ignored text='wrong'?> <![CDATA[<ui:Label name='title'/>]]>",
+                    "<ui:Label name='ti&#116;le' p:text='foreign' tooltip='long",
+                    "line' class='😀' text",
+                    " = \"Before &amp; More\"/>",
+                    "</ui:UXML>",
+                }
+            );
+            string path = Create("uxml", source, true, import: false);
+            var result = Send(Request(path, "#title", new JObject { ["text"] = "A\"B", ["class"] = "after" }));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            var edits = (JArray)result["data"]["changes"];
+            Assert.AreEqual("Before &amp; More", edits[0].Value<string>("before"));
+            Assert.AreEqual("A&quot;B", edits[0].Value<string>("after"));
+            Assert.AreEqual(source.IndexOf("Before", StringComparison.Ordinal), edits[0].Value<int>("offset"));
+            Assert.AreEqual(source.IndexOf("😀", StringComparison.Ordinal), edits[1].Value<int>("offset"));
+            Assert.AreEqual(source, File.ReadAllText(Full(path)));
+        }
+
+        [TestCase("<ui:Template><ui:Label name='title' text='Before'/></ui:Template>")]
+        [TestCase("<ui:Label name='title' text='Before'/><ui:Label>")]
+        public void UxmlValidatesOwnershipAndRemainderBeforeEditing(string body)
+        {
+            string path = Create("uxml", "<ui:UXML xmlns:ui='UnityEngine.UIElements'>" + body + "</ui:UXML>", import: false);
+            byte[] bytes = File.ReadAllBytes(Full(path));
+            var result = Send(Request(path, "#title", new JObject { ["text"] = "After" }));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
         }
     }
 }

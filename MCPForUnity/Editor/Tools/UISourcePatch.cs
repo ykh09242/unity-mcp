@@ -20,8 +20,6 @@ namespace MCPForUnity.Editor.Tools
         private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
         internal static Action BeforeCommitForTests;
 
-        private static MatchCollection Matches(string source, string pattern) => Regex.Matches(source, pattern, RegexOptions.CultureInvariant, RegexTimeout);
-
         private static bool IsMatch(string source, string pattern) => Regex.IsMatch(source, pattern, RegexOptions.CultureInvariant, RegexTimeout);
 
         private sealed class Edit
@@ -129,46 +127,97 @@ namespace MCPForUnity.Editor.Tools
             return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
         }
 
+        private static Dictionary<string, (int offset, string before, char quote)> UxmlAttributes(string source, string name, JObject changes)
+        {
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+            using var reader = XmlReader.Create(new StringReader(source), settings);
+            var result = new Dictionary<string, (int, string, char)>(StringComparer.Ordinal);
+            int templateDepth = -1;
+            bool selected = false;
+            // Read to EOF even after finding the owner. A duplicate or malformed tail invalidates the patch.
+            while (reader.Read())
+            {
+                if (reader.NodeType != XmlNodeType.Element)
+                    continue;
+                if (reader.Depth <= templateDepth)
+                    templateDepth = -1;
+                if (templateDepth < 0 && (reader.LocalName == "Instance" || reader.LocalName == "Template"))
+                    templateDepth = reader.Depth;
+                if (reader.GetAttribute("name") != name)
+                    continue;
+                if (selected)
+                    throw new ArgumentException("Source selector must match exactly one owned element.");
+                if (templateDepth >= 0)
+                    throw new ArgumentException("Template-owned source is unsupported; patch its explicit source asset instead.");
+                if (reader.NamespaceURI != "UnityEngine.UIElements")
+                    throw new ArgumentException("Only UnityEngine.UIElements source elements are supported.");
+                selected = true;
+
+                // Map the reader's attribute positions back to the original UTF-16 text.
+                // Never search decoded values or count line breaks in normalized XML.
+                int line = 1;
+                int start = 0;
+                while (reader.MoveToNextAttribute())
+                {
+                    string key = reader.Name;
+                    if (changes[key] == null)
+                        continue;
+                    result.Add(key, AttributeSpan(source, reader, ref line, ref start));
+                }
+                reader.MoveToElement();
+            }
+            if (!selected)
+                throw new ArgumentException("Source selector must match exactly one owned element.");
+            return result;
+        }
+
+        private static (int, string, char) AttributeSpan(string source, XmlReader reader, ref int line, ref int start)
+        {
+            string key = reader.Name;
+            if (reader is not IXmlLineInfo info || !info.HasLineInfo() || info.LineNumber < line || info.LinePosition < 1)
+                throw new ArgumentException("Cannot locate the UXML attribute in the original source.");
+            while (line < info.LineNumber && start < source.Length)
+            {
+                char c = source[start++];
+                if (c == '\r')
+                {
+                    if (start < source.Length && source[start] == '\n')
+                        start++;
+                    line++;
+                }
+                else if (c == '\n')
+                    line++;
+            }
+            int index = start + info.LinePosition - 1;
+            if (line != info.LineNumber || index > source.Length - key.Length || string.CompareOrdinal(source, index, key, 0, key.Length) != 0)
+                throw new ArgumentException("Cannot safely locate the complete UXML attribute name.");
+            index += key.Length;
+            while (index < source.Length && char.IsWhiteSpace(source[index]))
+                index++;
+            if (index >= source.Length || source[index++] != '=')
+                throw new ArgumentException("Cannot locate the UXML attribute assignment.");
+            while (index < source.Length && char.IsWhiteSpace(source[index]))
+                index++;
+            if (index >= source.Length || source[index] != reader.QuoteChar)
+                throw new ArgumentException("Cannot locate the UXML attribute quote.");
+            index++;
+            int end = source.IndexOf(reader.QuoteChar, index);
+            if (end < 0)
+                throw new ArgumentException("Cannot locate the UXML attribute value.");
+            return (index, source.Substring(index, end - index), reader.QuoteChar);
+        }
+
         private static List<Edit> Uxml(string source, string selector, JObject changes)
         {
             if (!IsMatch(selector, "\\A#[A-Za-z_][A-Za-z0-9_-]*\\z"))
                 throw new ArgumentException("UXML source_selector supports only #name.");
-            var document = new XmlDocument { XmlResolver = null };
-            using (var input = XmlReader.Create(new StringReader(source), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
-                document.Load(input);
-            var elements = document.SelectNodes("//*").Cast<XmlElement>().ToList();
-            var selected = elements.Where(e => e.GetAttribute("name") == selector.Substring(1)).ToList();
-            if (selected.Count != 1)
-                throw new ArgumentException("Source selector must match exactly one owned element.");
-            XmlElement element = selected[0];
-            for (XmlNode node = element; node is XmlElement; node = node.ParentNode)
-                if (node.LocalName == "Instance" || node.LocalName == "Template")
-                    throw new ArgumentException("Template-owned source is unsupported; patch its explicit source asset instead.");
-            if (element.NamespaceURI != "UnityEngine.UIElements")
-                throw new ArgumentException("Only UnityEngine.UIElements source elements are supported.");
-            // Full XML validation above establishes well-formedness. This lexer retains original
-            // attribute quotes/spacing/comments and maps opening tags to DOM document order.
-            const string tokens =
-                "<!--[\\s\\S]*?-->|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<\\?[\\s\\S]*?\\?>|</?[^<>\\\"']*(?:(?:\\\"[^\\\"]*\\\"|'[^']*')[^<>\\\"']*)*>";
-            var tags = Matches(source, tokens)
-                .Cast<Match>()
-                .Where(m => m.Value.Length > 1 && m.Value[1] != '!' && m.Value[1] != '?' && m.Value[1] != '/')
-                .ToList();
-            if (tags.Count != elements.Count)
-                throw new ArgumentException("Unsupported XML source structure.");
-            Match tag = tags[elements.IndexOf(element)];
-            var attributes = Matches(tag.Value, "(?:^|[ \\t\\r\\n])(?<name>[^\\s=/>]+)\\s*=\\s*(?<quote>[\\\"'])(?<value>[\\s\\S]*?)\\k<quote>")
-                .Cast<Match>()
-                .ToList();
-            if (!attributes.Select(m => m.Groups["name"].Value).SequenceEqual(element.Attributes.Cast<XmlAttribute>().Select(a => a.Name)))
-                throw new ArgumentException("Cannot safely locate the complete UXML attribute names.");
+            var attributes = UxmlAttributes(source, selector.Substring(1), changes);
             var edits = new List<Edit>();
             foreach (var property in changes.Properties())
             {
                 if (property.Name != "text" && property.Name != "tooltip" && property.Name != "class")
                     throw new ArgumentException("UXML patch supports existing text, tooltip and class attributes only.");
-                var attribute = attributes.SingleOrDefault(m => m.Groups["name"].Value == property.Name);
-                if (attribute == null || !element.HasAttribute(property.Name))
+                if (!attributes.TryGetValue(property.Name, out var attribute))
                     throw new ArgumentException("Attribute does not exist in the selected source element: " + property.Name);
                 string value = property.Value.Value<string>();
                 XmlConvert.VerifyXmlChars(value);
@@ -179,13 +228,12 @@ namespace MCPForUnity.Editor.Tools
                     .Replace("\r", "&#13;")
                     .Replace("\n", "&#10;")
                     .Replace("\t", "&#9;");
-                escaped = attribute.Groups["quote"].Value == "'" ? escaped.Replace("'", "&apos;") : escaped.Replace("\"", "&quot;");
-                Group span = attribute.Groups["value"];
+                escaped = attribute.quote == '\'' ? escaped.Replace("'", "&apos;") : escaped.Replace("\"", "&quot;");
                 edits.Add(
                     new Edit
                     {
-                        Offset = tag.Index + span.Index,
-                        Before = span.Value,
+                        Offset = attribute.offset,
+                        Before = attribute.before,
                         After = escaped,
                         Property = property.Name,
                     }
