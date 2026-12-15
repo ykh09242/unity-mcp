@@ -359,3 +359,49 @@ def test_unconfirmed_suite_start_still_cleans_up_only_the_submitted_id():
     )
     assert actions == [("suite_run", "mine"), ("suite_cancel", "mine")]
     assert report["client_error"] and report["status"] == "cancelled"
+
+
+def test_each_optional_job_wait_has_an_identity_contract():
+    """Require classification of new callers, including imported aliases."""
+    import ast
+    from pathlib import Path
+
+    from models.unity_response import JOB_COMMANDS
+
+    calls = {}
+    root = Path(__file__).resolve().parents[1] / "src"
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if "complete_job" not in source and "checked_job_receipt" not in source:
+            continue
+        tree = ast.parse(source)
+        aliases = {
+            alias.asname or alias.name: alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        symbols = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):
+                symbols.add(aliases.get(node.func.id, node.func.id))
+            elif isinstance(node.func, ast.Attribute):
+                symbols.add(node.func.attr)
+        if "complete_job" in symbols or "checked_job_receipt" in symbols:
+            calls[path.relative_to(root).as_posix()] = symbols
+
+    tools = {f"services/tools/{tool}.py" for tool in JOB_COMMANDS}
+    assert {name for name, keys in calls.items() if "checked_job_receipt" in keys} == tools | {
+        "cli/utils/connection.py",
+        "transport/http_routes.py",
+        "services/batch_member_checks.py",
+    }
+    test_guards = {
+        "services/tools/run_tests.py": "project_test_start",
+        "services/tools/cancel_test_job.py": "normalize_requested_job",
+    }
+    for name, keys in calls.items():
+        if "complete_job" in keys:
+            assert test_guards.get(name, "checked_job_receipt") in keys, name
