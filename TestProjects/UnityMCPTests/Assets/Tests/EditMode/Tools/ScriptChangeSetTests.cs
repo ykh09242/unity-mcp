@@ -412,8 +412,9 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(second, Bytes("Second"));
         }
 
-        [Test]
-        public void Recovery_NewDomainNeverRestoresOverChangedExternalBytes()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Recovery_NewDomainNeverRestoresOverChangedExternalBytes(bool missing)
         {
             // Given: an interrupted plan and an external write after its first confirmed commit.
             string id = Prepare();
@@ -421,13 +422,19 @@ namespace MCPForUnityTests.Editor.Tools
             Command("apply_change_set", id);
             byte[] approved = Bytes("First");
             byte[] external = new UTF8Encoding(false).GetBytes("class First { /* external */ }\n");
-            File.WriteAllBytes(Path.Combine(folder, "First.cs"), external);
+            if (missing)
+                File.Move(Path.Combine(folder, "First.cs"), Path.Combine(folder, "first.moved"));
+            else
+                File.WriteAllBytes(Path.Combine(folder, "First.cs"), external);
             SetSeam("_domainForTests", (Func<string>)(() => "second-domain"));
             // When: recovery is requested in the replacement domain.
             var response = Command("recover_change_set", id);
             // Then: it reports uncertainty and preserves the external source.
             Assert.AreEqual("uncertain", (string)response["data"]["files"][0]["state"]);
-            CollectionAssert.AreEqual(external, Bytes("First"));
+            if (missing)
+                Assert.IsFalse(File.Exists(Path.Combine(folder, "First.cs")));
+            else
+                CollectionAssert.AreEqual(external, Bytes("First"));
             File.WriteAllBytes(Path.Combine(folder, "First.cs"), approved);
             Assert.IsFalse(Command("recover_change_set", id).Value<bool>("success"));
             CollectionAssert.AreEqual(approved, Bytes("First"));

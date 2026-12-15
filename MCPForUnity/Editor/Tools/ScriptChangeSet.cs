@@ -466,6 +466,11 @@ namespace MCPForUnity.Editor.Tools
                     {
                         changed = MetaDigest(entry.Path) != entry.Meta || AtomicAssetFile.DigestFile(Target(entry)) != entry.Candidate;
                     }
+                    catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        // A later file at the same path may belong to a different writer.
+                        changed = true;
+                    }
                     catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidOperationException or Refusal)
                     {
                         changed = false;
