@@ -516,6 +516,81 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void SingleCameraCancellationStopsBeforePublication(bool cameraTool, bool positioned)
+        {
+            using var cancel = new CancellationTokenSource();
+            var go = new GameObject("CancelCapture_" + Guid.NewGuid().ToString("N"));
+            var camera = go.AddComponent<Camera>();
+            string folder = "Assets/" + go.name;
+            int renders = 0;
+            using var subscription = new CameraRenderSubscription(CameraRenderSubscription.Stage.AfterRendering, c =>
+            {
+                if (c != null && (positioned ? c.name == "__MCP_PositionedCapture_Temp__" : c == camera))
+                {
+                    renders++;
+                    cancel.Cancel();
+                }
+            });
+            try
+            {
+                var command = new JObject
+                {
+                    ["action"] = "screenshot",
+                    ["maxResolution"] = 32,
+                    ["outputFolder"] = folder,
+                };
+                if (positioned)
+                    command["viewPosition"] = new JArray(0, 1, -10);
+                else
+                    command["camera"] = go.name;
+                Assert.Throws<OperationCanceledException>(() =>
+                {
+                    if (cameraTool)
+                        ManageCamera.HandleCommand(command, cancel.Token);
+                    else
+                        ManageScene.HandleCommand(command, cancel.Token);
+                });
+                Assert.AreEqual(1, renders);
+                Assert.IsNull(camera.targetTexture);
+                Assert.IsFalse(Directory.Exists(folder));
+                Assert.IsNull(GameObject.Find("__MCP_PositionedCapture_Temp__"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                if (Directory.Exists(folder))
+                    UnityEditor.AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
+        public void SurroundRejectsOrbitInputsBeforeRendering()
+        {
+            int renders = 0;
+            using var hook = new CameraRenderSubscription(CameraRenderSubscription.Stage.AfterRendering, _ => renders++);
+            var cmd = new JObject
+            {
+                ["action"] = "screenshot_multiview",
+                ["batch"] = "orbit",
+                ["viewTarget"] = new JArray(0, 0, 0),
+                ["maxResolution"] = 32,
+            };
+            var error = JObject.FromObject(ManageCamera.HandleCommand(cmd));
+            Assert.IsFalse(error.Value<bool>("success"));
+            CollectionAssert.Contains((JArray)error["data"]["ignored"], new JValue("batch"));
+            cmd["action"] = "screenshot";
+            cmd["batch"] = "surround";
+            cmd["orbitAngles"] = 2;
+            error = JObject.FromObject(ManageScene.HandleCommand(cmd));
+            Assert.IsFalse(error.Value<bool>("success"));
+            CollectionAssert.Contains((JArray)error["data"]["ignored"], new JValue("orbitAngles"));
+            Assert.AreEqual(0, renders);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void PublicOrdinaryBatchReturnsDecodableContactSheet(bool surround)
@@ -526,9 +601,12 @@ namespace MCPForUnityTests.Editor.Tools
                 ["batch"] = surround ? "surround" : "orbit",
                 ["viewTarget"] = new JArray(0, 0, 0),
                 ["maxResolution"] = 32,
-                ["orbitAngles"] = 2,
-                ["orbitElevations"] = new JArray(0),
             };
+            if (!surround)
+            {
+                command["orbitAngles"] = 2;
+                command["orbitElevations"] = new JArray(0);
+            }
             var response = JObject.FromObject(ManageScene.HandleCommand(command));
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());
             var data = response["data"];
@@ -664,7 +742,7 @@ namespace MCPForUnityTests.Editor.Tools
                 var command = new JObject
                 {
                     ["action"] = cameraTool ? "screenshot_multiview" : "screenshot",
-                    ["batch"] = "orbit",
+                    ["batch"] = cameraTool ? "surround" : "orbit",
                     ["viewTarget"] = new JArray(0, 0, 0),
                     ["maxResolution"] = 32,
                 };

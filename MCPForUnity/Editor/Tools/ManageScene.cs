@@ -960,7 +960,7 @@ namespace MCPForUnity.Editor.Tools
                 // Positioned view-based capture (creates temp camera at view_position, aimed at view_target)
                 if ((cmd.viewTarget != null && cmd.viewTarget.Type != JTokenType.Null) || cmd.viewPosition.HasValue)
                 {
-                    return CapturePositionedScreenshot(cmd);
+                    return CapturePositionedScreenshot(cmd, cancellationToken);
                 }
 
                 // Batch mode warning
@@ -988,6 +988,7 @@ namespace MCPForUnity.Editor.Tools
                     string folderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
                     ScreenshotCaptureResult result = ScreenshotUtility.CaptureFromCameraToProjectFolder(
                         targetCamera,
+                        cancellationToken,
                         fileName,
                         resolvedSuperSize,
                         ensureUniqueFileName: true,
@@ -1620,7 +1621,7 @@ namespace MCPForUnity.Editor.Tools
         /// Returns inline base64 PNG and also saves the image to the resolved screenshot folder
         /// (caller's <c>output_folder</c> override -> <c>ScreenshotPreferences.DefaultFolder</c> -> built-in <c>Assets/Screenshots</c>).
         /// </summary>
-        private static object CapturePositionedScreenshot(SceneCommand cmd)
+        private static object CapturePositionedScreenshot(SceneCommand cmd, CancellationToken cancellationToken)
         {
             try
             {
@@ -1678,7 +1679,7 @@ namespace MCPForUnity.Editor.Tools
                     else if (targetPos.HasValue)
                         tempCam.transform.LookAt(targetPos.Value);
 
-                    var (b64, w, h) = ScreenshotUtility.RenderCameraToBase64(tempCam, maxRes);
+                    var (b64, w, h) = ScreenshotUtility.RenderCameraToBase64(tempCam, maxRes, cancellationToken);
 
                     // Resolve output folder (per-call override → user pref → built-in default).
                     string resolvedFolderSpec = ScreenshotPreferences.Resolve(cmd.outputFolder);
@@ -1693,6 +1694,7 @@ namespace MCPForUnity.Editor.Tools
                     }
                     string fullPath = output.FullPath;
                     byte[] pngBytes = System.Convert.FromBase64String(b64);
+                    cancellationToken.ThrowIfCancellationRequested();
                     ScreenshotFileUtility.WriteCaptureBytes(fullPath, pngBytes);
 
                     string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, "..")).Replace('\\', '/');
@@ -1724,6 +1726,10 @@ namespace MCPForUnity.Editor.Tools
                 {
                     UnityEngine.Object.DestroyImmediate(tempGo);
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception e)
             {

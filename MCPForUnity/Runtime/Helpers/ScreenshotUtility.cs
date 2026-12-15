@@ -633,11 +633,16 @@ namespace MCPForUnity.Runtime.Helpers
         /// Renders a camera to a Texture2D without saving to disk. Used for multi-angle captures.
         /// Returns the base64-encoded PNG, downscaled to fit within <paramref name="maxResolution"/>.
         /// </summary>
-        public static (string base64, int width, int height) RenderCameraToBase64(Camera camera, int maxResolution = 640)
+        public static (string base64, int width, int height) RenderCameraToBase64(Camera camera, int maxResolution = 640) =>
+            RenderCameraToBase64(camera, maxResolution, CancellationToken.None);
+
+        public static (string base64, int width, int height) RenderCameraToBase64(Camera camera, int maxResolution, CancellationToken cancellationToken)
         {
-            Texture2D texture = RenderCameraToTexture(camera, maxResolution);
+            cancellationToken.ThrowIfCancellationRequested();
+            Texture2D texture = RenderCameraToTextureCore(camera, maxResolution, null, false, cancellationToken);
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 return (Convert.ToBase64String(texture.EncodeToPNG()), texture.width, texture.height);
             }
             finally
@@ -668,7 +673,13 @@ namespace MCPForUnity.Runtime.Helpers
             return RenderCameraToTextureCore(camera, maxResolution, budget, true);
         }
 
-        private static Texture2D RenderCameraToTextureCore(Camera camera, int maxResolution, CaptureBatchBudget budget, bool renderTile)
+        private static Texture2D RenderCameraToTextureCore(
+            Camera camera,
+            int maxResolution,
+            CaptureBatchBudget budget,
+            bool renderTile,
+            CancellationToken cancellationToken = default
+        )
         {
             if (camera == null)
                 throw new ArgumentNullException(nameof(camera));
@@ -694,7 +705,9 @@ namespace MCPForUnity.Runtime.Helpers
                 if (renderTile)
                     camera.projectionMatrix = projection; // Preserve framing despite integer tile-aspect rounding.
                 budget?.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 camera.Render();
+                cancellationToken.ThrowIfCancellationRequested();
                 budget?.ThrowIfCancellationRequested();
                 if (budget != null && (camera.targetTexture != rt || rt.width != renderWidth || rt.height != renderHeight))
                     throw new InvalidOperationException("Capture render target changed during rendering.");
