@@ -3,55 +3,42 @@
 from hashlib import sha256
 
 from cli.utils.play_scenario_player import PROCESS_LOG_LIMIT, REPORT_LIMIT
-from models.play_scenarios import PlayScenario, normalize_native_definition
+from cli.utils.play_scenario_iterations import validate_single_run_steps
 from services.verification.input_chunks import SourceSample
 from unity_mcp_evidence.play_scenario_report_json import parse_report
 from services.verification.player_runner import _state_result
 
 
-def validate_pair_steps(raw, scenario, *, admitted):
-    """Match the single iteration requested by execute_pair to CreatePendingSteps."""
-    definition = PlayScenario.model_validate(normalize_native_definition(raw.get("scenario")))
-    if (
-        definition.name != scenario
-        or admitted != definition
-        or type(raw.get("repeat_count")) is not int
-        or raw["repeat_count"] != 1
-    ):
-        raise ValueError("reproduction_native_definition_mismatch")
-    stages = (
-        ("setup", definition.setup_steps),
-        ("main", definition.steps),
-        ("cleanup", definition.cleanup_steps),
+def checkpoint_result(raw, rows, *, checkpoint, action, status):
+    """Recompute reachability and expected outcome from the native timeline."""
+    steps = [row for row in rows if row["stage"] == "main"]
+    checkpoints = [
+        index
+        for index, row in enumerate(steps)
+        if row.get("name") == checkpoint and row.get("action") == action
+    ]
+    expected_exit = 0 if status == "succeeded" else 1
+    expected_step = "passed" if status == "succeeded" else status
+    checkpoint_index = checkpoints[0] if len(checkpoints) == 1 else None
+    checkpoint_status = None if checkpoint_index is None else steps[checkpoint_index].get("status")
+    checkpoint_reached = (
+        checkpoint_status in {"passed", "failed", "timed_out"}
+        and all(row.get("status") == "passed" for row in steps[:checkpoint_index])
+        and all(row.get("status") == "passed" for row in rows if row["stage"] == "setup")
     )
-    rows = raw.get("steps")
-    if not isinstance(rows, list) or len(rows) != sum(len(group) for _, group in stages):
-        raise ValueError("reproduction_native_steps_unavailable")
-    pending = iter(rows)
-    stopped = False
-    for stage, group in stages:
-        # Cleanup can still execute after a failed setup or main action.
-        if stage == "cleanup":
-            stopped = False
-        for index, step in enumerate(group):
-            row = next(pending)
-            if (
-                not isinstance(row, dict)
-                or row.get("stage") != stage
-                or type(row.get("iteration")) is not int
-                or row["iteration"] != 1
-                or type(row.get("step_index")) is not int
-                or row["step_index"] != index
-                or row.get("name") != step.name
-                or row.get("action") != step.action
-                or row.get("status") not in ("passed", "failed", "timed_out", "skipped")
-                or (raw.get("status") == "succeeded" and row["status"] != "passed")
-                or (stopped and row["status"] != "skipped")
-            ):
-                raise ValueError("reproduction_native_steps_unavailable")
-            if row["status"] == "skipped" or (stage != "cleanup" and row["status"] != "passed"):
-                stopped = True
-    return rows
+    checkpoint_matched = (
+        raw.get("status") == status
+        and type(raw.get("exit_code")) is int
+        and raw.get("exit_code") == expected_exit
+        and checkpoint_reached
+        and checkpoint_status == expected_step
+        and all(
+            row.get("status") in {"passed", "skipped"}
+            for row in rows
+            if row is not steps[checkpoint_index]
+        )
+    )
+    return checkpoint_reached, checkpoint_status, checkpoint_matched
 
 
 def evaluate_native(outcome, output, pair, side, job, *, expectation, save_upgrade):
@@ -102,13 +89,9 @@ def evaluate_native(outcome, output, pair, side, job, *, expectation, save_upgra
         or evidence.get("build_id") != side.build_id
     ):
         raise ValueError("reproduction_native_identity_or_finalization_mismatch")
-    rows = validate_pair_steps(raw, pair.scenario, admitted=outcome.admitted_definition)
-    steps = [row for row in rows if row["stage"] == "main"]
-    checkpoints = [
-        index
-        for index, row in enumerate(steps)
-        if row.get("name") == expectation.checkpoint and row.get("action") == expectation.action
-    ]
+    if outcome.admitted_definition is None or outcome.admitted_definition.name != pair.scenario:
+        raise ValueError("reproduction_native_definition_mismatch")
+    rows = validate_single_run_steps(raw, outcome.admitted_definition)
     try:
         state, observed = _state_result(native, expectation.state)
     except (OSError, ValueError) as error:
@@ -118,25 +101,12 @@ def evaluate_native(outcome, output, pair, side, job, *, expectation, save_upgra
     sample.finish()
     if state == "incomplete" and not save_upgrade:
         raise ValueError("reproduction_state_observation_incomplete: " + observed["reason"])
-    expected_exit = 0 if expectation.status == "succeeded" else 1
-    expected_step = "passed" if expectation.status == "succeeded" else expectation.status
-    checkpoint_index = checkpoints[0] if len(checkpoints) == 1 else None
-    checkpoint_status = None if checkpoint_index is None else steps[checkpoint_index].get("status")
-    checkpoint_reached = (
-        checkpoint_status in {"passed", "failed", "timed_out"}
-        and all(row.get("status") == "passed" for row in steps[:checkpoint_index])
-        and all(row.get("status") == "passed" for row in rows if row["stage"] == "setup")
-    )
-    checkpoint_matched = (
-        raw.get("status") == expectation.status
-        and raw.get("exit_code") == expected_exit
-        and checkpoint_reached
-        and checkpoint_status == expected_step
-        and all(
-            row.get("status") in {"passed", "skipped"}
-            for row in rows
-            if row is not steps[checkpoint_index]
-        )
+    checkpoint_reached, checkpoint_status, checkpoint_matched = checkpoint_result(
+        raw,
+        rows,
+        checkpoint=expectation.checkpoint,
+        action=expectation.action,
+        status=expectation.status,
     )
     return {
         "matched": checkpoint_matched and state == "passed",

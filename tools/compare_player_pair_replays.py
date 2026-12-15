@@ -9,7 +9,8 @@ import re
 from cli.utils.play_scenario_analysis_io import read_bytes, write_new
 from cli.utils.play_scenario_player import PROCESS_LOG_LIMIT, REPORT_LIMIT
 from models.play_scenarios import PlayScenario, normalize_native_definition
-from services.verification.reproduction_verdict import validate_pair_steps
+from services.verification.reproduction_verdict import checkpoint_result
+from cli.utils.play_scenario_iterations import validate_single_run_steps
 from unity_mcp_evidence.play_scenario_report_json import parse_report
 from services.verification.player_candidate import StateCheck
 from services.verification.player_runner import _state_result
@@ -73,7 +74,22 @@ def _receipt(directory, pin):
                     definition = PlayScenario.model_validate(
                         normalize_native_definition(record.get("scenario"))
                     )
-                    validate_pair_steps(record, report["scenario"], admitted=definition)
+                    if definition.name != report["scenario"]:
+                        raise ValueError("retained_replay_scenario_mismatch")
+                    normalized = definition.model_dump_json()
+                    plan_hash = sha256(normalized.encode("utf-8")).hexdigest()
+                    if semantic.setdefault("normalized_definition_sha256", plan_hash) != plan_hash:
+                        raise ValueError("retained_replay_definition_mismatch")
+                    rows = validate_single_run_steps(record, definition)
+                    _, _, matched = checkpoint_result(
+                        record,
+                        rows,
+                        checkpoint=build["checkpoint"],
+                        action=build["action"],
+                        status=build["status"],
+                    )
+                    if not matched:
+                        raise ValueError("retained_replay_checkpoint_not_reached")
                     steps = [
                         {key: step.get(key) for key in ("stage", "name", "action", "status")}
                         for step in record["steps"]

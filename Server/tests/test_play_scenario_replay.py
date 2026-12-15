@@ -55,6 +55,7 @@ def observe(scenario, broken):
         rows.append(row)
     return {
         "scenario": scenario,
+        "repeat_count": 1,
         "status": "timed_out" if broken else "succeeded",
         "steps": rows,
         "exit_code": 1 if broken else 0,
@@ -353,3 +354,74 @@ def test_replay_receipt_rechecks_ambiguous_saved_bytes(tmp_path, prefix):
     (tmp_path / "run.json").write_text("{" + prefix + json.dumps(report)[1:])
     with pytest.raises(ValueError, match="Duplicate|finite"):
         replay._receipt(PlayerOutcome(report, tmp_path, 0), tmp_path)
+
+
+@pytest.mark.parametrize("fault", ["short", "skipped-iteration", "wrong-index"])
+def test_reduction_rejects_incomplete_replay_controls(fault):
+    value = definition()
+    broken, repaired = observe(value, True), observe(value, False)
+    plan = PlayScenario.model_validate(value)
+    assert replay.state_oracle(plan, broken, repaired)
+    if fault == "short":
+        for report in (broken, repaired):
+            report["steps"] = report["steps"][-1:]
+    elif fault == "wrong-index":
+        repaired["steps"][0]["step_index"] = 1
+    else:
+        broken.update(
+            iteration_results_version=1,
+            iteration_results=[
+                dict(iteration=1, status="skipped", started_unix_ms=None, finished_unix_ms=None)
+            ],
+        )
+    assert replay.state_oracle(plan, broken, repaired) is None
+
+
+def test_single_run_preserves_cleanup_after_failure_and_stage_local_indices():
+    from cli.utils.play_scenario_iterations import validate_single_run_steps
+    from services.verification.reproduction_verdict import checkpoint_result
+
+    value = definition()
+    value["setup_steps"] = [value["steps"].pop(0)]
+    value["cleanup_steps"] = [dict(value["steps"][0], name="Restore")]
+    plan = PlayScenario.model_validate(value)
+    rows = []
+    for stage, group in (
+        ("setup", plan.setup_steps),
+        ("main", plan.steps),
+        ("cleanup", plan.cleanup_steps),
+    ):
+        for i, step in enumerate(group):
+            rows.append(
+                dict(
+                    stage=stage,
+                    iteration=1,
+                    step_index=i,
+                    name=step.name,
+                    action=step.action,
+                    status="passed",
+                )
+            )
+    rows[1]["status"] = "failed"
+    rows[2]["status"] = "skipped"
+    report = dict(
+        scenario=value,
+        status="failed",
+        repeat_count=1,
+        exit_code=1,
+        steps=rows,
+        iteration_results_version=1,
+        iteration_results=[
+            dict(iteration=1, status="failed", started_unix_ms=1, finished_unix_ms=2)
+        ],
+    )
+    assert validate_single_run_steps(report, plan) == rows
+    assert checkpoint_result(
+        report, rows, checkpoint=rows[1]["name"], action=rows[1]["action"], status="failed"
+    ) == (True, "failed", True)
+    assert checkpoint_result(
+        report, rows, checkpoint=rows[2]["name"], action=rows[2]["action"], status="failed"
+    ) == (False, "skipped", False)
+    rows[-1]["step_index"] = len(rows) - 1
+    with pytest.raises(ValueError, match="steps_unavailable"):
+        validate_single_run_steps(report, plan)

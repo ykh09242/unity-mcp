@@ -212,6 +212,7 @@ def test_refuses_either_invalid_side_before_any_launch(review, tmp_path, monkeyp
         "extra",
         "shifted",
         "wrong-definition",
+        "skipped-iteration",
     ],
 )
 def test_receipt_requires_two_fresh_native_results_and_matching_state(
@@ -266,6 +267,13 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
                 "environment": {"platform": "WindowsPlayer", "scripting_backend": "mono"},
             },
         }
+        if not ok and fault == "skipped-iteration":
+            raw.update(
+                iteration_results_version=1,
+                iteration_results=[
+                    dict(iteration=1, status="skipped", started_unix_ms=None, finished_unix_ms=None)
+                ],
+            )
         if ok:
             if fault == "short":
                 raw["steps"] = raw["steps"][-1:]
@@ -338,6 +346,7 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             "extra": 2,
             "shifted": 2,
             "wrong-definition": 2,
+            "skipped-iteration": 2,
             "forced": 2,
         }[fault]
     ), report
@@ -358,7 +367,11 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
                 save_upgrade=False,
             )
         except ValueError as error:
-            assert code == 2 and name == "candidate" and report["reason"] == str(error)
+            assert (
+                code == 2
+                and name == ("baseline" if fault == "skipped-iteration" else "candidate")
+                and report["reason"] == str(error)
+            )
             assert report["runs"][name]["status"] == "incomplete"
         else:
             assert replay[name] == report["runs"][name]
@@ -403,6 +416,24 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
         native["steps"].pop()
         candidate["steps"].pop()
         candidate["files"]["run.json"] = write(native_file, native)
+        write(second / "reproduction.json", again)
+        assert compare(first, second, pin)["status"] == "consistent"
+        old = native["scenario"]["steps"][0]["scene"]
+        native["scenario"]["steps"][0]["scene"] = "Assets/Scenes/Other.unity"
+        candidate["files"]["run.json"] = write(native_file, native)
+        write(second / "reproduction.json", again)
+        assert compare(first, second, pin)["status"] == "unavailable"
+        native["scenario"]["steps"][0]["scene"] = old
+        candidate["files"]["run.json"] = write(native_file, native)
+        baseline = again["runs"]["baseline"]
+        saved = second / baseline["artifacts"] / "run.json"
+        raw = json.loads(saved.read_bytes())
+        raw["steps"][-1]["status"] = baseline["steps"][-1]["status"] = "skipped"
+        baseline["files"]["run.json"] = write(saved, raw)
+        write(second / "reproduction.json", again)
+        assert compare(first, second, pin)["status"] == "unavailable"
+        raw["steps"][-1]["status"] = baseline["steps"][-1]["status"] = "timed_out"
+        baseline["files"]["run.json"] = write(saved, raw)
         write(second / "reproduction.json", again)
         assert compare(first, second, pin)["status"] == "consistent"
         evidence = second / again["runs"]["baseline"]["artifacts"] / "player.log"

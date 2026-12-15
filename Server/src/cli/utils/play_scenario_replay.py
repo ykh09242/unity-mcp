@@ -9,6 +9,7 @@ import subprocess
 
 from cli.utils.play_scenario_analysis_io import read_bytes, safe_local_path, write_new
 from cli.utils.play_scenario_html import export_html
+from cli.utils.play_scenario_iterations import validate_single_run_steps
 from cli.utils.play_scenario_player import (
     MANIFEST_LIMIT,
     REPORT_LIMIT,
@@ -94,6 +95,7 @@ def _launch(build, output, graphical, timeout, seed=None, start_delay_frames=0):
         )
     if report["reproduction"]["definition_hash"] != manifest.definition_hash:
         raise ValueError("Player executed a different frozen definition")
+    validate_single_run_steps(report, manifest.definition)
     write_player_artifacts(report, result.directory)
     export_html(result.directory / "run.json", result.directory / "report.html")
     return result
@@ -186,6 +188,11 @@ def same_state_checkpoint(candidate, reference):
 def state_oracle(definition, broken, repaired):
     """Admit the first observed unmet value and its independently observed successful control."""
     if broken.get("status") not in ("failed", "timed_out") or repaired.get("status") != "succeeded":
+        return None
+    try:
+        for report in (broken, repaired):
+            validate_single_run_steps(report, definition)
+    except ValueError:
         return None
     failure = broken.get("failure") or {}
     index = failure.get("step_index")
