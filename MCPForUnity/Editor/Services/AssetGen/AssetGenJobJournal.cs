@@ -23,6 +23,10 @@ namespace MCPForUnity.Editor.Services.AssetGen
         private string indexHash;
         private string[] ids = Array.Empty<string>();
         private readonly Dictionary<string, string> hashes = new(StringComparer.Ordinal);
+
+        // Retirements share the index commit. Interrupted file deletion is retried only
+        // for the exact owned terminal envelope, including across an Editor restart.
+        private Dictionary<string, string> retired = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> fingerprints = new(StringComparer.Ordinal);
         private readonly Dictionary<string, PublicationAttempt> pendingPublications = new(StringComparer.Ordinal);
         internal Action<string> AfterPublicationForTests;
@@ -114,11 +118,29 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     ids = values.Values<string>().ToArray();
                     if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
                         throw new IOException("Duplicate journal identity.");
+                    if (index.TryGetValue("retired", out JToken pending))
+                    {
+                        if (pending is not JObject entries || entries.Count > AssetGenJobManager.MaxTerminalJobs)
+                            throw new IOException("Invalid journal retirements.");
+                        foreach (var entry in entries.Properties())
+                        {
+                            if (
+                                !AssetGenJobCheckpoint.Hex(entry.Name, 32)
+                                || entry.Value.Type != JTokenType.String
+                                || !AssetGenJobCheckpoint.Hex((string)entry.Value, 64)
+                                || ids.Contains(entry.Name, StringComparer.OrdinalIgnoreCase)
+                                || retired.ContainsKey(entry.Name)
+                            )
+                                throw new IOException("Invalid journal retirement identity.");
+                            retired.Add(entry.Name, (string)entry.Value);
+                        }
+                    }
                     indexHash = Hash(text);
                 }
                 else if (Directory.EnumerateFiles(root, "*.json").Any(p => AssetGenJobCheckpoint.Hex(Path.GetFileNameWithoutExtension(p), 32)))
                     throw new IOException("Journal index is missing; retained work must be inspected before new admission.");
                 loaded = true;
+                RetryRetirements();
                 return true;
             }
             catch
@@ -228,18 +250,36 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 throw new IOException("Invalid journal index.");
             if (indexHash == null || !ids.SequenceEqual(next))
             {
+                if (!pendingPublications.ContainsKey("index.json"))
+                    RetryRetirements();
+                var pending = new Dictionary<string, string>(retired, StringComparer.OrdinalIgnoreCase);
+                foreach (var current in next)
+                    pending.Remove(current);
+                var removed = ids.Except(next, StringComparer.OrdinalIgnoreCase).ToArray();
+                foreach (var old in removed)
+                    if (hashes.TryGetValue(old, out var digest))
+                        pending[old] = digest;
+                if (pending.Count > AssetGenJobManager.MaxTerminalJobs)
+                    throw new IOException("Journal retirement backlog is full. Release locked reports before adding jobs.");
                 var index = new JObject
                 {
                     ["schema"] = 1,
                     ["owner"] = owner,
                     ["ids"] = new JArray(next),
+                    ["retired"] = JObject.FromObject(pending),
                 };
                 // Index first: interrupted first admission remains discoverable as missing evidence.
                 // No provider or import side effect is admitted until the job write also completes.
                 indexHash = Publish("index.json", index.ToString(Formatting.None), indexHash, AssetGenJobCheckpoint.MaxIndexBytes);
-                foreach (string old in ids.Except(next).ToArray())
-                    PruneTerminal(old);
                 ids = next;
+                retired = pending;
+                foreach (string old in removed)
+                {
+                    hashes.Remove(old);
+                    fingerprints.Remove(old);
+                    pendingPublications.Remove(old + ".json");
+                }
+                RetryRetirements();
             }
             else if (Hash(ReadText(PathFor("index.json"), AssetGenJobCheckpoint.MaxIndexBytes)) != indexHash)
                 throw new IOException("Journal index changed outside this owner.");
@@ -257,22 +297,57 @@ namespace MCPForUnity.Editor.Services.AssetGen
             fingerprints[id] = fingerprint;
         }
 
-        private void PruneTerminal(string id)
+        internal void ReserveRetirement(int required)
         {
-            try
+            if (!Initialize(false))
+                return;
+            if (retired.Count + required <= AssetGenJobManager.MaxTerminalJobs)
+                return;
+            RetryRetirements();
+            if (retired.Count + required > AssetGenJobManager.MaxTerminalJobs)
+                throw new IOException("Release locked journal records before starting additional generation jobs.");
+        }
+
+        private void RetryRetirements()
+        {
+            if (retired.Count == 0)
+                return;
+            lease.Verify();
+            if (Hash(ReadText(PathFor("index.json"), AssetGenJobCheckpoint.MaxIndexBytes)) != indexHash)
+                throw new IOException("Journal index changed outside this owner.");
+            foreach (var item in retired.ToArray())
             {
-                if (hashes.TryGetValue(id, out string expected))
+                string id = item.Key;
+                try
                 {
-                    string text = ReadText(PathFor(id + ".json"), EnvelopeBytes);
-                    var envelope = Parse(text);
-                    if (Hash(text) == expected && envelope["job"] is JObject job && (string)job["JobId"] == id && Terminal((int)job["State"]))
-                        File.Delete(PathFor(id + ".json"));
+                    string path = PathFor(id + ".json");
+                    using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    if (input.Length > EnvelopeBytes)
+                        continue;
+                    using var reader = new BinaryReader(input);
+                    byte[] bytes = reader.ReadBytes((int)input.Length);
+                    if (bytes.Length != input.Length || AtomicAssetFile.Digest(bytes) != item.Value)
+                        continue;
+                    var envelope = Parse(new UTF8Encoding(false, true).GetString(bytes));
+                    if (
+                        envelope["job"] is not JObject job
+                        || (string)job["JobId"] != id
+                        || job["State"]?.Type != JTokenType.Integer
+                        || !Terminal((int)job["State"])
+                    )
+                        continue;
+                    File.Delete(path);
+                    retired.Remove(id);
+                }
+                catch (FileNotFoundException)
+                {
+                    retired.Remove(id);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or OverflowException or ArgumentException)
+                {
+                    // Keep the record for later verification. Never remove a different envelope.
                 }
             }
-            catch { /* Retain unverified or undeletable evidence; never delete generated assets. */ }
-            hashes.Remove(id);
-            fingerprints.Remove(id);
-            pendingPublications.Remove(id + ".json");
         }
 
         private string Publish(string name, string text, string expected, int maximum)

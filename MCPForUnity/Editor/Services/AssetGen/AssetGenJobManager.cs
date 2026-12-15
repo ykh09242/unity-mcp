@@ -333,8 +333,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             if (JournalEnabled && _journalError != null)
                 throw new IOException(_journalError);
-            if (Jobs.Values.Count(job => !IsTerminal(job.State) || PendingCancellationIds.Contains(job.JobId)) >= AssetGenJobCheckpoint.MaxActive)
+            int active = Jobs.Values.Count(job => !IsTerminal(job.State) || PendingCancellationIds.Contains(job.JobId));
+            if (active >= AssetGenJobCheckpoint.MaxActive)
                 throw new InvalidOperationException("At most 64 active generation jobs are supported. Finish or cancel an existing job first.");
+            if (JournalEnabled)
+                Journal.ReserveRetirement(active + 1);
         }
 
         private static void PrepareForAssemblyReload()

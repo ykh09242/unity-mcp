@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Http;
@@ -30,6 +31,112 @@ namespace MCPForUnityTests.Editor.AssetGen
 
         [TearDown]
         public void TearDown() => AssetGenJobManager.ResetForTests();
+
+        [Test]
+        public void RetirementBudgetReservesEveryActiveCompletionBeforeAdmittingAnotherJob()
+        {
+            string root = Path.GetFullPath("Temp/JournalBudget_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                string owner = new string('a', 64);
+                var pending = new JObject();
+                for (int count = 1; count <= 100; count++)
+                {
+                    string id = count.ToString("x32");
+                    pending[id] = new string('f', 64);
+                    File.WriteAllText(Path.Combine(root, id + ".json"), "{}");
+                    if (count < 98)
+                        continue;
+                    var index = new JObject
+                    {
+                        ["schema"] = 1,
+                        ["owner"] = owner,
+                        ["ids"] = new JArray(),
+                        ["retired"] = pending,
+                    };
+                    File.WriteAllText(Path.Combine(root, "index.json"), index.ToString(Formatting.None));
+                    using (var journal = new AssetGenJobJournal(root, owner, Guid.NewGuid().ToString("N"), () => DateTimeOffset.UtcNow))
+                    {
+                        Assert.DoesNotThrow(() => journal.ReserveRetirement(100 - count));
+                        Assert.Throws<IOException>(() => journal.ReserveRetirement(101 - count));
+                    }
+                }
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
+        [TestCase("none")]
+        [TestCase("extra")]
+        [TestCase("bom")]
+        [TestCase("retry")]
+        public void JournalRetriesOnlyUnchangedRetiredTerminalEvidence(string mode)
+        {
+            string root = Path.GetFullPath("Temp/JournalRetention_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string instance = Guid.NewGuid().ToString("N");
+            var ids = new List<string>();
+            AssetGenJobJournal Open() => new AssetGenJobJournal(root, new string('a', 64), instance, () => DateTimeOffset.UtcNow);
+            void Save(AssetGenJobJournal journal)
+            {
+                string id = Guid.NewGuid().ToString("N");
+                ids.Add(id);
+                if (ids.Count > TerminalLimit)
+                    ids.RemoveAt(0);
+                journal.Save(new JObject { ["JobId"] = id, ["State"] = (int)AssetGenJobState.Done }, ids, 1000, true);
+            }
+            string retired;
+            try
+            {
+                using (var journal = Open())
+                {
+                    for (int i = 0; i < TerminalLimit; i++)
+                        Save(journal);
+                    retired = Path.Combine(root, ids[0] + ".json");
+                    using (File.Open(retired, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        Save(journal);
+                        if (UnityEngine.Application.platform == UnityEngine.RuntimePlatform.WindowsEditor)
+                            Assert.IsTrue(File.Exists(retired));
+                        if (mode == "retry")
+                        {
+                            journal.AfterPublicationForTests = name =>
+                            {
+                                if (name == "index.json")
+                                    throw new IOException("response lost");
+                            };
+                            Assert.Throws<IOException>(() => Save(journal));
+                            journal.AfterPublicationForTests = null;
+                        }
+                    }
+                    if (mode == "retry")
+                        journal.Save(new JObject { ["JobId"] = ids[ids.Count - 1], ["State"] = (int)AssetGenJobState.Done }, ids, 1000, true);
+                }
+                bool preserve = (mode == "extra" || mode == "bom") && File.Exists(retired);
+                if (preserve && mode == "extra")
+                    File.AppendAllText(retired, " ");
+                if (preserve && mode == "bom")
+                    File.WriteAllText(retired, File.ReadAllText(retired), new System.Text.UTF8Encoding(true));
+                instance = Guid.NewGuid().ToString("N");
+                using (var reopened = Open())
+                {
+                    var records = reopened.Read(1000);
+                    Assert.AreEqual(TerminalLimit, records.Count);
+                    foreach (var record in records)
+                        Assert.AreEqual((int)AssetGenJobState.Done, (int)record["State"]);
+                    Assert.AreEqual(preserve, File.Exists(retired));
+                    Save(reopened);
+                    Assert.AreEqual(TerminalLimit + 1 + (preserve ? 1 : 0), Directory.GetFiles(root, "*.json").Length);
+                }
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
 
         private static AssetGenJob Store(string id, AssetGenJobState state)
         {
