@@ -211,7 +211,11 @@ def test_mismatched_observation_types_do_not_compare_equal(tmp_path):
             {
                 "name": "observed_state",
                 "state": "passed",
-                "evidence": {"expected": {"open": value}, "observed": {"open": value}},
+                "evidence": {
+                    "expected": {"open": value},
+                    "observed": {"open": value},
+                    "log_marker": "STATE ",
+                },
             }
         )
         capture[0].write_text(json.dumps(report))
@@ -324,3 +328,70 @@ def test_pr_rejects_substituted_native_artifact_or_wrong_baseline(tmp_path):
         compare_runs(read_run(*first), read_run(*second))
     with pytest.raises(ValueError, match="Reused"):
         compare_runs(read_run(*first), read_run(*first))
+
+
+@pytest.mark.parametrize(
+    ("variant", "classification"),
+    [
+        ("marker", "not_comparable"),
+        ("legacy", "incomplete"),
+        ("missing", "incomplete"),
+        ("wrong-type", "incomplete"),
+        ("invalid-marker", "incomplete"),
+        ("value", "new_failure"),
+    ],
+)
+def test_observation_identity_must_match_in_pair_and_history(tmp_path, variant, classification):
+    from cli.utils.verification_history import inspect_history
+    from services.verification.player_candidate import StateCheck
+    from services.verification.player_runner import _state_result
+
+    baseline = make_capture(tmp_path, 1)
+    before = read_run(*baseline)
+    candidate = make_capture(tmp_path, 2, base_manifest=before.manifest, base_source=before.source)
+    builds = []
+    for index, pair in enumerate((baseline, candidate)):
+        other_marker = index and variant == "marker"
+        value = "false" if index and not other_marker else "true"
+        (tmp_path / "player.log").write_text(
+            'BEFORE {"open":false,"credits":47}\nAFTER {"open":' + value + ',"credits":47}\n'
+        )
+        check = StateCheck(
+            log_marker="BEFORE " if other_marker else "AFTER ",
+            expected={"open": True, "credits": 47},
+        )
+        state, evidence = _state_result(tmp_path, check)
+        assert state == ("failed" if index else "passed")
+        if index:
+            if variant == "legacy":
+                evidence.pop("log_marker", None)
+            if variant == "missing":
+                del evidence["observed"]["credits"]
+            if variant == "wrong-type":
+                evidence["log_marker"] = 3
+            if variant == "invalid-marker":
+                evidence["log_marker"] = "bad\n"
+        report = json.loads(pair[0].read_text())["data"]
+        report["stages"].append(dict(name="observed_state", state=state, evidence=evidence))
+        if index:
+            report["state"] = "failed"
+        pair[0].write_text(json.dumps(report))
+        builds.append(
+            {
+                "build_id": report["stages"][0]["evidence"]["build_id"],
+                "source_revision": report["source_token"],
+                "runs": [{"verification": pair[0].name, "native": pair[1].name}],
+            }
+        )
+    result = compare_runs(read_run(*baseline), read_run(*candidate))
+    row = next(r for r in result["checks"] if r["kind"] == "observation")
+    assert row["classification"] == classification
+    assert result["coverage_complete"] is (variant == "value")
+    assert result["state"] == ("regressed" if variant == "value" else "incomplete")
+    if variant == "marker":
+        assert "log_marker" in result["different_conditions"]
+    history = tmp_path / "history.json"
+    history.write_text(json.dumps({"schema": "verification_build_history@1", "builds": builds}))
+    assert inspect_history(history, "observation", "doors")["state"] == (
+        "first_failure" if variant == "value" else "incomplete"
+    )

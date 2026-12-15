@@ -345,16 +345,28 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
         }
     }
     if observed:
+        marker = observation.get("log_marker")
+        observation_state = observed["state"]
         if observed["state"] in _OBSERVED:
             expected = _object(observation.get("expected"), "expected observation")
             actual = _object(observation.get("observed"), "actual observation")
             if not expected or same_json(expected, actual) != (observed["state"] == "passed"):
                 raise ValueError("State observation contradicts its recorded outcome")
+            # Older records do not identify which log event was sampled.
+            # Keep independent native outcomes available for comparison.
+            if (
+                not isinstance(marker, str)
+                or not 1 <= len(marker) <= 128
+                or any(char in marker for char in "\r\n\0")
+                or expected.keys() != actual.keys()
+            ):
+                observation_state = "incomplete"
         checks[("observation", scenario)] = {
-            "state": observed.get("state"),
+            "state": observation_state,
+            "log_marker": marker if observation_state in _OBSERVED else None,
             "target": "standalone_player",
             "expected_state": observation.get("expected"),
-            "signature": observation.get("observed") if observed.get("state") == "failed" else None,
+            "signature": observation.get("observed") if observation_state == "failed" else None,
         }
     selection = _object(comparison.get("selected_checks"), "candidate selection")
     declared = _indexed_checks(selection, "checks")
@@ -496,11 +508,23 @@ def compare_runs(before: CapturedRun, after: CapturedRun):
         )
         if expected_changed:
             result["different_conditions"].append("expected_state")
+        marker_changed = (
+            kind == "observation"
+            and old["state"] in _OBSERVED
+            and new["state"] in _OBSERVED
+            and old["log_marker"] != new["log_marker"]
+        )
+        if marker_changed:
+            result["different_conditions"].append("log_marker")
         if source_blocked or old["state"] not in _OBSERVED or new["state"] not in _OBSERVED:
             status = "not_run" if "not_run" in (old["state"], new["state"]) else "incomplete"
             partial = True
-        elif expected_changed or any(
-            old.get(field) != new.get(field) for field in ("target", "mode", "definition_hash")
+        elif (
+            marker_changed
+            or expected_changed
+            or any(
+                old.get(field) != new.get(field) for field in ("target", "mode", "definition_hash")
+            )
         ):
             status = "not_comparable"
             partial = True

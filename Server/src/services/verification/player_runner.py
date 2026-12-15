@@ -88,9 +88,10 @@ def _reference_evidence(prepared, *, include_script_paths=False):
 
 
 def _state_result(directory, check):
+    identity = {"expected": check.expected, "log_marker": check.log_marker}
     content = read_bytes(directory / "player.log", PROCESS_LOG_LIMIT)
     if len(content) == PROCESS_LOG_LIMIT:
-        return "incomplete", {"expected": check.expected, "reason": "state_log_retention_limit"}
+        return "incomplete", {**identity, "reason": "state_log_retention_limit"}
     marker = check.log_marker.encode("utf-8")
     values = []
     for line in content.split(b"\n"):
@@ -109,7 +110,7 @@ def _state_result(directory, check):
             json.dumps(selected, allow_nan=False)
         except (ValueError, RecursionError):
             return "incomplete", {
-                "expected": check.expected,
+                **identity,
                 "reason": "state_observation_missing_or_ambiguous",
             }
         values.append(selected)
@@ -118,11 +119,11 @@ def _state_result(directory, check):
         for row in values[1:]
     ):
         return "incomplete", {
-            "expected": check.expected,
+            **identity,
             "reason": "state_observation_missing_or_ambiguous",
         }
     matched = json.dumps(values[0], sort_keys=True) == json.dumps(check.expected, sort_keys=True)
-    return "passed" if matched else "failed", {"expected": check.expected, "observed": values[0]}
+    return "passed" if matched else "failed", {**identity, "observed": values[0]}
 
 
 class PlayerVerificationRunner(VerificationRunner):
@@ -309,7 +310,11 @@ class PlayerVerificationRunner(VerificationRunner):
             except (OSError, ValueError) as error:
                 state, evidence = (
                     "incomplete",
-                    {"expected": manifest.state_check.expected, "reason": str(error)[:256]},
+                    {
+                        "expected": manifest.state_check.expected,
+                        "log_marker": manifest.state_check.log_marker,
+                        "reason": str(error)[:256],
+                    },
                 )
             self.stage("observed_state", state, evidence)
 

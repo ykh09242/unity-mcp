@@ -210,7 +210,7 @@ def test_partial_log_cannot_prove_complete_state_observation(tmp_path):
     check = StateCheck(log_marker="STATE ", expected={"visible": True})
     assert _state_result(tmp_path, check) == (
         "incomplete",
-        {"expected": check.expected, "reason": "state_log_retention_limit"},
+        {"expected": check.expected, "log_marker": "STATE ", "reason": "state_log_retention_limit"},
     )
 
 
