@@ -106,7 +106,7 @@ def _ok(result):
     return json.loads(result.output)
 
 
-def _archive_graph(directory, paths, relations, label, *, excluded=()):
+def _archive_graph(directory, paths, relations, label, *, excluded=(), limit=3):
     store = GraphStore.open(directory / "graphs", GraphScope("fixture", label, "project"))
     workspace = GraphWorkspace(store)
     if excluded:
@@ -139,7 +139,7 @@ def _archive_graph(directory, paths, relations, label, *, excluded=()):
     cursor = None
     pages = []
     while True:
-        page = queries.impact(_node(0), direction="outgoing", limit=3, cursor=cursor)
+        page = queries.impact(_node(0), direction="outgoing", limit=limit, cursor=cursor)
         pages.append(
             _save(
                 directory,
@@ -157,6 +157,64 @@ def _material(index):
         "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n"
         f"  m_Texture: {{fileID: 2800000, guid: {_node(index)[6:]}, type: 3}}\n"
     ).encode()
+
+
+def test_split_blob_reads_roll_back_interrupted_page_and_retry_exactly(monkeypatch, tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from services.verification import dependency_scan, git_draft
+
+    paths = [f"Assets/Material{i}.mat" for i in range(8)]
+    project = tmp_path / "project"
+    _assets(project, paths)
+    for index, path in enumerate(paths):
+        (project / path).write_bytes(_material((index + 1) % len(paths)))
+    commit = _commit(project)
+    pages = _archive_graph(tmp_path, paths, {0: list(range(1, 8))}, "split", limit=10)
+    assert len(pages) == 1
+    reference, resumed = tmp_path / "reference.db", tmp_path / "resumed.db"
+    _ok(_scan(project, commit, paths[0], reference, pages))
+
+    # Keep the real cat-file stream and lower only the per-batch byte limit.
+    monkeypatch.setattr(
+        git_draft,
+        "_SOURCE_BYTES",
+        sum(path.stat().st_size for path in (project / "Assets").iterdir()) // 2,
+    )
+    calls = []
+    read = git_draft._read_batch
+    parse = dependency_scan.serialized_slots
+    parsed = 0
+
+    def record_batch(stream, ordered):
+        calls.append(len(ordered))
+        return read(stream, ordered)
+
+    def cancel_during_second_half(data):
+        nonlocal parsed
+        parsed += 1
+        if parsed == 6:
+            raise KeyboardInterrupt
+        return parse(data)
+
+    monkeypatch.setattr(git_draft, "_read_batch", record_batch)
+    monkeypatch.setattr(dependency_scan, "serialized_slots", cancel_during_second_half)
+    assert _scan(project, commit, paths[0], resumed, pages).exit_code != 0
+    assert parsed == 6 and calls == [16, 8, 8]
+    tables = ("scan", "pages", "assets", "slots", "edges", "issues")
+    with closing(sqlite3.connect(resumed)) as db:
+        for table in tables:
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+    monkeypatch.setattr(dependency_scan, "serialized_slots", parse)
+    calls.clear()
+    _ok(_scan(project, commit, paths[0], resumed, pages))
+    assert calls == [16, 8, 8]
+    with closing(sqlite3.connect(resumed)) as db, closing(sqlite3.connect(reference)) as expected:
+        assert db.execute("SELECT count(*) FROM slots").fetchone()[0] == len(paths)
+        for table in tables:
+            sql = f"SELECT * FROM {table}"
+            assert sorted(db.execute(sql)) == sorted(expected.execute(sql))
 
 
 def test_missing_and_duplicate_identity_preserve_their_checkpoint_contracts(tmp_path):
