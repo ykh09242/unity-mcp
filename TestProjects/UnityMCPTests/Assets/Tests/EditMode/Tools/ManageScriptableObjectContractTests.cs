@@ -745,6 +745,55 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(fullPath));
         }
 
+        [TestCase("stage_save", false)]
+        [TestCase("final_save", false)]
+        [TestCase("final_import", true)]
+        public void ReplacementPreservesPeerDirtinessOrMetadata(string hook, bool meta)
+        {
+            bool reached = false;
+            ManageScriptableObject.BeforeReplacementOperation = phase =>
+            {
+                if (phase != hook)
+                    return;
+                reached = true;
+                if (meta)
+                    File.AppendAllText(AssetDatabase.GetAssetPath(_asset) + ".meta", "\n# peer\n");
+                else
+                {
+                    _asset.intValue = 77;
+                    EditorUtility.SetDirty(_asset);
+                }
+            };
+            var result = JObject.FromObject(ManageScriptableObject.HandleCommand(ReplaceTypeRequest()));
+            Assert.IsTrue(reached, result.ToString());
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.IsTrue(_asset != null);
+            if (meta)
+                Assert.That(File.ReadAllText(AssetDatabase.GetAssetPath(_asset) + ".meta"), Does.Contain("# peer"));
+            else
+            {
+                Assert.AreEqual(77, _asset.intValue);
+                Assert.IsTrue(EditorUtility.IsDirty(_asset));
+            }
+        }
+
+        [Test]
+        public void ReplacementDoesNotDeleteUnownedStagingFiles()
+        {
+            string peer = null;
+            ManageScriptableObject.BeforeReplacementOperation = phase =>
+            {
+                if (phase != "create")
+                    return;
+                string staging = Array.Find(ReplacementEntries(), p => Array.IndexOf(_replacementEntries, p) < 0);
+                peer = Path.Combine(staging, "new", "Existing.asset");
+                File.WriteAllText(peer, "other writer");
+            };
+            var result = JObject.FromObject(ManageScriptableObject.HandleCommand(ReplaceTypeRequest()));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual("other writer", File.ReadAllText(peer));
+        }
+
         [Test]
         public void Create_DifferentTypePartialStageFailureCleansUnregisteredFiles()
         {
@@ -753,7 +802,7 @@ namespace MCPForUnityTests.Editor.Tools
             string guid = AssetDatabase.AssetPathToGUID(_path);
             ManageScriptableObject.BeforeReplacementOperation = phase =>
             {
-                if (phase != "create")
+                if (phase != "create_partial")
                     return;
                 string staging = Array.Find(Directory.GetDirectories(Application.dataPath, "__mcp_so_replacement_*"), path =>
                     Array.IndexOf(_replacementEntries, path) < 0
@@ -772,6 +821,26 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(_path));
             CollectionAssert.AreEquivalent(entries, Directory.GetFileSystemEntries(directory, "*", SearchOption.AllDirectories));
             CollectionAssert.AreEquivalent(_replacementEntries, ReplacementEntries());
+        }
+
+        [Test]
+        public void FailedRollbackLeavesPeerMetadataAtVacatedStage()
+        {
+            string peer = null;
+            ManageScriptableObject.BeforeReplacementOperation = phase =>
+            {
+                if (phase == "rollback_restore")
+                {
+                    peer = AssetDatabase.GetAssetPath(_asset).Replace("/original/", "/new/") + ".meta";
+                    File.WriteAllText(peer, "peer");
+                }
+                if (phase == "final_import" || phase == "rollback_restore")
+                    throw new IOException("Blocked " + phase);
+            };
+            var response = JObject.FromObject(ManageScriptableObject.HandleCommand(ReplaceTypeRequest()));
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.IsNotNull(peer, response.ToString());
+            Assert.That(File.ReadAllText(peer), Is.EqualTo("peer"));
         }
 
         [Test]
@@ -1544,6 +1613,143 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(new[] { 3, 4, 5 }, _asset.nested.numbers);
             Assert.AreEqual(2, _asset.groups.Length);
             Assert.AreEqual(9, _asset.groups[1].numbers[3]);
+        }
+
+        [Test]
+        public void CreateOverwriteRefusesTypedSubasset()
+        {
+            string path = _root + "/Mixed.asset";
+            var main = new Mesh { name = "MainMesh" };
+            AssetDatabase.CreateAsset(main, path);
+            var sub = ScriptableObject.CreateInstance<ScriptableObjectContractDefinition>();
+            sub.intValue = 321;
+            sub.name = "Sub";
+            AssetDatabase.AddObjectToAsset(sub, path);
+            AssetDatabase.SetMainObject(main, path);
+            EditorUtility.SetDirty(main);
+            AssetDatabase.SaveAssetIfDirty(main);
+            var req = ReplaceTypeRequest();
+            req["typeName"] = typeof(ScriptableObjectContractDefinition).FullName;
+            req["assetName"] = "Mixed";
+            req.Remove("patches");
+            var resp = JObject.FromObject(ManageScriptableObject.HandleCommand(req));
+            var copy = _root + "/New.asset";
+            File.Copy(path, copy);
+            AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+            var saved = AssetDatabase.LoadAssetAtPath<ScriptableObjectContractDefinition>(copy);
+            Assert.IsFalse((bool)resp["success"], resp.ToString());
+            Assert.AreSame(main, AssetDatabase.LoadMainAssetAtPath(path));
+            Assert.AreEqual(321, saved.intValue);
+            Assert.AreEqual("Sub", saved.name);
+        }
+
+        [TestCase("create", true)]
+        [TestCase("stage_save", true)]
+        [TestCase("create", false)]
+        public void FailureBeforeMovePreservesConcurrentSave(string phase, bool peer)
+        {
+            var guid = AssetDatabase.AssetPathToGUID(_path);
+            bool reached = false;
+            ManageScriptableObject.BeforeReplacementOperation = op =>
+            {
+                if (phase != op)
+                    return;
+                reached = true;
+                if (peer)
+                {
+                    _asset.intValue = 77;
+                    EditorUtility.SetDirty(_asset);
+                    AssetDatabase.SaveAssetIfDirty(_asset);
+                    Assert.That(File.ReadAllText(_path), Does.Contain("intValue: 77"));
+                }
+                throw new IOException("Test before moving original");
+            };
+            var result = JObject.FromObject(ManageScriptableObject.HandleCommand(ReplaceTypeRequest()));
+            var copy = _root + "/Copy.asset";
+            File.Copy(_path, copy);
+            AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+            var disk = AssetDatabase.LoadAssetAtPath<ScriptableObjectContractDefinition>(copy);
+            Assert.IsTrue(reached);
+            Assert.IsFalse((bool)result["success"]);
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(_path));
+            Assert.AreEqual(peer ? 77 : 99, _asset.intValue);
+            Assert.AreEqual(peer ? 77 : 99, disk.intValue);
+        }
+
+        [Test]
+        public void FailedFinalImportKeepsDirtyReplacementAndOriginalBackup()
+        {
+            UnityEngine.Object peer = null;
+            ManageScriptableObject.BeforeReplacementOperation = phase =>
+            {
+                if (phase != "final_import")
+                    return;
+                peer = AssetDatabase.LoadMainAssetAtPath(_path);
+                peer.name = "PeerUnsaved";
+                EditorUtility.SetDirty(peer);
+                throw new IOException("Simulate an interrupted import.");
+            };
+            var result = JObject.FromObject(ManageScriptableObject.HandleCommand(ReplaceTypeRequest()));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.IsTrue(peer != null, result.ToString());
+            Assert.AreEqual("PeerUnsaved", peer.name);
+            Assert.IsTrue(EditorUtility.IsDirty(peer));
+            Assert.AreSame(_asset, AssetDatabase.LoadMainAssetAtPath((string)result["data"]["recoveryPath"]));
+        }
+
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        [TestCase(false, false)]
+        public void ConcurrentEditDuringMoveKeepsOriginalAtRecoveryPath(bool dirtyBefore, bool save)
+        {
+            if (dirtyBefore)
+            {
+                _asset.intValue = 123;
+                EditorUtility.SetDirty(_asset);
+            }
+            var guid = AssetDatabase.AssetPathToGUID(_path);
+            ManageScriptableObject.BeforeReplacementOperation = phase =>
+            {
+                if (phase != "original_moved")
+                    return;
+                _asset.intValue = 77;
+                EditorUtility.SetDirty(_asset);
+                if (save)
+                    AssetDatabase.SaveAssetIfDirty(_asset);
+            };
+            var result = JObject.FromObject(ManageScriptableObject.HandleCommand(ReplaceTypeRequest()));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            var recovery = (string)result["data"]["recoveryPath"];
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(recovery));
+            Assert.AreSame(_asset, AssetDatabase.LoadMainAssetAtPath(recovery));
+            Assert.AreEqual(77, _asset.intValue);
+            if (save)
+                Assert.That(File.ReadAllText(recovery), Does.Contain("intValue: 77"));
+            else
+                Assert.IsTrue(EditorUtility.IsDirty(_asset));
+        }
+
+        [Test]
+        public void ConcurrentSaveDuringMoveCannotHideBehindMatchingDirtyValue()
+        {
+            _asset.intValue = 123;
+            EditorUtility.SetDirty(_asset);
+            ManageScriptableObject.BeforeReplacementOperation = phase =>
+            {
+                if (phase != "original_moved")
+                    return;
+                _asset.intValue = 77;
+                EditorUtility.SetDirty(_asset);
+                AssetDatabase.SaveAssetIfDirty(_asset);
+                _asset.intValue = 123;
+                EditorUtility.SetDirty(_asset);
+            };
+            var result = JObject.FromObject(ManageScriptableObject.HandleCommand(ReplaceTypeRequest()));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            var path = (string)result["data"]["recoveryPath"];
+            Assert.That(File.ReadAllText(path), Does.Contain("intValue: 77"));
+            Assert.AreEqual(123, _asset.intValue);
+            Assert.IsTrue(EditorUtility.IsDirty(_asset));
         }
     }
 }

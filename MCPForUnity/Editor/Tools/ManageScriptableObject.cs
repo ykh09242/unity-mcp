@@ -271,7 +271,11 @@ namespace MCPForUnity.Editor.Tools
                     finalPath = AssetPathUtility.GetContainedAssetPath(AssetDatabase.GenerateUniqueAssetPath(desiredPath));
                 if (overwrite)
                 {
-                    var existingAsset = AssetDatabase.LoadAssetAtPath<ScriptableObject>(finalPath);
+                    var existingAsset = AssetDatabase.LoadMainAssetAtPath(finalPath) as ScriptableObject;
+                    if (existingAsset == null && AssetPathUtility.IsAssetDestinationOccupied(finalPath))
+                        throw new IOException($"'{finalPath}' does not have a ScriptableObject main asset.");
+                    if (existingAsset != null && !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(existingAsset, out string _, out long _))
+                        throw new IOException("The existing main asset has no stable identity.");
                     if (existingAsset != null && existingAsset.GetType() == resolvedType)
                     {
                         // Preserve GUID by overwriting existing asset data in-place
@@ -379,15 +383,61 @@ namespace MCPForUnity.Editor.Tools
             bool stageCreationAttempted = false;
             var dirtyOriginalStates = new List<(UnityEngine.Object target, UnityEngine.Object snapshot)>();
             bool originalAtBackup = false;
-            bool originalMoveAttempted = false;
+            bool originalMoved = false;
+            (string asset, string meta) savedOriginal = default,
+                ownedOriginal = default,
+                ownedReplacement = default;
             byte[] originalBytes = null;
             byte[] originalMeta = null;
+            Action checkReplacement = null;
+            Dictionary<UnityEngine.Object, int> originalEdits = null;
+            void CaptureEdits(string path) =>
+                originalEdits = AssetDatabase.LoadAllAssetsAtPath(path).Where(a => a != null).ToDictionary(a => a, a => EditorUtility.GetDirtyCount(a));
+            void RequireEdits(string path)
+            {
+                var current = AssetDatabase.LoadAllAssetsAtPath(path).Where(a => a != null).ToArray();
+                if (
+                    originalEdits == null
+                    || originalEdits.Count != current.Length
+                    || current.Any(a => !originalEdits.TryGetValue(a, out int count) || EditorUtility.GetDirtyCount(a) != count)
+                )
+                    throw new IOException($"Original objects at '{path}' changed during replacement. Inspect the retained edits.");
+            }
+            Dictionary<UnityEngine.Object, string> originalValues = null;
+            void AcceptMovedOriginal(string path)
+            {
+                // Unity can flush existing dirty values during a move. Do not adopt
+                // an intervening save or live edit as part of the operation.
+                originalEdits = null;
+                var version = ReplacementVersion(path);
+                var assets = AssetDatabase.LoadAllAssetsAtPath(path).Where(a => a != null).ToArray();
+                bool MatchesOriginal() =>
+                    assets.Length == originalValues.Count
+                    && assets.All(a => a != null && originalValues.TryGetValue(a, out string before) && EditorJsonUtility.ToJson(a) == before);
+                if (version.meta != savedOriginal.meta || !MatchesOriginal())
+                    throw new IOException($"Original changed while moving to '{path}'. Inspect the retained asset.");
+                if (version.asset != ownedOriginal.asset)
+                {
+                    if (dirtyOriginalStates.Count == 0 || assets.Any(EditorUtility.IsDirty))
+                        throw new IOException($"Original was edited while moving to '{path}'. Inspect the retained asset.");
+                    // A clean object can still cache an older value. Check the serialized
+                    // move result independently before treating those bytes as ours.
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                    RequireReplacementVersion(path, version);
+                    assets = AssetDatabase.LoadAllAssetsAtPath(path).Where(a => a != null).ToArray();
+                    if (!MatchesOriginal() || assets.Any(EditorUtility.IsDirty))
+                        throw new IOException($"Moved original at '{path}' differs from its pre-move values. Inspect the retained asset.");
+                }
+                ownedOriginal = version;
+                CaptureEdits(path);
+            }
             using var temporaryFolders = new AssetFolderScope();
             try
             {
                 GetReplacementFullPath(finalPath);
-                if (string.IsNullOrEmpty(originalGuid) || AssetDatabase.LoadAssetAtPath<ScriptableObject>(finalPath) != original)
+                if (string.IsNullOrEmpty(originalGuid) || AssetDatabase.LoadMainAssetAtPath(finalPath) != original)
                     throw new IOException("The original asset changed before replacement began.");
+                CaptureEdits(finalPath);
                 foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(finalPath).Where(asset => asset != null && EditorUtility.IsDirty(asset)))
                 {
                     UnityEngine.Object snapshot =
@@ -399,25 +449,41 @@ namespace MCPForUnity.Editor.Tools
                 }
                 originalBytes = File.ReadAllBytes(GetReplacementFullPath(finalPath));
                 originalMeta = File.ReadAllBytes(AssetPathUtility.GetFullAssetPath(finalPath + ".meta"));
+                savedOriginal = ownedOriginal = (AtomicAssetFile.Digest(originalBytes), AtomicAssetFile.Digest(originalMeta));
                 EnsureReplacementDestinationEmpty(temporaryRoot);
                 temporaryFolders.EnsureParentDirectory(stagePath);
                 temporaryFolders.EnsureParentDirectory(backupPath);
                 EnsureReplacementDestinationEmpty(stagePath);
                 replacement.name = Path.GetFileNameWithoutExtension(finalPath);
-                stageCreationAttempted = true;
                 BeforeReplacementOperation?.Invoke("create");
-                GetReplacementFullPath(stagePath);
+                EnsureReplacementDestinationEmpty(stagePath);
+                stageCreationAttempted = true;
+                BeforeReplacementOperation?.Invoke("create_partial");
                 AssetDatabase.CreateAsset(replacement, stagePath);
                 replacementGuid = AssetDatabase.AssetPathToGUID(stagePath, AssetPathToGUIDOptions.OnlyExistingAssets);
                 if (!EditorUtility.IsPersistent(replacement) || AssetDatabase.GetAssetPath(replacement) != stagePath || string.IsNullOrEmpty(replacementGuid))
                     throw new IOException($"Unity could not create the replacement at '{stagePath}'.");
-                replacement = SaveAndImportReplacement(replacement, stagePath, replacementGuid, "stage");
+                ownedReplacement = ReplacementVersion(stagePath);
+                replacement = SaveAndImportReplacement(replacement, stagePath, replacementGuid, "stage", ref ownedReplacement, ref checkReplacement);
 
                 // Moving the original retains its loaded object and GUID. In particular, never save
                 // all assets here: the original may have unsaved data that must survive rollback.
-                originalMoveAttempted = true;
-                MoveReplacementAsset(finalPath, backupPath, originalGuid, () => originalAtBackup = true);
-                MoveReplacementAsset(stagePath, finalPath, replacementGuid);
+                RequireEdits(finalPath);
+                RequireReplacementVersion(finalPath, savedOriginal);
+                if (AssetDatabase.LoadMainAssetAtPath(finalPath) != original)
+                    throw new IOException("The original main asset changed during staging.");
+                originalValues = originalEdits.Keys.ToDictionary(a => a, a => EditorJsonUtility.ToJson(a));
+                MoveReplacementAsset(finalPath, backupPath, originalGuid, () =>
+                {
+                    originalMoved = originalAtBackup = true;
+                    BeforeReplacementOperation?.Invoke("original_moved");
+                    AcceptMovedOriginal(backupPath);
+                });
+                checkReplacement();
+                RequireReplacementVersion(stagePath, ownedReplacement);
+                MoveReplacementAsset(stagePath, finalPath, replacementGuid, () => stageCreationAttempted = false);
+                checkReplacement = null;
+                RequireReplacementVersion(finalPath, ownedReplacement);
                 object patchResults = null;
                 var warnings = new List<string>();
                 if (patches != null && patches.Count > 0)
@@ -427,7 +493,9 @@ namespace MCPForUnity.Editor.Tools
                     patchResults = patchApply.results;
                     warnings.AddRange(patchApply.warnings);
                 }
-                replacement = SaveAndImportReplacement(replacement, finalPath, replacementGuid, "final");
+                replacement = SaveAndImportReplacement(replacement, finalPath, replacementGuid, "final", ref ownedReplacement, ref checkReplacement);
+                RequireEdits(backupPath);
+                RequireReplacementVersion(backupPath, ownedOriginal);
 
                 // This is the destructive commit, after every replacement operation has succeeded.
                 // A cleanup failure must not falsely report that the validated replacement failed.
@@ -462,23 +530,38 @@ namespace MCPForUnity.Editor.Tools
                 {
                     GetReplacementFullPath(finalPath);
                     string currentGuid = AssetDatabase.AssetPathToGUID(finalPath, AssetPathToGUIDOptions.OnlyExistingAssets);
+                    if (originalAtBackup)
+                        RequireEdits(backupPath);
                     if (!string.IsNullOrEmpty(replacementGuid) && currentGuid == replacementGuid)
+                    {
+                        checkReplacement?.Invoke();
+                        RequireReplacementVersion(finalPath, ownedReplacement);
                         DeleteReplacementAsset(finalPath, replacementGuid);
+                    }
                     if (originalAtBackup || ReplacementFileHasGuid(backupPath, originalGuid))
                     {
                         originalAtBackup = true;
                         BeforeReplacementOperation?.Invoke("rollback_restore");
-                        MoveReplacementAsset(backupPath, finalPath, originalGuid, () => originalAtBackup = false);
+                        RequireEdits(backupPath);
+                        RequireReplacementVersion(backupPath, ownedOriginal);
+                        MoveReplacementAsset(backupPath, finalPath, originalGuid, () =>
+                        {
+                            originalAtBackup = false;
+                            AcceptMovedOriginal(finalPath);
+                        });
                     }
                     originalRestored =
                         AssetDatabase.AssetPathToGUID(finalPath, AssetPathToGUIDOptions.OnlyExistingAssets) == originalGuid
                         && original != null
-                        && AssetDatabase.LoadAssetAtPath<ScriptableObject>(finalPath) == original;
+                        && AssetDatabase.LoadMainAssetAtPath(finalPath) == original;
+                    if (!originalMoved && originalBytes != null && originalMeta != null)
+                        RequireReplacementVersion(finalPath, savedOriginal);
                     if (!originalRestored)
                         throw new IOException("The original asset could not be restored to its original path.");
                 }
                 catch (Exception rollbackError)
                 {
+                    originalRestored = false;
                     rollbackErrors.Add(rollbackError.Message);
                     // Keep the original backup and its meta file available for manual recovery.
                     recoveryPath = originalAtBackup ? backupPath : finalPath;
@@ -490,6 +573,11 @@ namespace MCPForUnity.Editor.Tools
                         // CreateAsset can register the candidate and then throw from a callback.
                         if (string.IsNullOrEmpty(replacementGuid) && replacement != null && AssetDatabase.GetAssetPath(replacement) == stagePath)
                             replacementGuid = AssetDatabase.AssetPathToGUID(stagePath, AssetPathToGUIDOptions.OnlyExistingAssets);
+                        if (ownedReplacement.asset != null)
+                        {
+                            checkReplacement?.Invoke();
+                            RequireReplacementVersion(stagePath, ownedReplacement);
+                        }
                         DeleteReplacementAsset(stagePath, replacementGuid, allowUnregistered: true);
                     }
                     catch (Exception cleanupError)
@@ -499,23 +587,25 @@ namespace MCPForUnity.Editor.Tools
                 }
                 // MoveAsset can serialize dirty data and clear dirty flags. Restore the saved
                 // bytes independently of the live unsaved values, even if the backup must remain.
-                if (originalBytes != null && originalMeta != null)
+                bool restoreDirty = false;
+                if (originalMoved && originalBytes != null && originalMeta != null)
                 {
                     try
                     {
                         string retainedPath = originalAtBackup ? backupPath : finalPath;
                         string fullPath = GetReplacementFullPath(retainedPath);
-                        string metaPath = AssetPathUtility.GetFullAssetPath(retainedPath + ".meta");
-                        if (File.Exists(metaPath) && !ReplacementFileHasGuid(retainedPath, originalGuid))
-                            throw new IOException($"The original recovery path '{retainedPath}' is occupied by different metadata.");
-                        Directory.CreateDirectory(AssetPathUtility.GetFullAssetPath(Path.GetDirectoryName(retainedPath)?.Replace('\\', '/')));
-                        RestoreReplacementFile(fullPath, originalBytes);
-                        RestoreReplacementFile(metaPath, originalMeta);
-                        if (originalMoveAttempted)
-                            AssetDatabase.ImportAsset(retainedPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                        RequireEdits(retainedPath);
+                        RequireReplacementVersion(retainedPath, ownedOriginal);
+                        if (!ReplacementFileHasGuid(retainedPath, originalGuid) || ownedOriginal.meta != savedOriginal.meta)
+                            throw new IOException($"Original metadata changed at '{retainedPath}'.");
+                        if (ownedOriginal.asset != savedOriginal.asset)
+                            AtomicAssetFile.Replace(fullPath, originalBytes, ownedOriginal.asset, () => RequireReplacementVersion(retainedPath, ownedOriginal));
+                        AssetDatabase.ImportAsset(retainedPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                        RequireReplacementVersion(retainedPath, savedOriginal);
+                        restoreDirty = true;
                         if (!ReplacementFileHasGuid(retainedPath, originalGuid) || !File.ReadAllBytes(fullPath).SequenceEqual(originalBytes))
                             throw new IOException($"Original saved bytes were not retained at '{retainedPath}'.");
-                        if (original == null || AssetDatabase.LoadAssetAtPath<ScriptableObject>(retainedPath) != original)
+                        if (original == null || AssetDatabase.LoadMainAssetAtPath(retainedPath) != original)
                             throw new IOException("Importing the original did not retain its loaded object identity.");
                     }
                     catch (Exception restoreError)
@@ -524,21 +614,22 @@ namespace MCPForUnity.Editor.Tools
                         rollbackErrors.Add($"Restoring original saved bytes failed: {restoreError.Message}");
                     }
                 }
-                foreach (var state in dirtyOriginalStates)
-                {
-                    try
+                if (restoreDirty)
+                    foreach (var state in dirtyOriginalStates)
                     {
-                        if (state.target == null)
-                            throw new IOException("An original dirty object was lost during rollback.");
-                        EditorUtility.CopySerialized(state.snapshot, state.target);
-                        EditorUtility.SetDirty(state.target);
+                        try
+                        {
+                            if (state.target == null)
+                                throw new IOException("An original dirty object was lost during rollback.");
+                            EditorUtility.CopySerialized(state.snapshot, state.target);
+                            EditorUtility.SetDirty(state.target);
+                        }
+                        catch (Exception stateError)
+                        {
+                            originalRestored = false;
+                            rollbackErrors.Add($"Restoring original unsaved data failed: {stateError.Message}");
+                        }
                     }
-                    catch (Exception stateError)
-                    {
-                        originalRestored = false;
-                        rollbackErrors.Add($"Restoring original unsaved data failed: {stateError.Message}");
-                    }
-                }
                 return new ErrorResponse(
                     CodeAssetCreateFailed,
                     new
@@ -569,30 +660,59 @@ namespace MCPForUnity.Editor.Tools
                 && Regex.IsMatch(File.ReadAllText(fullPath + ".meta"), @"(?m)^guid: *" + Regex.Escape(guid) + @"\r?$");
         }
 
-        private static void RestoreReplacementFile(string fullPath, byte[] bytes)
+        private static (string asset, string meta) ReplacementVersion(string path)
         {
-            if (!File.Exists(fullPath) || !File.ReadAllBytes(fullPath).SequenceEqual(bytes))
-                File.WriteAllBytes(fullPath, bytes);
+            string fullPath = GetReplacementFullPath(path);
+            return (AtomicAssetFile.DigestFile(fullPath), AtomicAssetFile.DigestFile(fullPath + ".meta"));
         }
 
-        private static ScriptableObject SaveAndImportReplacement(ScriptableObject asset, string path, string guid, string phase)
+        private static void RequireReplacementVersion(string path, (string asset, string meta) owned)
+        {
+            if (ReplacementVersion(path) != owned)
+                throw new IOException($"Concurrent asset or metadata change at '{path}'. Inspect retained files before retrying.");
+        }
+
+        private static ScriptableObject SaveAndImportReplacement(
+            ScriptableObject asset,
+            string path,
+            string guid,
+            string phase,
+            ref (string asset, string meta) owned,
+            ref Action checkReplacement
+        )
         {
             Type type = asset.GetType();
             var checkBeforeSave = AssetPathUtility.CheckBeforeSave(asset);
             EditorUtility.SetDirty(asset);
+            Action GuardEdits()
+            {
+                int count = EditorUtility.GetDirtyCount(asset);
+                return () =>
+                {
+                    if (asset == null || EditorUtility.GetDirtyCount(asset) != count || checkBeforeSave() != null)
+                        throw new IOException($"Replacement '{path}' has unowned changes. Inspect it before retrying.");
+                };
+            }
+            checkReplacement = GuardEdits();
             BeforeReplacementOperation?.Invoke(phase + "_save");
-            GetReplacementFullPath(path);
+            checkReplacement();
+            RequireReplacementVersion(path, owned);
             // Only this branch uses targeted saving, which does not invoke OnWillSaveAssets.
             // Saving the original backup or unrelated dirty assets would make rollback lossy.
             if (checkBeforeSave() is string conflict)
                 throw new IOException(conflict);
             AssetDatabase.SaveAssetIfDirty(asset);
+            owned = ReplacementVersion(path);
             if (EditorUtility.IsDirty(asset))
                 throw new IOException($"Unity did not save the replacement at '{path}'.");
+            checkReplacement = GuardEdits();
             BeforeReplacementOperation?.Invoke(phase + "_import");
-            GetReplacementFullPath(path);
+            checkReplacement();
+            RequireReplacementVersion(path, owned);
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
-            var imported = AssetDatabase.LoadAssetAtPath<ScriptableObject>(path);
+            checkReplacement();
+            RequireReplacementVersion(path, owned);
+            var imported = AssetDatabase.LoadMainAssetAtPath(path) as ScriptableObject;
             if (imported == null || imported.GetType() != type || AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets) != guid)
                 throw new IOException($"Unity could not import the replacement at '{path}'.");
             return imported;
