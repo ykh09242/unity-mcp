@@ -150,6 +150,75 @@ namespace MCPForUnityTests.Editor.Services
             return ServiceField.GetValue(null) as TestRunnerService;
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BusyManifestDoesNotPoisonLaterPagesOrExport(bool locked)
+        {
+            var job = AddJob(Guid.NewGuid().ToString("N"));
+            job.TotalTests = 1;
+            var runner = RestoreCallbacks();
+            var leaf = new ResultStub("Pass", "Passed", new string('a', 12000));
+            runner.TestFinished(leaf);
+            runner.RunFinished(ResultStub.Suite(leaf));
+            var req = new JObject { ["job_id"] = job.JobId };
+            var manifest = Directory.GetFiles(_resultRoot, "manifest.json", SearchOption.AllDirectories).Single();
+            if (locked)
+                using (File.Open(manifest, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(req);
+                }
+            req["page_size"] = 2;
+            req["includeDetails"] = true;
+            var page = JObject.FromObject(MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(req));
+            var export = JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "json" }));
+            Assert.IsTrue((bool)page["success"], page.ToString());
+            Assert.AreEqual("available", job.ResultAvailability);
+            var history = JObject.Parse(SessionState.GetString(JobsKey, ""));
+            history["jobs"][0]["result_availability"] = "corrupt";
+            SessionState.SetString(JobsKey, history.ToString());
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            var reopened = JObject.FromObject(MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(req));
+            Assert.AreEqual("available", (string)reopened["data"]["result_availability"], reopened.ToString());
+            var restored = JObject.FromObject(
+                MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "json" })
+            );
+            Assert.IsTrue((bool)restored["success"], restored.ToString());
+            Assert.IsTrue((bool)export["success"], export.ToString());
+        }
+
+        [TestCase(1)]
+        [TestCase(128)]
+        public void CompletedHistoryUsesStoredRowsAcrossReload(int amount)
+        {
+            var job = AddJob(Guid.NewGuid().ToString("N"));
+            job.TotalTests = amount;
+            var runner = RestoreCallbacks();
+            var results = Enumerable.Range(0, amount).Select(i => new ResultStub("Fixture.Pass" + i, "Passed", new string('a', 12000))).ToArray();
+            foreach (var r in results)
+                runner.TestFinished(r);
+            runner.RunFinished(ResultStub.Suite(results));
+            Assert.AreEqual("StoredResults", job.Result.Results.GetType().Name);
+            Assert.AreEqual(amount, job.Result.Results.Count);
+            Assert.AreEqual(12000, job.Result.Results[0].Message.Length);
+            _jobs.Clear();
+            ManagerField("ResultStoreOverride").SetValue(null, TestJobResultStoreTests.NewStore(_resultRoot));
+            InvokeManager("TryRestoreFromSessionState");
+            var after = _jobs[job.JobId];
+            var page = JObject.FromObject(
+                MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(
+                    new JObject
+                    {
+                        ["job_id"] = job.JobId,
+                        ["page_size"] = 2,
+                        ["includeDetails"] = true,
+                    }
+                )
+            );
+            Assert.IsTrue((bool)page["success"], page.ToString());
+            Assert.AreEqual("available", after.ResultAvailability);
+        }
+
         [Test]
         public void IntermediateGenerationsDoNotDisplaceTenPublishedJobs()
         {

@@ -370,6 +370,51 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsFalse(File.Exists(manifest));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReadLockDoesNotLeavePartlyDeletedResults(bool hold)
+        {
+            store = NewStore(root);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string folder = null;
+            for (int i = 1; i <= 10; i++)
+            {
+                Call(store, "Save", i.ToString("x32"), "EditMode", Result(10), now - 100 + i);
+                if (i == 1)
+                    folder = Path.GetDirectoryName(Directory.GetFiles(root, "manifest.json", SearchOption.AllDirectories).Single());
+            }
+            var files = Directory.EnumerateFileSystemEntries(folder).ToArray();
+
+            using (var stream = hold ? File.Open(files.Last(), FileMode.Open, FileAccess.Read, FileShare.Read) : null)
+            {
+                Call(store, "Save", 11.ToString("x32"), "EditMode", Result(10), now);
+                if (Directory.Exists(folder))
+                    Assert.IsTrue(files.All(File.Exists));
+            }
+            var second = NewStore(root);
+            Call(second, "Save", 12.ToString("x32"), "EditMode", Result(10), now + 1);
+            var remaining = Directory.Exists(folder) ? Directory.GetFiles(folder).Length : 0;
+            Assert.AreEqual(0, remaining);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SupersededGenerationResumesRetirementAfterUnlock(bool interrupted)
+        {
+            store = NewStore(root);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Call(store, "Save", JobId, "EditMode", Result(10), now - 1);
+            string folder = Path.GetDirectoryName(Directory.GetFiles(root, "manifest.json", SearchOption.AllDirectories).Single());
+            var saved = (JObject)Call(store, "Save", JobId, "EditMode", Result(10), now);
+            using (File.Open(Path.Combine(folder, "manifest.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                Call(store, "ConfirmPublished", (object)new[] { saved });
+            if (interrupted && Directory.Exists(folder))
+                File.Delete(Directory.GetFiles(folder, "*.jsonl").Single());
+            store = NewStore(root);
+            Assert.IsFalse(Directory.Exists(folder));
+            Assert.DoesNotThrow(() => Call(store, "ReadPage", JobId, saved, 10, null, false));
+        }
+
         [Test]
         public void EleventhCompletionEvictsOldestArtifact()
         {

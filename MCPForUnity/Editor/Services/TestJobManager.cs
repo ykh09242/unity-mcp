@@ -440,6 +440,15 @@ namespace MCPForUnity.Editor.Services
                     }
                     if (corrupt)
                         row["result_availability"] = "corrupt";
+                    else if (
+                        (string)row["completion_kind"] == "completed"
+                        && row["artifact"] is JObject
+                        && row["summary"] is JObject
+                        && (string)row["result_availability"] is "corrupt" or "missing" or "evicted"
+                    )
+                        // Earlier versions persisted transient read errors. The stored descriptor
+                        // is checked anew on every page, summary and export.
+                        row["result_availability"] = "available";
                     if (Encoding.UTF8.GetByteCount(row.ToString(Formatting.None)) > 4096)
                     {
                         row["artifact"] = null;
@@ -1584,6 +1593,7 @@ namespace MCPForUnity.Editor.Services
             }
 
             object resultPayload = null;
+            string availability = job.ResultAvailability;
             if (job.Status != TestJobStatus.Running)
             {
                 try
@@ -1594,7 +1604,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 catch (Exception error)
                 {
-                    job.ResultAvailability = error is FileNotFoundException ? (error.Message == "evicted" ? "evicted" : "missing") : "corrupt";
+                    availability = error is FileNotFoundException ? (error.Message == "evicted" ? "evicted" : "missing") : "corrupt";
                     if (job.RetainedSummary != null)
                         resultPayload = new
                         {
@@ -1639,7 +1649,7 @@ namespace MCPForUnity.Editor.Services
                 no_throttle_diagnostics = TestRunnerNoThrottle.Diagnostics(),
                 result_truncated_count = (int?)job.ResultArtifact?["truncated_result_count"] ?? 0,
                 completion_kind = job.CompletionKind,
-                result_availability = job.ResultAvailability ?? (job.Result == null ? "legacy_unavailable" : "available"),
+                result_availability = availability ?? (job.Result == null ? "legacy_unavailable" : "available"),
                 diagnostics = BuildDiagnostics(
                     job,
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
@@ -1790,6 +1800,11 @@ namespace MCPForUnity.Editor.Services
                 {
                     job.ResultArtifact = ResultStore.Save(job.JobId, job.Mode, result, job.FinishedUnixMs ?? job.LastUpdateUnixMs);
                     job.ResultAvailability = "available";
+                    job.Result = new TestRunResult(result.Summary, ResultStore.Results(job.JobId, job.ResultArtifact))
+                    {
+                        Artifact = job.ResultArtifact,
+                        Availability = "available",
+                    };
                 }
                 catch (Exception error)
                 {
@@ -1819,7 +1834,6 @@ namespace MCPForUnity.Editor.Services
                 return null;
             if (job.ResultArtifact == null)
                 return new TestRunResult(job.RetainedSummary, Array.Empty<TestRunTestResult>());
-            ResultStore.Manifest(job.JobId, job.ResultArtifact);
             return new TestRunResult(job.RetainedSummary, ResultStore.Results(job.JobId, job.ResultArtifact));
         }
 

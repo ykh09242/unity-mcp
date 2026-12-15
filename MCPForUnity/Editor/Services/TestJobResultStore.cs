@@ -821,14 +821,80 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        private const string RetirementFile = ".retiring.json";
+
+        private string RetirementHash(string path, FileShare share = FileShare.None)
+        {
+            using var file = new FileStream(Checked(path), FileMode.Open, FileAccess.Read, share);
+            if (file.Length > JobLimit)
+                throw new InvalidDataException("Result file exceeds retention limit.");
+            using var hash = SHA256.Create();
+            return string.Concat(hash.ComputeHash(file).Select(x => x.ToString("x2")));
+        }
+
+        // Once retirement starts, a crash can leave any subset of the original generation.
+        // Only resume deletion of the exact verified bytes. Never adopt later additions.
         private bool DeleteOwned(string directory)
         {
-            if (!OwnedFiles(directory, out var files, out _, verifyContents: true))
+            try
+            {
+                string marker = Checked(Path.Combine(directory, RetirementFile));
+                JObject pending;
+                if (!File.Exists(marker))
+                {
+                    if (!OwnedFiles(directory, out var files, out _, verifyContents: true))
+                        return false;
+                    pending = new JObject();
+                    foreach (var file in files)
+                        pending[Path.GetFileName(file)] = RetirementHash(file, FileShare.Read);
+                    WriteNew(marker, Utf8.GetBytes(new JObject { ["owner"] = Owner(directory), ["files"] = pending }.ToString(Formatting.None)));
+                }
+                else
+                {
+                    var record = Parse(Utf8.GetString(ReadBytes(marker, 32768)));
+                    if (
+                        record["owner"] is not JObject identity
+                        || (string)identity["generation"] != Path.GetFileName(directory)
+                        || record["files"] is not JObject recorded
+                        || recorded.Count > 114
+                        || recorded["manifest.json"] == null
+                        || recorded[".owner.json"] == null
+                        || recorded[".manifest.sha"] == null
+                    )
+                        return false;
+                    pending = recorded;
+                    if (File.Exists(Checked(Path.Combine(directory, ".owner.json"))) && !JToken.DeepEquals(Owner(directory), identity))
+                        return false;
+                }
+                var remaining = new List<string>();
+                foreach (var file in Directory.EnumerateFileSystemEntries(Checked(directory)))
+                {
+                    string name = Path.GetFileName(file);
+                    if (name == RetirementFile)
+                        continue;
+                    if (
+                        remaining.Count >= 114
+                        || pending[name]?.Type != JTokenType.String
+                        || !Regex.IsMatch(
+                            name,
+                            @"\A(?:\.owner\.json|manifest\.json|\.manifest\.sha|[0-9]{4}\.jsonl|export\.(?:v[23]\.)?(?:json|junit)(?:\.sha)?)\z"
+                        )
+                        || RetirementHash(file) != (string)pending[name]
+                    )
+                        return false;
+                    remaining.Add(file);
+                }
+                foreach (string file in remaining.OrderBy(x => Path.GetFileName(x) == ".owner.json"))
+                    File.Delete(Checked(file));
+                File.Delete(marker);
+                Directory.Delete(Checked(directory));
+                return true;
+            }
+            catch (Exception error)
+                when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or InvalidCastException)
+            {
                 return false;
-            foreach (string file in files)
-                File.Delete(Checked(file));
-            Directory.Delete(Checked(directory));
-            return true;
+            }
         }
 
         private void Cleanup(string protectedId, long incoming, string protectedGeneration)
@@ -837,6 +903,7 @@ namespace MCPForUnity.Editor.Services
             if (!Directory.Exists(basePath))
                 return;
             var entries = new List<(string Path, long Time, long Bytes, string Job)>();
+            long deferredBytes = 0;
             int visited = 0;
             foreach (string generation in Directory.EnumerateDirectories(Checked(basePath)))
             {
@@ -844,6 +911,20 @@ namespace MCPForUnity.Editor.Services
                     throw new InvalidDataException("quota_exceeded");
                 if (!Regex.IsMatch(Path.GetFileName(generation), "\\A[a-f0-9]{32}\\z") || Path.GetFileName(generation) == protectedGeneration)
                     continue;
+                if (File.Exists(Checked(Path.Combine(generation, RetirementFile))))
+                {
+                    if (!DeleteOwned(generation))
+                    {
+                        int count = 0;
+                        foreach (var member in Directory.EnumerateFileSystemEntries(Checked(generation)))
+                        {
+                            if (++count > 115)
+                                throw new InvalidDataException("quota_exceeded");
+                            deferredBytes = checked(deferredBytes + new FileInfo(Checked(member)).Length);
+                        }
+                    }
+                    continue;
+                }
                 if (!OwnedFiles(generation, out var files, out long completed))
                     continue;
                 var owner = Owner(generation);
@@ -851,7 +932,7 @@ namespace MCPForUnity.Editor.Services
                     (generation, completed, files.Sum(file => new FileInfo(Checked(file)).Length), (string)owner["session"] + "/" + (string)owner["job_id"])
                 );
             }
-            long total = entries.Sum(e => e.Bytes) + incoming;
+            long total = checked(entries.Sum(e => e.Bytes) + incoming + deferredBytes);
             var protectedJob = protectedGeneration == null ? null : session + "/" + protectedId;
             var jobs = entries.GroupBy(e => e.Job).ToDictionary(g => g.Key, g => g.Max(e => e.Time));
             if (protectedJob != null)
