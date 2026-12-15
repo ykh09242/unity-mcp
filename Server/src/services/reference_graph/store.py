@@ -326,6 +326,11 @@ class GraphStore:
             }
         )
 
+    # Remember measured index space across opens, never across processes. A changed
+    # schema, capacity or graph revision gets a fresh attempt immediately.
+    _index_retries = {}
+    _index_lock = threading.Lock()
+
     def _lookup_indexes(self, definitions):
         """Retry optional migrations on writable opens without gating saved evidence."""
         from services.reference_graph.storage_budget import StorageBudgetError
@@ -353,17 +358,36 @@ class GraphStore:
                 + db.execute("PRAGMA freelist_count").fetchone()[0]
             )
 
+        key = None
         try:
             with self._connect(write=True, preallocate=False) as db:
-                if room(db) <= 64:
+                missing = tuple(sorted(definitions.keys() - existing))
+                available = room(db)
+                if available < 64 + len(missing):
                     return
+                key = (
+                    self.path,
+                    missing,
+                    available,
+                    db.execute("PRAGMA schema_version").fetchone()[0],
+                    db.execute("SELECT revision FROM graph_meta").fetchone()[0],
+                )
+                with self._index_lock:
+                    if self._index_retries.get(key, 0) > time.monotonic():
+                        return
                 for name, spec in definitions.items():
                     db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
                 # Preserve headroom for mandatory schema additions, including
                 # snapshot tables on a previously query-free store.
                 if room(db) < 64:
                     raise StorageBudgetError("Insufficient room for optional lookup indexes")
+                key = None  # A subsequent commit failure need not indicate inadequate room.
         except StorageBudgetError:
+            if key is not None:
+                with self._index_lock:
+                    if len(self._index_retries) >= 128:
+                        self._index_retries.pop(next(iter(self._index_retries)))
+                    self._index_retries[key] = time.monotonic() + 60
             # An older store at capacity can still serve reads using the old plans.
             return
 

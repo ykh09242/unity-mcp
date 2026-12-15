@@ -500,3 +500,41 @@ def test_optional_lookup_indexes_retry_after_capacity_recovers(tmp_path, monkeyp
                 "EXPLAIN QUERY PLAN SELECT * FROM rules WHERE COALESCE(json_extract(payload,'$.enabled'),1) ORDER BY id"
             ).fetchone()[3]
         )
+
+
+def test_optional_indexes_need_room_for_all_missing_roots(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    store = GraphStore.open(tmp_path, GraphScope("user", "editor", "project"))
+    with store._connect(write=True) as db:
+        db.execute("DROP INDEX rules_enabled")
+        db.execute("DROP INDEX external_edges_provider")
+    connect = store._connect
+    ddl = []
+    room = 65
+
+    @contextmanager
+    def limited(**options):
+        with connect(**options) as db:
+            if options.get("write"):
+                used = (
+                    db.execute("PRAGMA page_count").fetchone()[0]
+                    - db.execute("PRAGMA freelist_count").fetchone()[0]
+                )
+                db.execute(f"PRAGMA max_page_count={used + room}")
+                db.set_trace_callback(
+                    lambda sql: ddl.append(sql) if sql.startswith("CREATE INDEX") else None
+                )
+            yield db
+
+    monkeypatch.setattr(store, "_connect", limited)
+    store._ensure_store_indexes()
+    store._ensure_store_indexes()
+    assert not ddl
+    room = 128
+    store._ensure_store_indexes()
+    assert ddl
+    with connect() as db:
+        assert {"rules_enabled", "external_edges_provider"} <= {
+            r[0] for r in db.execute("SELECT name FROM sqlite_master")
+        }
