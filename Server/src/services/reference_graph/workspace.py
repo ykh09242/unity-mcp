@@ -1255,8 +1255,12 @@ class GraphWorkspace:
                         "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE owner=? AND provider='unity'",
                         ("asset:" + guid,),
                     )
-            if readmitted:
+            if readmitted and not (folder_scan and folder_scan.get("owners_requeued")):
                 self._requeue_native_owners(connection)
+                # The folder owns the worker while admission is closed.
+                # Persist the generation fence with the event-specific cursor.
+                if folder_scan is not None:
+                    folder_scan["owners_requeued"] = True
             if dirty_owners:
                 self._invalidate(connection, dirty_owners)
             if catalog_changes:

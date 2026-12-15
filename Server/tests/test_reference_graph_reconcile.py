@@ -768,6 +768,73 @@ def setup(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_folder_readmission_fences_owners_once_per_move(setup):
+    store, w, ed, engine = setup
+    n, m = 8, 8
+    ed.ignore_files[".gitignore"] = b"Assets/Private/\n"
+    owner = ed.add(1, "Assets/X.asset")
+    for i in range(2, n + 1):
+        ed.add(i, "Assets/Own" + str(i) + ".asset")
+    for i in range(1, m + 1):
+        ed.add(n + i, "Assets/Private/T" + str(i) + ".asset")
+    assert await engine.reconcile()
+    for i in range(1, m + 1):
+        ed.assets[f"{n + i:032x}"]["path"] = "Assets/Public/T" + str(i) + ".asset"
+    ed.event("Assets/Private", deleted=True)
+    ed.event("Assets/Public")
+    ed.snapshot = None
+    original = engine._collector
+
+    async def collector(action, **params):
+        res = await original(action, **params)
+        if action == "changes":
+            res.update(
+                changes=ed.events[params["after"] :], next_after=len(ed.events), has_more=False
+            )
+        return res
+
+    engine._collector = collector
+
+    def gen():
+        with store._connect() as con:
+            return con.execute(
+                "select generation from observations where owner=? and provider='unity'", (owner,)
+            ).fetchone()[0]
+
+    before = gen()
+    func = w._requeue_native_owners
+    changes = []
+
+    def measured(con):
+        prev = con.total_changes
+        ret = func(con)
+        changes.append(con.total_changes - prev)
+        return ret
+
+    w._requeue_native_owners = measured
+
+    assert await engine.reconcile()
+    assert len(changes) == 1
+    assert gen() == before + 1
+    assert len(w.catalog()) == n + m
+    assert not store.publish(owner, "unity", before, [])
+    for i in range(1, m + 1):
+        ed.assets[f"{n + i:032x}"]["path"] = f"Assets/Private/T{i}.asset"
+    ed.event("Assets/Public", deleted=True)
+    ed.event("Assets/Private")
+    ed.snapshot = None
+    assert await engine.reconcile()
+    prior = gen()
+    for i in range(1, m + 1):
+        ed.assets[f"{n + i:032x}"]["path"] = f"Assets/Again/T{i}.asset"
+    ed.event("Assets/Private", deleted=True)
+    ed.event("Assets/Again")
+    ed.snapshot = None
+    assert await engine.reconcile()
+    assert len(changes) == 2 and gen() == prior + 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("move", [False, True])
 async def test_folder_journal_resumes_after_each_budgeted_guid_and_reopen(setup, move):
     from services.reference_graph.collection_protocol import (
