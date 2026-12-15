@@ -113,8 +113,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 // Recheck spilled evidence at the commit point, including after a reload.
                 foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null))
                     ReadChild(report, child.JobId);
-                history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), report.SuiteId, DeleteReport);
-                Write(Checked(relative), bytes);
+                if (!deferCleanupError || !history.AlreadyPublished(report.SuiteId, Checked(relative), bytes))
+                {
+                    history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), report.SuiteId, DeleteReport);
+                    Write(Checked(relative), bytes);
+                }
                 report.ReportPath = relative;
                 PlayScenarioReportHistory.AfterPublication(
                     () => history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), report.SuiteId, DeleteReport),

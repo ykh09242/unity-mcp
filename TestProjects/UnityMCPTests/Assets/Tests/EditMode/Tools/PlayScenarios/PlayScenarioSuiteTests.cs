@@ -891,6 +891,67 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.AreEqual(path, suites.GetReport(report.SuiteId).ReportPath);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CheckpointBeforePublicationPreservesMatchingTerminalReportOnRestore(bool lockLedger)
+        {
+            var suite = new PlayScenarioSuiteDefinition
+            {
+                Name = "suite",
+                Scenarios = new List<string> { "first" },
+            };
+            var harness = new Harness(suite, suiteId: Guid.NewGuid().ToString("N"));
+            harness.Runner.Tick(1001, true);
+            harness.Complete("succeeded", null);
+            harness.Runner.Tick(1002, true);
+            var original = harness.Runner.State.Report;
+            string prior = Path.Combine(root, suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report));
+            File.SetLastWriteTimeUtc(prior, DateTime.UtcNow.AddDays(-1));
+            for (int i = 0; i < 19; i++)
+                suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report);
+            const string session = "MCPForUnity.PlayScenarioSuite.V1";
+            string[] keys = { session, session + ".definition.0", session + ".definition.1" };
+            var saved = keys.Select(key => SessionState.GetString(key, "")).ToArray();
+            Type service = typeof(PlayScenarioSuiteService);
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var storeRoot = service.GetField("_storeRoot", flags);
+            object previousRoot = storeRoot.GetValue(null);
+            using (File.Open(prior, FileMode.Open, FileAccess.Read, FileShare.Read))
+                WithCurrentSuite(harness.Runner, false, () =>
+                {
+                    storeRoot.SetValue(null, root);
+                    try
+                    {
+                        service.GetMethod("Persist", flags).Invoke(null, null);
+                        suites.SaveReport(original, deferCleanupError: true);
+                        using var held = lockLedger
+                            ? File.Open(
+                                Directory.GetFiles(root, "retired.ids", SearchOption.AllDirectories).Single(),
+                                FileMode.Open,
+                                FileAccess.Read,
+                                FileShare.None
+                            )
+                            : null;
+                        service.GetMethod("Restore", flags).Invoke(null, null);
+                        service.GetField("_nextPoll", flags).SetValue(null, 0L);
+                        service.GetMethod("Tick", flags).Invoke(null, null);
+                        var fresh = new PlayScenarioSuiteStore(root).GetReport(original.SuiteId);
+                        var status = JObject.FromObject(
+                            ManagePlayScenario.HandleCommand(new JObject { ["action"] = "suite_status", ["suite_id"] = original.SuiteId })
+                        );
+                        Assert.AreEqual("succeeded", fresh.Status);
+                        Assert.AreEqual(fresh.Status, (string)status["data"]["status"]);
+                        Assert.AreEqual(fresh.ReportPath, (string)status["data"]["report_path"]);
+                    }
+                    finally
+                    {
+                        storeRoot.SetValue(null, previousRoot);
+                        for (int i = 0; i < keys.Length; i++)
+                            SessionState.SetString(keys[i], saved[i]);
+                    }
+                });
+        }
+
         [Test]
         public void FinalizedSuiteStatusSurvivesLockedHistoryCleanup()
         {

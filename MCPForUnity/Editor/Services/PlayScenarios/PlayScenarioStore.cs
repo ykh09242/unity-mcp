@@ -121,8 +121,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             lock (gate)
             {
                 // Repair an interrupted eviction before adding another full report.
-                history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), run.JobId, DeleteReport);
-                AtomicWrite(Checked(relative), bytes);
+                if (!deferCleanupError || !history.AlreadyPublished(run.JobId, Checked(relative), bytes))
+                {
+                    history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), run.JobId, DeleteReport);
+                    AtomicWrite(Checked(relative), bytes);
+                }
                 run.ReportPath = relative;
                 PlayScenarioReportHistory.AfterPublication(
                     () =>

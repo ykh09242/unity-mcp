@@ -136,6 +136,27 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             catch (DirectoryNotFoundException) { }
         }
 
+        // A reload can lose the final checkpoint after publication. Reuse only identical,
+        // still-live evidence. Unrelated history cleanup is retried after publication.
+        internal bool AlreadyPublished(string id, string path, byte[] bytes)
+        {
+            if (!File.Exists(path))
+                return false;
+            if (!Matches(path, bytes.Length, Digest(bytes, bytes.Length), bytes.Length))
+                throw new InvalidDataException("Published report differs from its terminal checkpoint.");
+            try
+            {
+                if (ReadRetired().Contains(id))
+                    throw new InvalidDataException("Published report was retired.");
+            }
+            catch (IOException)
+            {
+                // The exact report exists. Let deferred post-publication cleanup retry
+                // a busy retirement ledger instead of turning success into failure.
+            }
+            return true;
+        }
+
         internal string[] Visible(string[] files)
         {
             if (files.Length <= ReportLimit)
