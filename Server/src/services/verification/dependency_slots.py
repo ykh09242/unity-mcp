@@ -42,12 +42,16 @@ def serialized_slots(data):
                 fields = {k.value: v for k, v in node.value if isinstance(k, ScalarNode)}
                 if len(fields) != len(node.value) or any(len(k) > 256 for k in fields):
                     return []
-                guid, file_id = fields.get("guid"), fields.get("fileID")
+                guid, file_id, kind = fields.get("guid"), fields.get("fileID"), fields.get("type")
                 if (
-                    isinstance(guid, ScalarNode)
+                    set(fields) == {"fileID", "guid", "type"}
+                    and isinstance(kind, ScalarNode)
+                    and kind.value in {"0", "1", "2", "3"}
+                    and isinstance(guid, ScalarNode)
                     and _GUID.fullmatch(guid.value)
                     and isinstance(file_id, ScalarNode)
-                    and re.fullmatch(r"-?[0-9]+", file_id.value)
+                    and re.fullmatch(r"-?[1-9][0-9]{0,18}", file_id.value)
+                    and -(2**63) <= int(file_id.value) < 2**63
                 ):
                     slots.append(
                         (

@@ -51,7 +51,7 @@ _SCHEMA = (
 _APP_ID = 0x56445331
 _CHECKPOINT_VERSION = 1
 # Bump when serialized_slots changes how bytes are converted to slot rows.
-_SLOT_PARSER_VERSION = 1
+_SLOT_PARSER_VERSION = 2
 
 
 def checkpoint_path(path):
@@ -266,6 +266,16 @@ def _record_edges(db, rows):
             for field in ("source_path", "target_path")
         ):
             reason = "outside_selected_asset_types"
+            for node_key, path_key in (("owner", "source_path"), ("target", "target_path")):
+                if (
+                    _asset(edge[path_key])
+                    and not db.execute(
+                        "SELECT 1 FROM assets WHERE node=? AND path=?",
+                        (endpoint(edge.get(node_key)), edge[path_key]),
+                    ).fetchone()
+                ):
+                    reason = "committed_asset_identity_mismatch"
+                    break
             if endpoints:
                 db.execute(
                     "INSERT INTO selection_gaps VALUES (?,?,?)",
@@ -348,8 +358,12 @@ def _append(db, project, commit, root, document, digest):
         raise ValueError("candidate_dependency_capture_changed: recollect this root from page 1")
     paths = {root}
     for edge in rows:
-        if _supported(edge):
-            paths.update((edge["source_path"], edge["target_path"]))
+        if _observed(edge):
+            # Retain independently supported endpoint identities. Only full
+            # supported edges below can extend the reachable closure.
+            paths.update(
+                path for path in (edge.get("source_path"), edge.get("target_path")) if _asset(path)
+            )
     _asset_hashes(db, project, commit, paths)
     if not db.execute("SELECT 1 FROM assets WHERE path=? AND node=?", (root, origin)).fetchone():
         raise ValueError("candidate_dependency_committed_root_mismatch")

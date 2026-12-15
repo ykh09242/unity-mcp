@@ -388,7 +388,10 @@ def compare_scans(baseline, candidate):
                         _locator(side, commits[side], row["owner"], row["owner_path"])
                     ],
                 }
-        yield from _retargeted(db, commits)
+        if all(slot_parser_version(db, side) is not None for side in ("baseline", "candidate")):
+            yield from _retargeted(db, commits)
+        else:
+            yield {"kind": "unresolved", "reason": "slot_parser_version_unknown_recollect_scans"}
         for side, summary in (("baseline", before), ("candidate", after)):
             for row in _consumers(db, side, summary):
                 yield {

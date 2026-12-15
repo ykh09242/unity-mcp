@@ -324,6 +324,106 @@ def test_selection_gap_is_unknown_in_both_directions_without_hiding_a_real_chang
     assert not consumers
 
 
+def test_independent_target_visibility_does_not_traverse_unsupported_owners(tmp_path):
+    project = tmp_path / "project"
+    paths = ["Assets/Room.unity", "Assets/Hero.overrideController", "Assets/Base.controller"]
+    _assets(project, paths)
+    checkpoints = []
+    for i, edges in enumerate(({0: [1, 2], 1: [2]}, {0: [1], 1: [2]})):
+        (project / paths[0]).write_text(f"scene {i}")
+        commit = _commit(project)
+        db = tmp_path / f"{i}.db"
+        _ok(_scan(project, commit, paths[0], db, _archive_graph(tmp_path, paths, edges, str(i))))
+        checkpoints.append(db)
+    for i, change in enumerate(("removed", "added")):
+        output = tmp_path / f"{i}.jsonl"
+        _ok(
+            _run(
+                "dependency-diff",
+                "--baseline",
+                str(checkpoints[i]),
+                "--candidate",
+                str(checkpoints[1 - i]),
+                "--output",
+                str(output),
+            )
+        )
+        rows = [json.loads(line) for line in output.read_bytes().splitlines()]
+        assert [r["change"] for r in rows if r["kind"] == "relation"] == [change]
+        assert [r["owner_path"] for r in rows if r["kind"] == "consumer"] == [paths[0], paths[0]]
+
+
+def test_user_cache_and_legacy_index_do_not_claim_retargets(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    paths = ["Assets/Room.unity", "Assets/Item.asset", "Assets/A.png", "Assets/B.png"]
+    project = tmp_path / "project"
+    _assets(project, paths)
+    for i in range(3):
+
+        def reference(n):
+            return "{fileID: 2800000, guid: " + _node(n)[6:] + ", type: 3}"
+
+        cache = reference(2 if i == 0 else 3).replace("type: 3", "label: cached")
+        content = (
+            "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &11400000\nMonoBehaviour:\n  a: "
+            + reference(2)
+            + "\n  b: "
+            + reference(3)
+            + "\n  cache: "
+            + cache
+            + "\n  icon: "
+            + reference(3 if i == 2 else 2)
+            + "\n"
+        )
+        (project / paths[1]).write_text(content)
+        commit = _commit(project)
+        _ok(
+            _scan(
+                project,
+                commit,
+                paths[0],
+                tmp_path / f"{i}.db",
+                _archive_graph(tmp_path, paths, {0: [1], 1: [2, 3]}, str(i)),
+            )
+        )
+
+    def compare(a, b, tag):
+        output = tmp_path / (tag + ".jsonl")
+        _ok(
+            _run(
+                "dependency-diff",
+                "--baseline",
+                str(tmp_path / f"{a}.db"),
+                "--candidate",
+                str(tmp_path / f"{b}.db"),
+                "--output",
+                str(output),
+            )
+        )
+        return [json.loads(line) for line in output.read_bytes().splitlines()]
+
+    for a, b in ((0, 1), (1, 0)):
+        assert not any(r["kind"] in {"retargeted", "consumer"} for r in compare(a, b, f"cache{a}"))
+    assert sum(r["kind"] == "retargeted" for r in compare(1, 2, "icon")) == 1
+    with closing(sqlite3.connect(tmp_path / "2.db")) as db, db:
+        db.execute("UPDATE scan_metadata SET slot_parser_version=1")
+    rows = compare(1, 2, "legacy")
+    assert any(row.get("reason") == "slot_parser_version_unknown_recollect_scans" for row in rows)
+    assert not any(row["kind"] == "retargeted" for row in rows)
+
+
+def test_slot_reference_shape_cannot_be_inferred_from_user_cache():
+    from services.verification.dependency_slots import serialized_slots
+
+    reference = _material(3)
+    assert len(serialized_slots(reference)) == 1
+    for field in (b"label: cached", b"type: 3, label: cached", b"type: 99", b"type: bogus"):
+        assert not serialized_slots(reference.replace(b"type: 3", field))
+    assert not serialized_slots(reference.replace(b"2800000", b"0"))
+
+
 def test_diff_follows_old_and_current_consumers_and_identifies_explicit_retarget(tmp_path, request):
     paths = [
         "Assets/Room.unity",
