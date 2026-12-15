@@ -353,3 +353,45 @@ def test_warm_catalog_retires_displaced_guid_and_rebuilds_after_policy_reset(tmp
     assert workspace.acquire("worker")
     workspace.record_page("worker", [new], {}, "three")
     assert workspace.key_admission().resolve("resources", "new")[0] == {"asset:b"}
+
+
+@pytest.mark.parametrize("runtime", [True, False])
+def test_complete_page_replacement_through_empty_key_bucket_matches_reopen(tmp_path, runtime):
+    scope = GraphScope("u", "editor", "project")
+    workspace = GraphWorkspace(GraphStore.open(tmp_path, scope))
+    assert workspace.acquire("worker")
+
+    def page(pair):
+        return [
+            {
+                "guid": letter * 32,
+                "path": f"Assets/Resources/Group/{i}.prefab",
+                "keys": [
+                    {"scheme": "resources", "value": f"Group/{i}"},
+                    {"scheme": "addressables_label", "value": "K"},
+                ],
+            }
+            for i, letter in enumerate(pair)
+        ]
+
+    cache = None
+
+    def warm():
+        nonlocal cache
+        if runtime:
+            return workspace.key_admission()
+        cache, _ = analysis_cache.refresh(
+            workspace, cache, {"revision": 0, "rules": []}, lambda: None
+        )
+        return cache.index.catalog
+
+    workspace.record_page("worker", page("ab"), {}, "scan")
+    warm()
+    workspace.record_page("worker", page("cd"), {}, "scan", force=False)
+    updated = warm()
+    workspace.release("worker")
+    reopened = GraphWorkspace(GraphStore.open(tmp_path, scope)).key_admission()
+    for scheme, key in (("addressables", "K"), ("resources", "group"), ("resources", "")):
+        for catalog in (Catalog(page("cd")), reopened, updated):
+            targets, reason = catalog.resolve(scheme, key, "all")
+            assert not reason and targets == {"asset:" + c * 32 for c in "cd"}

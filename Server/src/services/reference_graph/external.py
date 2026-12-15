@@ -36,7 +36,7 @@ from services.reference_graph.ignore import GitIgnoreRules
 from services.reference_graph.collection_protocol import CollectionBudget, CollectionLimits
 
 # Version of persisted external evidence, independent of the C# analyzer.
-EXTERNAL_ANALYSIS_VERSION = 3
+EXTERNAL_ANALYSIS_VERSION = 4
 
 _CSV_LIMIT_LOCK = threading.Lock()
 # Match quoted spans without copying or unescaping them. Possessive runs also

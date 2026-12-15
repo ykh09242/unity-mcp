@@ -394,9 +394,14 @@ class GraphQueries:
                 "max_depth must be positive or omitted for all reachable nodes"
             )
         with self.store._connect(write=True) as connection:
-            if connection.execute(
-                "SELECT 1 FROM graph_excluded_nodes WHERE id=? OR id=?", (node, target)
-            ).fetchone():
+            # A continuation must prove its scope and revision in _job even if a node
+            # has since moved under an excluded path. Excluded roots never create jobs.
+            if (
+                cursor is None
+                and connection.execute(
+                    "SELECT 1 FROM graph_excluded_nodes WHERE id=? OR id=?", (node, target)
+                ).fetchone()
+            ):
                 return {
                     "revision": self._revision(connection),
                     "edges": [],

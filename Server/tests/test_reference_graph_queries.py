@@ -624,3 +624,26 @@ def test_packed_object_chain_reads_each_candidate_once_on_disk(
         edges.extend(page["edges"])
     assert page["path_found"] and len(edges) == 64
     assert len(reads) == len(set(reads)) == 64
+
+
+@pytest.mark.parametrize("path", [False, True])
+def test_exclusion_cannot_hide_invalid_or_stale_traversal_cursor(graph, path):
+    store, queries = graph
+    publish(store, "root", ["one", "two"])
+
+    def page(cursor=None):
+        kwargs = {"direction": "outgoing", "limit": 1, "cursor": cursor}
+        return (
+            queries.path("root", "missing", **kwargs) if path else queries.impact("root", **kwargs)
+        )
+
+    cursor = page()["next_cursor"]
+    assert cursor
+    publish(store, "root", ["three"])
+    with store._connect(write=True) as db:
+        db.execute("INSERT INTO graph_excluded_nodes VALUES ('root','private')")
+    assert page()["excluded"]
+    with pytest.raises(RevisionConflict):
+        page(cursor)
+    with pytest.raises(query_module.InvalidGraphRequest):
+        page("broken")

@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 38
+ANALYSIS_VERSION = 39
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1869,8 +1869,18 @@ class Catalog:
         for key in keys:
             bucket = self.keys[key]
             bucket.add(target)
-            if self._changed_buckets is not None and (key[0] == "resources" or len(bucket) > 1):
+            if self._changed_buckets is not None and self._track_order(key, bucket):
                 self._changed_buckets[key].add(target)
+
+    def _track_order(self, key, bucket):
+        # A single delta may empty and then repopulate an indexed collision bucket.
+        # Keep recording edits until refresh, including the last removal and first add.
+        return (
+            key[0] == "resources"
+            or len(bucket) > 1
+            or key in self._ordered_targets
+            or key in self._changed_buckets
+        )
 
     def _remove(self, guid: str):
         guid = guid.lower()
@@ -1892,7 +1902,7 @@ class Catalog:
                     self.blocked.discard(key)
             else:
                 bucket = self.keys[key]
-                if key[0] == "resources" or len(bucket) > 1:
+                if self._track_order(key, bucket):
                     self._changed_buckets[key].add(target)
                 bucket.discard(target)
                 if not bucket:

@@ -3659,3 +3659,45 @@ async def test_idle_checks_and_unrelated_rule_writes_do_not_decode_disabled_draf
     assert returned and all(kw == {"enabled_only": True} for kw, _ in returned)
     assert all([rule["id"] for rule in state["rules"]] == ["active"] for _, state in returned)
     assert len(actual_state()["rules"]) == drafts + 1
+
+
+@pytest.mark.asyncio
+async def test_restart_repairs_previous_key_resolutions_without_catalog_or_file_change(
+    setup, tmp_path
+):
+    store, workspace, editor, engine = setup
+    target = editor.add(
+        1, "Assets/Resources/One.prefab", keys=[{"scheme": "resources", "value": "One"}]
+    )
+    caller = editor.add(
+        2,
+        "Assets/Caller.cs",
+        'using UnityEngine; class Caller { void Go() { Resources.Load("One"); } }',
+    )
+    root = tmp_path / "settings"
+    root.mkdir()
+    (root / "a.json").write_text('{"prefab":"One"}', encoding="utf-8")
+    workspace.set_source(
+        "external:settings", {"root": str(root), "include": ["*.json"]}, expected_version=0
+    )
+    assert await engine.reconcile()
+    expected = store.query(target, direction="incoming")["edges"]
+    assert len(expected) == 2
+    previous_key = _hash(
+        (3, 1, workspace.policy()["version"], workspace.state("catalog_revision", 0))
+    )
+    with store._connect(write=True) as connection:
+        connection.execute("DELETE FROM edges")
+        connection.execute("UPDATE graph_external SET analysis_key=?", (previous_key,))
+        workspace._set(connection, "analysis_version", 38)
+        store._bump(connection)
+    assert not store.query(target, direction="incoming")["edges"]
+    store = GraphStore.open(tmp_path / "state", GraphScope("user", "editor", "project"))
+    engine = Reconciler(GraphWorkspace(store), editor, allowed)
+    editor.calls.clear()
+    assert await engine.reconcile()
+    assert {p["guid"] for action, p in editor.calls if action == "source"} == {caller[6:]}
+    assert store.query(target, direction="incoming")["edges"] == expected
+    editor.calls.clear()
+    assert await engine.reconcile()
+    assert not any(action == "source" for action, _ in editor.calls)
