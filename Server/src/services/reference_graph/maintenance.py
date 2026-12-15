@@ -561,6 +561,12 @@ def _verified_scratch(root, destination, manifest, note):
 def _restore_after_full(
     root: Path, destination: Path, manifest: dict, recovery: Path, note: dict | None
 ) -> None:
+    if not destination.exists() and note is None:
+        # Publication stopped before mkdir. There can be no verified copies
+        # to restore and no destination identity to reserve for a later run.
+        for record in manifest["files"]:
+            _verify(root / record["name"], record)
+        return
     # Retain the original inventory and destination identity after releasing the
     # directory-wide gate. A killed copy reuses only its recorded private scratch.
     if note is None:
@@ -669,6 +675,30 @@ def archive_scope(
         resuming = note is not None and note["manifest"] == manifest
         if pending.exists() and note is not None and not resuming:
             raise ValueError("Archive recovery note conflicts with the pending archive")
+        if resuming and note["directory"] is None and not _exact_file(_scratch(root, note)):
+            # Older builds could lose the directory binding before mkdir,
+            # then stop after deleting originals. Missing files require a
+            # gated manifest and a verified copy, never just an existing path.
+            if destination.exists():
+                _verify_resume_destination(
+                    root, destination, manifest, None, pending=pending.exists()
+                )
+            for record in manifest["files"]:
+                source = root / record["name"]
+                if _exact_file(source):
+                    _verify(source, record)
+                elif (
+                    pending.exists()
+                    and _exact_file(destination / MANIFEST)
+                    and _load(destination / MANIFEST) == manifest
+                ):
+                    _verify(destination / record["name"], record)
+                else:
+                    raise ValueError("Archive recovery lacks a verified copy")
+            if apply:
+                recovery.unlink()
+            note = None
+            resuming = False
         if destination.exists():
             _verify_resume_destination(root, destination, manifest, note, pending=pending.exists())
         if resuming:

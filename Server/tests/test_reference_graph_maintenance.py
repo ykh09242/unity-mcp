@@ -831,6 +831,82 @@ maintenance.archive_scope(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), all
     assert result.returncode == 43, result.stderr
 
 
+def test_legacy_unbound_recovery_after_original_removal(tmp_path, monkeypatch):
+    from services.reference_graph.store import GraphStore
+
+    m = _maintenance()
+    root = tmp_path / "root"
+    scope, _ = _seed(root, "mine")
+    peer, _ = _seed(root, "peer")
+    dest = tmp_path / "archive"
+
+    def archive():
+        return m.archive_scope(root, scope.key, dest, all_servers_stopped=True, apply=True)
+
+    original = (root / (scope.key + ".sqlite")).read_bytes()
+
+    def interrupted(*args):
+        raise OSError("after removal")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(m, "_release_reservation", interrupted)
+        with pytest.raises(OSError, match="after removal"):
+            archive()
+    manifest = m._load(root / m.ARCHIVE_PENDING)
+    note = root / (".archive-recovery-" + scope.key + ".json")
+    m._write_new(note, {"manifest": manifest, "scratch": "a" * 32, "directory": None})
+    assert archive()["outcome"] == "archived"
+    assert (dest / (scope.key + ".sqlite")).read_bytes() == original
+    assert not note.exists()
+    GraphStore.open(root, peer).status()
+
+
+def test_full_ledger_before_mkdir_can_resume_after_another_interruption(tmp_path, monkeypatch):
+    import sqlite3
+    from pathlib import Path
+
+    m = _maintenance()
+    root = tmp_path / "state"
+    destination = tmp_path / "archive"
+    scope, _ = _seed(root, "mine")
+    peer, _ = _seed(root, "peer")
+
+    def archive():
+        return m.archive_scope(root, scope.key, destination, all_servers_stopped=True, apply=True)
+
+    def stop(*args, **kwargs):
+        raise OSError("interrupted")
+
+    mkdir = Path.mkdir
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Path,
+            "mkdir",
+            lambda self, *a, **kw: stop() if self == destination else mkdir(self, *a, **kw),
+        )
+        with pytest.raises(OSError, match="interrupted"):
+            archive()
+
+    def full(*args):
+        error = sqlite3.OperationalError("full")
+        error.sqlite_errorcode = sqlite3.SQLITE_FULL
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(m, "_stage_receipt", full)
+        with pytest.raises(ValueError, match="ledger"):
+            archive()
+    with monkeypatch.context() as patch:
+        patch.setattr(m, "_copy_file", stop)
+        with pytest.raises(OSError, match="interrupted"):
+            archive()
+    archive()
+    assert not (root / m.ARCHIVE_PENDING).exists()
+    from services.reference_graph.store import GraphStore
+
+    GraphStore.open(root, peer).status()
+
+
 @pytest.mark.parametrize("legacy_pending", [None, "before_manifest", "partial_copy", "removed"])
 def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
     tmp_path, monkeypatch, legacy_pending
