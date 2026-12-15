@@ -891,6 +891,22 @@ class GraphQueries:
                 )
             old_backing = snapshot_storage.backing(connection, before)
             new_backing = snapshot_storage.backing(connection, after)
+            # A direct diff may address an open mutation snapshot by ID.
+            # This read transaction sees either published data or a retry,
+            # never partially appended evidence. Pinned earlier reads stay valid.
+            if (
+                connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_mutation_append'"
+                ).fetchone()
+                and connection.execute(
+                    "SELECT 1 FROM graph_mutation_stage s CROSS JOIN graph_mutation_append a ON a.stage=s.id WHERE a.backing IN (?,?) LIMIT 1",
+                    (old_backing, new_backing),
+                ).fetchone()
+            ):
+                raise RevisionConflict("Mutation evidence is being appended; retry the comparison")
+            captured = [old["captured"], new["captured"]]
+            if position is not None and position.get("captured", captured) != captured:
+                raise RevisionConflict("Snapshot membership changed; restart the comparison")
             history = {
                 "revision": self._revision(connection),
                 "before": old,
@@ -1047,6 +1063,7 @@ class GraphQueries:
                     {
                         "before": before,
                         "after": after,
+                        "captured": captured,
                         **({"comparison": comparison} if comparison == "logical" else {}),
                         # Immutable snapshot rows recover the ordered ID without
                         # copying an unbounded declaration identity into a token.

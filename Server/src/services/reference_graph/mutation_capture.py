@@ -34,6 +34,12 @@ def initialize(db):
     )
     db.execute("CREATE TABLE IF NOT EXISTS graph_mutation_stage(id TEXT PRIMARY KEY)")
     db.execute(
+        "CREATE TABLE IF NOT EXISTS graph_mutation_append(stage TEXT NOT NULL,backing TEXT NOT NULL,edge TEXT NOT NULL)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS graph_mutation_append_stage ON graph_mutation_append(stage,backing)"
+    )
+    db.execute(
         "CREATE TABLE IF NOT EXISTS graph_mutation_repairs(batch TEXT PRIMARY KEY,snapshot TEXT NOT NULL,"
         "admission TEXT NOT NULL,after_owner TEXT NOT NULL DEFAULT '',scheduled INTEGER NOT NULL DEFAULT 0)"
     )
@@ -119,6 +125,37 @@ def cleanup_page(workspace, db, gate, limit):
 
 
 def discard_page(db, stage, limit):
+    # Append only to a private mutation backing. Each inserted key and
+    # its rollback record commit in the same transaction. Recovery never
+    # rewrites, or deletes from, the previously published prefix.
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_mutation_append'"
+    ).fetchone():
+        # Reapply the publication byte ceiling even when a crash left
+        # many pages of individually large declaration keys. Return only rowids.
+        chunk = []
+        used = 0
+        with closing(
+            db.execute(
+                "SELECT rowid,64+length(CAST(edge AS BLOB)) FROM graph_mutation_append WHERE stage=? LIMIT ?",
+                (stage, max(1, limit // 2)),
+            )
+        ) as rows:
+            for rowid, cost in rows:
+                if chunk and used + cost > MAX_PAGE_BYTES:
+                    break
+                chunk.append((rowid,))
+                used += cost
+        if chunk:
+            deleted = db.executemany(
+                "DELETE FROM graph_snapshot_edges WHERE (snapshot,id)=(SELECT backing,edge FROM graph_mutation_append WHERE rowid=?)",
+                chunk,
+            ).rowcount
+            if deleted < limit:
+                deleted += db.executemany(
+                    "DELETE FROM graph_mutation_append WHERE rowid=?", chunk
+                ).rowcount
+            return deleted, True
     removed, remaining = reclamation.delete_rows(
         db, (("graph_snapshot_edges", "snapshot"), *reclamation.MUTATION_BATCH), stage, limit
     )
@@ -339,6 +376,13 @@ def records(reader, guard, complete):
             yield from tagged("edges", page)
 
 
+def _append_packets(pages):
+    # Pack edges separately from targets. Most target pages can then
+    # publish every new edge in one final transaction without a journal.
+    for _, group in groupby(chain.from_iterable(pages), lambda item: item[0] == "edges"):
+        yield from packets((kind, (key, payload)) for kind, key, payload in group)
+
+
 def capture(receipts, mode, identity, probes, native, revision, token):
     store = receipts.store
     # Release on process exit. Every successor retires the interrupted private
@@ -404,34 +448,35 @@ def capture(receipts, mode, identity, probes, native, revision, token):
         large = second is not None
         stage = uuid.uuid4().hex
         snapshot = before or stage
-        backing = stage if large else previous or snapshot
+        backing = previous or snapshot
         member = stage if large else identity
         added = 0
         if large:
             with store._connect(write=True) as db:
                 guard(db)
                 db.execute("INSERT INTO graph_mutation_stage VALUES (?)", (stage,))
-            for page in chain((first, second), work):
+            pages = chain((first, second), work)
+            tail = []
+            if previous:
+                pages = _append_packets(pages)
+            journaled = False
+            for page in pages:
+                if previous and page[0][0] == "edges":
+                    # The last packet is still private in memory. Older packets
+                    # are append-only and hidden until the stage is published.
+                    tail, page = page, tail
+                    if not page:
+                        continue
                 with store._connect(write=True) as db:
                     guard(db)
                     write_page(db, member, backing, page)
+                    if previous and page[0][0] == "edges":
+                        db.executemany(
+                            "INSERT INTO graph_mutation_append VALUES (?,?,?)",
+                            ((stage, backing, key) for _, key, _ in page),
+                        )
+                        journaled = True
                 added += sum(kind == "edges" for kind, _, _ in page)
-            if previous and added:
-                # Only a large append needs a private replacement backing. Keep
-                # the public before ID, revision, and original evidence intact.
-                prior = chain.from_iterable(
-                    read_batches(
-                        reader,
-                        guard,
-                        "SELECT id,payload FROM graph_snapshot_edges WHERE snapshot=? AND id>? ORDER BY id LIMIT ?",
-                        (previous,),
-                        lambda r: (r[0], r[1]),
-                    )
-                )
-                for page in packets(tagged("edges", prior)):
-                    with store._connect(write=True) as db:
-                        guard(db)
-                        write_page(db, member, backing, page)
         with store._connect(write=True) as db:
             guard(db)
             if not large:
@@ -451,12 +496,11 @@ def capture(receipts, mode, identity, probes, native, revision, token):
                     store._bump(db)
             committed = GraphQueries._revision(db)
             if before:
-                if large and added:
-                    db.execute(
-                        "INSERT OR REPLACE INTO graph_snapshot_refs VALUES (?,?,'','')",
-                        (before, backing),
-                    )
-                    snapshot_storage.retire(db, previous)
+                if large and tail:
+                    write_page(db, member, backing, tail)
+                    added += len(tail)
+                if large and journaled:
+                    reclamation.enqueue(db, "mutation_append", stage)
                 db.execute(
                     "UPDATE graph_snapshots SET revision=?,captured=captured+? WHERE id=?",
                     (committed, added, before),

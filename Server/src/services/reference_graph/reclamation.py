@@ -131,6 +131,7 @@ def reclaim(connection, budget, query_backing):
                 "query": query_backing,
                 "snapshot": SNAPSHOT_TABLES,
                 "mutation_batch": MUTATION_BATCH,
+                "mutation_append": (("graph_mutation_append", "stage"),),
                 "mutation_events": (("graph_mutation_events", "receipt"),),
             }
             changed, remaining = delete_rows(

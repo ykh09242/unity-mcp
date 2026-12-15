@@ -1251,6 +1251,95 @@ def test_staged_failure_retries_without_partial_evidence(graph, monkeypatch, fai
     assert receipts.read(begin(receipts))["targets"] == 1
 
 
+def test_append_storage_is_linear_and_incomplete_pages_stay_private(graph, monkeypatch):
+    from services.reference_graph import mutation_capture
+
+    workspace, receipts = graph
+    store = workspace.store
+    baseline = {"epoch": "epoch", "revision": 3}
+    targets = [{**probe(), "path": f"Assets/{i}.asset", "guid": f"{i:032x}"} for i in range(4 * 43)]
+    for t in targets:
+        store.put_declaration(
+            t["guid"], "asset:" + t["guid"], Edge("outside", "declared"), expected_version=0
+        )
+    large = {**probe(), "path": "Assets/Large.asset", "guid": "d" * 32}
+    seed_incident(store, large["guid"], 400)
+    identity = receipts.begin(targets[:43], baseline)["id"]
+    for start in range(43, len(targets), 43):
+        receipts.add(identity, targets[start : start + 43], baseline)
+    with store._connect() as db:
+        before = receipts._row(db, identity)["before_snapshot"]
+        assert db.execute("SELECT count(*) FROM graph_snapshot_edges").fetchone()[0] == len(targets)
+        assert not db.execute("SELECT 1 FROM graph_reclamation WHERE kind='snapshot'").fetchone()
+    write = mutation_capture.write_page
+    observed = []
+
+    def interrupt(db, member, backing, page):
+        if observed:
+            with pytest.raises(RevisionConflict, match="appended"):
+                receipts.queries.diff(before, before)
+            raise InterruptedError("cut between append packets")
+        write(db, member, backing, page)
+        if any(kind == "edges" for kind, _, _ in page):
+            observed.append(member)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mutation_capture, "write_page", interrupt)
+        with pytest.raises(InterruptedError):
+            receipts.add(identity, [large], baseline)
+    receipts = MutationReceipts(GraphWorkspace(GraphStore(store.path, store.scope)))
+    assert receipts.read(identity)["targets"] == len(targets)
+    with store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_snapshot_edges").fetchone()[0] == len(targets)
+        assert not db.execute("SELECT 1 FROM graph_mutation_append").fetchone()
+    cursor = receipts.queries.diff(before, before, limit=1)["next_cursor"]
+    assert cursor is not None
+    assert receipts.add(identity, [large], baseline)["targets"] == len(targets) + 1
+    receipts = MutationReceipts(GraphWorkspace(GraphStore(store.path, store.scope)))
+    with pytest.raises(RevisionConflict, match="membership changed"):
+        receipts.queries.diff(before, before, limit=1, cursor=cursor)
+    receipts.finish(identity, "unknown")
+    receipts.complete(identity, baseline, store.status()["revision"])
+    cursor = None
+    compared = 0
+    while True:
+        page = receipts.diff(identity, cursor=cursor)
+        compared += page["compared"]
+        assert not page["changes"]
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert compared == len(targets) + 400
+    assert receipts.release(identity)
+
+
+def test_append_recovery_bounds_long_keys_across_restarts(graph, monkeypatch):
+    from services.reference_graph import mutation_capture
+
+    workspace, receipts = graph
+    store = workspace.store
+    identity = begin(receipts)
+    monkeypatch.setattr(mutation_capture, "MAX_PAGE_BYTES", 8192)
+    with store._connect(write=True) as db:
+        before = receipts._row(db, identity)["before_snapshot"]
+        db.execute("INSERT INTO graph_mutation_stage VALUES ('interrupted')")
+        for i in range(16):
+            key = f"{i:02}" + "x" * 2048
+            db.execute("INSERT INTO graph_snapshot_edges VALUES (?,?,'{}')", (before, key))
+            db.execute(
+                "INSERT INTO graph_mutation_append VALUES ('interrupted',?,?)", (before, key)
+            )
+        assert mutation_capture.discard_page(db, "interrupted", 128) == (6, True)
+    reopened = MutationReceipts(GraphWorkspace(GraphStore(store.path, store.scope)))
+    assert reopened.read(identity)["targets"] == 1
+    with store._connect() as db:
+        assert not db.execute("SELECT 1 FROM graph_mutation_stage").fetchone()
+        assert not db.execute("SELECT 1 FROM graph_mutation_append").fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM graph_snapshot_edges WHERE snapshot=?", (before,)
+        ).fetchone()
+
+
 def test_large_concurrent_append_and_reopened_completion_share_one_publication(graph):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
@@ -1387,6 +1476,67 @@ async def test_cancelled_capture_does_not_publish_or_keep_the_writer(graph, monk
     with workspace.store._connect(write=True) as db:
         assert db.execute("SELECT count(*) FROM graph_mutations").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM graph_mutation_stage").fetchone()[0] == 0
+
+
+def _exit_during_append(root, scope, identity, target, published):
+    import os
+
+    receipts = MutationReceipts(GraphWorkspace(GraphStore.open(root, scope)))
+    if not published:
+        # The promotion transaction has run all SQL but has not committed yet.
+        receipts._read = lambda *args: os._exit(82)
+    receipts.add(identity, [target], {"epoch": "epoch", "revision": 3})
+    os._exit(83)
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_exit_on_either_side_of_append_publication_preserves_pinned_reader(graph, capfd, published):
+    import multiprocessing
+    from services.reference_graph.operations import cleanup
+
+    workspace, receipts = graph
+    store = workspace.store
+    target = {**probe(), "guid": "e" * 32, "path": "Assets/Many.asset"}
+    seed_incident(store, target["guid"], 270)
+    store.put_declaration(
+        "prefix", "asset:" + GUID, Edge("outside", "declared"), expected_version=0
+    )
+    identity = begin(receipts)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_exit_during_append,
+        args=(store.path.parent, store.scope, identity, target, published),
+    )
+    with store.read_snapshot():
+        assert receipts.read(identity)["targets"] == 1
+        child.start()
+        child.join(watchdog_timeout(30))
+        try:
+            assert child.exitcode == (83 if published else 82), capfd.readouterr().err
+        finally:
+            if child.is_alive():
+                child.terminate()
+                child.join(watchdog_timeout())
+            child.close()
+        assert receipts.read(identity)["targets"] == 1
+        with store._connect() as db:
+            assert db.execute("SELECT count(*) FROM graph_snapshot_edges").fetchone()[0] == 1
+    reopened = GraphWorkspace(GraphStore.open(store.path.parent, store.scope))
+    for attempt in range(200):
+        limit = 1 if attempt < 2 else 7
+        result = cleanup(reopened, before=0, limit=limit)
+        assert result["abandoned_staging_removed"] <= limit
+        if not result["more"]:
+            break
+    assert not result["more"]
+    recovered = MutationReceipts(reopened)
+    assert recovered.read(identity)["targets"] == (2 if published else 1)
+    with reopened.store._connect() as db:
+        assert not db.execute("SELECT 1 FROM graph_mutation_stage").fetchone()
+        assert not db.execute("SELECT 1 FROM graph_mutation_append").fetchone()
+        assert db.execute("SELECT count(*) FROM graph_snapshot_edges").fetchone()[0] == (
+            271 if published else 1
+        )
+    assert recovered.add(identity, [target], {"epoch": "epoch", "revision": 3})["targets"] == 2
 
 
 def crash_during_capture(root, scope):
