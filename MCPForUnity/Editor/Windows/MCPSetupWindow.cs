@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
@@ -83,11 +84,15 @@ namespace MCPForUnity.Editor.Windows
                         : default;
             }
 
+            internal string Destination => target.destination;
+
             internal bool Matches(ConfigurationContext other) => Transport == other.Transport && target == other.target && launch == other.launch;
         }
 
         private Label clientsResult;
         private readonly Dictionary<string, ConfigurationContext> configuredClients = new();
+        private readonly Dictionary<string, (string path, string fingerprint)> savedEntries = new();
+        private readonly HashSet<string> changedConfigurations = new();
         private readonly HashSet<string> localServerRequiredClients = new();
         private bool stdioBridgeSwitchPending;
         private readonly Dictionary<string, bool> clientSelections = new();
@@ -385,10 +390,11 @@ namespace MCPForUnity.Editor.Windows
             clientToggles.Clear();
             clientResultLabels.Clear();
             configureSelectedButton.SetEnabled(!configurationInProgress);
-            foreach (var c in getClients())
+            var installed = getClients().Where(c => c.IsInstalled).ToList();
+            foreach (string id in configuredClients.Keys.Union(savedEntries.Keys).Except(installed.Select(c => c.Id)).ToList())
+                RequireConfigurationReview(id);
+            foreach (var c in installed)
             {
-                if (!c.IsInstalled)
-                    continue;
                 bool configured = IsConfiguredForCurrentTarget(c);
                 bool needsStdioSwitch = configured && useHttpTransport() && ClientConfigurationService.RequiresStdioBridge(c.SupportedTransports);
                 stdioBridgeSwitchPending |= needsStdioSwitch;
@@ -486,22 +492,60 @@ namespace MCPForUnity.Editor.Windows
             }
         }
 
+        private void RequireConfigurationReview(string id)
+        {
+            configuredClients.Remove(id);
+            savedEntries.Remove(id);
+            changedConfigurations.Add(id);
+            clientSelections[id] = false;
+            clientResults[id] = "The saved configuration changed or could not be verified. Review it and select this client again before overwriting.";
+        }
+
+        // Keep the previous file witness across automatic endpoint, launch and
+        // token renewals. Recheck even when another client held up the queue.
+        private bool SavedEntryIsCurrent(IMcpClientConfigurator client)
+        {
+            if (!savedEntries.TryGetValue(client.Id, out var saved))
+                return true;
+            try
+            {
+                if (
+                    client.IsInstalled
+                    && (client.GetConfigPath() != saved.path || ClientConfigurationChangeService.SetupEntryFingerprint(client) == saved.fingerprint)
+                )
+                    return true;
+            }
+            catch (Exception) { /* Require inspection of an unreadable entry. */ }
+            RequireConfigurationReview(client.Id);
+            return false;
+        }
+
         private bool IsConfiguredForCurrentTarget(IMcpClientConfigurator client)
         {
-            if (!configuredClients.TryGetValue(client.Id, out var completed))
+            if (!SavedEntryIsCurrent(client) || !configuredClients.TryGetValue(client.Id, out var completed))
                 return false;
             if (ConfigurationContextMatches(client, completed))
             {
-                // Row refresh runs on focus, submission and completion, never on repaint. Static
-                // headers need a passive disk readback because authentication can rotate at the same URL.
-                bool usesStaticHeaders =
-                    completed.Transport is ConfiguredTransport.Http or ConfiguredTransport.HttpRemote
-                    && client is JsonFileMcpConfigurator or Clients.Configurators.OpenCodeConfigurator or Clients.Configurators.OpenClawConfigurator;
-                if (!usesStaticHeaders || ClientConfigurationService.IsConfigurationComplete(client.CheckStatus(attemptAutoRewrite: false)))
-                    return true;
+                try
+                {
+                    if (client is ClaudeCliMcpConfigurator || ClientConfigurationService.IsConfigurationComplete(client.CheckStatus(attemptAutoRewrite: false)))
+                        return true;
+                    // A local static token can rotate without changing the entry on disk.
+                    if (completed.Transport != ConfiguredTransport.Http || !savedEntries.ContainsKey(client.Id))
+                    {
+                        RequireConfigurationReview(client.Id);
+                        return false;
+                    }
+                }
+                catch (Exception)
+                {
+                    RequireConfigurationReview(client.Id);
+                    return false;
+                }
             }
 
             configuredClients.Remove(client.Id);
+            changedConfigurations.Add(client.Id);
             clientSelections[client.Id] = true;
             clientResults[client.Id] = "Configuration settings changed. Configure this client again for the current settings.";
             return false;
@@ -610,10 +654,23 @@ namespace MCPForUnity.Editor.Windows
                         && ClientConfigurationService.IsConfigurationComplete(configurationTask.Result.Status)
                     )
                     {
-                        configurationSuccess++;
-                        configuredClients[configuringClient.Id] = configuringContext.Value;
                         retry = false;
-                        result = string.Empty;
+                        try
+                        {
+                            var fingerprint = ClientConfigurationChangeService.SetupEntryFingerprint(configuringClient);
+                            if (fingerprint != null)
+                                savedEntries[configuringClient.Id] = (configuringContext.Value.Destination, fingerprint);
+                            configuredClients[configuringClient.Id] = configuringContext.Value;
+                            configurationSuccess++;
+                            changedConfigurations.Remove(configuringClient.Id);
+                            result = string.Empty;
+                        }
+                        catch (Exception)
+                        {
+                            configurationFailure++;
+                            RequireConfigurationReview(configuringClient.Id);
+                            result = clientResults[configuringClient.Id];
+                        }
                     }
                     else
                     {
@@ -624,6 +681,11 @@ namespace MCPForUnity.Editor.Windows
                             retry = false;
                             result =
                                 "Configuration settings changed while the operation was running. Wait for any CLI process to stop, then inspect the captured project's local registration before retrying.";
+                        }
+                        else if (McpConfigurationHelper.FindRecovery(configurationTask.Exception) is { } retained)
+                        {
+                            retry = false;
+                            result = retained.Message;
                         }
                         else if (error is ClaudeCliMcpConfigurator.ConfigurationFailureException recovery)
                         {
@@ -668,6 +730,11 @@ namespace MCPForUnity.Editor.Windows
                 if (configurationQueue.Count == 0)
                     break;
                 var queued = configurationQueue.Dequeue();
+                if (!SavedEntryIsCurrent(queued.client))
+                {
+                    configurationFailure++;
+                    continue;
+                }
                 if (!ConfigurationContextMatches(queued.client, queued.context))
                 {
                     RejectQueuedConfiguration(queued.client);
@@ -696,7 +763,7 @@ namespace MCPForUnity.Editor.Windows
             PopulateClientsList();
             skipClientsButton.SetEnabled(true);
             clientsResult.text = configurationSuccess + " configured, " + configurationFailure + " failed in this attempt. ";
-            if (configuredClients.Count < completedBeforeRefresh)
+            if (configuredClients.Count < completedBeforeRefresh || changedConfigurations.Count > 0)
             {
                 clientsResult.text += "Settings changed. Review and configure the selected clients again.";
                 configureSelectedButton.text = "Configure selected clients";

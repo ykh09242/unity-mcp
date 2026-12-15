@@ -929,7 +929,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                         capturedFromArguments: fromArgs
                     );
                 });
-                state.Client.CompleteConfigurationOwnership();
+                if (!state.Client.TryCompleteConfigurationOwnership())
+                    throw new InvalidOperationException("The local registration changed or could not be verified. Inspect its current status before retrying.");
                 if (!IsCurrentCliState(client, state))
                     return;
                 state.Pending = false;

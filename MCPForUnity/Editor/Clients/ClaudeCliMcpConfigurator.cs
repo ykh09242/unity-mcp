@@ -418,10 +418,8 @@ namespace MCPForUnity.Editor.Clients
 
         // Captured CLI work may run off-thread. Publish its exact successful snapshot only
         // on the main thread, after verifying that no newer operation/manual edit replaced it.
-        internal void CompleteConfigurationOwnership() => PublishConfigurationOwnership(null);
 
-        // Setup completion must distinguish a matching final snapshot from a stale
-        // or missing capture; the existing publication-only callers may ignore it.
+        // Verify both Setup and individual Configure/Unregister completions.
         internal bool TryCompleteConfigurationOwnership() => PublishConfigurationOwnership(null);
 
         private bool PublishConfigurationOwnership(GeneratedClientConfigOwnership.AutomaticRefresh automatic)
@@ -464,7 +462,11 @@ namespace MCPForUnity.Editor.Clients
             pendingOwnershipSnapshot = OwnershipSnapshot(local);
             pendingOwnershipEntry = expected != null && (string)expected["type"] == "stdio" ? written.ToString(Newtonsoft.Json.Formatting.None) : null;
             if (System.Threading.Thread.CurrentThread.ManagedThreadId == 1)
-                PublishConfigurationOwnership(automatic);
+            {
+                string observed = pendingOwnershipSnapshot;
+                if (PublishConfigurationOwnership(automatic) && automatic == null)
+                    pendingOwnershipSnapshot = observed; // A synchronous UI scheduler must also recheck at completion.
+            }
         }
 
         /// <summary>

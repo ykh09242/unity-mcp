@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.Serialization;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
+using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Dependencies.Models;
 using MCPForUnity.Editor.Helpers;
@@ -71,6 +72,58 @@ namespace MCPForUnityTests.EditMode.Windows
             public override string GetConfigPath() => Destination;
         }
 
+        private sealed class SetupOpenCode : OpenCodeConfigurator
+        {
+            internal string Path;
+
+            public override string GetConfigPath() => Path;
+        }
+
+        private sealed class SetupOpenClaw : OpenClawConfigurator
+        {
+            internal string Path;
+
+            public override string GetConfigPath() => Path;
+        }
+
+        [TestCase("json", "{\"mcpServers\":{\"unityMCP\":{\"command\":\"uvx\"}}}")]
+        [TestCase("codex", "[mcp_servers.unityMCP]\ncommand = \"uvx\"\n")]
+        [TestCase("opencode", "{\"mcp\":{\"unityMCP\":{\"command\":[\"uvx\",\"--from\"]}}}")]
+        [TestCase("openclaw", "{\"plugins\":{\"entries\":{\"openclaw-mcp-bridge\":{\"config\":{\"servers\":{\"UNITYMCP\":{\"command\":\"uvx\"}}}}}}}")]
+        public void SavedConfigurationFingerprintDetectsChangedCommandOnlyInManagedEntry(string provider, string document)
+        {
+            string path = System.IO.Path.GetTempFileName();
+            try
+            {
+                IMcpClientConfigurator client = provider switch
+                {
+                    "codex" => new SetupCodexClient(path),
+                    "opencode" => new SetupOpenCode { Path = path },
+                    "openclaw" => new SetupOpenClaw { Path = path },
+                    _ => new SetupHttpClient(path),
+                };
+                System.IO.File.WriteAllText(path, document);
+                string original = ClientConfigurationChangeService.SetupEntryFingerprint(client);
+                Assert.IsNotEmpty(original);
+                string other = provider == "codex" ? document + "[mcp_servers.other]\ncommand = \"custom\"\n" : "{\"other\":true," + document.Substring(1);
+                System.IO.File.WriteAllText(path, other);
+                Assert.AreEqual(original, ClientConfigurationChangeService.SetupEntryFingerprint(client));
+                System.IO.File.WriteAllText(path, document.Replace("uvx", "wrapper"));
+                Assert.AreNotEqual(original, ClientConfigurationChangeService.SetupEntryFingerprint(client));
+                if (provider == "openclaw")
+                {
+                    var disabled = JObject.Parse(document);
+                    disabled["plugins"]["entries"]["openclaw-mcp-bridge"]["enabled"] = false;
+                    System.IO.File.WriteAllText(path, disabled.ToString());
+                    Assert.AreNotEqual(original, ClientConfigurationChangeService.SetupEntryFingerprint(client));
+                }
+            }
+            finally
+            {
+                System.IO.File.Delete(path);
+            }
+        }
+
         private static void Set(object target, string name, object value)
         {
             var field = target.GetType().GetField(name, Instance);
@@ -87,7 +140,7 @@ namespace MCPForUnityTests.EditMode.Windows
             public McpStatus Status { get; set; } = McpStatus.Configured;
             public ConfiguredTransport ConfiguredTransport => default;
             public bool SupportsAutoConfigure { get; set; } = true;
-            public bool IsInstalled => true;
+            public bool IsInstalled { get; set; } = true;
             public IReadOnlyList<ConfiguredTransport> SupportedTransports { get; set; } = Array.Empty<ConfiguredTransport>();
 
             public string GetConfigureActionLabel() => "Configure";
@@ -96,7 +149,9 @@ namespace MCPForUnityTests.EditMode.Windows
 
             public string GetConfigPath() => Destination;
 
-            public McpStatus CheckStatus(bool attemptAutoRewrite = true) => default;
+            public Func<McpStatus> ReadStatus;
+
+            public McpStatus CheckStatus(bool attemptAutoRewrite = true) => ReadStatus?.Invoke() ?? Status;
 
             public void Configure() => Assert.Fail("Real configuration is forbidden.");
 
@@ -425,6 +480,8 @@ namespace MCPForUnityTests.EditMode.Windows
 
         [TestCase("unchanged")]
         [TestCase("port")]
+        [TestCase("manual_before_focus")]
+        [TestCase("manual_after_focus")]
         [TestCase("destination")]
         public void MissingLocalTokenRetriesFailedJsonAndRefreshesCodexWhenItsSettingsChange(string changed)
         {
@@ -500,11 +557,27 @@ namespace MCPForUnityTests.EditMode.Windows
                         Assert.AreEqual(1, opened);
                         // Simulate server launch by publishing only a synthetic token in our isolated directory.
                         System.IO.File.WriteAllText(tokenFile, "synthetic-private-launch-token");
-                        if (changed == "port")
+                        bool manual = changed.StartsWith("manual_", StringComparison.Ordinal);
+                        string peer = originalCodexToml.Replace("127.0.0.1:1/", "127.0.0.1:3/");
+                        if (changed == "manual_before_focus")
+                            System.IO.File.WriteAllText(originalCodexFile, peer);
+                        if (changed == "port" || manual)
                             HttpEndpointUtility.SaveLocalBaseUrl("http://127.0.0.1:2");
                         if (changed == "destination")
                             codex.Destination = System.IO.Path.Combine(directory, "new-codex.toml");
                         Invoke(window, "OnFocus");
+                        if (manual)
+                        {
+                            Assert.AreNotEqual(originalCodexToml, peer);
+                            if (changed == "manual_after_focus")
+                                System.IO.File.WriteAllText(originalCodexFile, peer);
+                            Invoke(window, "OnConfigureSelectedClicked");
+                            Assert.AreEqual(1, calls[codex.Id]);
+                            Assert.AreEqual(2, calls[http.Id]);
+                            Assert.AreEqual(0, completed);
+                            Assert.AreEqual(peer, System.IO.File.ReadAllText(originalCodexFile));
+                            return;
+                        }
                         var codexToggle = window.rootVisualElement.Q("clients-list").Query<Toggle>().ToList()[0];
                         Assert.AreEqual(changed != "unchanged", codexToggle.value);
                         Assert.AreEqual(changed != "unchanged", codexToggle.enabledSelf);
@@ -1477,6 +1550,98 @@ namespace MCPForUnityTests.EditMode.Windows
             Assert.That(gen.Q<Label>("generation-scope")?.text, Does.Contain("User"));
             Assert.AreEqual("Host", gen.Q<TextField>("blender-host").label);
             Assert.AreEqual("Port", gen.Q<TextField>("blender-port").label);
+        }
+
+        [TestCase("status")]
+        [TestCase("missing")]
+        [TestCase("uninstalled")]
+        [TestCase("during")]
+        public void SetupRechecksSavedClientBeforeCompletingRetry(string change)
+        {
+            WithReadySetup(
+                (window, _) =>
+                {
+                    Set(window, "useHttpTransport", (Func<bool>)(() => false));
+                    var first = new Client { Id = "first", SupportedTransports = new[] { ConfiguredTransport.Stdio } };
+                    var second = new Client { Id = "second" };
+                    bool drift = false;
+                    first.ReadStatus = () => drift ? (change == "missing" ? McpStatus.MissingConfig : McpStatus.IncorrectPath) : McpStatus.Configured;
+                    var calls = new List<string>();
+                    int completed = 0;
+                    Set(window, "getClients", (Func<IReadOnlyList<IMcpClientConfigurator>>)(() => new[] { first, second }));
+                    Set(window, "finishSetup", (Action)(() => completed++));
+                    Set(
+                        window,
+                        "configureClient",
+                        (Action<IMcpClientConfigurator>)(
+                            client =>
+                            {
+                                calls.Add(client.Id);
+                                if (change == "during" && calls.Count == 3)
+                                    first.IsInstalled = false;
+                                if (calls.Count == 2)
+                                    throw new InvalidOperationException();
+                                if (client == first)
+                                    drift = false;
+                            }
+                        )
+                    );
+                    Invoke(window, "ShowClientsStep");
+                    Invoke(window, "OnConfigureSelectedClicked");
+                    drift = change is "missing" or "status";
+                    first.IsInstalled = change != "uninstalled";
+                    Invoke(window, "OnConfigureSelectedClicked");
+                    Assert.Zero(completed);
+                    CollectionAssert.AreEqual(new[] { "first", "second", "second" }, calls);
+                    first.IsInstalled = true;
+                    Invoke(window, "OnFocus");
+                    var row = window.rootVisualElement.Query<Toggle>().ToList().Find(t => t.label == "first");
+                    Assert.IsFalse(row.value);
+                    Assert.IsTrue(row.enabledSelf);
+                    // The headless window has no panel to deliver Toggle change events.
+                    var selection = (Dictionary<string, bool>)typeof(MCPSetupWindow).GetField("clientSelections", Instance).GetValue(window);
+                    selection[first.Id] = true;
+                    Invoke(window, "OnFocus");
+                    Assert.IsTrue(window.rootVisualElement.Query<Toggle>().ToList().Single(t => t.label == "first").value);
+                    Invoke(window, "OnConfigureSelectedClicked");
+                    Assert.AreEqual(1, completed);
+                    Assert.AreEqual("first", calls.Last());
+                }
+            );
+        }
+
+        [Test]
+        public void SetupRequiresInspectionAfterWrappedConfigurationRecovery()
+        {
+            WithReadySetup(
+                (window, _) =>
+                {
+                    var client = new Client { Id = "first" };
+                    int writes = 0;
+                    Set(window, "getClients", (Func<IReadOnlyList<IMcpClientConfigurator>>)(() => new[] { client }));
+                    Set(
+                        window,
+                        "configureClient",
+                        (Action<IMcpClientConfigurator>)(
+                            _client =>
+                            {
+                                writes++;
+                                throw new System.IO.IOException(
+                                    "wrapped",
+                                    new McpConfigurationHelper.ConfigurationRecoveryException("isolated.backup", new System.IO.IOException("test"))
+                                );
+                            }
+                        )
+                    );
+                    Invoke(window, "ShowClientsStep");
+                    Invoke(window, "OnConfigureSelectedClicked");
+                    var row = window.rootVisualElement.Query<Toggle>().ToList().Find(t => t.label == "first");
+                    Assert.IsFalse(row.enabledSelf);
+                    Assert.IsTrue(window.rootVisualElement.Query<Label>().ToList().Any(l => l.text?.Contains("isolated.backup") == true));
+                    Invoke(window, "OnConfigureSelectedClicked");
+                    Assert.AreEqual(1, writes);
+                }
+            );
         }
     }
 }

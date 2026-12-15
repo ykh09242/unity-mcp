@@ -172,6 +172,20 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator ActionRejectsRegistrationRecreatedBeforeCompletion()
+        {
+            var section = CreateSection();
+            yield return WaitFor(() => Label(section) == "Configured", "Initial project A status");
+            ControlWork(section);
+            Invoke(section, "OnConfigureClicked");
+            pending[0].Complete();
+            yield return WaitFor(() => pending.Count == 2, "Unregister submitted");
+            pending[1].Complete(() => WriteRegistration(projectA));
+            yield return WaitFor(() => Label(section) == "Error", "Peer registration must not be reported as removed");
+            Assert.That(client.Calls.Count, Is.EqualTo(1));
+        }
+
+        [UnityTest]
         public IEnumerator ActionRechecksExactProjectInsteadOfUsingCompletedStatus()
         {
             var section = CreateSection();
@@ -435,11 +449,12 @@ namespace MCPForUnityTests.Editor.Windows
 
             internal Work(Action action) => this.action = action;
 
-            internal void Complete()
+            internal void Complete(Action beforeCompletion = null)
             {
                 try
                 {
                     action();
+                    beforeCompletion?.Invoke();
                     completion.TrySetResult(true);
                 }
                 catch (Exception error)
@@ -502,8 +517,13 @@ namespace MCPForUnityTests.Editor.Windows
                 Calls.Add(directory + "|" + arguments);
                 var document = JObject.Parse(File.ReadAllText(config));
                 var projects = (JObject)document["projects"];
-                if (arguments.StartsWith("mcp add ", StringComparison.Ordinal))
-                    projects[directory] = new JObject { ["mcpServers"] = Servers() };
+                const string prefix = "mcp add-json --scope local UnityMCP \"";
+                if (arguments.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    string encoded = arguments.Substring(prefix.Length, arguments.Length - prefix.Length - 1);
+                    string json = System.Text.RegularExpressions.Regex.Replace(encoded, @"(\\+)""", match => new string('\\', (match.Length - 2) / 2) + "\"");
+                    projects[directory] = new JObject { ["mcpServers"] = new JObject { ["UnityMCP"] = JObject.Parse(json) } };
+                }
                 else if (arguments.StartsWith("mcp remove ", StringComparison.Ordinal))
                     ((JObject)projects[directory]?["mcpServers"])?.Remove("UnityMCP");
                 File.WriteAllText(config, document.ToString());

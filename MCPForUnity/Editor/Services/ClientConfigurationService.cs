@@ -167,7 +167,10 @@ namespace MCPForUnity.Editor.Services
             {
                 summary.FailureCount++;
                 string display = SafeDisplay(configurator);
-                summary.Messages.Add($"⚠ {display}: {ex.Message}");
+                var recovery = McpConfigurationHelper.FindRecovery(ex);
+                summary.Messages.Add($"⚠ {display}: {recovery?.Message ?? ex.Message}");
+                if (recovery != null)
+                    return new ClientConfigurationFailure(clientId, display, "recovery_required", false, recovery.Message);
                 // Claude failures supply bounded, credential-free operation and recovery guidance.
                 var explicitFailure = ex as ClaudeCliMcpConfigurator.ConfigurationFailureException;
                 return new ClientConfigurationFailure(

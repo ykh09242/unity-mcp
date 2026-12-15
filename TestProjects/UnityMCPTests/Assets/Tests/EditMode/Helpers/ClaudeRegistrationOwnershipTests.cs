@@ -304,5 +304,17 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.That(File.ReadAllText(configPath), Is.EqualTo(before));
             Assert.That(configurator.Status, Is.EqualTo(McpStatus.Configured));
         }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnregisterWorkerCompletionChecksForANewerRegistration(bool replaced)
+        {
+            System.Threading.Tasks.Task.Run(Unregister).GetAwaiter().GetResult();
+            if (replaced)
+                WriteLocal("UnityMCP", Servers("replacement")["UnityMCP"]);
+            Assert.AreEqual(!replaced, configurator.TryCompleteConfigurationOwnership());
+            if (replaced)
+                Assert.AreEqual("replacement", (string)LocalServers()["UnityMCP"]["command"]);
+        }
     }
 }

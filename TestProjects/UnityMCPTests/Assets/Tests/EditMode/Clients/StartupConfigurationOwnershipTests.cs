@@ -914,7 +914,7 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.IsFalse(EditorPrefs.HasKey(key), "Background configuration must not write EditorPrefs.");
             if (edited)
                 File.WriteAllText(path, File.ReadAllText(path).Replace("uvx", "wrapper"));
-            typeof(ClaudeCliMcpConfigurator).GetMethod("CompleteConfigurationOwnership", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(cli, null);
+            Assert.AreEqual(!edited, cli.TryCompleteConfigurationOwnership());
             Assert.AreEqual(!edited, EditorPrefs.HasKey(key));
             byte[] before = File.ReadAllBytes(path);
             cli.Source = NextSource;

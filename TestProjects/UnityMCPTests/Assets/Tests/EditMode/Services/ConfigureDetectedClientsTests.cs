@@ -695,5 +695,27 @@ namespace MCPForUnityTests.Editor.Services
                 return new InvalidOperationException("Only injected temporary configuration is permitted");
             }
         }
+
+        [Test]
+        public void FailedPublicationRequiringInspectionIsNeverQueuedForRetry()
+        {
+            var failed = new FakeClient("retained", store)
+            {
+                ConfigureFailure = new IOException(
+                    "wrapped",
+                    new MCPForUnity.Editor.Helpers.McpConfigurationHelper.ConfigurationRecoveryException("isolated.backup", new IOException("read"))
+                ),
+            };
+            var retry = new FakeClient("other", store) { FailConfigure = true };
+            var service = CreateService(failed, retry);
+            var summary = service.ConfigureAllDetectedClients();
+            var row = summary.Attempt.Failures.Single(f => f.ClientId == "retained");
+            Assert.IsFalse(row.CanRetry);
+            StringAssert.Contains("isolated.backup", row.RecoveryGuidance);
+            retry.FailConfigure = false;
+            service.RetryFailedClients(summary.Attempt);
+            Assert.AreEqual(1, failed.ConfigureCalls);
+            Assert.AreEqual(2, retry.ConfigureCalls);
+        }
     }
 }
