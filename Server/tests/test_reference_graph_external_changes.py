@@ -1311,3 +1311,39 @@ async def test_real_short_name_hint_rehashes_only_through_admitted_spelling(
     rows = workspace.external_inputs(provider)
     assert set(rows) == {path.name}
     assert rows[path.name]["fingerprint"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_ignored_reimport_keeps_catalog_and_external_watch_caught_up(
+    tracked, setup, monkeypatch
+):
+    engine, workspace, _, root, _, _ = tracked
+    _, _, editor, _ = setup
+    editor.ignore_files[".gitignore"] = b"Assets/Private.asset\n"
+    target = editor.add(1, "Assets/Public.prefab")
+    path = "Assets/Private.asset"
+    private = editor.add(2, path, keys=[dict(scheme="resources", value="hidden")])
+    (root / "a.json").write_text(json.dumps({"asset": target[6:]}))
+    poll = partial(engine.reconcile, external_mode="tracked")
+    assert await poll() and await poll()
+    before = workspace.delivery_fence()
+    catalog = workspace.state("catalog_revision")
+    reads = []
+    read = ExternalSource.read
+
+    def spy(*args, **kwargs):
+        reads.append(True)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(ExternalSource, "read", spy)
+    editor.event(path)
+    assert await poll() and await poll()
+    assert workspace.delivery_fence() == before
+    assert workspace.state("catalog_revision") == catalog
+    assert not reads
+    editor.assets[private[6:]]["keys"] = [dict(scheme="resources", value="new")]
+    editor.event(path)
+    assert await poll()
+    assert workspace.state("catalog_revision") > catalog
+    assert reads
+    assert workspace.key_admission().resolve_detail("resources", "new")[1] == "excluded"

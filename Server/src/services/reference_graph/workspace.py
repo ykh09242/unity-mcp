@@ -552,13 +552,22 @@ class GraphWorkspace:
                 )
             )
 
-    def block_admission(self) -> None:
+    def block_admission(self, *, provisional=False) -> tuple | None:
         """Fence cached results while current ignore rules are unknown or unavailable."""
         with ExitStack() as gate, self.store._connect(write=True) as connection:
             if connection.execute("SELECT ready FROM graph_admission WHERE id=1").fetchone()[0]:
                 gate.enter_context(self.requested_page_guard())
                 connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
+                if provisional:
+                    # The ready trigger still invalidates in-flight probes. Only the
+                    # same worker may discharge this fence after proving a no-op.
+                    return self._import_fence(connection)
                 self.store._bump(connection)
+
+    def _import_fence(self, connection):
+        return self.admission_token(connection), connection.execute(
+            "SELECT revision FROM graph_meta"
+        ).fetchone()[0]
 
     def invalidate_ignore(
         self, known: dict | None = None, policy_version: int | None = None
@@ -775,10 +784,13 @@ class GraphWorkspace:
                 self.store._bump(connection)
             return changed
 
-    def finish_admission(self, worker: str) -> None:
+    def finish_admission(self, worker: str, import_fence=None) -> None:
         with self._write(worker, admission=True) as connection:
             connection.execute("DELETE FROM graph_state WHERE key='folder_scan'")
             if not connection.execute("SELECT ready FROM graph_admission WHERE id=1").fetchone()[0]:
+                if import_fence is not None and import_fence == self._import_fence(connection):
+                    connection.execute("UPDATE graph_admission SET ready=1 WHERE id=1")
+                    return
                 self._refresh_admission(connection, runtime=True)
                 connection.execute("UPDATE graph_admission SET ready=1 WHERE id=1")
                 self.store._bump(connection)
@@ -1087,6 +1099,17 @@ class GraphWorkspace:
                     (asset["guid"], asset["path"], seen),
                 )
                 if not admitted(asset["path"]):
+                    # The scan marker above is still required for census retirement.
+                    # Only path, GUID and blocked lookups participate in admission.
+                    if (
+                        not displaced
+                        and old
+                        and old.get("_excluded")
+                        and old["path"] == asset["path"]
+                        and {(k["scheme"], k["value"]) for k in old["keys"]}
+                        == {(k["scheme"], k["value"]) for k in asset.get("keys", ())}
+                    ):
+                        continue
                     catalog_guids.add(asset["guid"])
                     catalog_changes.append(
                         Catalog.changed_lookups(old, {**asset, "_excluded": True})

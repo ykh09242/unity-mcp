@@ -21,7 +21,7 @@ class Workspace:
     def state(self, key, fallback):
         return fallback
 
-    def block_admission(self):
+    def block_admission(self, *, provisional=False):
         self.events.append(("block",))
 
     def record_page(self, worker, assets, progress, source):

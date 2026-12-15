@@ -349,6 +349,7 @@ class Reconciler:
             await drained_task(asyncio.create_task(self._release(heartbeat)))
 
     async def _run_reconcile(self, *, force_external: bool, external_mode: str) -> bool:
+        self._import_fence = None
         if self.workspace.restart_policy_pending:
             await drained_thread(self.workspace.require_restart_policy)
         status = await self.collect("status")
@@ -464,7 +465,7 @@ class Reconciler:
         ):
             await drained_thread(self.workspace.block_admission)
             raise RevisionConflict("Ignore rules changed before graph publication")
-        await drained_thread(self.workspace.finish_admission, self.worker)
+        await drained_thread(self.workspace.finish_admission, self.worker, self._import_fence)
         providers = await drained_thread(self.workspace.provider_status)
         caught_up = (
             status["epoch"] == self.progress.get("epoch")
@@ -706,7 +707,17 @@ class Reconciler:
                 change.get("kind") != "addressables_catalog" and not admitted(change["path"])
                 for change in changes
             ):
-                await drained_thread(self.workspace.block_admission)
+                only_ignored_imports = all(
+                    not c.get("deleted")
+                    and c.get("kind") != "addressables_catalog"
+                    and not admitted(c["path"])
+                    for c in changes
+                )
+                token = await drained_thread(
+                    self.workspace.block_admission, provisional=only_ignored_imports
+                )
+                if token is not None or not only_ignored_imports:
+                    self._import_fence = token
             catalog = context.get("catalog", False)
             moved_roots = set(context.get("moved_roots", []))
             version = self.progress.get("editor", {}).get("asset_batch_version")
