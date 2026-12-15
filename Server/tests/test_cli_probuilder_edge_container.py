@@ -138,3 +138,41 @@ def test_native_edge_failure_preserves_false_zero_null_and_partial_data(dispatch
     assert json.loads(result.stdout) == failure
     assert len(state["calls"]) == len(state["encoded"]) == 1
     assert state["calls"][0][1]["properties"]["edges"] == [{"a": "0", "b": 1.0}]
+
+
+@pytest.mark.parametrize(
+    "args,params",
+    [
+        (["create-shape", "Cube"], {"action": "center_pivot"}),
+        (["create-shape", "Cube"], {"properties": {"shape_type": "Sphere"}}),
+        (["create-shape", "Cube"], {"shapeType": "Sphere"}),
+        (["raw", "get_mesh_info", "A"], {"target": "B"}),
+        (["raw", "get_mesh_info", "A"], {"action": "center_pivot"}),
+        (["raw", "get_mesh_info", "A", "--search-method", "by_name"], {"search_method": "by_tag"}),
+    ],
+)
+def test_probuilder_explicit_intent_cannot_be_overridden(dispatch, args, params):
+    cli, state = dispatch
+    result = CliRunner().invoke(
+        cli, ["--format", "json", "probuilder", *args, "--params", json.dumps(params)]
+    )
+    assert not state["calls"]
+    assert json.loads(result.stdout)["code"] == "invalid_json_input"
+
+
+def test_probuilder_equivalent_and_ordinary_options(dispatch):
+    cli, state = dispatch
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--format",
+            "json",
+            "probuilder",
+            "create-shape",
+            "Cube",
+            "--params",
+            json.dumps({"shape_type": "Cube", "width": 3}),
+        ],
+    )
+    assert result.exit_code == 0
+    assert state["encoded"][0]["params"]["properties"] == {"shapeType": "Cube", "width": 3}

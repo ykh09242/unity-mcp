@@ -7,13 +7,39 @@ import click
 from cli.utils.parsers import admit_json_inputs
 
 from cli.utils.config import get_config
-from cli.utils.output import format_output, print_error, print_success
+from cli.utils.output import format_output, print_success
+from cli.utils.input_errors import CLIInputError
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_dict_or_exit, parse_json_list_or_exit
 from cli.utils.constants import SEARCH_METHOD_CHOICE_TAGGED
 
 
 _PB_TOP_LEVEL_KEYS = {"action", "target", "searchMethod", "properties"}
+
+
+def _merge_pb_options(request: dict[str, Any], extra: dict[str, Any]) -> None:
+    """Keep explicit CLI arguments authoritative across both ProBuilder envelopes."""
+    aliases = {"shape_type": "shapeType", "search_method": "searchMethod"}
+    nested = extra.get("properties")
+    if isinstance(nested, str):
+        try:
+            nested = json.loads(nested)
+        except json.JSONDecodeError:
+            # Malformed property bags retain the native diagnostic.
+            nested = None
+    for fields in (extra, nested):
+        if not isinstance(fields, dict):
+            continue
+        for key, value in fields.items():
+            field = aliases.get(key, key)
+            if field in request and request[field] != value:
+                raise CLIInputError(
+                    "invalid_json_input", f"Conflicting ProBuilder parameter: {field}"
+                )
+    for key, value in extra.items():
+        field = aliases.get(key, key)
+        if field not in request:
+            request[field] = value
 
 
 def _parse_edges_param(edges: str) -> dict[str, Any]:
@@ -117,7 +143,7 @@ def create_shape(shape_type: str, name: Optional[str], position, rotation, param
         request["position"] = list(position)
     if rotation:
         request["rotation"] = list(rotation)
-    request.update(extra)
+    _merge_pb_options(request, extra)
 
     result = run_command("manage_probuilder", _normalize_pb_params(request), config)
     click.echo(format_output(result, config.format))
@@ -816,7 +842,7 @@ def pb_raw(action: str, target: Optional[str], params: str, search_method: Optio
         request["target"] = target
     if search_method:
         request["searchMethod"] = search_method
-    request.update(extra)
+    _merge_pb_options(request, extra)
 
     result = run_command("manage_probuilder", _normalize_pb_params(request), config)
     click.echo(format_output(result, config.format))
