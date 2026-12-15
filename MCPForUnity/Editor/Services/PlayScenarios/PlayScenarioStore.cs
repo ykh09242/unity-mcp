@@ -108,7 +108,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         public string SaveReport(PlayScenarioRun run) => SaveReport(run, deferCleanupError: false);
 
-        internal string SaveReport(PlayScenarioRun run, bool deferCleanupError)
+        internal string SaveReport(PlayScenarioRun run, bool deferCleanupError, bool ownsCoordinator = false)
         {
             if (run == null)
                 throw new ArgumentNullException(nameof(run));
@@ -125,7 +125,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 AtomicWrite(Checked(relative), bytes);
                 run.ReportPath = relative;
                 PlayScenarioReportHistory.AfterPublication(
-                    () => history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), run.JobId, DeleteReport),
+                    () =>
+                    {
+                        history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), run.JobId, DeleteReport);
+                        RetryUnpublishedImages(run.JobId, ownsCoordinator);
+                    },
                     deferCleanupError
                 );
             }
@@ -162,13 +166,27 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         internal PlayScenarioRun FindReportForStart(string jobId)
         {
             lock (gate)
-                return history.FindForStart(jobId, GetReport, "job_id");
+            {
+                var report = history.FindForStart(jobId, GetReport, "job_id");
+                if (report == null && File.Exists(Checked(PendingImages + "/" + jobId)))
+                    throw new InvalidOperationException("job_id has an unresolved screenshot publication.");
+                return report;
+            }
         }
 
         internal void RememberUnpublishedJob(string jobId)
         {
             lock (gate)
+            {
                 history.Retire(jobId);
+                if (Directory.Exists(Proofs(jobId)) && !File.Exists(Checked(ReportPath(jobId))))
+                {
+                    string marker = Checked(PendingImages + "/" + jobId);
+                    if (File.Exists(marker) && !IsImageMarker(marker, jobId, out _))
+                        throw new InvalidDataException("Invalid screenshot recovery marker.");
+                    AtomicWrite(marker, Encoding.ASCII.GetBytes(jobId));
+                }
+            }
         }
 
         public IReadOnlyList<PlayScenarioRun> ListReports(string name = null, int limit = 20)
@@ -212,7 +230,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 throw new ArgumentException("Failure screenshot must contain 1 byte to 320 MiB.");
             string relative = Reports + "/" + jobId + ".png";
             lock (gate)
-                AtomicWrite(Checked(relative), png);
+                PublishImage(jobId, jobId + ".png", png);
             return relative;
         }
 
@@ -238,16 +256,145 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 }
                 if (bytes + png.Length > PlayScenarioScreenshotOptions.MaximumRunPngBytes)
                     throw new IOException("Checkpoint screenshots exceed the 8-GiB run artifact budget.");
-                AtomicWrite(Checked(Reports + "/" + filename), png);
+                PublishImage(jobId, filename, png, step.Screenshot.Sha256);
             }
             return filename;
+        }
+
+        private const string PendingImages = Reports + "/pending-images";
+
+        private string Proofs(string id) => Checked(Reports + "/image-proofs/" + id);
+
+        // Keep image receipts independent of the report. The latter may never
+        // publish, and a checkpoint can be captured long before finalization.
+        private void PublishImage(string id, string filename, byte[] bytes, string expected = null)
+        {
+            string path = Checked(Reports + "/" + filename);
+            string proof = Checked(Path.Combine(Proofs(id), filename + ".proof"));
+            string digest = PlayScenarioReportHistory.Digest(bytes, bytes.Length);
+            if (expected != null && expected != digest)
+                throw new InvalidDataException("Checkpoint digest does not match the captured image.");
+            var receipt = new JObject
+            {
+                ["job_id"] = id,
+                ["file"] = filename,
+                ["bytes"] = bytes.Length,
+                ["sha256"] = digest,
+            };
+            if (File.Exists(proof))
+            {
+                if (!JToken.DeepEquals(Read(proof, 1024), receipt))
+                    throw new IOException("Screenshot publication already reserved for different bytes.");
+                if (PlayScenarioReportHistory.Matches(path, bytes.Length, digest, PlayScenarioScreenshotOptions.MaximumPngBytes))
+                    return;
+            }
+            if (File.Exists(path))
+                throw new IOException("Refusing to replace an unverified screenshot.");
+            // Register the active capture before publishing either file. A fresh
+            // coordinator can recover an interruption before terminal retirement.
+            string marker = Checked(PendingImages + "/" + id);
+            if (!File.Exists(Checked(ReportPath(id))) && !File.Exists(marker))
+                AtomicWrite(marker, Encoding.ASCII.GetBytes("active:" + id), createOnly: true);
+            if (!File.Exists(proof))
+                AtomicWrite(proof, Encode(receipt, 1024), createOnly: true);
+            AtomicWrite(path, bytes, createOnly: true);
+        }
+
+        private bool IsImageMarker(string entry, string id, out bool active)
+        {
+            active = false;
+            if (!Regex.IsMatch(id, @"\A[a-f0-9]{32}\z"))
+                return false;
+            using var stream = new FileStream(Checked(entry), FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length != 32 && stream.Length != 39)
+                return false;
+            using var reader = new BinaryReader(stream);
+            string marker = Encoding.ASCII.GetString(reader.ReadBytes((int)stream.Length));
+            active = marker == "active:" + id;
+            return active || marker == id;
+        }
+
+        // Only the single Editor coordinator can prove that a prior session
+        // ended without marking its images retired. Ordinary store callers cannot.
+        private void RetryUnpublishedImages(string current, bool ownsCoordinator)
+        {
+            string pending = Checked(PendingImages);
+            if (!Directory.Exists(pending))
+                return;
+            IOException deferred = null;
+            foreach (string entry in Directory.EnumerateFiles(pending).Take(PlayScenarioReportHistory.RetiredLimit))
+            {
+                try
+                {
+                    string id = Path.GetFileName(entry);
+                    if (!IsImageMarker(entry, id, out bool active))
+                        continue;
+                    if (id != current && !File.Exists(Checked(ReportPath(id))))
+                    {
+                        if (active)
+                        {
+                            if (!ownsCoordinator)
+                                continue;
+                            RememberUnpublishedJob(id);
+                        }
+                        RetireImages(id, null);
+                    }
+                    File.Delete(Checked(entry));
+                }
+                catch (IOException error)
+                {
+                    deferred ??= error;
+                }
+            }
+            if (deferred != null)
+                throw deferred;
+        }
+
+        private void RetireImages(string id, Dictionary<string, string> published)
+        {
+            string directory = Proofs(id);
+            if (!Directory.Exists(directory))
+                return;
+            var removals = new List<(string proof, string path, long size, string digest)>();
+            int count = 0;
+            foreach (string entry in Directory.EnumerateFiles(directory, "*.proof"))
+            {
+                if (++count > PlayScenarioDefinition.MaximumStepResults + 1)
+                    throw new InvalidDataException("Screenshot receipt limit exceeded.");
+                string proof = Checked(entry);
+                string filename = Path.GetFileNameWithoutExtension(proof);
+                var receipt = Read(proof, 1024);
+                if (
+                    (string)receipt["job_id"] != id
+                    || (string)receipt["file"] != filename
+                    || !filename.EndsWith(".png", StringComparison.Ordinal)
+                    || (filename != id + ".png" && !filename.StartsWith(id + "-", StringComparison.Ordinal))
+                )
+                    continue;
+                string digest = (string)receipt["sha256"];
+                long size = (long?)receipt["bytes"] ?? 0;
+                string path = Checked(Reports + "/" + filename);
+                if (published != null && (!published.TryGetValue(filename, out string expected) || (expected != null && expected != digest)))
+                    continue;
+                PlayScenarioReportHistory.CheckRemoval(proof);
+                PlayScenarioReportHistory.CheckRemoval(path);
+                removals.Add((proof, path, size, digest));
+            }
+            foreach (var item in removals)
+            {
+                if (PlayScenarioReportHistory.Matches(Checked(item.path), item.size, item.digest, PlayScenarioScreenshotOptions.MaximumPngBytes))
+                    File.Delete(Checked(item.path));
+                File.Delete(Checked(item.proof));
+            }
+            if (!Directory.EnumerateFileSystemEntries(directory).Any())
+                Directory.Delete(Checked(directory));
         }
 
         private void DeleteReport(string file)
         {
             string jobId = Path.GetFileNameWithoutExtension(file);
             ValidateJobId(jobId);
-            var attachments = new List<string> { Checked(Reports + "/" + jobId + ".png") };
+            var attachments = new Dictionary<string, string>(StringComparer.Ordinal) { [jobId + ".png"] = null };
             if (Directory.EnumerateFiles(Checked(Reports), jobId + "-*.png").Any())
             {
                 PlayScenarioRun report = null;
@@ -265,15 +412,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     foreach (var step in report.Steps)
                     {
                         if (step.Screenshot?.Status == "captured")
-                            attachments.Add(Checked(Reports + "/" + step.Screenshot.Path));
+                            attachments[step.Screenshot.Path] = step.Screenshot.Sha256;
                     }
                 }
             }
             PlayScenarioReportHistory.CheckRemoval(Checked(file));
-            foreach (var path in attachments)
-                PlayScenarioReportHistory.CheckRemoval(path);
-            foreach (var path in attachments)
-                File.Delete(path);
+            RetireImages(jobId, attachments);
             File.Delete(Checked(file));
         }
 
@@ -300,7 +444,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return files.ToArray();
         }
 
-        private void AtomicWrite(string path, byte[] bytes)
+        private void AtomicWrite(string path, byte[] bytes, bool createOnly = false)
         {
             string directory = Checked(Path.GetDirectoryName(path));
             Directory.CreateDirectory(directory);
@@ -315,7 +459,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 }
                 Checked(path);
                 Checked(temporary);
-                if (File.Exists(path))
+                if (!createOnly && File.Exists(path))
                     File.Replace(temporary, path, null);
                 else
                     File.Move(temporary, path);

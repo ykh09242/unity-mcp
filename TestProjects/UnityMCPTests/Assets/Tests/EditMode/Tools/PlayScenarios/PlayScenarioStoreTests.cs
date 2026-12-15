@@ -568,6 +568,78 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
 
         [TestCase(false)]
         [TestCase(true)]
+        public void ReopenedStoreRetiresOnlyVerifiedUnpublishedImages(bool replaced)
+        {
+            string job = Guid.NewGuid().ToString("N");
+            string active = Guid.NewGuid().ToString("N");
+            var bytes = new byte[] { 1, 2, 3 };
+            var step = new PlayScenarioStepResult
+            {
+                Iteration = 1,
+                Stage = "main",
+                StepIndex = 0,
+                Screenshot = new PlayScenarioScreenshotResult { Name = "menu" },
+            };
+            string checkpoint = Path.Combine(Reports, store.SaveCheckpointScreenshot(job, step, bytes));
+            string failed = Path.Combine(root, store.SaveFailureScreenshot(job, bytes));
+            string live = Path.Combine(root, store.SaveFailureScreenshot(active, bytes));
+            store.RememberUnpublishedJob(job);
+            Assert.IsTrue(File.Exists(failed) && File.Exists(checkpoint));
+            if (replaced)
+            {
+                File.WriteAllBytes(failed, new byte[] { 3, 2, 1 });
+                File.WriteAllBytes(checkpoint, new byte[] { 3, 2, 1 });
+                Assert.Throws<IOException>(() => store.SaveFailureScreenshot(job, bytes));
+            }
+            var reopened = new PlayScenarioStore(root);
+            for (int i = 0; i < 21; i++)
+                reopened.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            Assert.AreEqual(replaced, File.Exists(failed));
+            Assert.AreEqual(replaced, File.Exists(checkpoint));
+            Assert.IsTrue(File.Exists(live));
+            Assert.AreEqual(20, reopened.ListReports().Count);
+        }
+
+        [Test]
+        public void InterruptedCaptureWaitsForANewCoordinatorBeforeReclamation()
+        {
+            string interrupted = Guid.NewGuid().ToString("N");
+            var path = Path.Combine(root, store.SaveFailureScreenshot(interrupted, new byte[] { 1, 2, 3 }));
+            var reopened = new PlayScenarioStore(root);
+            Assert.Throws<InvalidOperationException>(() => reopened.FindReportForStart(interrupted));
+            reopened.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            Assert.IsTrue(File.Exists(path));
+            reopened.SaveReport(Run(Guid.NewGuid().ToString("N")), deferCleanupError: true, ownsCoordinator: true);
+            Assert.IsFalse(File.Exists(path));
+            Assert.Throws<InvalidOperationException>(() => reopened.FindReportForStart(interrupted));
+        }
+
+        [Test]
+        public void LockedUnpublishedImageIsRetriedAndReplacedPublishedImageSurvives()
+        {
+            var job = Guid.NewGuid().ToString("N");
+            string path = Path.Combine(root, store.SaveFailureScreenshot(job, new byte[] { 1 }));
+            store.RememberUnpublishedJob(job);
+            var published = Run(Guid.NewGuid().ToString("N"));
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                store.SaveReport(published, deferCleanupError: true);
+            Assert.IsTrue(File.Exists(path));
+            // Age the retired ID out of the bounded replay window without losing cleanup debt.
+            File.WriteAllText(
+                Path.Combine(Reports, "retired.ids"),
+                string.Concat(Enumerable.Range(0, PlayScenarioReportHistory.RetiredLimit).Select(i => i.ToString("x32")))
+            );
+            string image = Path.Combine(root, store.SaveFailureScreenshot(published.JobId, new byte[] { 1 }));
+            File.WriteAllBytes(image, new byte[] { 2 });
+            File.SetLastWriteTimeUtc(Path.Combine(root, published.ReportPath), DateTime.UtcNow.AddDays(-1));
+            for (int i = 0; i < 20; i++)
+                store.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            Assert.IsFalse(File.Exists(path));
+            CollectionAssert.AreEqual(new byte[] { 2 }, File.ReadAllBytes(image));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void EvictionDeletesOnlyCapturedCheckpointsFromAnOwnedReport(bool tamper)
         {
             PlayScenarioDefinition definition = PlayScenarioDefinition.Parse(
@@ -586,7 +658,7 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
                 RequestedHeight = 1,
                 Width = 1,
                 Height = 1,
-                Sha256 = new string('a', 64),
+                Sha256 = PlayScenarioReportHistory.Digest(new byte[] { 1 }, 1),
             };
             step.Screenshot.Path = store.SaveCheckpointScreenshot(run.JobId, step, new byte[] { 1 });
             string file = Path.Combine(root, store.SaveReport(run));

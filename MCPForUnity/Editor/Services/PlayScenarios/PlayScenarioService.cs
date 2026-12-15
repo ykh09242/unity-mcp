@@ -703,7 +703,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 ObserveActivityChange();
                 try
                 {
-                    Store.SaveReport(_engine.State, deferCleanupError: true);
+                    Store.SaveReport(_engine.State, deferCleanupError: true, ownsCoordinator: true);
                 }
                 catch (Exception exception)
                 {
