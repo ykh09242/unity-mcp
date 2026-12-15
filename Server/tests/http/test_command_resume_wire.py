@@ -215,7 +215,7 @@ def test_observed_result_capacity_without_bound_completion_keeps_unknown(wire_cl
 def test_hub_capacity_after_original_dispatch_keeps_outcome_unknown(
     wire_client, monkeypatch, state
 ):
-    from transport.native_arbitration import VerifiedQueueRefusal
+    from transport.native_arbitration import VerifiedNotDispatched
 
     with wire_client.websocket_connect("/hub/plugin") as socket:
         session_id = register(socket)["session_id"]
@@ -226,7 +226,7 @@ def test_hub_capacity_after_original_dispatch_keeps_outcome_unknown(
         monkeypatch.setattr(PluginHub, "_pending_reservation", lambda *_args, **_kwargs: None)
         respond(socket, original, state)
         result = future.result(watchdog_timeout())
-    assert not isinstance(result, VerifiedQueueRefusal)
+        assert not isinstance(result, VerifiedNotDispatched)
     assert result["data"]["reason"] == "outcome_unknown"
     assert result["data"]["command_id"] == original["id"]
 
@@ -343,6 +343,31 @@ def test_same_sender_continues_original_invocation_after_reload(
         assert resumed["arbitration"]["request_nonce"] != first["arbitration"]["request_nonce"]
         assert future.result(watchdog_timeout()) == result
         assert not PluginHub._pending
+
+
+def test_unavailable_resume_is_not_a_refusal_of_the_original_write(wire_client):
+    from transport.native_arbitration import VerifiedNotDispatched
+
+    with wire_client.websocket_connect("/hub/plugin") as first_socket:
+        ack = register(first_socket)
+        future = wire_client.portal.start_task_soon(
+            partial(PluginHub.send_command, ack["session_id"], "manage_scene", {"action": "save"})
+        )
+        first = first_socket.receive_json()
+    with wire_client.websocket_connect("/hub/plugin") as second_socket:
+        register(second_socket)
+        resumed = second_socket.receive_json()
+        assert resumed["resume"] == {**first["resume"], "action": "resume"}
+        respond(
+            second_socket,
+            resumed,
+            "unavailable",
+            {"success": False, "error": "capacity"},
+            refusal_reason="command_queue_capacity",
+        )
+        reply = future.result(watchdog_timeout())
+        assert reply["data"]["reason"] == "outcome_unknown"
+        assert not isinstance(reply, VerifiedNotDispatched)
 
 
 def test_live_executing_invocation_is_observed_without_readmission(wire_client):

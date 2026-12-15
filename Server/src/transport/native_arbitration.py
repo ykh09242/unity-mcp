@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextvars import ContextVar
+from threading import Event, Lock
 from dataclasses import dataclass
 import re
 from typing import TYPE_CHECKING, Final
@@ -75,6 +78,91 @@ class VerifiedNotDispatched(dict[str, JsonValue]):
 
 class VerifiedQueueRefusal(VerifiedNotDispatched):
     """In-process witness for a queue rejection of the original, unstarted command."""
+
+
+# Detached verification tasks pass only a cancellation signal to the wire.
+# The per-command guard is also shared with the stdio worker. Closing it and
+# claiming the first write must be mutually exclusive, including on timeout.
+start_cancelled: ContextVar[Event | None] = ContextVar("start_cancelled", default=None)
+
+
+class _DispatchGuard:
+    def __init__(self, command, cancellation):
+        self.command = command
+        self.cancellation = cancellation
+        self.lock = Lock()
+        self.tracked = self.sent = self.closed = False
+
+    def claim(self):
+        with self.lock:
+            if (
+                self.closed
+                or not self.sent
+                and self.cancellation is not None
+                and self.cancellation.is_set()
+            ):
+                return False
+            self.sent = True
+            return True
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            return self.tracked and not self.sent
+
+
+pending_dispatch: ContextVar[_DispatchGuard | None] = ContextVar("pending_dispatch", default=None)
+
+
+def track_dispatch(command):
+    guard = pending_dispatch.get()
+    if guard is not None and guard.command == command:
+        guard.tracked = True
+
+
+def claim_dispatch(command):
+    guard = pending_dispatch.get()
+    return guard is None or guard.command != command or guard.claim()
+
+
+async def wait_for_dispatch(operation, timeout, *, command, starting, on_refusal):
+    """Distinguish a real transport still in admission from a lost acknowledgment."""
+    if not starting and on_refusal is None:
+        return await asyncio.wait_for(operation, timeout)
+    if timeout <= 0 and asyncio.iscoroutine(operation):
+        # The caller supplies a fresh, unscheduled send. No admission code ran.
+        operation.close()
+        return VerifiedNotDispatched(
+            success=False, error="command_deadline_exceeded", data={"dispatch": "not_dispatched"}
+        )
+    guard = _DispatchGuard(command, start_cancelled.get() if starting else None)
+    token = pending_dispatch.set(guard)
+    try:
+        try:
+            response = await asyncio.wait_for(operation, timeout)
+        except TimeoutError:
+            if not guard.close():
+                raise
+            return VerifiedNotDispatched(
+                success=False,
+                error="command_deadline_exceeded",
+                data={"dispatch": "not_dispatched"},
+            )
+        except asyncio.CancelledError:
+            if guard.close() and on_refusal is not None:
+                on_refusal()
+            raise
+        if (
+            guard.close()
+            and isinstance(response, dict)
+            and response.get("success") is False
+            and not isinstance(response, VerifiedNotDispatched)
+        ):
+            return VerifiedNotDispatched(response)
+        return response
+    finally:
+        guard.close()
+        pending_dispatch.reset(token)
 
 
 class NativeNotStarted(RuntimeError):

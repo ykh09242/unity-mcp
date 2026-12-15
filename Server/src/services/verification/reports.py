@@ -36,7 +36,9 @@ def _limited_report(identity, report):
         "stages": [],
         "children": [],
     }
+
     for key in (
+        "cancel_requested",
         "project_scope",
         "preparation_id",
         "profile_id",
@@ -232,6 +234,8 @@ class ReportStore:
         """Update settlement and return an independent view if report detail was omitted."""
         limited = self.update(identity, owner, report)
         row = self.records[identity]
+        if settled and not row["settled"]:
+            self.records.move_to_end(identity)
         row.update(settled=settled, expires=self.clock() + self.ttl if settled else float("inf"))
         completed = [
             key for key, item in self.records.items() if item["owner"] == owner and item["settled"]

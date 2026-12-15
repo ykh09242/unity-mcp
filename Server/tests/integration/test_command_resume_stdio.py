@@ -920,3 +920,38 @@ async def test_temporary_reconnect_failure_keeps_the_original_sender_waiting(
             assert commands[1]["resume"] == {**commands[0]["resume"], "action": "resume"}
         finally:
             connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_verification_cancel_reaches_the_stdio_writer_before_its_first_frame(monkeypatch):
+    from transport.native_arbitration import (
+        VerifiedNotDispatched,
+        start_cancelled,
+        wait_for_dispatch,
+    )
+    from transport.unity_transport import send_with_unity_instance
+
+    with resume_peer("preflight", reloads=0) as (port, commands, _, _):
+        connection = configure(monkeypatch, port)
+        signal = threading.Event()
+        signal.set()
+        token = start_cancelled.set(signal)
+        try:
+            result = await wait_for_dispatch(
+                send_with_unity_instance(
+                    uc.async_send_command_with_retry,
+                    connection.instance_id,
+                    "run_tests",
+                    {"mode": "EditMode"},
+                    retry_on_reload=False,
+                ),
+                watchdog_timeout(5),
+                command="run_tests",
+                starting=True,
+                on_refusal=None,
+            )
+            assert isinstance(result, VerifiedNotDispatched), result
+            assert commands == []
+        finally:
+            start_cancelled.reset(token)
+            connection.disconnect()

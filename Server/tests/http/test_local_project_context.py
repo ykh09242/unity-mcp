@@ -972,3 +972,76 @@ async def test_outer_test_start_deadline_retains_only_dispatched_job(
     assert reply.status_code == 200 and data["reason"] == "outcome_unknown"
     assert len(sent) == 1 and data["job_id"] == sent[0] == data["next_read"]["job_id"]
     assert data["unity_instance"] == A_HASH and not other.executes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["cancel", "deadline", "send", "peer_refusal"])
+async def test_queued_verification_uses_final_dispatch_evidence(environment, outcome):
+    from threading import Event
+
+    from services.registry.operation_context import scheduler
+    from transport.native_arbitration import (
+        VerifiedNotDispatched,
+        start_cancelled,
+        wait_for_dispatch,
+    )
+    from transport.unity_transport import send_with_unity_instance
+
+    hub, _, a, _, _ = environment
+    entered, release = asyncio.Event(), asyncio.Event()
+    stop = Event()
+
+    async def hold_first():
+        entered.set()
+        await release.wait()
+
+    a.before_reply = hold_first
+    owner = asyncio.create_task(
+        hub.send_command_for_instance(A_HASH, "manage_scene", {"action": "save"})
+    )
+    waiter = None
+    try:
+        async with asyncio.timeout(watchdog_timeout(10)):
+            await entered.wait()
+            a.before_reply = None
+            token = start_cancelled.set(stop)
+            try:
+                waiter = asyncio.create_task(
+                    wait_for_dispatch(
+                        send_with_unity_instance(
+                            None, A_HASH, "run_tests", {"mode": "EditMode"}, retry_on_reload=False
+                        ),
+                        2 if outcome == "deadline" else watchdog_timeout(10),
+                        command="run_tests",
+                        starting=True,
+                        on_refusal=None,
+                    )
+                )
+            finally:
+                start_cancelled.reset(token)
+            while not scheduler().snapshot()["waiting"]:
+                if waiter.done():
+                    pytest.fail(f"Did not wait for admission: {await waiter}")
+                await asyncio.sleep(0.005)
+            if outcome == "cancel":
+                stop.set()
+            if outcome == "peer_refusal":
+                a.reply = {
+                    "success": False,
+                    "error": "deadline",
+                    "data": {"dispatch": "not_dispatched"},
+                }
+            if outcome != "deadline":
+                release.set()
+            response = await waiter
+            unsent = outcome in {"cancel", "deadline"}
+            assert isinstance(response, VerifiedNotDispatched) is unsent, response
+            assert [request["name"] for request in a.executes] == (
+                ["manage_scene"] if unsent else ["manage_scene", "run_tests"]
+            )
+    finally:
+        release.set()
+        await owner
+        if waiter is not None and not waiter.done():
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)

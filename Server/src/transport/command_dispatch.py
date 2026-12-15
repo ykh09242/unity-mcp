@@ -19,6 +19,7 @@ from core import phase_diagnostics
 from services.credential_lease import CredentialLease, CredentialLeaseError
 from services.execution_receipt_context import execution_owner
 from services.operation_permissions import authorize_operation
+from transport.native_arbitration import claim_dispatch
 from transport.command_budget import _CommandBudget
 from transport.command_resume import CommandResumeInvocation
 from transport.local_project_context import LocalProjectContext
@@ -178,6 +179,8 @@ class CommandDispatch:
         # write before publishing any dispatch evidence.
         if self.budget.remaining() <= 0:
             raise TimeoutError
+        if not claim_dispatch(self.payload["name"]):
+            raise CommandNotDispatchedError("The parent operation ended before dispatch.")
         if self.resume is not None:
             self.resume.dispatch()
         receipt = execution_owner.get()

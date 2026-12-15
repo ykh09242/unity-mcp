@@ -19,7 +19,7 @@ from services.registry.operation_target import capture_target
 from services.tools import get_unity_instance_from_context
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.local_project_context import local_project_context
-from transport.native_arbitration import VerifiedNotDispatched
+from transport.native_arbitration import VerifiedNotDispatched, wait_for_dispatch
 from transport.unity_transport import send_with_unity_instance
 
 
@@ -212,6 +212,9 @@ class ScriptQualityService:
         def start_dispatch():
             nonlocal dispatch
             notify_refusal = on_dispatch(job_id) if on_dispatch is not None else None
+            if not starting:
+                # Cancel admission has no ownership of the running analysis.
+                return notify_refusal
             dispatch = "sent"
 
             def refuse():
@@ -226,7 +229,13 @@ class ScriptQualityService:
 
         try:
             response = await self._send(
-                target, instance, params, deadline, before_send=start_dispatch if starting else None
+                target,
+                instance,
+                params,
+                deadline,
+                before_send=start_dispatch
+                if starting or action == "cancel" and on_dispatch is not None
+                else None,
             )
         except (TimeoutError, ConnectionError):
             if dispatch == "refused":
@@ -384,7 +393,7 @@ class ScriptQualityService:
         if remaining <= 0:
             raise TimeoutError()
         on_refusal = before_send() if before_send is not None else None
-        response = await asyncio.wait_for(
+        response = await wait_for_dispatch(
             send_with_unity_instance(
                 async_send_command_with_retry,
                 instance,
@@ -395,6 +404,9 @@ class ScriptQualityService:
                 **({"_preserve_queue_refusal": True} if before_send is not None else {}),
             ),
             remaining,
+            command=command,
+            starting=params.get("action") in {"analyze", "capture_baseline"},
+            on_refusal=on_refusal,
         )
         # Settle this attempt before rechecking access to its public response.
         refused = on_refusal is not None and isinstance(response, VerifiedNotDispatched)

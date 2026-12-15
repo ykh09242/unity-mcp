@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 from contextlib import nullcontext
 from dataclasses import dataclass
+from threading import Event
 from time import monotonic
 from uuid import uuid4
 
@@ -33,7 +34,7 @@ from services.verification.player_candidate import prepare_candidate
 from services.verification.player_runner import PlayerVerificationRunner
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.local_project_context import local_project_context
-from transport.native_arbitration import VerifiedNotDispatched
+from transport.native_arbitration import VerifiedNotDispatched, start_cancelled, wait_for_dispatch
 from transport.unity_transport import send_with_unity_instance
 
 
@@ -97,6 +98,7 @@ class VerificationIO:
         self.ctx, self.owner = ctx, target.scope.key
         self.resume = target.resume_generation
         self.generation = target.scope.generation
+        self.cancel_start = Event()
         self.on_refresh = lambda _parameters: None
         self.impact_requested = False
         self.before_test_send = lambda: None
@@ -166,7 +168,7 @@ class VerificationIO:
                 "data": {"test_job_created": False},
             }
         on_refusal = before_send() if before_send is not None else None
-        response = await asyncio.wait_for(
+        response = await wait_for_dispatch(
             send_with_unity_instance(
                 async_send_command_with_retry,
                 self.ctx.instance,
@@ -181,6 +183,11 @@ class VerificationIO:
                 ),
             ),
             max(0, deadline - monotonic()),
+            command=command,
+            starting=command == "run_tests"
+            or command == "manage_play_scenario"
+            and params.get("action") == "run",
+            on_refusal=on_refusal,
         )
         if on_refusal is not None and isinstance(response, VerifiedNotDispatched):
             on_refusal()
@@ -253,6 +260,8 @@ class VerificationIO:
         if service is None:
             service = ScriptQualityService()
             self.ctx.fastmcp._script_quality_service = service
+        requested = options.get("job_id") if action in {"cancel", "status"} else None
+        witness = service.jobs.get(requested) if requested else None
         response = await asyncio.wait_for(
             service.execute(
                 self.ctx, action, options, on_dispatch=on_dispatch, expected_target=target
@@ -260,10 +269,13 @@ class VerificationIO:
             max(0, deadline - monotonic()),
         )
         if response.get("success") is False:
-            job = service.jobs.get(response.get("job_id"))
+            identity = requested or response.get("job_id")
+            job = witness or service.jobs.get(identity)
+            settled = job is not None and job.owner == self.owner and job.terminal
             response = {
                 **response,
-                "settled": job is not None and job.owner == self.owner and job.terminal,
+                "settled": settled,
+                "settled_job_id": identity if settled else None,
             }
         return response
 
@@ -542,8 +554,9 @@ class VerificationService:
                     except ReportAdmissionError as error:
                         return self.error(str(error))
                     preparation["run_id"] = run_id
-            if parsed.get("wait_seconds", 0) > 0:
-                await asyncio.wait({self.tasks[run_id]}, timeout=parsed["wait_seconds"])
+            task = self.tasks.get(run_id)
+            if task is not None and parsed.get("wait_seconds", 0) > 0:
+                await asyncio.wait({task}, timeout=parsed["wait_seconds"])
                 await io.check()
             return self.read(run_id, owner)
         identity = parsed["run_id"]
@@ -551,7 +564,9 @@ class VerificationService:
             return self.error("verification_not_found")
         runner = self.runners.get(identity)
         if action == "cancel" and runner is not None:
+            runner.io.cancel_start.set()
             runner.cancel_requested = True
+            runner.report["cancel_requested"] = True
             if isinstance(runner, PlayerVerificationRunner) and runner.selected is not None:
                 runner.selected.cancel()
             report = self.store.read(identity, owner)
@@ -563,7 +578,14 @@ class VerificationService:
             and self.tasks[identity].done()
             and not runner.report["native_settled"]
         ):
-            await self.observe_settlement(runner, deadline, cancel=action == "cancel")
+            try:
+                await self.observe_settlement(runner, deadline, cancel=runner.cancel_requested)
+            except ValueError as error:
+                if str(error) != "verification_not_found":
+                    raise
+                return self.error("verification_not_found")
+            if self.store.read(identity, owner) is None:
+                return self.error("verification_not_found")
             self.store.finish(
                 identity, owner, runner.report, settled=runner.report["native_settled"]
             )
@@ -593,6 +615,12 @@ class VerificationService:
             runner = VerificationRunner(
                 io, profile, selection, baseline_id=baseline_id, expected_sources=expected_sources
             )
+
+            def guard_test_start():
+                if runner.cancel_requested:
+                    raise ValueError("cancel_requested")
+
+            io.before_test_send = guard_test_start
             permissions = sorted(profile_permissions(profile))
         else:
             if config.http_remote_hosted:
@@ -624,6 +652,7 @@ class VerificationService:
                 timing.record("scheduler_queue", operation.queue_ms)
             scheduled = monotonic()
         detached = contextvars.Context()
+        detached.run(start_cancelled.set, io.cancel_start)
         if (guard := local_project_context.get()) is not None:
             # Detached stages keep their project fence without retaining request credentials or state.
             detached.run(local_project_context.set, guard)
@@ -698,9 +727,9 @@ class VerificationService:
                 continue
             confirmed = False
             try:
+                if cancel and child["kind"] in {"analysis", "tests"}:
+                    await runner.cancel_child(child, deadline)
                 if child["kind"] == "analysis":
-                    if cancel:
-                        await runner.io.quality("cancel", {"job_id": child["job_id"]}, deadline)
                     response = await runner.io.quality(
                         "status", {"job_id": child["job_id"]}, deadline
                     )
@@ -710,12 +739,12 @@ class VerificationService:
                         and data.get("job_id") == child["job_id"]
                         and data.get("terminal") is True
                         and data.get("state") in {"completed", "failed", "canceled"}
+                    ) or (
+                        response.get("success") is False
+                        and response.get("settled") is True
+                        and response.get("settled_job_id") == child["job_id"]
                     )
                 elif child["kind"] == "tests":
-                    if cancel:
-                        await runner.io.native(
-                            "cancel_test_job", {"job_id": child["job_id"]}, deadline
-                        )
                     response = await runner.io.native(
                         "get_test_job", {"job_id": child["job_id"]}, deadline
                     )

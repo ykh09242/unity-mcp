@@ -433,11 +433,8 @@ class SelectedChecks:
             child.update(settled=True, status=data["status"])
             self.runner.publish()
             return data
-        if cancel and not child.get("cancel_sent"):
-            child["cancel_sent"] = True
-            await self.runner.io.native(
-                "manage_play_scenario", {**params, "action": "cancel"}, deadline
-            )
+        if cancel:
+            await self.runner.cancel_child(child, deadline)
         return None
 
     def finish(self):

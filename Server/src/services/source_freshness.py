@@ -11,7 +11,7 @@ from services.operation_permissions import remote_operation_allowed
 from services.test_selectors import legacy_test_capability, normalize_capability_probe
 from transport import unity_transport
 from transport.legacy.unity_connection import async_send_command_with_retry
-from transport.native_arbitration import VerifiedNotDispatched
+from transport.native_arbitration import VerifiedNotDispatched, wait_for_dispatch
 
 
 _GAPS_IMPORT_CANNOT_REPAIR = {"input_limit", "metadata_limit", "excluded_discovery_path"}
@@ -58,7 +58,7 @@ async def ensure_source_freshness(
             if command == "refresh_unity":
                 return {"success": False, "dispatch": "not_dispatched"}
             raise TimeoutError()
-        response = await asyncio.wait_for(
+        response = await wait_for_dispatch(
             unity_transport.send_with_unity_instance(
                 async_send_command_with_retry,
                 instance,
@@ -73,6 +73,9 @@ async def ensure_source_freshness(
                 ),
             ),
             remaining,
+            command=command,
+            starting=command == "refresh_unity" and on_refusal is not None,
+            on_refusal=on_refusal,
         )
         if on_refusal is not None and isinstance(response, VerifiedNotDispatched):
             on_refusal()

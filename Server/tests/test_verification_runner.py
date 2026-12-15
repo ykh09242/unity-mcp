@@ -515,10 +515,12 @@ async def test_authority_observation_cannot_extend_the_overall_deadline():
 
 
 @pytest.mark.asyncio
-async def test_supported_lost_test_start_preserves_requested_id_and_skips_foreign_busy():
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_supported_lost_test_start_preserves_requested_id_and_skips_foreign_busy(cancel):
     io = IO()
     original_observe, native = io.freshness, io.native
     starts = []
+    cancellations = []
 
     async def observe(*args, **kwargs):
         return {
@@ -527,18 +529,28 @@ async def test_supported_lost_test_start_preserves_requested_id_and_skips_foreig
             "session_id": "b" * 32,
         }
 
-    async def lost(command, params, deadline):
+    async def lost(command, params, deadline, *, before_send=None):
+        if before_send is not None:
+            before_send()
         if command == "run_tests":
             starts.append(params["mode"]["job_id"])
+            runner.cancel_requested = cancel
             return {
                 "success": False,
                 "error": "lost",
                 "data": {"reason": "outcome_unknown", "command": "run_tests", "job_id": "f" * 32},
             }
+        if command == "cancel_test_job":
+            cancellations.append(params["job_id"])
+            return {"success": True}
         return await native(command, params, deadline)
 
     io.freshness, io.native = observe, lost
-    report = await run(io, test_mode="EditMode")
+    runner = VerificationRunner(
+        io, VerificationProfile(test_mode="EditMode"), {"paths": ["Assets/C.cs"]}
+    )
+    report = await runner.run()
+    assert cancellations == (starts if cancel else [])
     child = next(row for row in report["children"] if row["kind"] == "tests")
     assert [child["job_id"]] == starts and child["job_id"] != "f" * 32
     assert child["dispatch"] == "unknown" and not child["settled"]

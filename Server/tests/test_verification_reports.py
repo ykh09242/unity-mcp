@@ -176,3 +176,19 @@ def test_oversized_initial_report_preserves_existing_records_and_capacity():
     assert all(store.read(identity, scope) == {"state": "passed"} for identity, scope in settled)
     healthy = store.create(owner, {"state": "running"})
     assert store.read(healthy, owner)["state"] == "running"
+
+
+def test_retention_uses_completion_order_at_owner_and_global_limits():
+    store = ReportStore(max_completed=2)
+    owner = ("u", "original")
+    first = store.create(owner, {})
+    for i in range(2):
+        later = store.create(owner, {})
+        store.finish(later, owner, {"state": "passed"})
+    store.finish(first, owner, {"state": "passed"})
+    assert store.read(first, owner)
+    for i in range(63):
+        other = ("u", str(i))
+        later = store.create(other, {})
+        store.finish(later, other, {"state": "passed"})
+    assert store.read(first, owner)

@@ -1041,3 +1041,374 @@ async def test_late_pending_poll_cannot_reopen_a_settled_verification_child():
         resume.set()
         await first
     assert child["settled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["cancel", "no_session", "http_disconnect", "stdio_disconnect"])
+async def test_test_dispatch_admission_survives_async_authorization(service, monkeypatch, mode):
+    from tests.test_verification_console import WindowIO
+    from tests.test_verification_runner import freshness
+    from services.verification.service import VerificationIO
+    from transport.plugin_hub import PluginHub, NoUnitySessionError
+    from transport.unity_transport import send_with_unity_instance
+    from core.config import config
+
+    subject, ctx, _, native = service
+    window = WindowIO()
+    monkeypatch.setattr(VerificationIO, "freshness", AsyncMock(return_value=freshness()))
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setattr(
+        PluginHub, "_resolve_session", AsyncMock(side_effect=NoUnitySessionError("none"))
+    )
+    if mode == "http_disconnect":
+        from transport.plugin_hub import CommandNotDispatchedError
+
+        monkeypatch.setattr(
+            PluginHub,
+            "_send_command_for_instance",
+            AsyncMock(side_effect=CommandNotDispatchedError("disconnected")),
+        )
+    if mode == "stdio_disconnect":
+        from transport.legacy import unity_connection as local
+
+        monkeypatch.setattr(config, "transport_mode", "stdio")
+        monkeypatch.setattr(
+            local,
+            "_select_connection",
+            AsyncMock(side_effect=local._StdioTargetUnavailable("disconnected")),
+        )
+    profile = {
+        "test_mode": "EditMode",
+        "scene_save_policy": "save",
+        "analysis_required": False,
+        "impact": "off",
+        "refresh_policy": "never",
+    }
+    issued = []
+
+    async def dispatch(fn, instance, command, params, **kwargs):
+        if command == "manage_verification":
+            return {
+                "success": True,
+                "data": {
+                    "byte_hash": "a" * 64,
+                    "document": {"schema_version": 1, "profiles": {"local": profile}},
+                },
+            }
+        if command == "get_project_info":
+            return {"success": True, "data": {}}
+        if command == "run_tests":
+            issued.append(command)
+            if mode != "cancel" and len(issued) <= 3:
+                return await send_with_unity_instance(fn, instance, command, params, **kwargs)
+        return await window.native(command, params, 0)
+
+    native.side_effect = dispatch
+    entered, release = asyncio.Event(), asyncio.Event()
+    authorize = VerificationIO.authorize
+
+    async def paused(self, name, params, deadline=None):
+        target = await authorize(self, name, params, deadline)
+        if name == "run_tests" and deadline and mode == "cancel":
+            entered.set()
+            await release.wait()
+        return target
+
+    monkeypatch.setattr(VerificationIO, "authorize", paused)
+    options = {"profile_id": "local", "paths": ["Assets/X.cs"]}
+    if mode == "cancel":
+        run = await subject.execute(ctx, "run", options)
+        identity = run["data"]["run_id"]
+        await asyncio.wait_for(entered.wait(), 5)
+        try:
+            canceled = await subject.execute(ctx, "cancel", {"run_id": identity})
+            assert canceled["success"]
+        finally:
+            release.set()
+        await subject.tasks[identity]
+        report = (await subject.execute(ctx, "status", {"run_id": identity}))["data"]
+        assert not issued
+        assert (
+            report["state"] == "canceled"
+            and report["cancel_requested"]
+            and report["native_settled"]
+        )
+    else:
+        for _ in range(3):
+            run = await subject.execute(ctx, "run", {**options, "wait_seconds": 5})
+            assert run["data"]["native_settled"], run
+            assert run["data"]["children"][0]["dispatch"] == "refused"
+        fourth = await subject.execute(ctx, "run", {**options, "wait_seconds": 5})
+        assert fourth["success"] and len(issued) == 4
+        assert len([1 for cmd, _ in window.calls if cmd == "run_tests"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_same_terminal_analysis_without_collectible_result_releases_parent(analysis_service):
+    subject, ctx, quality, send = analysis_service
+
+    async def analysis(*args, **kwargs):
+        p = args[3]
+        return {
+            "success": True,
+            "data": {
+                "job_id": p["job_id"],
+                "state": "running" if p["action"] == "analyze" else "completed",
+                "terminal": p["action"] == "status",
+            },
+        }
+
+    send.side_effect = analysis
+    for _ in range(3):
+        response = await subject.execute(ctx, "run", {"paths": ["Assets/A.cs"], "wait_seconds": 1})
+        report = response["data"]
+        assert report["native_settled"] and report["state"] == "incomplete", response
+        assert not quality.results.active
+
+
+@pytest.mark.asyncio
+async def test_evicted_preparation_never_redispatches_or_indexes_missing_task(analysis_service):
+    subject, ctx, _, send = analysis_service
+    send.return_value = {"success": True, "data": {"state": "failed", "terminal": True}}
+    prep = (await subject.execute(ctx, "prepare", {"paths": ["Assets/A.cs"]}))["data"]
+    options = {"preparation_id": prep["preparation_id"]}
+    run = await subject.execute(ctx, "run", {**options, "wait_seconds": 3})
+    owner = subject.store.records[run["data"]["run_id"]]["owner"]
+    for _ in range(16):
+        other = subject.store.create(owner, {})
+        subject.store.finish(other, owner, {"state": "passed"})
+    count = send.await_count
+    for wait in (0, 1):
+        response = await subject.execute(ctx, "run", {**options, "wait_seconds": wait})
+        assert response["code"] == "verification_not_found"
+    assert send.await_count == count
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_analysis_ack_is_lost_follows_owned_job_once(analysis_service):
+    subject, ctx, _, send = analysis_service
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def reply(*args, **kwargs):
+        params = args[3]
+        if params["action"] == "analyze":
+            entered.set()
+            await release.wait()
+            raise ConnectionError("lost")
+        return {
+            "success": True,
+            "data": {"job_id": params["job_id"], "terminal": False, "state": "running"},
+        }
+
+    send.side_effect = reply
+    run = await subject.execute(ctx, "run", {"paths": ["Assets/A.cs"]})
+    identity = run["data"]["run_id"]
+    await asyncio.wait_for(entered.wait(), 5)
+    try:
+        await subject.execute(ctx, "cancel", {"run_id": identity})
+    finally:
+        release.set()
+    await subject.tasks[identity]
+    for _ in range(2):
+        status = await subject.execute(ctx, "status", {"run_id": identity})
+        assert not status["data"]["native_settled"]
+    calls = [call.args[3] for call in send.await_args_list]
+    assert [p["action"] for p in calls] == ["analyze", "cancel", "status", "status"]
+    assert len({p["job_id"] for p in calls}) == 1
+
+
+@pytest.mark.asyncio
+async def test_running_analysis_cannot_claim_local_failure_settlement():
+    child = {"kind": "analysis", "job_id": "a" * 32, "settled": False}
+    poll = AsyncMock(
+        return_value={
+            "success": True,
+            "settled": True,
+            "settled_job_id": child["job_id"],
+            "data": {"state": "running", "terminal": False, "job_id": child["job_id"]},
+        }
+    )
+    runner = SimpleNamespace(
+        report={"children": [child]}, io=SimpleNamespace(quality=poll), publish=lambda: None
+    )
+    await VerificationService().observe_settlement(runner, monotonic() + 1, cancel=False)
+    assert not child["settled"]
+
+
+@pytest.mark.asyncio
+async def test_waiting_status_returns_not_found_after_concurrent_settlement_eviction(
+    analysis_service,
+):
+    subject, ctx, _, send = analysis_service
+    send.side_effect = ConnectionError("lost")
+    run = await subject.execute(ctx, "run", {"paths": ["Assets/A.cs"], "wait_seconds": 2})
+    identity = run["data"]["run_id"]
+    owner = subject.store.records[identity]["owner"]
+    runner = subject.runners[identity]
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def poll(action, params, deadline):
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+        return {
+            "success": True,
+            "data": {"job_id": params["job_id"], "terminal": True, "state": "failed"},
+        }
+
+    runner.io.quality = poll
+    options = {"run_id": identity}
+    first = asyncio.create_task(subject.execute(ctx, "status", options))
+    await asyncio.wait_for(entered.wait(), 5)
+    try:
+        assert (await subject.execute(ctx, "status", options))["data"]["native_settled"]
+        for _ in range(16):
+            other = subject.store.create(owner, {})
+            subject.store.finish(other, owner, {"state": "passed"})
+    finally:
+        resume.set()
+    assert (await first)["code"] == "verification_not_found"
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "stdio"])
+@pytest.mark.parametrize("timeout", [True, False])
+async def test_local_scheduler_admission_refusal_is_transport_owned(monkeypatch, mode, timeout):
+    from transport.plugin_hub import PluginHub
+    from transport.native_arbitration import VerifiedNotDispatched
+    from services.registry.operation_scheduler import OperationScopeChanged
+    from services.registry import operation_invocation
+    from services.registry import operation_target
+    from transport.legacy import unity_connection as local
+    from core.config import config
+
+    monkeypatch.setattr(config, "transport_mode", mode)
+
+    def refuse(*args, **kwargs):
+        if timeout:
+            raise TimeoutError()
+        raise OperationScopeChanged()
+
+    if mode == "http":
+        monkeypatch.setattr(PluginHub, "_send_command_response", refuse)
+        result = await PluginHub.send_command("session", "run_tests", {})
+    else:
+        connection = SimpleNamespace(session_generation=None)
+        monkeypatch.setattr(local, "_select_connection", AsyncMock(return_value=connection))
+        monkeypatch.setattr(operation_target, "capture_stdio_target", lambda connection: object())
+        monkeypatch.setattr(operation_invocation, "admission_for", refuse)
+        result = await local.async_send_command_with_retry(
+            "run_tests", {}, _preserve_queue_refusal=True
+        )
+    assert isinstance(result, VerifiedNotDispatched), result
+    assert not result["success"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["analysis", "tests", "editor_scenario"])
+async def test_cancel_retries_after_preflight_failure_but_never_after_send(
+    service, monkeypatch, kind
+):
+    from services.verification.runner import VerificationRunner
+    from services.verification.service import VerificationIO
+    from services.script_quality import service as quality_module
+    from transport.native_arbitration import VerifiedNotDispatched
+
+    _, ctx, target, send = service
+    ctx.instance = "Editor@project"
+    ctx.user_id = None
+    io = VerificationIO(ctx, target)
+    io.authorize = AsyncMock(side_effect=[ConnectionError("preflight"), target, target])
+    from models.verification import VerificationProfile
+
+    runner = VerificationRunner(io, VerificationProfile(), {})
+    identity = "a" * 32
+    child = {"kind": kind, "job_id": identity}
+    if kind == "analysis":
+        monkeypatch.setattr(
+            quality_module, "get_unity_instance_from_context", AsyncMock(return_value=ctx.instance)
+        )
+        monkeypatch.setattr(quality_module, "capture_target", AsyncMock(return_value=target))
+        quality = ctx.fastmcp._script_quality_service = quality_module.ScriptQualityService()
+        quality.jobs[identity] = SimpleNamespace(
+            owner=target.scope.key, retained=False, observation=None, terminal=False
+        )
+        monkeypatch.setattr(quality_module, "send_with_unity_instance", send)
+    send.side_effect = [
+        VerifiedNotDispatched(success=False, error="full"),
+        ConnectionError("lost acknowledgment"),
+    ]
+    deadline = monotonic() + 5
+    with pytest.raises(ConnectionError):
+        await runner.cancel_child(child, deadline)
+    send.assert_not_awaited()
+    assert not child.get("cancel_sent")
+    await runner.cancel_child(child, deadline)
+    assert not child.get("cancel_sent")
+    try:
+        await runner.cancel_child(child, deadline)
+    except ConnectionError:
+        assert kind != "analysis"
+    assert child["cancel_sent"]
+    await runner.cancel_child(child, deadline)
+    assert send.await_count == 2
+    assert all(call.args[3]["job_id"] == identity for call in send.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_instance_timeout_does_not_erase_dispatch_evidence(monkeypatch, dispatched):
+    from transport.plugin_hub import PluginHub
+    from transport.native_arbitration import VerifiedNotDispatched
+
+    async def timeout(*args, budget, **kwargs):
+        budget.dispatched = dispatched
+        raise TimeoutError()
+
+    monkeypatch.setattr(PluginHub, "_send_command_for_instance", timeout)
+    response = await PluginHub.send_command_for_instance("Editor@project", "run_tests", {})
+    assert isinstance(response, VerifiedNotDispatched) is not dispatched
+    assert not response["success"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [0, 0.1])
+async def test_transport_timeout_before_remote_lease_never_reserves_a_child(monkeypatch, timeout):
+    from transport import unity_transport
+    from transport.native_arbitration import VerifiedNotDispatched, wait_for_dispatch
+
+    monkeypatch.setattr(unity_transport.config, "transport_mode", "http")
+    monkeypatch.setattr(unity_transport.config, "http_remote_hosted", True)
+    entered = asyncio.Event()
+
+    async def blocked(_user_id):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(unity_transport, "require_credential_lease", blocked)
+    sender = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(unity_transport.PluginHub, "send_command_for_instance", sender)
+    for _ in range(3):
+        reply = await wait_for_dispatch(
+            unity_transport.send_with_unity_instance(None, "Editor@project", "run_tests", {}),
+            timeout,
+            command="run_tests",
+            starting=True,
+            on_refusal=None,
+        )
+        assert isinstance(reply, VerifiedNotDispatched)
+    assert entered.is_set() == (timeout > 0)
+    sender.assert_not_awaited()
+    lease = SimpleNamespace(user_id="owner", check=AsyncMock())
+    monkeypatch.setattr(unity_transport, "require_credential_lease", AsyncMock(return_value=lease))
+    assert (
+        await wait_for_dispatch(
+            unity_transport.send_with_unity_instance(None, "Editor@project", "run_tests", {}),
+            5,
+            command="run_tests",
+            starting=True,
+            on_refusal=None,
+        )
+    )["success"]
+    sender.assert_awaited_once()

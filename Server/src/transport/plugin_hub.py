@@ -140,6 +140,7 @@ from transport.native_arbitration import (
     CAPABILITY as ARBITRATION_CAPABILITY,
     NativeArbitrationRequest,
     NativeNotStarted,
+    track_dispatch,
     VerifiedNotDispatched,
     VerifiedQueueRefusal,
     decode_native_reply,
@@ -1985,6 +1986,8 @@ class PluginHub(WebSocketEndpoint):
                 error=str(error),
                 data={"reason": str(error), "dispatch": "not_dispatched"},
             ).model_dump()
+            if _budget is None or not _budget.execution_evidence().dispatched:
+                result = VerifiedNotDispatched(result)
         except (CredentialLeaseError, OperationPermissionError) as error:
             reason = (
                 "auth_required" if isinstance(error, CredentialLeaseError) else "permission_denied"
@@ -1992,12 +1995,16 @@ class PluginHub(WebSocketEndpoint):
             result = MCPResponse(
                 success=False, error=reason, data={"reason": reason, "dispatch": "not_dispatched"}
             ).model_dump()
+            if _budget is None or not _budget.execution_evidence().dispatched:
+                result = VerifiedNotDispatched(result)
         except TimeoutError:
             result = MCPResponse(
                 success=False,
                 error="Unity command deadline expired before dispatch",
                 data={"reason": "command_deadline_exceeded", "dispatch": "not_dispatched"},
             ).model_dump()
+            if _budget is None or not _budget.execution_evidence().dispatched:
+                result = VerifiedNotDispatched(result)
         phase_diagnostics.step(command_type, "return")
         observe_native_result(result)
         return result
@@ -2029,7 +2036,7 @@ class PluginHub(WebSocketEndpoint):
             budget.expires_at = min(budget.expires_at, receipt.expires_at)
         try:
             async with asyncio.timeout_at(budget.expires_at):
-                return await cls._admit_command_response(
+                result = await cls._admit_command_response(
                     session_id,
                     command_type,
                     params,
@@ -2039,11 +2046,20 @@ class PluginHub(WebSocketEndpoint):
                     _catalog_guard=_catalog_guard,
                     _progress=_progress,
                 )
+                if (
+                    not budget.execution_evidence().dispatched
+                    and isinstance(result, dict)
+                    and result.get("success") is False
+                    and not isinstance(result, VerifiedNotDispatched)
+                ):
+                    return VerifiedNotDispatched(result)
+                return result
         except TimeoutError:
             budget.wire_timed_out = True
             result = budget.timeout_response(command_type)
             if not budget.execution_evidence().dispatched:
                 result["data"]["dispatch"] = "not_dispatched"
+                result = VerifiedNotDispatched(result)
             return result
         finally:
             if _progress is not None:
@@ -2263,9 +2279,11 @@ class PluginHub(WebSocketEndpoint):
                             **({"_progress": _progress} if _progress is not None else {}),
                         )
                     except NativeNotStarted as refusal:
-                        # Only an exact transport-owned pre-handler receipt
-                        # can clear this attempt's dispatch uncertainty.
-                        budget.dispatched = resume is not None and resume.state == "executing"
+                        # A continuation can be refused while the original invocation
+                        # is still queued, executing, or awaiting reconciliation.
+                        budget.dispatched = resume is not None and (
+                            resume.action != "new" or resume.state in {"executing", "unknown"}
+                        )
                         if not (
                             resume is not None
                             and resume.waiting
@@ -4802,6 +4820,7 @@ class PluginHub(WebSocketEndpoint):
             user_id: User ID for session isolation in remote-hosted mode
             retry_on_reload: If False, do not wait for session reconnect on reload.
         """
+        track_dispatch(command_type)
         with phase_diagnostics.invocation(command_type):
             timeout_s = cls._command_timeouts(command_type, params)[1]
             request = http_request_budget.get()
@@ -4826,7 +4845,7 @@ class PluginHub(WebSocketEndpoint):
                         **({"_progress": _progress} if _progress is not None else {}),
                     )
             except OperationPermissionError:
-                if budget.dispatched:
+                if budget.execution_evidence().dispatched:
                     result = command_outcome_unknown(
                         command_type,
                         "Remote operation permission ended",
@@ -4837,8 +4856,9 @@ class PluginHub(WebSocketEndpoint):
                     )
                 else:
                     result = MCPResponse(success=False, error="permission_denied").model_dump()
+                    result = VerifiedNotDispatched(result)
             except CredentialLeaseError:
-                if budget.dispatched:
+                if budget.execution_evidence().dispatched:
                     result = command_outcome_unknown(
                         command_type,
                         "Remote authorization ended",
@@ -4849,8 +4869,11 @@ class PluginHub(WebSocketEndpoint):
                     )
                 else:
                     result = MCPResponse(success=False, error="auth_required").model_dump()
+                    result = VerifiedNotDispatched(result)
             except TimeoutError:
                 result = budget.timeout_response(command_type)
+                if not budget.execution_evidence().dispatched and result.get("success") is False:
+                    result = VerifiedNotDispatched(result)
             if command_type == "get_editor_state" and on_editor_state_clock is not None:
                 # Shared ordinary reads use the actual producing command's budget.
                 clock = (budget.active or budget).editor_state_clock
@@ -4928,14 +4951,14 @@ class PluginHub(WebSocketEndpoint):
                 command_type,
                 unity_instance or "default",
             )
-            return cls._unavailable_retry_response("no_unity_session")
+            return VerifiedNotDispatched(cls._unavailable_retry_response("no_unity_session"))
 
         session_id = route.session_id
         budget.session_id = session_id
         budget.phase = "recovery"
         if not await cls._ensure_live_connection(session_id):
             if not retry_on_reload:
-                return cls._unavailable_retry_response("stale_connection")
+                return VerifiedNotDispatched(cls._unavailable_retry_response("stale_connection"))
             try:
                 route = await cls._resolve_session(
                     unity_instance,
@@ -4944,17 +4967,17 @@ class PluginHub(WebSocketEndpoint):
                     pinned=route,
                 )
             except NoUnitySessionError:
-                return cls._unavailable_retry_response("no_unity_session")
+                return VerifiedNotDispatched(cls._unavailable_retry_response("no_unity_session"))
             session_id = route.session_id
             budget.session_id = session_id
             if not await cls._ensure_live_connection(session_id):
-                return cls._unavailable_retry_response("stale_connection")
+                return VerifiedNotDispatched(cls._unavailable_retry_response("stale_connection"))
 
         probe_allowed = True
         if requester is not None:
             websocket = cls._connections.get(session_id)
             if websocket is None:
-                return cls._unavailable_retry_response("stale_connection")
+                return VerifiedNotDispatched(cls._unavailable_retry_response("stale_connection"))
             plugin = cls._socket_lease(websocket)
             if plugin is None or plugin.user_id != requester.user_id:
                 raise CredentialLeaseError()

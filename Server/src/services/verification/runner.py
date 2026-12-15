@@ -175,6 +175,8 @@ class VerificationRunner:
             options["baseline_id"] = self.baseline_id
 
         def on_dispatch(identity):
+            if self.cancel_requested:
+                raise VerificationCanceled()
             # Preserve ownership even if the outer wait is interrupted before acknowledgment.
             child["job_id"] = identity
             self.publish()
@@ -195,6 +197,8 @@ class VerificationRunner:
             if refused:
                 child["dispatch"] = "refused"
             child["settled"] = refused or response.get("settled") is True
+            if self.cancel_requested and child["job_id"] and not child["settled"]:
+                await self.cancel_child(child, deadline)
             self.stage(
                 "analysis",
                 "incomplete",
@@ -301,15 +305,46 @@ class VerificationRunner:
         self.stage("analysis", state, evidence, started=started)
         return child["job_id"]
 
+    async def cancel_child(self, child, deadline):
+        if child.get("cancel_sent") or monotonic() >= deadline:
+            return
+        # Reserve the in-flight request before awaiting authorization. A lost
+        # acknowledgment remains sent. Only local admission evidence reopens it.
+        child["cancel_sent"] = True
+        sent = False
+
+        def before_send(_identity=None):
+            nonlocal sent
+            sent = True
+
+            def refused():
+                nonlocal sent
+                sent = False
+
+            return refused
+
+        params = {"job_id": child["job_id"]}
+        try:
+            if child["kind"] == "analysis":
+                await self.io.quality("cancel", params, deadline, on_dispatch=before_send)
+            elif child["kind"] == "editor_scenario":
+                await self.io.native(
+                    "manage_play_scenario",
+                    {**params, "action": "cancel"},
+                    deadline,
+                    before_send=before_send,
+                )
+            else:
+                await self.io.native("cancel_test_job", params, deadline, before_send=before_send)
+        finally:
+            if not sent:
+                child.pop("cancel_sent", None)
+
     async def poll(self, child, deadline):
         while monotonic() < deadline:
             await asyncio.wait_for(self.io.check(), max(0, deadline - monotonic()))
-            if self.cancel_requested and not child.get("cancel_sent"):
-                child["cancel_sent"] = True
-                if child["kind"] == "analysis":
-                    await self.io.quality("cancel", {"job_id": child["job_id"]}, deadline)
-                else:
-                    await self.io.native("cancel_test_job", {"job_id": child["job_id"]}, deadline)
+            if self.cancel_requested:
+                await self.cancel_child(child, deadline)
             try:
                 if child["kind"] == "analysis":
                     response = await self.io.quality(
@@ -324,6 +359,19 @@ class VerificationRunner:
                     await asyncio.sleep(min(0.1, max(0, deadline - monotonic())))
                 continue
             data = response.get("data") or {}
+            if (
+                child["kind"] == "analysis"
+                and response.get("success") is False
+                and response.get("settled") is True
+                and response.get("settled_job_id") == child["job_id"]
+            ):
+                child["settled"] = True
+                self.publish()
+                return {
+                    "job_id": child["job_id"],
+                    "state": "incomplete",
+                    "reason": response.get("code") or "analysis_unavailable",
+                }
             if response.get("success") is True:
                 if data.get("job_id") != child["job_id"]:
                     raise ValueError("child_job_identity_changed")
@@ -485,6 +533,8 @@ class VerificationRunner:
                 child["job_id"] = None
                 child["dispatch"] = "refused"
             child["settled"] = refused
+            if self.cancel_requested and requested_id and not refused:
+                await self.cancel_child(child, deadline)
             self.stage(
                 "tests",
                 "incomplete",

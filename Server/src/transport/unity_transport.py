@@ -12,6 +12,7 @@ from transport.plugin_hub import (
     PluginHub,
     command_outcome_unknown,
 )
+from transport.native_arbitration import VerifiedNotDispatched, track_dispatch
 from services.execution_receipt_context import observe_native_result
 from services.command_progress import ProgressSink
 from core.config import config
@@ -166,17 +167,20 @@ async def send_with_unity_instance(
         if not isinstance(params, dict):
             raise TypeError("Command parameters must be a dict for HTTP transport")
 
+        track_dispatch(command_type)
         # An explicit principal alone is not a remote authorization capability.
         if config.http_remote_hosted:
             try:
                 lease = await require_credential_lease(user_id)
             except CredentialLeaseError:
                 return _observed_unity_response(
-                    MCPResponse(
-                        success=False,
-                        error="auth_required",
-                        message="API key authentication required",
-                    ).model_dump()
+                    VerifiedNotDispatched(
+                        MCPResponse(
+                            success=False,
+                            error="auth_required",
+                            message="API key authentication required",
+                        ).model_dump()
+                    )
                 )
             user_id = lease.user_id
 
@@ -230,28 +234,32 @@ async def send_with_unity_instance(
             # Not retryable: a blind retry fails identically. The client must pick
             # an instance, so hint at selection and hand over the ids structurally.
             return _observed_unity_response(
-                MCPResponse(
-                    success=False,
-                    error=str(exc),
-                    hint="select_instance",
-                    data={
-                        "reason": "instance_selection_required",
-                        "available_instances": exc.available_instances,
-                    },
-                ).model_dump()
+                VerifiedNotDispatched(
+                    MCPResponse(
+                        success=False,
+                        error=str(exc),
+                        hint="select_instance",
+                        data={
+                            "reason": "instance_selection_required",
+                            "available_instances": exc.available_instances,
+                        },
+                    ).model_dump()
+                )
             )
         except CommandNotDispatchedError as exc:
             return _observed_unity_response(
-                MCPResponse(
-                    success=False,
-                    error=str(exc),
-                    hint="retry",
-                    data={
-                        "reason": "command_not_dispatched",
-                        "command": command_type,
-                        "unity_instance": unity_instance,
-                    },
-                ).model_dump()
+                VerifiedNotDispatched(
+                    MCPResponse(
+                        success=False,
+                        error=str(exc),
+                        hint="retry",
+                        data={
+                            "reason": "command_not_dispatched",
+                            "command": command_type,
+                            "unity_instance": unity_instance,
+                        },
+                    ).model_dump()
+                )
             )
         except Exception as exc:
             # NOTE: asyncio.TimeoutError has an empty str() by default, which is confusing for clients.

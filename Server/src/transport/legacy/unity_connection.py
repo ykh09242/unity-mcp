@@ -154,6 +154,9 @@ from transport.native_arbitration import (
     NativeArbitrationRequest,
     NativeArbitrationProtocolError,
     NativeNotStarted,
+    claim_dispatch,
+    track_dispatch,
+    VerifiedNotDispatched,
     VerifiedQueueRefusal,
     decode_native_reply,
     valid_generation,
@@ -1294,6 +1297,8 @@ class UnityConnection:
                             self.sock.sendall(prelude)
                             self._check_deadline(deadline)
                         check_cancelled()
+                        if not claim_dispatch(command_type):
+                            raise CommandResumeAbandoned()
                         if receipt is not None:
                             receipt.dispatch_started(
                                 kind="stdio",
@@ -3388,6 +3393,8 @@ async def _async_send_command_response(
     )
     from services.registry.operation_target import capture_stdio_target
 
+    track_dispatch(command_type)
+
     if config.http_remote_hosted:
         return MCPResponse(
             success=False, error="Legacy Unity connections are disabled in remote-hosted mode"
@@ -3402,6 +3409,7 @@ async def _async_send_command_response(
     )
     resume_owner = CommandResumeOwner(deadline)
     connection = None
+    admitted = False
     try:
         owner_pool = _resync_pool.get()
         if owner_pool is not None and owner_pool._retired:
@@ -3442,6 +3450,7 @@ async def _async_send_command_response(
                 ),
             )
         ):
+            admitted = True
             while True:
                 try:
                     return await _async_send_command_attempt(
@@ -3505,11 +3514,20 @@ async def _async_send_command_response(
                 logger.debug("Could not deliver command cancellation (%s)", type(error).__name__)
         raise
     except TimeoutError:
-        return _stdio_deadline_response(command_type, resume_owner.invocation)
+        result = _stdio_deadline_response(command_type, resume_owner.invocation)
+        if _preserve_queue_refusal and not admitted and resume_owner.invocation is None:
+            return VerifiedNotDispatched(result.model_dump())
+        return result
     except _StdioTargetUnavailable as error:
-        return MCPResponse(success=False, error=str(error), data={"reason": error.reason})
+        refusal = MCPResponse(success=False, error=str(error), data={"reason": error.reason})
+        if _preserve_queue_refusal and connection is None and resume_owner.invocation is None:
+            return VerifiedNotDispatched(refusal.model_dump())
+        return refusal
     except (OperationCapacityError, OperationScopeChanged) as error:
-        return MCPResponse(success=False, error=str(error), data={"reason": str(error)})
+        result = MCPResponse(success=False, error=str(error), data={"reason": str(error)})
+        if _preserve_queue_refusal and not admitted:
+            return VerifiedNotDispatched(result.model_dump())
+        return result
     except Exception as error:
         return MCPResponse(success=False, error=str(error))
 
