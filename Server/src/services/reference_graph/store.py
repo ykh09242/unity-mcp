@@ -315,6 +315,9 @@ class GraphStore:
                 else:
                     os.close(descriptor)
         self._initialize()
+        self._ensure_store_indexes()
+
+    def _ensure_store_indexes(self):
         self._lookup_indexes(
             {
                 "rules_enabled": "rules(id) WHERE COALESCE(json_extract(payload,'$.enabled'),1)",
@@ -333,7 +336,7 @@ class GraphStore:
             }
             if definitions.keys() <= existing:
                 return
-            # Legacy runtime upgrades install all provider indexes in one transaction.
+            # Nothing optional may consume pages required by an earlier runtime schema.
             if (
                 "observations_provider" in definitions
                 and db.execute(
@@ -341,17 +344,24 @@ class GraphStore:
                 ).fetchone()
                 and db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] < 3
             ):
-                definitions = {k: v for k, v in definitions.items() if k != "observations_provider"}
+                return
+
+        def room(db):
+            return (
+                db.execute("PRAGMA max_page_count").fetchone()[0]
+                - db.execute("PRAGMA page_count").fetchone()[0]
+                + db.execute("PRAGMA freelist_count").fetchone()[0]
+            )
+
         try:
             with self._connect(write=True, preallocate=False) as db:
+                if room(db) <= 64:
+                    return
                 for name, spec in definitions.items():
                     db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
                 # Preserve headroom for mandatory schema additions, including
                 # snapshot tables on a previously query-free store.
-                if (
-                    db.execute("PRAGMA page_count").fetchone()[0] + 64
-                    > db.execute("PRAGMA max_page_count").fetchone()[0]
-                ):
+                if room(db) < 64:
                     raise StorageBudgetError("Insufficient room for optional lookup indexes")
         except StorageBudgetError:
             # An older store at capacity can still serve reads using the old plans.

@@ -48,6 +48,7 @@ class GraphWorkspace:
         self._key_cache_lock = threading.Lock()
         if store.read_only:
             return
+        previous_runtime = None
         with ExitStack() as gate, store._connect(write=True, preallocate=False) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_workspace(version INTEGER NOT NULL)"
@@ -191,6 +192,8 @@ class GraphWorkspace:
                     gate.enter_context(self.requested_page_guard())
                     connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
                     self.store._bump(connection)
+        if previous_runtime in (1, 2):
+            store._ensure_store_indexes()
         store._lookup_indexes(
             {
                 f"{table}_provider": f"{table}(provider) WHERE provider GLOB 'external:*'"

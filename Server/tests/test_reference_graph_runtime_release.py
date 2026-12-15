@@ -293,6 +293,9 @@ def test_runtime_reclamation_indexes_migrate_without_losing_legacy_events(worksp
     with store._connect() as db:
         assert db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] == 2
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='edges_provider'").fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name IN ('rules_enabled','external_edges_provider')"
+        ).fetchone()
     reopened = GraphWorkspace(GraphStore(store.path, store.scope))
     runtime = RuntimeObservations(reopened)
     assert len(runtime.events(identity)["events"]) == 2
