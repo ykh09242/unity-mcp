@@ -293,14 +293,16 @@ namespace MCPForUnity.Editor.Tools.Addressables
             return baseType.IsAssignableFrom(owner);
         }
 
+        internal const int EntryLimit = 256;
+
         internal static JArray Read(AddressablesState state)
         {
             const int arrayElementLimit = 256;
             int skippedArrays = 0;
             int unresolvedTypes = 0;
             var entries = ((JArray)state.Document["entries"]).OfType<JObject>().Where(e => !e.Value<bool>("builtin")).ToArray();
-            if (entries.Length > 256)
-                AddressablesState.Fail("addressables_budget_exceeded", "Preflight is limited to256 explicit entries.");
+            if (entries.Length > EntryLimit)
+                AddressablesState.Fail("addressables_budget_exceeded", $"Preflight is limited to {EntryLimit} explicit entries.");
             var issues = new JArray();
             AddressablesKeys keys = AddressablesKeys.Read(state);
             state.KeyCoverage = keys.Coverage;

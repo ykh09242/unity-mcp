@@ -161,6 +161,13 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 Fail("addressables_budget_exceeded", "The proposed edit would exceed the settings snapshot budget.");
         }
 
+        internal void RequireMove(string from, string to, int sourceCount, int destinationCount)
+        {
+            // Moving a GUID changes punctuation when a group becomes empty or ceases to be empty.
+            int separators = (destinationCount > 0 ? 1 : 0) - (sourceCount > 1 ? 1 : 0);
+            RequireGrowth(0, EncodedSize(to) - EncodedSize(from) + separators);
+        }
+
         internal void RequireReplacement(string current, string proposed) =>
             RequireGrowth(proposed.Length - current.Length, EncodedSize(proposed) - EncodedSize(current));
 
@@ -532,6 +539,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 ["variables"] = new JArray(),
             };
             var entries = compact ?? new List<CapturedEntry>();
+            int preflightRemaining = AddressablesPreflight.EntryLimit;
             EntryReader reader = null;
             foreach (object group in List(Get(settings, "groups"), GroupLimit).Where(g => g != null))
             {
@@ -574,7 +582,11 @@ namespace MCPForUnity.Editor.Tools.Addressables
                 };
                 ((JArray)state.Document["groups"]).Add(groupRow);
                 cancellation.ThrowIfCancellationRequested();
-                foreach (object entry in List(Get(group, "entries"), ExplicitEntryLimit))
+                bool bounded = action == "preflight" && !builtin;
+                var groupEntries = List(Get(group, "entries"), bounded ? preflightRemaining : ExplicitEntryLimit);
+                if (bounded)
+                    preflightRemaining -= groupEntries.Count;
+                foreach (object entry in groupEntries)
                 {
                     if ((entries.Count & 255) == 0)
                         cancellation.ThrowIfCancellationRequested();

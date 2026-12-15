@@ -800,6 +800,12 @@ namespace MCPForUnityTests.Editor.Tools
             type.GetField("characters", flags).SetValue(state, 0);
             type.GetField("snapshotBytes", flags).SetValue(state, 64L * 1024 * 1024 - 32);
             Assert.Throws<AddressablesException>(() => state.RequireRegistrationCapacity(null, path));
+            type.GetField("snapshotBytes", flags).SetValue(state, 64L * 1024 * 1024);
+            Assert.Throws<AddressablesException>(() => state.RequireMove("A", "B", 1, 1));
+            Assert.DoesNotThrow(() => state.RequireMove("A", "B", 1, 0));
+            Assert.DoesNotThrow(() => state.RequireMove("A", "B", 2, 1));
+            type.GetField("snapshotBytes", flags).SetValue(state, 64L * 1024 * 1024 - 1);
+            Assert.DoesNotThrow(() => state.RequireMove("A", "B", 1, 1));
             type.GetField("snapshotBytes", flags).SetValue(state, 0L);
             while (state.Entries.Count < AddressablesState.ExplicitEntryLimit - 1)
                 state.Entries.Add(state.Entries.Count.ToString(), null);
@@ -807,6 +813,23 @@ namespace MCPForUnityTests.Editor.Tools
             state.Entries.Add("final", null);
             Assert.Throws<AddressablesException>(() => state.RequireRegistrationCapacity(null, path));
             Assert.DoesNotThrow(() => state.RequireRegistrationCapacity(assetGuid, path));
+        }
+
+        [Test]
+        public void PreflightCountsEntriesAcrossGroupsWithoutLimitingInspection()
+        {
+            int existing = ((IEnumerable)Get(first, "entries")).Cast<object>().Count();
+            for (int i = existing; i < 256; i++)
+                Assert.IsNotNull(Invoke(settings, "CreateOrMoveEntry", Guid.NewGuid().ToString("N"), i % 2 == 0 ? first : second, false, false));
+            var request = new JObject { ["action"] = "preflight", ["settings_path"] = settingsPath };
+            Assert.DoesNotThrow(() => AddressablesState.Capture(request));
+            Assert.IsNotNull(Invoke(settings, "CreateOrMoveEntry", Guid.NewGuid().ToString("N"), second, false, false));
+            Assert.AreEqual("addressables_budget_exceeded", Assert.Throws<AddressablesException>(() => AddressablesState.Capture(request)).Code);
+            var result = Call("preflight");
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("addressables_budget_exceeded", result.ToString());
+            request["action"] = "inspect";
+            Assert.GreaterOrEqual(AddressablesState.Capture(request).Entries.Count, 257);
         }
 
         [TestCase(4095)]
@@ -1865,7 +1888,7 @@ namespace MCPForUnityTests.Editor.Tools
             new Action<TSettings, TEvent, object>((settings, change, entry) => observed());
 
         [Test]
-        public void FolderBudgetReportsIncompletePreflightAndRefusesRename()
+        public void FolderCoverageUsesCurrentLimitAndRefusesRenameAfterOverflow()
         {
             for (int i = 0; i <= 64; i++)
             {
@@ -1874,18 +1897,20 @@ namespace MCPForUnityTests.Editor.Tools
             }
             var result = Call("preflight");
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
-            Assert.IsFalse((bool)result["data"]["address_key_coverage"]["complete"]);
-            Assert.IsTrue(result["data"]["items"].Any(i => (string)i["code"] == "addressables_key_coverage_incomplete"));
-            result = Call(
-                "set_address",
-                new JObject
-                {
-                    ["entry_guid"] = assetGuid,
-                    ["address"] = "unverified",
-                    ["expected_revision"] = Read()["revision"],
-                }
-            );
-            Assert.AreEqual("addressables_key_coverage_incomplete", result.Value<string>("code"));
+            var coverage = (JObject)result["data"]["address_key_coverage"];
+            Assert.IsTrue(coverage.Value<bool>("complete"));
+            // Preflight has a smaller explicit-entry limit than folder expansion.
+            // Exercise the independent edit guard using the captured folder rows.
+            var state = AddressablesState.Capture(new JObject { ["settings_path"] = settingsPath });
+            var entries = (JArray)state.Document["entries"];
+            var folder = entries.First(row => row.Value<bool>("folder"));
+            int count = entries.Count(row => row.Value<bool>("folder"));
+            for (; count <= coverage.Value<int>("folder_limit"); count++)
+                entries.Add(folder.DeepClone());
+            var keys = AddressablesKeys.Read(state, assetGuid, "unverified");
+            Assert.IsFalse(keys.Coverage.Value<bool>("complete"));
+            var refused = Assert.Throws<AddressablesException>(() => keys.RequireAvailable(assetGuid, "unverified"));
+            Assert.AreEqual("addressables_key_coverage_incomplete", refused.Code);
             Assert.AreEqual("owned/first", Get(entry, "address"));
         }
 

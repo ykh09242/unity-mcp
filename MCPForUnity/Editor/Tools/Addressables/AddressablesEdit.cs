@@ -119,6 +119,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                             snapshot["entries"][index]["group_guid"] = groupGuid;
                             var source = (JArray)snapshot["groups"].Single(g => (string)g["guid"] == previous)["entry_guids"];
                             var destination = (JArray)snapshot["groups"].Single(g => (string)g["guid"] == groupGuid)["entry_guids"];
+                            before.RequireMove(previous, groupGuid, source.Count, destination.Count);
                             source.RemoveAt(AddressablesState.GuidIndex(source, guid));
                             destination.Insert(AddressablesState.GuidIndex(destination, guid), guid);
                         };
