@@ -81,6 +81,7 @@ async def main():
         # Given: the actual registered SDK advertises the opt-in without changing the public alias.
         schema = {tool.name: tool.input_schema for tool in await client.list_tools()}["manage_asset"]
         assert "metadata_only" in schema["properties"]
+        assert "1800 seconds" in schema["properties"]["metadata_only"]["description"]
         assert "search_snapshot" in schema["properties"]
         legacy = {"action": "search", "path": "Assets", "generatePreview": False, "pageSize": 50, "pageNumber": 1}
         for extra, wire in (

@@ -102,7 +102,7 @@ namespace MCPForUnity.Editor.Helpers
                 return Page(existing, pageSize, pageNumber, epoch);
             }
 
-            var rows = new List<JObject>();
+            var rows = new List<MetadataRow>();
             int bytes = Encoding.UTF8.GetByteCount(key);
             MakeRoom(bytes);
             string expiresAtUtc = DateTime.UtcNow.AddSeconds(LifetimeSeconds).ToString("o", CultureInfo.InvariantCulture);
@@ -139,22 +139,15 @@ namespace MCPForUnity.Editor.Helpers
                 string fileName = Path.GetFileName(path);
                 if (type.Length > MaximumStringCharacters || name.Length > MaximumStringCharacters || fileName.Length > MaximumStringCharacters)
                     return LimitError();
-                var row = new JObject
-                {
-                    ["path"] = path,
-                    ["guid"] = guid,
-                    ["assetType"] = type,
-                    ["name"] = name,
-                    ["fileName"] = fileName,
-                    ["isFolder"] = AssetDatabase.IsValidFolder(path),
-                    ["instanceID"] = 0,
-                    ["lastWriteTimeUtc"] = written?.ToString("o", CultureInfo.InvariantCulture),
-                    ["previewBase64"] = null,
-                    ["previewWidth"] = 0,
-                    ["previewHeight"] = 0,
-                    ["metadataOnly"] = true,
-                    ["instanceIDAvailable"] = false,
-                };
+                var row = new MetadataRow(
+                    path,
+                    guid,
+                    type,
+                    name,
+                    fileName,
+                    AssetDatabase.IsValidFolder(path),
+                    written?.ToString("o", CultureInfo.InvariantCulture)
+                );
                 if (!TryAppendRow(rows, row, ref bytes))
                     return LimitError();
                 if (epoch != Epoch || Clock() >= started + LifetimeSeconds)
@@ -178,11 +171,59 @@ namespace MCPForUnity.Editor.Helpers
             return Page(snapshot, pageSize, pageNumber, epoch);
         }
 
-        private static bool TryAppendRow(List<JObject> rows, JObject row, ref int bytes)
+        // Snapshots retain immutable fields. Only a returned page needs JSON tokens.
+        internal readonly struct MetadataRow
+        {
+            private readonly string path,
+                guid,
+                type,
+                name,
+                fileName,
+                written;
+            private readonly bool folder;
+
+            internal MetadataRow(string path, string guid, string type, string name, string fileName, bool folder, string written)
+            {
+                this.path = path;
+                this.guid = guid;
+                this.type = type;
+                this.name = name;
+                this.fileName = fileName;
+                this.folder = folder;
+                this.written = written;
+            }
+
+            internal JObject ToJson() =>
+                new JObject
+                {
+                    ["path"] = path,
+                    ["guid"] = guid,
+                    ["assetType"] = type,
+                    ["name"] = name,
+                    ["fileName"] = fileName,
+                    ["isFolder"] = folder,
+                    ["instanceID"] = 0,
+                    ["lastWriteTimeUtc"] = written,
+                    ["previewBase64"] = null,
+                    ["previewWidth"] = 0,
+                    ["previewHeight"] = 0,
+                    ["metadataOnly"] = true,
+                    ["instanceIDAvailable"] = false,
+                };
+
+            // All six strings are null and the flag is false in the baseline.
+            private static readonly int EmptyBytes = Encoding.UTF8.GetByteCount(default(MetadataRow).ToJson().ToString(Formatting.None));
+
+            private static int Delta(string value) => value == null ? 0 : Encoding.UTF8.GetByteCount(JsonConvert.ToString(value)) - 4;
+
+            internal int ByteCount => EmptyBytes + Delta(path) + Delta(guid) + Delta(type) + Delta(name) + Delta(fileName) + Delta(written) - (folder ? 1 : 0);
+        }
+
+        private static bool TryAppendRow(List<MetadataRow> rows, MetadataRow row, ref int bytes)
         {
             if (rows.Count >= MaximumRows)
                 return false;
-            int size = Encoding.UTF8.GetByteCount(row.ToString(Formatting.None));
+            int size = row.ByteCount;
             if (size > MaximumRowBytes || size > MaximumPayloadBytes - bytes)
                 return false;
             MakeRoom(bytes + size);
@@ -198,7 +239,7 @@ namespace MCPForUnity.Editor.Helpers
             if (start < snapshot.Rows.Count)
             {
                 for (int index = (int)start; index < snapshot.Rows.Count && rows.Count < size; index++)
-                    rows.Add(snapshot.Rows[index].DeepClone());
+                    rows.Add(snapshot.Rows[index].ToJson());
             }
             if (epoch != Epoch || Clock() >= snapshot.Deadline)
             {
@@ -272,13 +313,13 @@ namespace MCPForUnity.Editor.Helpers
         {
             internal readonly string Token;
             internal readonly string Key;
-            internal readonly List<JObject> Rows;
+            internal readonly List<MetadataRow> Rows;
             internal readonly int Bytes;
             internal readonly double Deadline;
             internal readonly string ExpiresAtUtc;
             internal long LastAccess;
 
-            internal Snapshot(string token, string key, List<JObject> rows, int bytes, double deadline, string expiresAtUtc)
+            internal Snapshot(string token, string key, List<MetadataRow> rows, int bytes, double deadline, string expiresAtUtc)
             {
                 Token = token;
                 Key = key;

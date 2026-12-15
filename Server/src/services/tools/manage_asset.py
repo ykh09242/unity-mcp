@@ -256,8 +256,8 @@ async def manage_asset(
     metadata_only: Annotated[
         bool,
         Field(strict=True),
-        "Search only: return metadata with instanceID=0 and a bounded 60-second Editor-session snapshot; "
-        "no explicit object/preview loads. Default false preserves legacy behavior.",
+        "Search only: return metadata with instanceID=0. Snapshots expire after 1800 seconds from creation and may be invalidated or evicted earlier. "
+        "No explicit object or preview loads. Default false preserves legacy behavior.",
     ] = False,
     search_snapshot: Annotated[
         str,

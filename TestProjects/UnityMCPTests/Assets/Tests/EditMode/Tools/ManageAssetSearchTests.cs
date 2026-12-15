@@ -9,6 +9,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using MetadataRow = MCPForUnity.Editor.Helpers.AssetSearchSnapshots.MetadataRow;
 
 namespace MCPForUnityTests.Editor.Tools
 {
@@ -397,20 +398,32 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(result["data"].Value<bool>("hasMore"));
         }
 
+        private static MetadataRow Row(string path) => new MetadataRow(path, "guid", "type", "name", "name.asset", false, null);
+
+        [TestCase(true, "2026-12-01T02:03:04.0000000Z")]
+        [TestCase(false, null)]
+        public void MetadataRowsChargeEscapedUtf8AndReturnIndependentPages(bool folder, string time)
+        {
+            const string path = "Assets/quoted\"\\x\n\u03b1\u2028\U0001F600.asset";
+            var row = new MetadataRow(path, "guid", "Type", "name", "file", folder, time);
+            var first = row.ToJson();
+            Assert.AreEqual(Encoding.UTF8.GetByteCount(first.ToString(Formatting.None)), row.ByteCount);
+            first["path"] = "changed";
+            var second = row.ToJson();
+            Assert.AreEqual(path, (string)second["path"]);
+            Assert.AreEqual(time, (string)second["lastWriteTimeUtc"]);
+            Assert.AreEqual(folder, (bool)second["isFolder"]);
+        }
+
         [Test]
         public void MetadataRowsBeyondOldLimitRemainFullyPageable()
         {
-            var rows = new List<JObject>();
+            var rows = new List<MetadataRow>();
             var append = SnapshotType.GetMethod("TryAppendRow", BindingFlags.NonPublic | BindingFlags.Static);
             int bytes = 0;
             for (int i = 0; i < 5000; i++)
             {
-                object[] input =
-                {
-                    rows,
-                    new JObject { ["path"] = "Assets/Item" + i + ".asset" },
-                    bytes,
-                };
+                object[] input = { rows, Row("Assets/Item" + i + ".asset"), bytes };
                 Assert.IsTrue((bool)append.Invoke(null, input), "Metadata row " + i + " must be admitted.");
                 bytes = (int)input[2];
             }
@@ -435,13 +448,8 @@ namespace MCPForUnityTests.Editor.Tools
         public void RowLimit_RefusesTheNextRowWithoutAppending()
         {
             // Given: the documented maximum count, independent of production constants.
-            var rows = Enumerable.Repeat(new JObject { ["path"] = "owned" }, 250000).ToList();
-            object[] arguments =
-            {
-                rows,
-                new JObject { ["path"] = "overflow" },
-                0,
-            };
+            var rows = Enumerable.Repeat(Row("owned"), 250000).ToList();
+            object[] arguments = { rows, Row("overflow"), 0 };
             // When: the next row reaches the actual incremental admission seam.
             bool accepted = (bool)SnapshotType.GetMethod("TryAppendRow", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, arguments);
             // Then: no truncated-success snapshot can be built past the limit.
@@ -454,9 +462,9 @@ namespace MCPForUnityTests.Editor.Tools
         public void PayloadLimit_AccountsUtf8AndRefusesBeyondExactBoundary()
         {
             // Given: an independently measured multibyte fixture row at the documented byte ceiling.
-            var row = new JObject { ["path"] = "owned-\u03b1\u03b2\u03b3" };
-            int bytes = Encoding.UTF8.GetByteCount(row.ToString(Formatting.None));
-            var rows = new List<JObject>();
+            var row = Row("owned-\u03b1\u03b2\u03b3");
+            int bytes = Encoding.UTF8.GetByteCount(row.ToJson().ToString(Formatting.None));
+            var rows = new List<MetadataRow>();
             var append = SnapshotType.GetMethod("TryAppendRow", BindingFlags.NonPublic | BindingFlags.Static);
             object[] exact = { rows, row, 64 * 1024 * 1024 - bytes };
             Assert.IsTrue((bool)append.Invoke(null, exact));
@@ -474,13 +482,8 @@ namespace MCPForUnityTests.Editor.Tools
         public void OversizedSerializedRow_IsRefusedWithoutRetention()
         {
             // Given: a single fixture row larger than the documented serialized-row cap.
-            var rows = new List<JObject>();
-            object[] arguments =
-            {
-                rows,
-                new JObject { ["path"] = new string('x', 64 * 1024) },
-                0,
-            };
+            var rows = new List<MetadataRow>();
+            object[] arguments = { rows, Row(new string('x', 64 * 1024)), 0 };
             // When: it reaches the same admission seam used by real search results.
             bool accepted = (bool)SnapshotType.GetMethod("TryAppendRow", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, arguments);
             // Then: the row is never retained.
@@ -548,9 +551,9 @@ namespace MCPForUnityTests.Editor.Tools
         {
             // Given: a real admitted snapshot and a bounded synthetic pending-row accounting fixture.
             string token = Metadata(2, 1)["data"].Value<string>("searchSnapshot");
-            var row = new JObject { ["path"] = "owned" };
-            int bytes = Encoding.UTF8.GetByteCount(row.ToString(Formatting.None));
-            object[] arguments = { new List<JObject>(), row, 64 * 1024 * 1024 - bytes };
+            var row = Row("owned");
+            int bytes = Encoding.UTF8.GetByteCount(row.ToJson().ToString(Formatting.None));
+            object[] arguments = { new List<MetadataRow>(), row, 64 * 1024 * 1024 - bytes };
             // When: the same incremental admission method needs the whole accounted budget.
             Assert.IsTrue((bool)SnapshotType.GetMethod("TryAppendRow", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, arguments));
             // Then: previous retained rows have already been evicted, before the new row is retained.
