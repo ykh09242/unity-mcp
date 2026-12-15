@@ -89,7 +89,11 @@ def polling(monkeypatch):
             "_mcp_poll_interval": 0.1,
             "success": state.status != "error" if final else True,
             "error": "Build failed" if final and state.status == "error" else None,
-            "data": {"job_id": "job-1", "value": state.calls, "blob": blob},
+            "data": {
+                "job_id": getattr(state, "job_id", "job-1"),
+                "value": state.calls,
+                "blob": blob,
+            },
         }
         await endpoint._handle_command_result(
             websocket, CommandResultMessage(id=message["id"], result=response)
@@ -292,6 +296,22 @@ async def test_custom_poll_preserves_other_results_owned_by_same_request(polling
         assert prior["data"]["value"] == 1
         assert prior_key in polling.hub._retained_results
         assert len(owner.entries) == len(polling.hub._retained_results) == 2
+    finally:
+        response_owner.reset(token)
+        owner.release()
+    assert not polling.hub._retained_results
+
+
+@pytest.mark.asyncio
+async def test_pending_job_identity_must_fit_detached_diagnostic(polling):
+    polling.job_id = "x" * 100000
+    owner = ResponseOwner()
+    token = response_owner.set(owner)
+    try:
+        result = await execute(polling)
+        assert not result.success and polling.calls == 1
+        assert result.data["reason"] == "invalid_custom_job_id"
+        assert "job_id" not in result.data and len(str(result.data)) < 1024
     finally:
         response_owner.reset(token)
         owner.release()
