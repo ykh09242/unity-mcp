@@ -130,6 +130,12 @@ fails closed. File content may legitimately differ from the captured version;
 historical comparisons do not reread it or pretend the historical hash is current.
 The response explicitly reports `historical=true` and `graph_status.current=false`.
 
+For manual declarations both external endpoints must still be known, enabled,
+permitted by collection policy and readable. This applies to owners and targets
+in both logical and evidence comparisons, even if there are no generated edges.
+An unavailable endpoint blocks the comparison and leaves the declaration intact.
+Providers added after both snapshots do not expand the historical version list.
+
 Snapshots preserve stable authored edge IDs so edits appear as `modified`.
 Generated identity includes its evidence payload, so an altered generated relation
 can appear as a removal and addition. Provenance or node-state changes with the

@@ -85,9 +85,11 @@ collector may leave the assembly-version list empty; this means not reported.
 
 For an explicitly checked first page, add `"consistency":"checked"` to query or
 diagnostics options. The request synchronizes this scope and rehashes external
-files, then validates the delivered evidence and permissions. A pending/failed scan
-returns a retryable conflict. A successful `checked_snapshot` is evidence verified
-during that scan, not an atomic snapshot of all files or a safe-delete guarantee.
+files, then validates the selected evidence and permissions after the last
+Editor status wait. A pending or failed scan returns a retryable conflict.
+A successful `checked_snapshot` describes the scan and delivery checks. Files
+can change after their individual checks. The result cannot establish that
+an asset is safe to delete.
 Use normal revision-bound cursors/offsets for subsequent pages. A checked query can
 take as long as the underlying project scan; background `sync` remains preferable
 for routine progress and large jobs that should outlive an MCP request.
