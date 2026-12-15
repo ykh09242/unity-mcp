@@ -30,7 +30,14 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
     missing: set[str] = set()
     acknowledged_missing: set[str] = set()
     uncertain = False
-    for name in store._budget.previous_files(scope.project_id):
+    candidates, unclaimed = store._budget.previous_files(scope.project_id)
+    # An unclaimed pre-ledger DB may hold restrictions. Treat its opaque identity
+    # like a missing candidate until an explicit policy acknowledges it.
+    for name in unclaimed:
+        if re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
+            missing.add(name[:-7])
+            versions[name[:-7]] = -1
+    for name in candidates:
         if not re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
             continue
         path = store.path.with_name(name)

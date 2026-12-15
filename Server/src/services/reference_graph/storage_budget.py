@@ -320,14 +320,24 @@ class StorageBudget:
                 (_hash((project,)), self.path.name, self.owner),
             )
 
-    def previous_files(self, project: str = "default") -> list[str]:
-        """Only examine older scopes admitted for this exact authenticated principal."""
+    def previous_files(self, project: str = "default") -> tuple[list[str], list[str]]:
+        """Separate authenticated candidates from unclaimed names, which must never be opened."""
         with self._ledger() as db:
+            # A freshly initialized scope can predate its peers in an inventoried
+            # ledger (or have stopped before storing editor_identity). Row order
+            # cannot exclude any possible policy donor. Always omit ourselves.
+            unclaimed = [
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM scopes WHERE owner='' AND name<>?",
+                    (self.path.name,),
+                )
+            ]
             current = [
                 row[0]
                 for row in db.execute(
-                    "SELECT name FROM scopes WHERE owner=? AND (?='default' OR project IS NULL OR project=?) AND rowid < "
-                    "(SELECT rowid FROM scopes WHERE name=?) ORDER BY rowid DESC",
+                    "SELECT name FROM scopes WHERE owner=? AND (?='default' OR project IS NULL OR project=?) "
+                    "AND name<>? ORDER BY rowid DESC",
                     (self.owner, project, _hash((project,)), self.path.name),
                 )
             ]
@@ -342,7 +352,7 @@ class StorageBudget:
                     (self.owner, project, _hash((project,))),
                 )
             ]
-            return current + archived
+        return current + archived, unclaimed
 
     @contextmanager
     def writer(

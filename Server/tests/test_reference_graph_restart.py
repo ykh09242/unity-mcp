@@ -513,3 +513,40 @@ def test_missing_policy_requires_explicit_repair_and_restored_policy_is_reconsid
     old.store.path.rename(archive)
     with pytest.raises(RevisionConflict, match="set_policy"):
         scope("sixth").require_restart_policy()
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+@pytest.mark.parametrize("prior_position", [None, -2, 20])
+def test_legacy_unowned_scope_never_silently_broadens_policy(tmp_path, old_first, prior_position):
+    import shutil
+
+    original = GraphScope("owner", "first", "project")
+    previous = open_workspace(tmp_path / "old", original)
+    previous.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    root = tmp_path / "new"
+    root.mkdir()
+    copy = root / previous.store.path.name
+    shutil.copy2(previous.store.path, copy)
+    current = GraphScope("owner", "next", "project")
+    if prior_position is not None:
+        from services.reference_graph.storage_budget import StorageBudget
+
+        (root / (current.key + ".sqlite")).touch()
+        ledger = StorageBudget(root / "anchor.sqlite", "other")
+        with ledger._ledger() as db, db:
+            db.execute("UPDATE scopes SET rowid=? WHERE name=?", (prior_position, copy.name))
+    if old_first:
+        open_workspace(root, original)
+    restored = open_workspace(root, current)
+    if old_first:
+        assert not restored.restart_policy_pending
+        assert not restored.admitted("Assets/Private/x.asset")
+    else:
+        assert restored.restart_policy_pending
+        assert open_workspace(root, current).restart_policy_pending
+        restored.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+        assert not open_workspace(root, current).restart_policy_pending
+        assert not open_workspace(root, GraphScope("owner", "more", "project")).admitted(
+            "Assets/Private/x.asset"
+        )
+    assert copy.is_file()
