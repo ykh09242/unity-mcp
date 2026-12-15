@@ -376,6 +376,54 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual(2, http.RecordedRequests.Count(r => r.Method == "POST"));
         }
 
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        public void PublishedRetirementSurvivesStaleSession(bool fault, bool missing)
+        {
+            var ids = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < AssetGenJobManager.MaxTerminalJobs; i++)
+            {
+                var b = Start();
+                ids.Add(b.JobId);
+                Assert.IsTrue(AssetGenJobManager.Cancel(b.JobId));
+            }
+            if (missing)
+            {
+                File.Delete(Path.Combine(root, ids[0] + ".json"));
+                AssetGenJobManager.ResetTransientForTests();
+                Configure();
+                AssetGenJobManager.RestoreJobs();
+            }
+            var a = Start();
+            var journal = (AssetGenJobJournal)typeof(AssetGenJobManager).GetProperty("Journal", Flags).GetValue(null);
+            if (fault)
+                journal.AfterPublicationForTests = name =>
+                {
+                    if (name == "index.json")
+                        throw new IOException("interrupted");
+                };
+            AssetGenJobManager.Cancel(a.JobId);
+            journal.AfterPublicationForTests = null;
+            bool inDisk(string id) => JObject.Parse(File.ReadAllText(Path.Combine(root, "index.json")))["ids"].Values<string>().Contains(id);
+            Assert.IsFalse(inDisk(ids[0]));
+            Assert.IsTrue(inDisk(ids[1]));
+            for (int i = 0; i < 2; i++)
+            {
+                AssetGenJobManager.ResetTransientForTests();
+                Configure();
+                AssetGenJobManager.RestoreJobs();
+                Assert.IsNull(AssetGenJobManager.GetJob(ids[0]));
+                Assert.AreEqual(AssetGenJobState.Canceled, AssetGenJobManager.GetJob(ids[1]).State);
+                Assert.IsNotNull(AssetGenJobManager.GetJob(a.JobId));
+                if (i == 0)
+                    Start();
+                Assert.IsFalse(inDisk(ids[0]));
+                Assert.IsTrue(inDisk(ids[1]));
+                Assert.IsTrue(File.Exists(Path.Combine(root, ids[1] + ".json")));
+            }
+        }
+
         [Test]
         public void DurableRecoveryPreservesUnboundSameProcessHistory()
         {

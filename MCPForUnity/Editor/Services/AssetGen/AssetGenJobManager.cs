@@ -178,7 +178,10 @@ namespace MCPForUnity.Editor.Services.AssetGen
                         // Conflicting IDs still use verified disk evidence, never a stale session copy.
                         string[] sessionOnly =
                             Encoding.UTF8.GetByteCount(sessionIndex) <= AssetGenJobCheckpoint.MaxIndexBytes
-                                ? sessionIndex.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Where(id => !durableIds.Contains(id)).ToArray()
+                                ? sessionIndex
+                                    .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                                    .Where(id => !durableIds.Contains(id) && !Journal.WasRetired(id))
+                                    .ToArray()
                                 : Array.Empty<string>();
                         foreach (var record in records)
                             SessionState.SetString(JobKeyPrefix + (string)record["JobId"], record.ToString(Formatting.None));

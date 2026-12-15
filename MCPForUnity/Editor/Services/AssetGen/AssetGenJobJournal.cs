@@ -27,6 +27,12 @@ namespace MCPForUnity.Editor.Services.AssetGen
         // Retirements share the index commit. Interrupted file deletion is retried only
         // for the exact owned terminal envelope, including across an Editor restart.
         private Dictionary<string, string> retired = new(StringComparer.OrdinalIgnoreCase);
+
+        // Deletion can finish before SessionState catches up with this index.
+        private HashSet<string> publishedRetirements = new(StringComparer.OrdinalIgnoreCase);
+
+        internal bool WasRetired(string id) => publishedRetirements.Contains(id);
+
         private readonly Dictionary<string, string> fingerprints = new(StringComparer.Ordinal);
         private readonly Dictionary<string, PublicationAttempt> pendingPublications = new(StringComparer.Ordinal);
         internal Action<string> AfterPublicationForTests;
@@ -135,6 +141,23 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             retired.Add(entry.Name, (string)entry.Value);
                         }
                     }
+                    // Displacement suppresses stale SessionState even without a
+                    // deletion receipt for missing or unverifiable evidence.
+                    if (index.TryGetValue("displaced", out var displaced))
+                    {
+                        if (
+                            displaced is not JArray removed
+                            || removed.Count > AssetGenJobManager.MaxTerminalJobs + AssetGenJobCheckpoint.MaxActive
+                            || removed.Any(x =>
+                                x.Type != JTokenType.String
+                                || !AssetGenJobCheckpoint.Hex((string)x, 32)
+                                || ids.Contains((string)x, StringComparer.OrdinalIgnoreCase)
+                            )
+                        )
+                            throw new IOException("Invalid displaced journal identity.");
+                        publishedRetirements.UnionWith(removed.Values<string>());
+                    }
+                    publishedRetirements.UnionWith(retired.Keys);
                     indexHash = Hash(text);
                 }
                 else if (Directory.EnumerateFiles(root, "*.json").Any(p => AssetGenJobCheckpoint.Hex(Path.GetFileNameWithoutExtension(p), 32)))
@@ -283,6 +306,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     ["schema"] = 1,
                     ["owner"] = owner,
                     ["ids"] = new JArray(next),
+                    ["displaced"] = new JArray(removed),
                     ["retired"] = JObject.FromObject(pending),
                 };
                 // Existing jobs are already discoverable. Persist a transition before it
@@ -299,6 +323,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             ["schema"] = 1,
                             ["owner"] = owner,
                             ["ids"] = new JArray(staged),
+                            ["displaced"] = new JArray(publishedRetirements.Where(old => !staged.Contains(old, StringComparer.OrdinalIgnoreCase))),
                             ["retired"] = JObject.FromObject(retired),
                         };
                         indexHash = Publish("index.json", provisional.ToString(Formatting.None), indexHash, AssetGenJobCheckpoint.MaxIndexBytes);
@@ -313,6 +338,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 indexHash = Publish("index.json", index.ToString(Formatting.None), indexHash, AssetGenJobCheckpoint.MaxIndexBytes);
                 ids = next;
                 retired = pending;
+                publishedRetirements = new HashSet<string>(pending.Keys, StringComparer.OrdinalIgnoreCase);
+                publishedRetirements.UnionWith(removed);
                 foreach (string old in removed)
                 {
                     hashes.Remove(old);
