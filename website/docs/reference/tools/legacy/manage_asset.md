@@ -35,7 +35,7 @@ Tip (payload safety): for `action="search"`, prefer paging (`page_size`, `page_n
 | `page_number` | `int \| str \| None` | — | Page number for pagination (1-based). |
 | `bundle_name` | `str \| None` | — | Registered bundle assignment name for get_bundle_* actions. |
 | `recursive` | `bool` | — | Include indirect bundle dependencies (default false). |
-| `metadata_only` | `bool` | — | Search only: return metadata with instanceID=0 and a bounded 60-second Editor-session snapshot; no explicit object/preview loads. Default false preserves legacy behavior. |
+| `metadata_only` | `bool` | — | Search only: return metadata with instanceID=0. Snapshots expire after 1800 seconds from creation and may be invalidated or evicted earlier. No explicit object or preview loads. Default false preserves legacy behavior. |
 | `search_snapshot` | `str \| None` | — | Search only: opaque token from metadata_only=true; repeat the effective query and page_size. |
 | `labels` | `list[str] \| None` | — | Exact labels; set replaces, empty set clears. |
 | `label_targets` | `list[AssetLabelTarget] \| None` | — | Common-operation batch; each mutation row requires revision. |
