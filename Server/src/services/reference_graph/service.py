@@ -182,7 +182,9 @@ def _observe_saved_status(root: Path, scope: GraphScope, editor: dict) -> dict:
         "progress": progress,
         "providers": providers,
         "coverage": "partial_static",
-        "current": native_current and not any(key.startswith("external:") for key in providers),
+        "current": native_current
+        and "external_summary" not in providers
+        and not any(key.startswith("external:") for key in providers),
         "native_current": native_current,
         "analysis_pending": bool(analysis_pending),
         "policy_choice_required": policy_pending,
@@ -1401,6 +1403,10 @@ class ReferenceGraphService:
                 )
             editor = await entry.collect("status")
             checked_providers = await drained_thread(workspace.provider_status, bounded=True)
+            if "external_summary" in checked_providers:
+                raise InvalidGraphRequest(
+                    "Checked consistency requires all external provider details. Use cached reads and export_config to inspect or reduce the active sources."
+                )
         protected = (
             action
             in {
@@ -1775,6 +1781,7 @@ class ReferenceGraphService:
             not data.get("historical", False)
             and not any(edge["provider"].startswith("runtime:") for edge in data.get("edges", []))
             and native_current
+            and "external_summary" not in providers
             and all(provider["current"] for provider in external_providers.values())
         )
         if catalog_pending:

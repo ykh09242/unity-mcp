@@ -2387,8 +2387,13 @@ class GraphWorkspace:
             rows = bounded_rows(connection, statement) if bounded else connection.execute(statement)
             budget = PageBudget()
             for row in rows:
-                if bounded:
-                    budget.require(row)
+                if bounded and not budget.admit(row):
+                    # Never present a partial list as complete or let optional
+                    # status details hide a write receipt or the recovery route.
+                    return {
+                        "addressables": result["addressables"],
+                        "external_summary": {"details_omitted": True, "current": False},
+                    }
                 state = json.loads(row["payload"]) if row["payload"] else {}
                 if state.get("source_version") != row["version"]:
                     state = {}

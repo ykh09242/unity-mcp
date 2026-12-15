@@ -573,7 +573,18 @@ class GraphQueries:
                                 full = True
                                 break
                             commit_assets.update(endpoints)
-                        if not page_budget.admit(row, extra_bytes=via_bytes):
+                        # The raw estimate reserves six bytes per ID byte. If
+                        # only the parent pushes the first estimate over budget,
+                        # measure the actual encoded pair before refusing it.
+                        if (
+                            not page_budget.used
+                            and row["_response_bytes"] + via_bytes > page_budget.capacity
+                        ):
+                            size = len(_json(self._evidence(row)).encode("utf8"))
+                            charge = {"_response_bytes": size}
+                        else:
+                            charge = row
+                        if not page_budget.admit(charge, extra_bytes=via_bytes):
                             full = True
                             break
                     else:

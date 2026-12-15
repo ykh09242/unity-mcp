@@ -909,6 +909,30 @@ async def test_diff_and_impact_charge_repeated_metadata(setup, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_large_parent_and_child_can_share_a_single_impact_row(setup, monkeypatch):
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+        store.put_declaration("a" * 1200, "root", Edge("mid", "manual"), expected_version=0)
+        store.put_declaration("b" * 1200, "mid", Edge("leaf", "manual"), expected_version=0)
+        options = dict(node="root", direction="outgoing", limit=1)
+        edges = []
+        for _ in range(6):
+            page = (await service.execute(ctx, "impact", options))["data"]
+            edges.extend(page["edges"])
+            if not page["next_cursor"]:
+                break
+            options["cursor"] = page["next_cursor"]
+        assert not page["next_cursor"] and len(edges) == 2
+        assert edges[1]["via"] == edges[0]["id"]
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, monkeypatch):
     from services.reference_graph.operations import oversized_configuration
     from services.reference_graph.store import GraphStore
@@ -947,5 +971,25 @@ async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, mon
             fresh.provider_status(bounded=True)["external:" + accepted]["state"]
             == "verified_at_scan"
         )
+        other = "y" * largest
+        assert (await service.execute(ctx, "set_source", dict(id=other, **params)))["success"]
+        assert await entry.engine.reconcile()
+        status = (await service.execute(ctx, "status", {}))["data"]["graph_status"]
+        assert not status["current"] and status["providers"]["external_summary"]["details_omitted"]
+        assert (await service.execute(ctx, "export_config", dict(kind="source", limit=1)))["data"][
+            "items"
+        ][0]["id"] == accepted
+        result = await service.execute(
+            ctx, "set_rule", dict(id="proof", config={"enabled": False}, expected_version=0)
+        )
+        assert result["success"]
+        reopened = GraphWorkspace(GraphStore(w.store.path, w.store.scope))
+        assert reopened.store.rules()[0]["version"] == 1
+        assert reopened.provider_status(bounded=True)["external_summary"]["details_omitted"]
+        response = await service.execute(
+            ctx, "set_source", dict(id=other, config=conf, enabled=False, expected_version=1)
+        )
+        assert response["success"]
+        assert "external_summary" not in reopened.provider_status(bounded=True)
     finally:
         await service.aclose()
