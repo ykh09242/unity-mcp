@@ -1071,9 +1071,15 @@ class GraphStore:
             if _effective_source_config(json.loads(old[2])) == effective:
                 return expected_version
         version = expected_version + 1
+        values = (provider, version, int(enabled), _json(config))
+        PageBudget().require(
+            bounded_rows(
+                connection, "SELECT ? AS provider,? AS version,? AS enabled,? AS config", values
+            ).fetchone()
+        )
         connection.execute(
             "INSERT INTO sources VALUES (?,?,?,?) ON CONFLICT(provider) DO UPDATE SET version=excluded.version,enabled=excluded.enabled,config=excluded.config",
-            (provider, version, int(enabled), _json(config)),
+            values,
         )
         # A changed grant may narrow paths. Do not expose the previous grant's
         # cached data, even as stale evidence, while reconciliation runs.
@@ -1264,9 +1270,15 @@ class GraphStore:
                     if rule.get("enabled", True) and rule.get("call") == call:
                         raise InvalidGraphRequest("Duplicate enabled wrapper rule call")
             version = expected_version + 1
+            values = (identity, version, _json(payload))
+            PageBudget().require(
+                bounded_rows(
+                    connection, "SELECT ? AS id,? AS version,? AS payload", values
+                ).fetchone()
+            )
             connection.execute(
                 "INSERT INTO rules VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload",
-                (identity, version, _json(payload)),
+                values,
             )
             if not payload.get("enabled", True) and not (old and old[2]):
                 return version, False

@@ -42,6 +42,15 @@ def require_response(value: object) -> None:
         raise GraphResponseTooLarge()
 
 
+def row_cost_sql(columns) -> str:
+    """Use the reader's exact charge for writes and offline recovery too."""
+    quoted = {name: '"' + name.replace('"', '""') + '"' for name in columns}
+    return "512+" + "+".join(
+        f"{1 if name in _JSON_COLUMNS else 6}*coalesce(length(cast({column} AS BLOB)),0)"
+        for name, column in quoted.items()
+    )
+
+
 def bounded_rows(
     connection: sqlite3.Connection,
     statement: str,
@@ -60,10 +69,7 @@ def bounded_rows(
     columns = [item[0] for item in metadata.description]
     metadata.close()
     quoted = {name: '"' + name.replace('"', '""') + '"' for name in columns}
-    cost = "512+" + "+".join(
-        f"{1 if name in _JSON_COLUMNS else 6}*coalesce(length(cast({column} AS BLOB)),0)"
-        for name, column in quoted.items()
-    )
+    cost = row_cost_sql(columns)
     score_column = "_response_bytes"
     names = {name.lower() for name in columns}
     while score_column in names:

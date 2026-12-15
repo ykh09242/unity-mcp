@@ -900,23 +900,27 @@ class GraphWorkspace:
             return version
 
     @staticmethod
-    def retire_source(connection, provider):
+    def retire_source(connection, provider, *, by_rowid=False):
+        # Offline repair keeps arbitrarily long legacy identifiers inside SQLite.
+        target = "(SELECT provider FROM sources WHERE rowid=?)" if by_rowid else "?"
         # Grant CAS, evidence retirement and worker fencing are one commit.
         if not connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_worker'"
         ).fetchone():
             connection.execute(
-                "UPDATE observations SET state='deleted' WHERE provider=?", (provider,)
+                f"UPDATE observations SET state='deleted' WHERE provider={target}", (provider,)
             )
             return
         # Old relative paths and diagnostics must never be reinterpreted under
         # a replacement root, even when both roots contain the same filename.
         connection.execute("DELETE FROM graph_worker")
         connection.execute(
-            "UPDATE nodes SET present=0 WHERE id IN (SELECT owner FROM observations WHERE provider=?)",
+            f"UPDATE nodes SET present=0 WHERE id IN (SELECT owner FROM observations WHERE provider={target})",
             (provider,),
         )
-        connection.execute("UPDATE observations SET state='deleted' WHERE provider=?", (provider,))
+        connection.execute(
+            f"UPDATE observations SET state='deleted' WHERE provider={target}", (provider,)
+        )
         for table in (
             "graph_analysis",
             "graph_issues",
@@ -930,10 +934,12 @@ class GraphWorkspace:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
             ).fetchone():
                 connection.execute(
-                    "DELETE FROM " + table + " WHERE provider=? AND provider GLOB 'external:*'",
+                    f"DELETE FROM {table} WHERE provider={target} AND provider GLOB 'external:*'",
                     (provider,),
                 )
-        connection.execute("DELETE FROM graph_state WHERE key=?", ("external_scan:" + provider,))
+        connection.execute(
+            f"DELETE FROM graph_state WHERE key='external_scan:'||{target}", (provider,)
+        )
         progress = GraphWorkspace._state(connection, "progress", {})
         progress["phase"] = "changes_pending"
         GraphWorkspace._set(connection, "progress", progress)

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import hashlib
 import json
 import math
 import time
 
 from core.sqlite_runtime import sqlite_runtime
-from services.reference_graph.store import InvalidGraphRequest, _hash
+from services.reference_graph.store import InvalidGraphRequest, RevisionConflict, _hash
 from services.reference_graph import mutation_capture, reclamation, snapshot_storage
 from services.reference_graph.configuration import (
     ADAPTER_FIELDS,
@@ -17,7 +18,7 @@ from services.reference_graph.configuration import (
     require_fields,
 )
 from services.reference_graph.storage_budget import file_sizes
-from services.reference_graph.response_budget import PageBudget, bounded_rows
+from services.reference_graph.response_budget import PageBudget, bounded_rows, row_cost_sql
 
 
 def configuration(kind, value):
@@ -59,6 +60,68 @@ def import_action(options):
     if kind == "source":
         result["enabled"] = options.get("enabled", True)
     return {"rule": "set_rule", "source": "set_source", "policy": "set_policy"}[kind], result
+
+
+def oversized_configuration(workspace, kind: str, *, quarantine=None):
+    """Offline scoped maintenance. Inspect first, then confirm that exact receipt.
+
+    Never run automatically or as a side effect of a read. Preserve the original
+    authored record inside SQLite without loading a giant identifier or JSON.
+    A replacement grant must go through normal authorization.
+    """
+    if kind not in ("source", "rule"):
+        raise InvalidGraphRequest("Use source or rule")
+    source = kind == "source"
+    table, key, payload, enabled = (
+        ("sources", "provider", "config", "enabled")
+        if source
+        else ("rules", "id", "payload", "NULL")
+    )
+    columns = (key, "version", payload) + (("enabled",) if source else ())
+    write = quarantine is not None
+    store = workspace.store
+    with store._connect(write=write, public_edit=write) as db:
+        where = "provider GLOB 'external:*' AND " if source else ""
+        row = db.execute(
+            f"SELECT rowid,version,{enabled},length(cast({key} AS BLOB)),length(cast({payload} AS BLOB)) FROM {table} WHERE {where}({row_cost_sql(columns)})>? ORDER BY rowid LIMIT 1",
+            (PageBudget().capacity,),
+        ).fetchone()
+        if row is None:
+            if write:
+                raise RevisionConflict("No matching oversized configuration")
+            return None
+        rowid, version, active, key_size, value_size = row
+        receipt = dict(
+            kind=kind, version=version, enabled=active, id_bytes=key_size, config_bytes=value_size
+        )
+        for column, field in ((key, "id_sha256"), (payload, "config_sha256")):
+            digest = hashlib.sha256()
+            with db.blobopen(table, column, rowid, readonly=True) as blob:
+                while part := blob.read(65536):
+                    digest.update(part)
+            receipt[field] = digest.hexdigest()
+        if not write:
+            return receipt
+        if quarantine != receipt:
+            raise RevisionConflict("Oversized configuration changed")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS graph_configuration_archive(kind TEXT,identity TEXT,version INTEGER,enabled INTEGER,payload TEXT)"
+        )
+        db.execute(
+            f"INSERT INTO graph_configuration_archive SELECT ?,{key},version,{enabled},{payload} FROM {table} WHERE rowid=?",
+            (kind, rowid),
+        )
+        if source:
+            db.execute(
+                "DELETE FROM edges WHERE provider=(SELECT provider FROM sources WHERE rowid=?)",
+                (rowid,),
+            )
+            workspace.retire_source(db, rowid, by_rowid=True)
+            store._bump(db)
+        else:
+            store._invalidate_wrapper_analysis(db)
+        db.execute(f"DELETE FROM {table} WHERE rowid=?", (rowid,))
+        return receipt
 
 
 def export_config(workspace, *, kind, after="", limit=100):

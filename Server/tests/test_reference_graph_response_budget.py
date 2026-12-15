@@ -731,3 +731,86 @@ async def test_compact_declaration_admission_counts_escaping_and_cursor_near_wir
         assert last["declarations"][0]["id"] == over and last["next_after"] is None
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["rule", "source"])
+@pytest.mark.parametrize("imported", [False, True])
+async def test_direct_and_imported_config_must_fit_one_encoded_row(
+    setup, monkeypatch, kind, imported
+):
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        data = {
+            "id": "a" * 1024,
+            "config": {"enabled": False} if kind == "rule" else {},
+            "expected_version": 0,
+        }
+        if kind == "source":
+            data["enabled"] = False
+            if imported:
+                data["reauthorize"] = True
+        if imported:
+            data["kind"] = kind
+        method = "import_config" if imported else "set_" + kind
+        cost = 512 + 6 * (1024 + 1) + (6 * 10 + 2 if kind == "source" else len('{"enabled":false}'))
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", cost - 1)
+        with pytest.raises(GraphResponseTooLarge):
+            await service.execute(ctx, method, data)
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", cost)
+        result = await service.execute(ctx, method, data)
+        assert result["data"]["version"] == 1
+        items = (await service.execute(ctx, "export_config", dict(kind=kind, limit=1)))["data"][
+            "items"
+        ]
+        assert items[0]["id"] == data["id"]
+        if kind == "rule":
+            with pytest.raises(GraphResponseTooLarge):
+                store.put_rule(
+                    data["id"], {"enabled": False, "prefix": '\\"\n'}, expected_version=1
+                )
+            assert store.rules()[0]["version"] == 1
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("kind", ["rule", "source"])
+def test_legacy_configuration_offline_quarantine_preserves_bytes_and_checks_receipt(
+    tmp_path, monkeypatch, kind
+):
+    from services.reference_graph.store import GraphStore, GraphScope, RevisionConflict
+    from services.reference_graph.workspace import GraphWorkspace
+    from services.reference_graph.operations import export_config, oversized_configuration
+
+    store = GraphStore.open(tmp_path, GraphScope("user", "editor", "project"))
+    workspace = GraphWorkspace(store)
+    source = kind == "source"
+    key = ("external:" if source else "") + "a" * 130000
+    payload = "{}" if source else '{"enabled":false}'
+    with store._connect(write=True) as db:
+        db.execute(
+            "INSERT INTO sources VALUES (?,4,0,?)"
+            if source
+            else "INSERT INTO rules VALUES (?,4,?)",
+            (key, payload),
+        )
+    monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+    with pytest.raises(GraphResponseTooLarge):
+        export_config(workspace, kind=kind)
+    receipt = oversized_configuration(workspace, kind)
+    assert receipt["id_bytes"] == len(key)
+    with pytest.raises(RevisionConflict):
+        oversized_configuration(workspace, kind, quarantine={**receipt, "version": 5})
+    assert receipt == oversized_configuration(workspace, kind, quarantine=receipt)
+    reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert not export_config(reopened, kind=kind)["items"]
+    with reopened.store._connect() as db:
+        assert tuple(
+            db.execute(
+                "SELECT identity,version,payload FROM graph_configuration_archive"
+            ).fetchone()
+        ) == (key, 4, payload)
+    assert oversized_configuration(reopened, kind) is None
