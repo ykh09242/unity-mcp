@@ -855,3 +855,50 @@ async def test_invalid_completion_count_cannot_reserve_or_retire_focus(
     )
     assert not jobs._nudge_states and not jobs._terminal_nudge_jobs
     project.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["running", "succeeded"])
+@pytest.mark.parametrize("wait", [0, 1])
+async def test_invalid_update_clock_cannot_reserve_or_retire_focus(
+    job_transport, monkeypatch, status, wait
+):
+    job_transport.return_value["data"].update(
+        status=status, last_update_unix_ms={}, progress={"editor_is_focused": False}
+    )
+    monkeypatch.setattr(jobs, "should_nudge", lambda **kw: True)
+    project = AsyncMock(return_value="Project")
+    monkeypatch.setattr(jobs, "_get_unity_project_path", project)
+    with pytest.raises(ValueError):
+        await jobs.get_test_job(AsyncMock(), "job", wait_timeout=wait)
+    assert not jobs._nudge_states and not jobs._terminal_nudge_jobs
+    project.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["restart_required", "unknown"])
+async def test_inspection_terminal_wait_retires_running_focus(job_transport, mode):
+    await jobs.get_test_job(AsyncMock(), "job")
+    assert jobs._nudge_states
+    active = asyncio.create_task(asyncio.sleep(20))
+    next(iter(jobs._nudge_states.values())).task = active
+    try:
+        job_transport.return_value["data"].update(
+            status="failed",
+            native_control={"released": False},
+            recovery=dict(
+                source="tests",
+                phase="native_cleanup",
+                job_id="job",
+                reason="test_ownership_evidence_lost",
+                mode=mode,
+                message="Native recovery evidence.",
+            ),
+        )
+        result = await jobs.get_test_job(AsyncMock(), "job", wait_timeout=1)
+        assert result.data.status == "failed" and result.data.recovery.mode == mode
+        await asyncio.sleep(0)
+        assert not jobs._nudge_states and jobs._terminal_nudge_jobs and active.cancelled()
+    finally:
+        active.cancel()
+        await asyncio.gather(active, return_exceptions=True)

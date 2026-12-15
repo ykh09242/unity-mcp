@@ -400,8 +400,12 @@ class TestWindowsFocus:
         assert run.call_args.kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
         assert run.call_args.kwargs["timeout"] == 5
         assert original.name not in script
-        assert "if (-not [Win32]::SetForegroundWindow($targetHwnd)) { exit 1 }" in script
-        assert "if ([Win32]::GetForegroundWindow() -ne $targetHwnd) { exit 1 }" in script
+        assert "if (-not [Win32]::SetForegroundWindow($targetHwnd)) {" in script
+        assert (
+            "if ($restored -and [Win32]::GetForegroundWindow() -eq $targetHwnd) { exit 4 }"
+            in script
+        )
+        assert "if ([Win32]::GetForegroundWindow() -ne $targetHwnd) { exit 3 }" in script
 
     def test_routes_project_identity_and_uses_only_selected_process(self):
         from utils.focus_nudge import _focus_app
@@ -750,7 +754,8 @@ async def test_user_activated_another_linux_window_is_preserved(monkeypatch):
     assert [cmd[-1] for cmd in calls if cmd[1] == "windowactivate"] == ["42"]
 
 
-def test_refused_activation_cannot_restore_over_user_selected_editor(monkeypatch):
+@pytest.mark.parametrize("refusal", [1, 3])
+def test_refused_activation_cannot_restore_over_user_selected_editor(monkeypatch, refusal):
     from threading import Event
 
     attempt = focus_nudge._Attempt(
@@ -760,7 +765,8 @@ def test_refused_activation_cannot_restore_over_user_selected_editor(monkeypatch
     try:
         monkeypatch.setattr(focus_nudge, "_find_unity_pid_by_project_path_windows", lambda _: 456)
         with patch(
-            "utils.focus_nudge.subprocess.run", return_value=subprocess.CompletedProcess([], 3)
+            "utils.focus_nudge.subprocess.run",
+            return_value=subprocess.CompletedProcess([], refusal),
         ) as run:
             assert not focus_nudge._focus_app_windows("Unity", r"C:\Project")
             assert "exit 3" in run.call_args.args[0][-1]
@@ -792,8 +798,54 @@ def test_mac_switch_and_restore_target_specific_pids(monkeypatch):
         ):
             assert focus_nudge._focus_app("Unity", "/Project")
             assert "is not 555" in run.call_args.args[0][-1]
+            attempt.stop.set()
+            with pytest.raises(TimeoutError):
+                focus_nudge._run_process(["ignored"], timeout=1)
+            assert attempt.unity_pid == 777
             attempt.restoring = True
             assert not focus_nudge._focus_app(attempt.original)
             assert "is not 777" in run.call_args.args[0][-1]
+    finally:
+        focus_nudge._attempt.reset(token)
+
+
+@pytest.mark.parametrize(
+    ("paths", "selected"),
+    [
+        (["/ProjectCopy", "/Project"], 2),
+        (["/ProjectCopy"], None),
+        (["/Project", "/Project"], None),
+        (["/Project Other"], None),
+    ],
+)
+def test_mac_lookup_requires_one_complete_project_argument(paths, selected):
+    rows = "\n".join(
+        f"user {i} /Unity.app/Contents/MacOS/Unity -projectPath {path} -logFile file"
+        for i, path in enumerate(paths, 1)
+    )
+    with patch(
+        "utils.focus_nudge.subprocess.run", return_value=subprocess.CompletedProcess([], 0, rows)
+    ):
+        assert focus_nudge._find_unity_pid_by_project_path("/Project") == selected
+
+
+def test_partial_minimized_activation_keeps_guarded_restore(monkeypatch):
+    from threading import Event
+
+    attempt = focus_nudge._Attempt(
+        Event(), focus_nudge._FrontmostAppInfo(name="Original", window_handle=123)
+    )
+    token = focus_nudge._attempt.set(attempt)
+    try:
+        monkeypatch.setattr(focus_nudge, "_find_unity_pid_by_project_path_windows", lambda _: 456)
+        with patch(
+            "utils.focus_nudge.subprocess.run",
+            side_effect=[subprocess.CompletedProcess([], 4), subprocess.CompletedProcess([], 0)],
+        ) as run:
+            assert not focus_nudge._focus_app_windows("Unity", r"C:\Project")
+            assert "$restored -and" in run.call_args.args[0][-1]
+            attempt.restoring = True
+            assert focus_nudge._focus_app_windows("Original", window_handle=123)
+            assert "Get-Process -Id 456" in run.call_args.args[0][-1]
     finally:
         focus_nudge._attempt.reset(token)

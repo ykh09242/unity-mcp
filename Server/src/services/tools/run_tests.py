@@ -162,6 +162,9 @@ async def _update_job_nudge(
         return
     if type(job_id) is not str or len(job_id) > 1024 or not isinstance(data, dict):
         return
+    updated = data.get("last_update_unix_ms")
+    if updated is not None and (type(updated) is not int or not 0 <= updated < 2**63):
+        return
     progress = data.get("progress")
     if progress is None:
         progress = {}

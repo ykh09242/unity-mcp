@@ -15,6 +15,7 @@ import json
 import logging
 import ntpath
 import os
+import re
 import platform
 import shutil
 import subprocess
@@ -94,7 +95,6 @@ def _run_process(*args, **options):
     if attempt is not None and not attempt.restoring:
         deadline = wait_deadline.get()
         if attempt.stop.is_set() or (deadline is not None and deadline <= time.monotonic()):
-            attempt.unity_pid = None
             raise TimeoutError("Focus attempt retired")
         if deadline is not None:
             options["timeout"] = min(options["timeout"], max(0.001, deadline - time.monotonic()))
@@ -267,49 +267,24 @@ def _find_unity_pid_by_project_path(project_path: str) -> int | None:
         if result.returncode != 0:
             return None
 
-        # Determine if project_path is a full path or just a name
-        is_full_path = "/" in project_path or "\\" in project_path
-
-        # Look for Unity.app processes with matching -projectpath
+        # ps flattens argv. Require one complete project argument and one
+        # matching process. A prefix could address another checkout.
+        matches = set()
         for line in result.stdout.splitlines():
             if "Unity.app/Contents/MacOS/Unity" not in line:
                 continue
-
-            # Check for -projectpath argument
-            if "-projectpath" not in line:
+            projects = re.findall(r"(?:^|\s)-projectpath\s+(.+?)(?=\s+-[A-Za-z]|$)", line, re.I)
+            if len(projects) != 1:
                 continue
-
-            if is_full_path:
-                # Exact match for full path
-                if f"-projectpath {project_path}" not in line:
-                    continue
-            else:
-                # Match if path ends with project name (e.g., ".../UnityMCPTests")
-                if "-projectpath" in line:
-                    # Extract the path after -projectpath
-                    try:
-                        parts = line.split("-projectpath", 1)[1].split()[0]
-                        if (
-                            not parts.endswith(f"/{project_path}")
-                            and not parts.endswith(f"\\{project_path}")
-                            and parts != project_path
-                        ):
-                            continue
-                    except (IndexError, ValueError):
-                        continue
-
-            # Extract PID (second column in ps aux output)
-            parts = line.split()
-            if len(parts) >= 2:
-                try:
-                    pid = int(parts[1])
-                    logger.debug(f"Found Unity PID {pid} for project path/name {project_path}")
-                    return pid
-                except ValueError:
-                    continue
-
-        logger.warning(f"No Unity process found with project path/name {project_path}")
-        return None
+            value = projects[0].strip().strip('"').rstrip("/")
+            if "/" not in project_path:
+                value = value.rsplit("/", 1)[-1]
+            if value != project_path.rstrip("/"):
+                continue
+            parts = line.split(None, 2)
+            if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) > 0:
+                matches.add(int(parts[1]))
+        return next(iter(matches)) if len(matches) == 1 else None
     except Exception as e:
         logger.debug(f"Failed to find Unity PID: {e}")
         return None
@@ -600,7 +575,6 @@ if ($owned -eq [IntPtr]::Zero -or [Win32]::GetForegroundWindow() -ne $owned) {{ 
                 )
                 return False
             if attempt is not None:
-                attempt.unity_pid = pid
                 original = attempt.original.window_handle
                 if not original:
                     return False
@@ -635,12 +609,16 @@ public class Win32 {
             + target_script
             + guard
             + """
-if (-not [Win32]::IsWindow($targetHwnd)) { exit 1 }
-if ([Win32]::IsIconic($targetHwnd)) {
+if (-not [Win32]::IsWindow($targetHwnd)) { exit 3 }
+$restored = [Win32]::IsIconic($targetHwnd)
+if ($restored) {
     [void][Win32]::ShowWindow($targetHwnd, 9)
 }
-if (-not [Win32]::SetForegroundWindow($targetHwnd)) { exit 1 }
-if ([Win32]::GetForegroundWindow() -ne $targetHwnd) { exit 1 }
+if (-not [Win32]::SetForegroundWindow($targetHwnd)) {
+    if ($restored -and [Win32]::GetForegroundWindow() -eq $targetHwnd) { exit 4 }
+    exit 3
+}
+if ([Win32]::GetForegroundWindow() -ne $targetHwnd) { exit 3 }
 exit 0
 """
         )
@@ -651,9 +629,10 @@ exit 0
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=5,
         )
-        if attempt is not None and not attempt.restoring and result.returncode == 3:
-            # The user moved focus before activation. We own no switch.
-            attempt.unity_pid = None
+        if attempt is not None and window_handle is None and result.returncode in (0, 4):
+            # ShowWindow can itself activate a minimized Editor. Without
+            # observed activation there is no foreground transition to undo.
+            attempt.unity_pid = pid
         return result.returncode == 0
     except Exception as e:
         logger.debug(f"Failed to focus window {window_title}: {e}")

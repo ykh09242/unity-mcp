@@ -282,8 +282,6 @@ async def wait_for_test_job(
             data = response.get("data", {})
             status = data.get("status", "")
             settlement = native_test_settlement(data)
-            if settlement.requires_inspection:
-                return test_job_response(response)
             discovery_token = None
             if config.transport_mode.lower() == "stdio":
                 # Blocking registry probes also need the deadline for their socket timeouts.
@@ -309,7 +307,9 @@ async def wait_for_test_job(
             finally:
                 if discovery_token is not None:
                     stdio_request_deadline.reset(discovery_token)
-            if status in TERMINAL_TEST_STATUSES and not settlement.cleanup_pending:
+            if settlement.requires_inspection or (
+                status in TERMINAL_TEST_STATUSES and not settlement.cleanup_pending
+            ):
                 return test_job_response(response)
 
             delay = next_poll_delay()
