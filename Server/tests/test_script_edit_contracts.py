@@ -657,3 +657,31 @@ async def test_wrapped_edit_cannot_discard_an_outer_selector(script_transport, o
     assert not response["success"]
     for send in script_transport:
         send.assert_not_called()
+
+
+def test_script_apply_mode_alias_survives_default_insertion():
+    import pytest
+    from services.tools.manage_script import _normalize_script_options
+
+    for field in ("apply_mode", "applyMode"):
+        assert _normalize_script_options({field: "sequential"}) == {"applyMode": "sequential"}
+    with pytest.raises(ValueError, match="Conflicting"):
+        _normalize_script_options({"applyMode": "atomic", "apply_mode": "sequential"})
+
+
+def test_lsp_utf16_index_is_buffer_local_and_rejects_both_interior_units():
+    import pytest
+    from services.tools.manage_script import _lsp_position_to_line_col
+
+    lines = ["a😀b🌟z", "α", "a" * 10000]
+    cache = {}
+    for units, column in [(7, 6), (6, 5), (4, 4), (3, 3), (1, 2), (0, 1), (999, 6)]:
+        assert _lsp_position_to_line_col(lines, {"line": 0, "character": units}, cache) == (
+            1,
+            column,
+        )
+    for units in (2, 5):
+        with pytest.raises(ValueError, match="surrogate"):
+            _lsp_position_to_line_col(lines, {"line": 0, "character": units}, cache)
+    assert _lsp_position_to_line_col(lines, {"line": 2, "character": 9000}, cache) == (3, 9001)
+    assert list(cache[0]) == [2, 5] and 2 not in cache

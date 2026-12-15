@@ -1064,11 +1064,12 @@ async def _ordered_script_edits(
                         metadata = _script_lines_and_starts(current)
                         if isinstance(edit.get("range"), dict):
                             rng = edit.pop("range")
+                            surrogates = {}
                             edit["startLine"], edit["startCol"] = _lsp_position_to_line_col(
-                                metadata[0], rng["start"]
+                                metadata[0], rng["start"], surrogates
                             )
                             edit["endLine"], edit["endCol"] = _lsp_position_to_line_col(
-                                metadata[0], rng["end"]
+                                metadata[0], rng["end"], surrogates
                             )
                         try:
                             spans = await _text_edit_spans(
@@ -1614,14 +1615,15 @@ async def _apply_script_edits(
     if lsp_edits:
         line_metadata = _script_lines_and_starts(contents)
         source_lines, _ = line_metadata
+        surrogates = {}
         try:
             for edit in lsp_edits:
                 rng = edit.pop("range")
                 edit["startLine"], edit["startCol"] = _lsp_position_to_line_col(
-                    source_lines, rng.get("start")
+                    source_lines, rng.get("start"), surrogates
                 )
                 edit["endLine"], edit["endCol"] = _lsp_position_to_line_col(
-                    source_lines, rng.get("end")
+                    source_lines, rng.get("end"), surrogates
                 )
         except (ValueError, TypeError, OverflowError) as exc:
             return _err("invalid_range", str(exc))

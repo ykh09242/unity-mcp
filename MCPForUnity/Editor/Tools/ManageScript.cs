@@ -366,6 +366,8 @@ namespace MCPForUnity.Editor.Tools
                 if (value != null && value.Type != JTokenType.Null && value.Type != JTokenType.String)
                     return new ErrorResponse("invalid_options", $"Script option '{selector}' must be a string or null.");
             }
+            if (options["applyMode"] != null && options["apply_mode"] != null && !JToken.DeepEquals(options["applyMode"], options["apply_mode"]))
+                return new ErrorResponse("invalid_options", "Conflicting applyMode and apply_mode values.");
             try
             {
                 _ = options.ReadScalar<bool?>("preview");
@@ -762,6 +764,33 @@ namespace MCPForUnity.Editor.Tools
             bool preview = false,
             string sourceBuffer = null,
             bool computeOnly = false
+        ) =>
+            ApplyTextEditsCore(
+                fullPath,
+                relativePath,
+                name,
+                edits,
+                preconditionSha256,
+                refreshModeFromCaller,
+                validateMode,
+                preview,
+                sourceBuffer,
+                computeOnly,
+                null
+            );
+
+        private static object ApplyTextEditsCore(
+            string fullPath,
+            string relativePath,
+            string name,
+            JArray edits,
+            string preconditionSha256,
+            string refreshModeFromCaller,
+            string validateMode,
+            bool preview,
+            string sourceBuffer,
+            bool computeOnly,
+            TextPositions positions
         )
         {
             if (!File.Exists(fullPath))
@@ -805,6 +834,7 @@ namespace MCPForUnity.Editor.Tools
 
             // Convert edits to absolute index ranges
             var spans = new List<(int start, int end, string text)>();
+            positions ??= new TextPositions(original);
             long totalBytes = 0;
             foreach (var e in edits)
             {
@@ -831,9 +861,9 @@ namespace MCPForUnity.Editor.Tools
                     ec = Math.Max(1, ec);
                     string newText = e.Value<string>("newText") ?? string.Empty;
 
-                    if (!TryIndexFromLineCol(original, sl, sc, out int sidx))
+                    if (!positions.TryGet(sl, sc, out int sidx))
                         return new ErrorResponse($"apply_text_edits: start out of range (line {sl}, col {sc})");
-                    if (!TryIndexFromLineCol(original, el, ec, out int eidx))
+                    if (!positions.TryGet(el, ec, out int eidx))
                         return new ErrorResponse($"apply_text_edits: end out of range (line {el}, col {ec})");
                     if (eidx < sidx)
                         return new ErrorResponse($"apply_text_edits: end (line {el}, col {ec}) precedes start (line {sl}, col {sc})");
@@ -891,9 +921,8 @@ namespace MCPForUnity.Editor.Tools
                 );
             }
 
-            // Ensure non-overlap and apply from back to front
-            // At one position the replacement applies first, then inserts in reverse request order,
-            // so the resulting text reads in request order.
+            // Validate descending ranges, then reverse once so inserts precede a
+            // replacement at the same position and read in request order.
             spans = spans
                 .Select((span, index) => (span, index))
                 .OrderByDescending(item => item.span.start)
@@ -927,12 +956,9 @@ namespace MCPForUnity.Editor.Tools
                 }
             }
 
-            string working = original;
+            spans.Reverse();
+            string working = AssembleEdits(original, spans.Select(s => (s.start, s.end - s.start, s.text)));
             bool syntaxOnly = string.Equals(validateMode, "syntax", StringComparison.OrdinalIgnoreCase);
-            foreach (var sp in spans)
-            {
-                working = working.Remove(sp.start, sp.end - sp.start).Insert(sp.start, sp.text ?? string.Empty);
-            }
             if (computeOnly)
                 return new SuccessResponse("Computed literal buffer without validation or writing.", new { new_contents = working });
 
@@ -1333,20 +1359,25 @@ namespace MCPForUnity.Editor.Tools
                             if (edit[field]?.Type != JTokenType.Integer || edit.Value<long>(field) < 1 || edit.Value<long>(field) > int.MaxValue)
                                 return OrderedRefusal("invalid_range", "Literal coordinates must be positive integers.");
                         _ = OrderedString(edit, "newText");
+                        var positions = new TextPositions(source);
                         if (
-                            !TryIndexFromLineCol(source, edit.Value<int>("startLine"), edit.Value<int>("startCol"), out int start)
-                            || !TryIndexFromLineCol(source, edit.Value<int>("endLine"), edit.Value<int>("endCol"), out int end)
+                            !positions.TryGet(edit.Value<int>("startLine"), edit.Value<int>("startCol"), out int start)
+                            || !positions.TryGet(edit.Value<int>("endLine"), edit.Value<int>("endCol"), out int end)
                             || end < start
                         )
                             return OrderedRefusal("invalid_range", "Literal range is outside the current source or reversed.");
-                        computed = ApplyTextEdits(
+                        computed = ApplyTextEditsCore(
                             fullPath,
                             relativePath,
                             name,
                             new JArray(edit),
                             ComputeSha256(source),
-                            sourceBuffer: source,
-                            computeOnly: true
+                            null,
+                            null,
+                            false,
+                            source,
+                            true,
+                            positions
                         );
                     }
                     else
@@ -1619,44 +1650,73 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static bool TryIndexFromLineCol(string text, int line1, int col1, out int index)
+        private static string AssembleEdits(string original, IEnumerable<(int start, int length, string text)> ordered)
         {
-            // 1-based line/col to absolute index (0-based), col positions are counted in code points
-            int line = 1,
-                col = 1;
-            for (int i = 0; i <= text.Length; i++)
+            var result = new StringBuilder(original.Length);
+            int cursor = 0;
+            foreach (var edit in ordered)
             {
-                if (line == line1 && col == col1)
-                {
-                    index = i;
-                    return true;
-                }
-                if (i == text.Length)
-                    break;
-                char c = text[i];
-                if (c == '\r')
-                {
-                    // Treat CRLF as a single newline; skip the LF if present
-                    if (i + 1 < text.Length && text[i + 1] == '\n')
-                        i++;
-                    line++;
-                    col = 1;
-                }
-                else if (c == '\n')
-                {
-                    line++;
-                    col = 1;
-                }
-                else
-                {
-                    if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
-                        i++;
-                    col++;
-                }
+                result.Append(original, cursor, edit.start - cursor);
+                result.Append(edit.text);
+                cursor = edit.start + edit.length;
             }
-            index = -1;
-            return false;
+            return result.Append(original, cursor, original.Length - cursor).ToString();
         }
+
+        // Index only the part of the input needed so far. Sampling complete Unicode
+        // and newline boundaries avoids an entry per line on newline-heavy sources.
+        internal sealed class TextPositions
+        {
+            private readonly string text;
+            private readonly List<(int line, int column, int offset)> starts = new() { (1, 1, 0) };
+
+            internal TextPositions(string text) => this.text = text;
+
+            internal bool TryGet(int line1, int col1, out int index)
+            {
+                int lo = 0,
+                    hi = starts.Count;
+                while (lo + 1 < hi)
+                {
+                    int mid = lo + (hi - lo) / 2;
+                    var marker = starts[mid];
+                    if (marker.line < line1 || (marker.line == line1 && marker.column <= col1))
+                        lo = mid;
+                    else
+                        hi = mid;
+                }
+                var (line, column, i) = starts[lo];
+                int next = starts[starts.Count - 1].offset + 512;
+                while (line < line1 || (line == line1 && column < col1))
+                {
+                    if (i == text.Length)
+                        break;
+                    char c = text[i++];
+                    if (c == '\r' || c == '\n')
+                    {
+                        if (c == '\r' && i < text.Length && text[i] == '\n')
+                            i++;
+                        line++;
+                        column = 1;
+                    }
+                    else
+                    {
+                        if (char.IsHighSurrogate(c) && i < text.Length && char.IsLowSurrogate(text[i]))
+                            i++;
+                        column++;
+                    }
+                    if (i >= next)
+                    {
+                        starts.Add((line, column, i));
+                        next = i + 512;
+                    }
+                }
+                index = line == line1 && column == col1 ? i : -1;
+                return index >= 0;
+            }
+        }
+
+        private static bool TryIndexFromLineCol(string text, int line1, int col1, out int index) => new TextPositions(text).TryGet(line1, col1, out index);
 
         private static string ComputeSha256(string contents)
         {
@@ -2289,10 +2349,11 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static ErrorResponse ValidateStructuredEdits(JArray edits, string path)
+        private static ErrorResponse ValidateStructuredEdits(JArray edits, string path, AnchorSearch anchors = null)
         {
             if (edits == null || edits.Count == 0)
                 return new ErrorResponse("invalid_edit", "No structured edits provided.");
+            anchors ??= new AnchorSearch(true);
             foreach (var token in edits)
             {
                 if (token is not JObject edit)
@@ -2388,7 +2449,11 @@ namespace MCPForUnity.Editor.Tools
                             return new ErrorResponse("invalid_edit", $"{mode} requires 'anchor' (regex).");
                         try
                         {
-                            _ = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                            anchors.Prepare(anchor);
+                        }
+                        catch (TimeoutException ex)
+                        {
+                            return new ErrorResponse("invalid_edit", ex.Message);
                         }
                         catch (ArgumentException ex)
                         {
@@ -2421,7 +2486,10 @@ namespace MCPForUnity.Editor.Tools
             string defaultNamespace = null
         )
         {
-            var editError = ValidateStructuredEdits(edits, relativePath);
+            string applyMode = (options?.Value<string>("applyMode") ?? options?.Value<string>("apply_mode"))?.ToLowerInvariant();
+            bool applySequentially = applyMode == "sequential";
+            var anchors = new AnchorSearch(applySequentially);
+            var editError = ValidateStructuredEdits(edits, relativePath, anchors);
             if (editError != null)
                 return editError;
             if (!File.Exists(fullPath))
@@ -2481,8 +2549,6 @@ namespace MCPForUnity.Editor.Tools
 
                 // Apply mode: atomic (default) computes all spans against original and applies together.
                 // Sequential applies each edit immediately to the current working text (useful for dependent edits).
-                string applyMode = options?["applyMode"]?.ToString()?.ToLowerInvariant();
-                bool applySequentially = applyMode == "sequential";
 
                 foreach (var e in edits)
                 {
@@ -2758,13 +2824,9 @@ namespace MCPForUnity.Editor.Tools
 
                             try
                             {
-                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
-                                var allMatches = rx.Matches(working);
-                                if (allMatches.Count == 0)
-                                    return new ErrorResponse($"anchor_insert: anchor not found: {anchor}");
-                                var m = FindBestAnchorMatch(allMatches, working, anchor);
+                                var m = anchors.Find(working, anchor);
                                 if (m == null)
-                                    return new ErrorResponse($"anchor_insert: anchor not found (filtered): {anchor}");
+                                    return new ErrorResponse($"anchor_insert: anchor not found: {anchor}");
                                 int insAt = position == "after" ? m.Index + m.Length : m.Index;
                                 string norm = text;
                                 if (applySequentially)
@@ -2791,13 +2853,9 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse("anchor_delete requires 'anchor' (regex).");
                             try
                             {
-                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
-                                var allDelMatches = rx.Matches(working);
-                                if (allDelMatches.Count == 0)
-                                    return new ErrorResponse($"anchor_delete: anchor not found: {anchor}");
-                                var m = FindBestAnchorMatch(allDelMatches, working, anchor);
+                                var m = anchors.Find(working, anchor);
                                 if (m == null)
-                                    return new ErrorResponse($"anchor_delete: anchor not found (filtered): {anchor}");
+                                    return new ErrorResponse($"anchor_delete: anchor not found: {anchor}");
                                 int delAt = m.Index;
                                 int delLen = m.Length;
                                 if (applySequentially)
@@ -2825,13 +2883,9 @@ namespace MCPForUnity.Editor.Tools
                                 return new ErrorResponse("anchor_replace requires 'anchor' (regex).");
                             try
                             {
-                                var rx = new Regex(CrLineAnchors(anchor), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
-                                var allReplMatches = rx.Matches(working);
-                                if (allReplMatches.Count == 0)
-                                    return new ErrorResponse($"anchor_replace: anchor not found: {anchor}");
-                                var m = FindBestAnchorMatch(allReplMatches, working, anchor);
+                                var m = anchors.Find(working, anchor);
                                 if (m == null)
-                                    return new ErrorResponse($"anchor_replace: anchor not found (filtered): {anchor}");
+                                    return new ErrorResponse($"anchor_replace: anchor not found: {anchor}");
                                 int at = m.Index;
                                 int len = m.Length;
                                 string norm = replacement;
@@ -2893,14 +2947,7 @@ namespace MCPForUnity.Editor.Tools
                     }
 
                     // Same tie order as ApplyTextEdits: equal-position inserts read in request order.
-                    var applyOrder = replacements
-                        .Select((replacement, index) => (replacement, index))
-                        .OrderByDescending(item => item.replacement.start)
-                        .ThenByDescending(item => item.replacement.length > 0)
-                        .ThenByDescending(item => item.index)
-                        .Select(item => item.replacement);
-                    foreach (var r in applyOrder)
-                        working = working.Remove(r.start, r.length).Insert(r.start, r.text);
+                    working = AssembleEdits(working, replacements.OrderBy(item => item.start).ThenBy(item => item.length > 0));
                     appliedCount = replacements.Count;
                 }
 
@@ -4025,31 +4072,135 @@ namespace MCPForUnity.Editor.Tools
             return output.ToString();
         }
 
-        /// <summary>
-        /// Given multiple regex matches in C# source, pick the best one for
-        /// anchor-based insertions.  For closing-brace patterns, uses actual
-        /// brace-depth analysis to prefer the outermost (class-level) brace.
-        /// Otherwise, returns the last match.
-        /// </summary>
-        private static Match FindBestAnchorMatch(MatchCollection matches, string text, string pattern)
+        internal sealed class AnchorSearch
         {
-            if (matches.Count == 0)
-                return null;
-            if (matches.Count == 1)
-                return matches[0];
+            private readonly Dictionary<string, Match> fixedMatches;
+            private readonly System.Diagnostics.Stopwatch elapsed = new();
+            private long remaining;
+            private string previousPattern;
+            private Regex previousRegex;
+            private readonly Func<bool> timeoutForTests;
 
-            bool isClosingBracePattern = pattern.Contains("}") && (pattern.Contains("$") || pattern.EndsWith(@"\s*"));
-
-            if (isClosingBracePattern)
+            internal AnchorSearch(bool sequential, long scanBudget = 128L * 1024 * 1024, Func<bool> timeoutForTests = null)
             {
-                // Compute brace depth at each match's '}' position using CSharpLexer
-                Match best = null;
-                int bestDepth = int.MaxValue;
-                int bestPos = -1;
+                this.timeoutForTests = timeoutForTests;
+                remaining = scanBudget;
+                if (!sequential)
+                    fixedMatches = new Dictionary<string, Match>(StringComparer.Ordinal);
+            }
 
-                // Single-pass: scan text and record depth at every '}' in real code
-                var depthMap = new Dictionary<int, int>();
-                int depth = 0;
+            private void Check()
+            {
+                if (remaining < 0 || elapsed.Elapsed.TotalSeconds >= 10 || timeoutForTests?.Invoke() == true)
+                    throw new TimeoutException("Anchor search budget exceeded. Split the edit or narrow its anchors.");
+            }
+
+            internal Regex Prepare(string pattern)
+            {
+                elapsed.Start();
+                try
+                {
+                    Check();
+                    if (previousPattern != pattern)
+                    {
+                        previousRegex = new Regex(CrLineAnchors(pattern), RegexOptions.Multiline, TimeSpan.FromSeconds(2));
+                        previousPattern = pattern;
+                    }
+                    Check();
+                    return previousRegex;
+                }
+                finally
+                {
+                    elapsed.Stop();
+                }
+            }
+
+            internal Match Find(string text, string pattern)
+            {
+                if (fixedMatches != null && fixedMatches.TryGetValue(pattern, out Match cached))
+                    return cached;
+                var regex = Prepare(pattern);
+                elapsed.Start();
+                try
+                {
+                    remaining -= text.Length;
+                    Check();
+                    Match result = FindBestAnchorMatch(regex, text, pattern);
+                    Check();
+                    if (fixedMatches != null)
+                        fixedMatches[pattern] = result;
+                    return result;
+                }
+                finally
+                {
+                    elapsed.Stop();
+                }
+            }
+
+            private Match FindBestAnchorMatch(Regex regex, string text, string pattern)
+            {
+                // Plain end-of-line braces need no Match object per method. Score
+                // actual code candidates and ask the regex for the chosen span only.
+                if (pattern == "}$" || pattern == @"\}$")
+                    return LineEndBrace(regex, text);
+                bool closing = pattern.Contains("}") && (pattern.Contains("$") || pattern.EndsWith(@"\s*"));
+                Match last = null,
+                    best = null;
+                int depth = 0,
+                    bestDepth = int.MaxValue,
+                    count = 0;
+                var lexer = new CSharpLexer(text);
+                for (var match = regex.Match(text); match.Success; match = match.NextMatch())
+                {
+                    last = match;
+                    count++;
+                    Check();
+                    if (!closing)
+                        continue;
+                    int brace = text.IndexOf('}', match.Index, match.Length);
+                    if (brace < 0)
+                        continue;
+                    // Match positions are ordered. Advance one lexer only as far as
+                    // the first brace in each match, ignoring strings and comments.
+                    while (lexer.Position <= brace && lexer.Advance(out char c))
+                    {
+                        if (lexer.InNonCode)
+                            continue;
+                        if (c == '{')
+                            depth++;
+                        else if (c == '}')
+                        {
+                            if (lexer.Position - 1 == brace && depth <= bestDepth)
+                            {
+                                best = match;
+                                bestDepth = depth;
+                            }
+                            depth = Math.Max(0, depth - 1);
+                        }
+                    }
+                }
+                return closing && count > 1 ? best : last;
+            }
+
+            private Match LineEndBrace(Regex regex, string text)
+            {
+                int single = -1;
+                for (int pos = text.IndexOf('}'); pos >= 0; pos = text.IndexOf('}', pos + 1))
+                {
+                    if (pos + 1 < text.Length && text[pos + 1] != '\r' && text[pos + 1] != '\n')
+                        continue;
+                    if (single >= 0)
+                    {
+                        single = -2;
+                        break;
+                    }
+                    single = pos;
+                }
+                if (single != -2)
+                    return single < 0 ? null : regex.Match(text, single);
+                int best = -1,
+                    depth = 0,
+                    bestDepth = int.MaxValue;
                 var lexer = new CSharpLexer(text);
                 while (lexer.Advance(out char c))
                 {
@@ -4059,41 +4210,16 @@ namespace MCPForUnity.Editor.Tools
                         depth++;
                     else if (c == '}')
                     {
-                        depthMap[lexer.Position - 1] = depth;
+                        if (depth <= bestDepth && (lexer.Position == text.Length || text[lexer.Position] == '\n' || text[lexer.Position] == '\r'))
+                        {
+                            bestDepth = depth;
+                            best = lexer.Position - 1;
+                        }
                         depth = Math.Max(0, depth - 1);
                     }
                 }
-
-                foreach (Match m in matches)
-                {
-                    // Find the '}' within the match span
-                    int bracePos = -1;
-                    for (int k = m.Index; k < m.Index + m.Length && k < text.Length; k++)
-                    {
-                        if (text[k] == '}')
-                        {
-                            bracePos = k;
-                            break;
-                        }
-                    }
-                    if (bracePos < 0)
-                        continue;
-                    if (!depthMap.TryGetValue(bracePos, out int d))
-                        continue; // in string/comment
-
-                    // Prefer shallowest depth, then latest position
-                    if (d < bestDepth || (d == bestDepth && bracePos > bestPos))
-                    {
-                        bestDepth = d;
-                        bestPos = bracePos;
-                        best = m;
-                    }
-                }
-                return best ?? matches[matches.Count - 1];
+                return best < 0 ? null : regex.Match(text, best);
             }
-
-            // Default: prefer last match
-            return matches[matches.Count - 1];
         }
 
         /// <summary>

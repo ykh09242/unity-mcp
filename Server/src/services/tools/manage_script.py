@@ -1,4 +1,6 @@
 import base64
+from array import array
+from bisect import bisect_left, bisect_right
 import logging
 import posixpath
 import re
@@ -91,6 +93,10 @@ def _normalize_script_options(options: dict[str, Any] | None) -> dict[str, Any]:
         value = parsed.get(field)
         if value is not None and not isinstance(value, str):
             raise ValueError(f"Script option '{field}' must be a string or null")
+    if "apply_mode" in parsed:
+        if "applyMode" in parsed and parsed["applyMode"] != parsed["apply_mode"]:
+            raise ValueError("Conflicting applyMode and apply_mode values")
+        parsed["applyMode"] = parsed.pop("apply_mode")
     for field in ("preview", "debug_preview", "force_sentinel_reload"):
         if field in parsed:
             parsed[field] = coerce_bool(parsed[field], default=False)
@@ -177,7 +183,9 @@ def _validate_text_edit_shape(edit: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
-def _lsp_position_to_line_col(lines: list[str], position: dict[str, int]) -> tuple[int, int]:
+def _lsp_position_to_line_col(
+    lines: list[str], position: dict[str, int], surrogates: dict | None = None
+) -> tuple[int, int]:
     """Convert default LSP UTF-16 offsets to Unity's 1-based codepoint columns."""
     if not isinstance(position, dict):
         raise ValueError("LSP position must contain line and character offsets")
@@ -186,15 +194,25 @@ def _lsp_position_to_line_col(lines: list[str], position: dict[str, int]) -> tup
     if line < 0 or line >= len(lines) or character < 0:
         raise ValueError("LSP position is outside the document")
     text = lines[line].removesuffix("\r")
-    units = 0
-    for column, char in enumerate(text):
-        if units == character:
-            return line + 1, column + 1
-        units += 2 if ord(char) > 0xFFFF else 1
-        if units > character:
-            raise ValueError("LSP position splits a UTF-16 surrogate pair")
-    # LSP offsets beyond the line end are clamped to that end.
-    return line + 1, len(text) + 1
+    if text.isascii():
+        return line + 1, min(character, len(text)) + 1
+    # Index only the second UTF-16 units of astral characters. Scope this
+    # cache to one immutable buffer, even when the caller edits sequentially.
+    offsets = surrogates.get(line) if surrogates is not None else None
+    if offsets is None:
+        offsets = array(
+            "I",
+            (
+                match.start() + i + 1
+                for i, match in enumerate(re.finditer(r"[\U00010000-\U0010ffff]", text))
+            ),
+        )
+        if surrogates is not None:
+            surrogates[line] = offsets
+    before = bisect_left(offsets, character)
+    if before < len(offsets) and offsets[before] == character:
+        raise ValueError("LSP position splits a UTF-16 surrogate pair")
+    return line + 1, min(character - before, len(text)) + 1
 
 
 def _split_uri(uri: str, *, mutation: bool = False) -> tuple[str, str]:
@@ -393,14 +411,15 @@ async def apply_text_edits(
         def line_col_from_index(idx: int) -> tuple[int, int]:
             if not isinstance(contents, str) or idx < 0 or idx > len(contents):
                 raise ValueError("Text edit index is outside the document")
-            for line in range(len(line_starts) - 1, -1, -1):
-                if idx >= line_starts[line]:
-                    column = idx - line_starts[line]
-                    if column > len(source_lines[line]):
-                        raise ValueError("Text edit index is inside a CRLF newline")
-                    return line + 1, column + 1
-            raise ValueError("Text edit index is outside the document")
+            line = bisect_right(line_starts, idx) - 1
+            if line < 0:
+                raise ValueError("Text edit index is outside the document")
+            column = idx - line_starts[line]
+            if column > len(source_lines[line]):
+                raise ValueError("Text edit index is inside a CRLF newline")
+            return line + 1, column + 1
 
+        surrogates = {}
         for e in edits or []:
             e2 = dict(e)
             # Map text->newText if needed
@@ -435,8 +454,12 @@ async def apply_text_edits(
                 s = rng.get("start")
                 t = rng.get("end")
                 try:
-                    e2["startLine"], e2["startCol"] = _lsp_position_to_line_col(source_lines, s)
-                    e2["endLine"], e2["endCol"] = _lsp_position_to_line_col(source_lines, t)
+                    e2["startLine"], e2["startCol"] = _lsp_position_to_line_col(
+                        source_lines, s, surrogates
+                    )
+                    e2["endLine"], e2["endCol"] = _lsp_position_to_line_col(
+                        source_lines, t, surrogates
+                    )
                 except (ValueError, TypeError, OverflowError) as exc:
                     return {"success": False, "code": "invalid_range", "message": str(exc)}
                 e2.pop("range", None)

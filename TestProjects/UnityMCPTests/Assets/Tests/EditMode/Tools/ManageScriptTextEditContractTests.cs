@@ -336,6 +336,29 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(Original, File.ReadAllText(_path));
         }
 
+        [TestCase("apply_mode")]
+        [TestCase("applyMode")]
+        public void SequentialModeSpellingPreservesDependentAnchors(string mode)
+        {
+            var edits = new JArray(
+                new JObject
+                {
+                    ["op"] = "anchor_replace",
+                    ["anchor"] = "void A",
+                    ["text"] = "void First",
+                },
+                new JObject
+                {
+                    ["op"] = "anchor_replace",
+                    ["anchor"] = "void First",
+                    ["text"] = "void Second",
+                }
+            );
+            var response = Apply(edits, "edit", mode);
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(Original.Replace("void A", "void Second"), File.ReadAllText(_path));
+        }
+
         [Test]
         public void SamePositionInserts_FollowRequestOrderAroundReplacement()
         {
@@ -848,11 +871,14 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreSame(callbacks, EditorApplication.delayCall);
         }
 
-        private JObject Apply(JArray edits, string action = "apply_text_edits")
+        private JObject Apply(JArray edits, string action = "apply_text_edits", string mode = null)
         {
             string hash;
             using (var sha = SHA256.Create())
                 hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(Original))).Replace("-", string.Empty).ToLowerInvariant();
+            var options = new JObject { ["refresh"] = "deferred", ["validate"] = "syntax" };
+            if (mode != null)
+                options[mode] = "sequential";
             return JObject.FromObject(
                 ManageScript.HandleCommand(
                     new JObject
@@ -862,7 +888,7 @@ namespace MCPForUnityTests.Editor.Tools
                         ["path"] = _folder,
                         ["precondition_sha256"] = hash,
                         ["edits"] = edits,
-                        ["options"] = new JObject { ["refresh"] = "deferred", ["validate"] = "syntax" },
+                        ["options"] = options,
                     }
                 )
             );
@@ -871,6 +897,42 @@ namespace MCPForUnityTests.Editor.Tools
 
     public class ManageScriptUnicodeColumnTests
     {
+        [Test]
+        public void IndexedPositionsKeepMixedBoundariesDuringReverseReads()
+        {
+            var positions = new ManageScript.TextPositions(new string('x', 511) + "😀\r\n" + new string('y', 511) + "\r\nβ\rz\n");
+            Assert.IsTrue(positions.TryGet(5, 1, out var end));
+            Assert.AreEqual(1032, end);
+            Assert.IsTrue(positions.TryGet(1, 513, out var first));
+            Assert.AreEqual(513, first);
+            Assert.IsTrue(positions.TryGet(3, 2, out var third));
+            Assert.AreEqual(1029, third);
+            Assert.IsFalse(positions.TryGet(1, 514, out _));
+        }
+
+        [Test]
+        public void AnchorsPreferLatestShallowCodeBraceWithBoundedSequentialWork()
+        {
+            string source = "class A {}\nclass B {\n void M() {}\n}\n// }\n";
+            var fixedSearch = new ManageScript.AnchorSearch(false, source.Length);
+            var chosen = fixedSearch.Find(source, "}$");
+            Assert.AreEqual(source.IndexOf("}\n//", StringComparison.Ordinal), chosen.Index);
+            Assert.AreSame(chosen, fixedSearch.Find(source, "}$"));
+            var sequential = new ManageScript.AnchorSearch(true, source.Length);
+            Assert.AreEqual(chosen.Index, sequential.Find(source, "}$").Index);
+            Assert.Throws<TimeoutException>(() => sequential.Find(source, "}$"));
+            foreach (string anchor in new[] { "}$", @"\}$", @"[}]$" })
+            {
+                Assert.IsNull(new ManageScript.AnchorSearch(true).Find("class C { } // end\r\n// }\r\n// }\r", anchor));
+                Assert.AreEqual(3, new ManageScript.AnchorSearch(true).Find("// }\n", anchor).Index);
+                Assert.AreEqual(9, new ManageScript.AnchorSearch(true).Find("class C {}\r\n// }\r", anchor).Index);
+            }
+            int checks = 0;
+            var budget = new ManageScript.AnchorSearch(true, 10000, () => ++checks > 7);
+            Assert.Throws<TimeoutException>(() => budget.Find("aaaaaaaaaaaa", "a"));
+            Assert.AreEqual(8, checks);
+        }
+
         [TestCase("😀x", 1, 1, 0)]
         [TestCase("😀x", 1, 2, 2)]
         [TestCase("😀x", 1, 3, 3)]
