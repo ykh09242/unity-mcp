@@ -240,6 +240,7 @@ async def test_bound_queue_refusal_settles_only_the_current_native_child(
                 "source_freshness": {
                     "schema": "unity-mcp/source_freshness@1",
                     "status": "changed",
+                    "reason": "inputs_changed",
                     "project_id": "p",
                     "session_id": "s",
                     "coverage": {"complete": True},

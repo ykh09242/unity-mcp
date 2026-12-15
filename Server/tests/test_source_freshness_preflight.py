@@ -335,6 +335,7 @@ async def test_pre_dispatch_refusal_does_not_claim_a_compile_id(transport, monke
 @pytest.mark.parametrize(
     "status,reason",
     [
+        ("changed", None),
         ("compile_failed", None),
         ("compile_failed", "unsupported"),
         ("unavailable", None),
