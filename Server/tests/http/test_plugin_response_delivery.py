@@ -214,6 +214,121 @@ async def remote_delivery(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "sse"])
+async def test_idle_sdk_session_does_not_accumulate_previous_large_exchanges(
+    remote_delivery, transport
+):
+    import gc
+    from mcp.shared.message import SessionMessage
+    from main import UnityMCP
+
+    server = UnityMCP("idle-delivery")
+    server.add_middleware(ResponseLimitMiddleware())
+
+    @server.tool
+    async def preview(data: str) -> dict:
+        return {"preview": "Z" * len(data)}
+
+    app = server.http_app(transport=transport, json_response=True)
+    stream = listener = None
+
+    def retained():
+        gc.collect()
+        return {
+            getattr(item.message, "id", None)
+            for item in gc.get_objects()
+            if type(item) is SessionMessage
+        }
+
+    try:
+        async with app.router.lifespan_context(app):
+            path = "/mcp"
+            headers = []
+            if transport == "sse":
+                stream = Wire(app, "GET", "/sse")
+                listener = asyncio.create_task(stream.run())
+                path = (
+                    (await stream.until_body(b"event: endpoint"))
+                    .decode()
+                    .split("data: ", 1)[1]
+                    .splitlines()[0]
+                )
+
+            init = Wire(
+                app,
+                "POST",
+                path,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "idle", "version": "1"},
+                    },
+                },
+            )
+            await asyncio.wait_for(init.run(), watchdog_timeout())
+            if stream is None:
+                start = next(
+                    message for message in init.sent if message["type"] == "http.response.start"
+                )
+                headers = [
+                    (b"mcp-session-id", dict(start["headers"])[b"mcp-session-id"]),
+                    (b"mcp-protocol-version", b"2025-03-26"),
+                ]
+            else:
+                await stream.until_body(b'"id":1')
+            ready = Wire(
+                app,
+                "POST",
+                path,
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers,
+            )
+            await asyncio.wait_for(ready.run(), watchdog_timeout())
+
+            async def exchange(identity, size):
+                msg = Wire(
+                    app,
+                    "POST",
+                    path,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": identity,
+                        "method": "tools/call",
+                        "params": {"name": "preview", "arguments": {"data": "B" * size}},
+                    },
+                    headers,
+                )
+                await asyncio.wait_for(msg.run(), watchdog_timeout())
+                if stream is not None:
+                    await stream.until_body(f'"id":{identity}'.encode())
+                channel = stream or msg
+                assert b"Z" * size in b"".join(r.get("body", b"") for r in channel.sent)
+                channel.sent.clear()
+
+            await exchange(71001, 256 * 1024)
+            await exchange(71002, 256 * 1024)
+            await exchange(71003, 8)
+            # The SDK may retain the last exchange while idle. Earlier
+            # ones must be collectible without disconnecting the client.
+            await asyncio.sleep(0)
+            assert retained().isdisjoint({71001, 71002})
+            assert not _http_response_owners
+            if stream is not None:
+                stream.disconnect.set()
+                await asyncio.wait_for(listener, watchdog_timeout())
+    finally:
+        if listener is not None and not listener.done():
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert retained().isdisjoint({71001, 71002, 71003})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "transport,cancel",
     [(mode, stop) for mode in ("http", "sse") for stop in (False, True)]
