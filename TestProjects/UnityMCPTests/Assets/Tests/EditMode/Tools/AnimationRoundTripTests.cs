@@ -22,6 +22,53 @@ namespace MCPForUnityTests.Editor.Tools
         private readonly EditorCurveBinding y = EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalPosition.y");
         private readonly EditorCurveBinding sprites = EditorCurveBinding.PPtrCurve("", typeof(SpriteRenderer), "m_Sprite");
 
+        [TestCase("clip_replace_curve", false)]
+        [TestCase("clip_delete_curve", true)]
+        public void CurveEditDoesNotUndoOrPublishSiblingCallback(string action, bool touchFile)
+        {
+            var sibling = new AnimationClip { name = "Sibling" };
+            AssetDatabase.AddObjectToAsset(sibling, clipPath);
+            EditorUtility.SetDirty(clip);
+            AssetDatabase.SaveAssetIfDirty(clip);
+            var page = Data(Send("clip_get_curves", new JObject { ["clip_file_id"] = Id(clip) }, clipPath));
+            var row = ((JArray)page["curves"]).Single(c => (string)c["property"] == x.propertyName);
+            var p = new JObject
+            {
+                ["clip_file_id"] = Id(clip),
+                ["binding_id"] = row["binding_id"],
+                ["expected_revision"] = page["revision"],
+            };
+            if (action == "clip_replace_curve")
+                p["keys"] = new JArray(new JObject { ["time"] = 0, ["value"] = 7 });
+            bool hit = false;
+            AnimationUtility.OnCurveWasModified callback = (changed, b, m) =>
+            {
+                if (changed != clip || hit)
+                    return;
+                hit = true;
+                Undo.RegisterCompleteObjectUndo(sibling, "Unrelated edit");
+                sibling.name = "UnsavedSibling";
+                EditorUtility.SetDirty(sibling);
+                if (touchFile)
+                    File.AppendAllText(clipPath, "\n");
+            };
+            AnimationUtility.onCurveWasModified += callback;
+            try
+            {
+                var response = Send(action, p, clipPath);
+                Assert.IsTrue(hit, response.ToString());
+                Assert.IsFalse((bool)response["success"]);
+                Assert.AreEqual("UnsavedSibling", sibling.name);
+                Assert.IsTrue(EditorUtility.IsDirty(sibling));
+                StringAssert.DoesNotContain("UnsavedSibling", File.ReadAllText(clipPath));
+            }
+            finally
+            {
+                AnimationUtility.onCurveWasModified -= callback;
+                Undo.ClearUndo(sibling);
+            }
+        }
+
         [SetUp]
         public void SetUp()
         {

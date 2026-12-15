@@ -50,10 +50,13 @@ namespace MCPForUnity.Editor.Tools.Animation
                 AnimationUtility.SetAnimationClipSettings(clip, settings);
 
                 AssetPathUtility.GetFullAssetPath(clipPath);
+                if (AssetPathUtility.IsAssetDestinationOccupied(clipPath))
+                    return new { success = false, message = $"The clip destination '{clipPath}' became occupied." };
                 AssetDatabase.CreateAsset(clip, clipPath);
                 if (!EditorUtility.IsPersistent(clip))
                     return new { success = false, message = $"Failed to create AnimationClip at '{clipPath}'." };
 
+                var checkBeforeSave = AssetPathUtility.CheckBeforeSave(clip);
                 // Set m_WrapMode via SerializedObject — clip.wrapMode is a runtime property
                 // that doesn't serialize to m_WrapMode, so we set it directly for the legacy system
                 if (loop)
@@ -67,6 +70,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                     }
                 }
 
+                if (checkBeforeSave() is string conflict)
+                    throw new ArgumentException(conflict);
                 AssetDatabase.SaveAssetIfDirty(clip);
                 folders.Complete();
 
@@ -217,10 +222,13 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             // Use AnimationUtility.SetEditorCurve instead of clip.SetCurve to avoid
             // marking the clip as legacy — legacy clips cannot be used in Mecanim BlendTrees.
+            var checkBeforeSave = AssetPathUtility.CheckBeforeSave(clip);
             AssetPathUtility.GetFullAssetPath(clipPath);
             Undo.RecordObject(clip, append ? "Add Animation Curve" : "Set Animation Curve");
             AnimationUtility.SetEditorCurve(clip, binding, curve);
             EditorUtility.SetDirty(clip);
+            if (checkBeforeSave() is string conflict)
+                throw new ArgumentException(conflict);
             AssetDatabase.SaveAssetIfDirty(clip);
 
             string verb = append ? "Added" : "Set";
@@ -318,6 +326,7 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             // Use AnimationUtility.SetEditorCurve instead of clip.SetCurve to avoid
             // marking the clip as legacy — legacy clips cannot be used in Mecanim BlendTrees.
+            var checkBeforeSave = AssetPathUtility.CheckBeforeSave(clip);
             AssetPathUtility.GetFullAssetPath(clipPath);
             Undo.RecordObject(clip, "Set Vector Curve");
             var bindingX = EditorCurveBinding.FloatCurve(relativePath, componentType, property + suffixes[0]);
@@ -327,6 +336,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             AnimationUtility.SetEditorCurve(clip, bindingY, new AnimationCurve(yKeys.ToArray()));
             AnimationUtility.SetEditorCurve(clip, bindingZ, new AnimationCurve(zKeys.ToArray()));
             EditorUtility.SetDirty(clip);
+            if (checkBeforeSave() is string conflict)
+                throw new ArgumentException(conflict);
             AssetDatabase.SaveAssetIfDirty(clip);
 
             return new
@@ -606,8 +617,11 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             if (so.hasModifiedProperties)
             {
+                var checkBeforeSave = AssetPathUtility.CheckBeforeSave(clip);
                 AnimationAssetAccess.RequireWritableClip(path, clip);
                 so.ApplyModifiedProperties();
+                if (checkBeforeSave() is string conflict)
+                    throw new ArgumentException(conflict);
                 AssetDatabase.SaveAssetIfDirty(clip);
             }
         }
@@ -752,11 +766,14 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             var events = AnimationUtility.GetAnimationEvents(clip).ToList();
             events.Add(animEvent);
+            var checkBeforeSave = AssetPathUtility.CheckBeforeSave(clip);
             AssetPathUtility.GetFullAssetPath(clipPath);
             Undo.RecordObject(clip, "Add Animation Event");
             AnimationUtility.SetAnimationEvents(clip, events.ToArray());
 
             EditorUtility.SetDirty(clip);
+            if (checkBeforeSave() is string conflict)
+                throw new ArgumentException(conflict);
             AssetDatabase.SaveAssetIfDirty(clip);
 
             return new
@@ -820,10 +837,13 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (removedCount == 0)
                 return new { success = false, message = "No matching events found to remove" };
 
+            var checkBeforeSave = AssetPathUtility.CheckBeforeSave(clip);
             AssetPathUtility.GetFullAssetPath(clipPath);
             Undo.RecordObject(clip, "Remove Animation Event");
             AnimationUtility.SetAnimationEvents(clip, events.ToArray());
             EditorUtility.SetDirty(clip);
+            if (checkBeforeSave() is string conflict)
+                throw new ArgumentException(conflict);
             AssetDatabase.SaveAssetIfDirty(clip);
 
             return new

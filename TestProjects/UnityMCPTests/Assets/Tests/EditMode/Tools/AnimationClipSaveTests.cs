@@ -153,5 +153,59 @@ namespace MCPForUnityTests.Editor.Tools
             var curve = AnimationUtility.GetEditorCurve(clip, binding);
             return curve == null ? new JArray() : new JArray(curve.keys.Select(k => new JArray(k.time, k.value)));
         }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CurveCallbackCannotPublishSiblingEdit(bool change)
+        {
+            string path = Folder + "/Selected.anim";
+            var a = new AnimationClip { name = "Selected" };
+            var b = new AnimationClip { name = "Sibling" };
+            AssetDatabase.CreateAsset(a, path);
+            AssetDatabase.AddObjectToAsset(b, path);
+            SetManualCurve(b, 4);
+            AssetDatabase.SaveAssetIfDirty(a);
+            int hits = 0;
+            AnimationUtility.OnCurveWasModified cb = (clip, binding, mode) =>
+            {
+                if (clip != a)
+                    return;
+                hits++;
+                if (change)
+                {
+                    b.name = "PeerUnsaved";
+                    EditorUtility.SetDirty(b);
+                }
+            };
+            AnimationUtility.onCurveWasModified += cb;
+            JObject response;
+            try
+            {
+                response = JObject.FromObject(
+                    ManageAnimation.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "clip_add_curve",
+                            ["clip_path"] = path,
+                            ["clip_file_id"] = Identity(a).Split(':')[1],
+                            ["relative_path"] = "Requested",
+                            ["property_path"] = "m_LocalScale.x",
+                            ["keys"] = new JArray(new JArray(0f, 5f), new JArray(1f, 7f)),
+                        }
+                    )
+                );
+            }
+            finally
+            {
+                AnimationUtility.onCurveWasModified -= cb;
+            }
+            bool dirty = EditorUtility.IsDirty(b);
+            string copy = ReadDiskCopy(path);
+            var disk = AssetDatabase.LoadAllAssetsAtPath(copy).OfType<AnimationClip>().Single(x => Identity(x).Split(':')[1] == Identity(b).Split(':')[1]);
+            Assert.Greater(hits, 0);
+            Assert.AreEqual(!change, (bool)response["success"], response.ToString());
+            Assert.AreEqual(change, dirty);
+            Assert.AreEqual("Sibling", disk.name);
+        }
     }
 }

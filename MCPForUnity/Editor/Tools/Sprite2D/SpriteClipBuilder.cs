@@ -91,6 +91,10 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 if (!SpriteClipDefinition.IsWritable(clipName, clipPath, overwrite, diagnostics))
                     continue;
 
+                var existing = AssetDatabase.LoadMainAssetAtPath(clipPath);
+                string destination = AssetPathUtility.GetFullAssetPath(clipPath);
+                string Version(string file) => File.Exists(file) ? AtomicAssetFile.DigestFile(file) : null;
+                var version = (Version(destination), Version(destination + ".meta"));
                 var clip = new AnimationClip();
                 try
                 {
@@ -115,6 +119,22 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     settings.loopTime = loop;
                     AnimationUtility.SetAnimationClipSettings(clip, settings);
 
+                    // Curve and settings callbacks may have changed the destination since preflight.
+                    if (
+                        version != (Version(destination), Version(destination + ".meta"))
+                        || existing != AssetDatabase.LoadMainAssetAtPath(clipPath)
+                        || (existing != null && AssetPathUtility.PendingAssetEdits(existing) != null)
+                    )
+                    {
+                        diagnostics.AddWarning(
+                            "CLIP_DESTINATION_CONFLICT",
+                            $"Clip '{clipName}': changed or unsaved destination - skipped.",
+                            "Review the destination before retrying."
+                        );
+                        continue;
+                    }
+                    if (!SpriteClipDefinition.IsWritable(clipName, clipPath, overwrite, diagnostics))
+                        continue;
                     // CreateAsset replaces an existing asset itself; deleting first left nothing at
                     // the path when the replacement failed to be written. Reference equality, not a
                     // null check: a failed replacement leaves the old asset loadable at the path.

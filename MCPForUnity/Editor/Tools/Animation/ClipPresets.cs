@@ -140,6 +140,8 @@ namespace MCPForUnity.Editor.Tools.Animation
 
                 folders.EnsureParentDirectory(clipPath);
                 AssetPathUtility.GetFullAssetPath(clipPath);
+                if (AssetPathUtility.IsAssetDestinationOccupied(clipPath))
+                    return new { success = false, message = $"The clip destination '{clipPath}' became occupied." };
                 AssetDatabase.CreateAsset(clip, clipPath);
                 if (!EditorUtility.IsPersistent(clip))
                     return new { success = false, message = $"Failed to create AnimationClip at '{clipPath}'." };

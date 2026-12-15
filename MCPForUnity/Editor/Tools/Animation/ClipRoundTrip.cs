@@ -130,6 +130,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (staged)
                 AnimationAssetAccess.Expected(request, AnimationAssetAccess.Revision(path, assets));
             string savedDigest = null;
+            var checkBeforeSave = AssetPathUtility.CheckBeforeSave(clip);
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             string name = action == "delete_curve" ? "Delete Animation Curve" : "Replace Animation Curve";
@@ -144,6 +145,10 @@ namespace MCPForUnity.Editor.Tools.Animation
                 AnimationAssetAccess.Revision(path, assets, source);
                 if (AtomicAssetFile.DigestFile(fullPath) != originalDigest)
                     throw new ArgumentException("The clip file changed while preparing the edit. Read it again.");
+                if (checkBeforeSave() is string conflict)
+                {
+                    throw new ArgumentException(conflict);
+                }
                 try
                 {
                     AssetDatabase.SaveAssetIfDirty(clip);
@@ -174,6 +179,10 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 try
                 {
+                    // A callback can register an unrelated sibling in our Undo group.
+                    // Leave both edits visible instead of reverting the callback's work.
+                    if (checkBeforeSave() != null)
+                        throw new InvalidOperationException("Unsaved callback edits share the Undo group.");
                     Undo.RevertAllDownToGroup(group);
                     EditorUtility.ClearDirty(clip);
                     if (savedDigest != null && savedDigest != originalDigest)
