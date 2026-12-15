@@ -102,6 +102,9 @@ class VerificationIO:
         self.on_refresh = lambda _parameters: None
         self.impact_requested = False
         self.before_test_send = lambda: None
+        # Independent status reads can settle an interrupted child and evict the job
+        # before its parent is polled. Keep the original owner-bound witness.
+        self.analysis_witnesses = {}
 
     async def target(self, deadline=None):
         target = await capture_target(
@@ -261,16 +264,39 @@ class VerificationIO:
             service = ScriptQualityService()
             self.ctx.fastmcp._script_quality_service = service
         requested = options.get("job_id") if action in {"cancel", "status"} else None
-        witness = service.jobs.get(requested) if requested else None
+        witness = self.analysis_witnesses.get(requested) or service.jobs.get(requested)
+
+        def dispatched(identity):
+            if action in {"analyze", "capture_baseline"}:
+                self.analysis_witnesses[identity] = service.jobs[identity]
+            return on_dispatch(identity) if on_dispatch else None
+
         response = await asyncio.wait_for(
             service.execute(
-                self.ctx, action, options, on_dispatch=on_dispatch, expected_target=target
+                self.ctx,
+                action,
+                options,
+                on_dispatch=dispatched if on_dispatch else None,
+                expected_target=target,
             ),
             max(0, deadline - monotonic()),
         )
+        if (
+            requested
+            and witness is not None
+            and witness.owner == self.owner
+            and witness.terminal
+            and response.get("success") is True
+            and (response.get("data") or {}).get("state") == "unavailable"
+        ):
+            # Native history may be shorter than the locally witnessed terminal history.
+            response = service.error(
+                "analysis_expired_or_evicted",
+                "The previously settled child is no longer available.",
+            )
         if response.get("success") is False:
             identity = requested or response.get("job_id")
-            job = witness or service.jobs.get(identity)
+            job = witness or self.analysis_witnesses.get(identity) or service.jobs.get(identity)
             settled = job is not None and job.owner == self.owner and job.terminal
             response = {
                 **response,
@@ -315,10 +341,17 @@ class VerificationService:
             if preparation["ready"] or preparation.get("failed"):
                 return
             identity = preparation["baseline_id"]
+            if (job := preparation.get("baseline_job")) is not None and job.owner == io.owner:
+                io.analysis_witnesses[identity] = job
             baseline = await io.quality("status", {"job_id": identity}, deadline)
             data = baseline.get("data") or {}
             if baseline.get("success") is True and data.get("job_id") == identity:
-                if data.get("baseline_id") == identity:
+                if (
+                    data.get("baseline_id") == identity
+                    and data.get("terminal") is True
+                    and data.get("state") == "completed"
+                    and "result" in data
+                ):
                     preparation["ready"] = True
                 elif data.get("terminal") is True and data.get("state") in {
                     "completed",
@@ -326,7 +359,11 @@ class VerificationService:
                     "canceled",
                 }:
                     preparation.update(failed=True, state="incomplete")
-            elif baseline.get("code") == "analysis_expired_or_evicted":
+            elif (
+                baseline.get("code") in ("analysis_expired_or_evicted", "analysis_not_found")
+                and baseline.get("settled") is True
+                and baseline.get("settled_job_id") == identity
+            ):
                 preparation.update(failed=True, state="incomplete")
 
     async def reconcile_expired_baselines(self, io, deadline):
@@ -372,21 +409,19 @@ class VerificationService:
             if prepared.get("success") is not True:
                 return prepared
             preparation_id = prepared["data"]["preparation_id"]
-            result = await self.execute(
-                ctx,
-                "run",
-                {
-                    "preparation_id": preparation_id,
-                    "wait_seconds": wait_seconds,
-                },
-            )
-            if result.get("code") in {"verification_report_limit", "verification_capacity"}:
+            # Only an explicit preparation has a caller who can retry an unclaimed slot.
+            try:
+                return await self.execute(
+                    ctx,
+                    "run",
+                    {"preparation_id": preparation_id, "wait_seconds": wait_seconds},
+                )
+            finally:
                 preparation = self.preparations.get(preparation_id)
                 if preparation is not None and preparation["run_id"] is None:
                     baseline_job = preparation.get("baseline_job")
                     if baseline_job is None or baseline_job.terminal:
-                        self.preparations.pop(preparation_id)
-            return result
+                        self.preparations.pop(preparation_id, None)
         self.trim()
         instance = await get_unity_instance_from_context(ctx)
         lease = await require_credential_lease() if config.http_remote_hosted else None
@@ -659,6 +694,11 @@ class VerificationService:
         self.tasks[run_id] = asyncio.create_task(
             self._run(run_id, owner, runner, lease, timing, scheduled),
             context=detached,
+        )
+        # The finished task remains a wait handle. Drop its connection reference
+        # even when canceled before the coroutine executes its first instruction.
+        self.tasks[run_id].add_done_callback(
+            lambda _: local_project_context.set(None), context=detached
         )
         return run_id
 

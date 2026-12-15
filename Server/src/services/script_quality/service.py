@@ -28,7 +28,7 @@ class QualityJob:
     owner: tuple[str, str]
     instance: str | None
     action: str
-    options: dict[str, Any]
+    baseline_id: str | None
     created: float
     terminal: bool = False
     retained: bool = False
@@ -194,7 +194,9 @@ class ScriptQualityService:
                     str(error),
                     "The bounded evidence store has no capacity; settle outstanding jobs first.",
                 )
-            job = self.jobs[job_id] = QualityJob(owner, instance, action, parsed, monotonic())
+            job = self.jobs[job_id] = QualityJob(
+                owner, instance, action, parsed.get("baseline_id"), monotonic()
+            )
             if parsed.get("baseline_id"):
                 baseline = self.results.record(parsed["baseline_id"], owner, baseline=True)
                 if baseline is not None:
@@ -259,18 +261,32 @@ class ScriptQualityService:
             response = response.model_dump(exclude_none=True)
         if dispatch == "refused":
             return {**response, "job_id": job_id, "analysis_job_created": False}
-        if job_id is not None and isinstance(response, dict):
-            data = response.get("data")
-            if isinstance(data, dict) and response.get("success"):
-                if (
-                    data.get("job_id", job_id) != job_id
-                    or data.get("state") == "completed"
+        if job_id is not None:
+            data = response.get("data") if isinstance(response, dict) else None
+            success = response.get("success") if isinstance(response, dict) else None
+            identity = data.get("job_id", job_id) if isinstance(data, dict) else job_id
+            if (
+                type(success) is not bool
+                or identity != job_id
+                or response.get("job_id", job_id) != job_id
+                or success
+                and (
+                    not isinstance(data, dict)
+                    or not isinstance(data.get("state"), str)
+                    or ("terminal" in data and type(data["terminal"]) is not bool)
+                    or (data.get("state") == "completed" or data.get("terminal") is True)
                     and data.get("job_id") != job_id
-                ):
-                    return self.error(
+                )
+            ):
+                # An ambiguous start is recoverable only through the original local handle.
+                return {
+                    **self.error(
                         "analysis_result_inconsistent",
-                        "The native receipt names a different or missing job identity.",
-                    )
+                        "The native receipt is malformed or names a different or missing job identity.",
+                    ),
+                    "job_id": job_id,
+                }
+            if success:
                 data["job_id"] = job_id
                 if data.get("terminal") is True and data.get("state") in {
                     "completed",
@@ -324,12 +340,11 @@ class ScriptQualityService:
                                 result,
                                 baseline=job.action == "capture_baseline"
                                 and baseline_eligible(result),
-                                comparison_id=job.options.get("baseline_id"),
+                                comparison_id=job.baseline_id,
                                 comparison_token=job.baseline_token,
                             )
                             job.retained = True
                             job.collection_expires = None
-                            job.options = {"baseline_id": job.options.get("baseline_id")}
                         except (TimeoutError, ConnectionError):
                             return {
                                 **self.error(
@@ -355,8 +370,14 @@ class ScriptQualityService:
                     action in {"analyze", "capture_baseline"}
                     and response.get("error") == "script_quality_unavailable"
                     and isinstance(data, dict)
+                    and isinstance(data.get("reason"), str)
                     and data.get("reason")
                     in {
+                        "analysis_process_unsettled",
+                        "installation_manifest_limit",
+                        "unowned_host_manifest",
+                        "linked_host_path",
+                        "host_source_limit",
                         "analysis_capacity_unavailable",
                         "analysis_consent_required",
                         "analyzer_unavailable",

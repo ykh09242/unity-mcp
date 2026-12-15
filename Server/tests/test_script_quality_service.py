@@ -691,3 +691,77 @@ async def test_host_update_refusal_releases_pre_admission_reservation(quality):
     }
     response = await service.execute(None, "analyze", {"paths": ["Assets/A.cs"]})
     assert response["job_id"] not in service.results.active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["analyze", "capture_baseline"])
+@pytest.mark.parametrize(
+    "state,identity",
+    [("queued", "foreign"), ("completed", None), ("failed", None), ("canceled", None)],
+)
+async def test_unknown_receipt_preserves_original_handle_and_capacity(
+    quality, action, state, identity
+):
+    service, _, send = quality
+    data = {"state": state, "terminal": state != "queued"}
+    if identity:
+        data["job_id"] = identity
+    send.return_value = {"success": True, "data": data}
+    result = await service.execute(None, action, {"paths": ["Assets/A.cs"]})
+    key = send.call_args.args[3]["job_id"]
+    assert result["code"] == "analysis_result_inconsistent" and result["job_id"] == key
+    assert key in service.results.active and not service.jobs[key].terminal
+    send.return_value = {
+        "success": True,
+        "data": {"state": "failed", "terminal": True, "job_id": key},
+    }
+    await service.execute(None, "status", {"job_id": key})
+    assert key not in service.results.active and service.jobs[key].terminal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        [],
+        {"success": True, "data": {"state": []}},
+        {"success": "false", "data": {"state": "failed", "terminal": True}},
+        {
+            "success": False,
+            "error": "script_quality_unavailable",
+            "data": {"reason": "analysis_host_update_required", "job_id": "foreign"},
+        },
+    ],
+)
+async def test_malformed_receipt_cannot_discard_ownership(quality, receipt):
+    service, _, send = quality
+    send.return_value = receipt
+    result = await service.execute(None, "analyze", {"paths": ["Assets/A.cs"]})
+    assert result["code"] == "analysis_result_inconsistent"
+    assert result["job_id"] in service.results.active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["analyze", "capture_baseline"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "analysis_process_unsettled",
+        "installation_manifest_limit",
+        "unowned_host_manifest",
+        "linked_host_path",
+        "host_source_limit",
+    ],
+)
+async def test_new_analysis_refusal_preserves_older_reservation(quality, action, reason):
+    service, _, send = quality
+    previous = await service.execute(None, "analyze", {"paths": ["Assets/Before.cs"]})
+    before = previous["data"]["job_id"]
+    send.return_value = {
+        "success": False,
+        "error": "script_quality_unavailable",
+        "data": {"reason": reason},
+    }
+    refusal = await service.execute(None, action, {"paths": ["Assets/New.cs"]})
+    assert set(service.results.active) == {before}
+    assert service.jobs[refusal["job_id"]].terminal

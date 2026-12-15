@@ -1169,7 +1169,14 @@ async def test_same_terminal_analysis_without_collectible_result_releases_parent
 @pytest.mark.asyncio
 async def test_evicted_preparation_never_redispatches_or_indexes_missing_task(analysis_service):
     subject, ctx, _, send = analysis_service
-    send.return_value = {"success": True, "data": {"state": "failed", "terminal": True}}
+
+    async def matching_failure(*args, **kwargs):
+        return {
+            "success": True,
+            "data": {"job_id": args[3]["job_id"], "state": "failed", "terminal": True},
+        }
+
+    send.side_effect = matching_failure
     prep = (await subject.execute(ctx, "prepare", {"paths": ["Assets/A.cs"]}))["data"]
     options = {"preparation_id": prep["preparation_id"]}
     run = await subject.execute(ctx, "run", {**options, "wait_seconds": 3})
@@ -1412,3 +1419,114 @@ async def test_transport_timeout_before_remote_lease_never_reserves_a_child(monk
         )
     )["success"]
     sender.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_recovered_children_outlive_analysis_history(analysis_service):
+    subject, ctx, quality, send = analysis_service
+    send.side_effect = ConnectionError("response lost")
+    interrupted = await subject.execute(ctx, "run", {"paths": ["Assets/A.cs"], "wait_seconds": 5})
+    run = interrupted["data"]["run_id"]
+    job = next(iter(quality.jobs))
+    send.side_effect = None
+    send.return_value = {
+        "success": True,
+        "data": {"state": "failed", "terminal": True, "job_id": job},
+    }
+    await quality.execute(ctx, "status", {"job_id": job})
+    send.return_value = {
+        "success": False,
+        "error": "script_quality_unavailable",
+        "data": {"reason": "analysis_host_update_required"},
+    }
+    for _ in range(512):
+        await quality.execute(ctx, "analyze", {"paths": ["Assets/A.cs"]})
+    assert job not in quality.jobs
+    assert all(
+        "paths" not in vars(j) and not getattr(j, "options", {}).get("paths")
+        for j in quality.jobs.values()
+    )
+    result = await subject.execute(ctx, "status", {"run_id": run})
+    assert result["data"]["native_settled"]
+
+
+@pytest.mark.asyncio
+async def test_implicit_preparation_released_when_reselection_fails(service, monkeypatch):
+    subject, ctx, target, _ = service
+
+    async def capture(*_args, **_kwargs):
+        return None if subject.preparations else target
+
+    monkeypatch.setattr("services.verification.service.capture_target", capture)
+    for _ in range(17):
+        assert (await subject.execute(ctx, "run", {"paths": ["Assets/A.cs"]}))[
+            "code"
+        ] == "verification_target_unavailable"
+        assert not subject.preparations and not subject.tasks
+    explicit = await subject.execute(ctx, "prepare", {"paths": ["Assets/A.cs"]})
+    key = explicit["data"]["preparation_id"]
+    await subject.execute(ctx, "run", {"preparation_id": key})
+    assert key in subject.preparations
+
+
+@pytest.mark.asyncio
+async def test_finished_runner_releases_project_context(analysis_service):
+    import gc
+    import weakref
+    from transport.local_project_context import local_project_context
+
+    subject, ctx, _, send = analysis_service
+    send.return_value = {
+        "success": False,
+        "error": "script_quality_unavailable",
+        "data": {"reason": "analysis_host_update_required"},
+    }
+
+    class Marker:
+        pass
+
+    ws = Marker()
+    ref = weakref.ref(ws)
+    token = local_project_context.set(SimpleNamespace(selection=SimpleNamespace(websocket=ws)))
+    try:
+        await subject.execute(ctx, "run", {"paths": ["Assets/A.cs"], "wait_seconds": 5})
+    finally:
+        local_project_context.reset(token)
+    del ws, token
+    await asyncio.sleep(0)
+    gc.collect()
+    assert subject.tasks and ref() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("baseline", [False, True])
+@pytest.mark.parametrize("evicted", [False, True])
+async def test_terminal_proof_survives_short_native_history(analysis_service, baseline, evicted):
+    subject, ctx, quality, send = analysis_service
+    send.side_effect = ConnectionError("lost")
+    args = {"paths": ["Assets/A.cs"]}
+    if baseline:
+        args["capture_baseline"] = True
+    else:
+        args["wait_seconds"] = 5
+    await subject.execute(ctx, "prepare" if baseline else "run", args)
+    key = next(iter(quality.jobs))
+    send.side_effect = None
+    send.return_value = {
+        "success": True,
+        "data": {"job_id": key, "state": "failed", "terminal": True},
+    }
+    await quality.execute(ctx, "status", {"job_id": key})
+    if evicted:
+        del quality.jobs[key]
+    send.return_value = {
+        "success": True,
+        "data": {"job_id": key, "state": "unavailable", "terminal": True},
+    }
+    if baseline:
+        prep = next(iter(subject.preparations))
+        await subject.execute(ctx, "status", {"preparation_id": prep})
+        assert subject.preparations[prep].get("failed")
+    else:
+        report = await subject.execute(ctx, "status", {"run_id": next(iter(subject.runners))})
+        assert report["data"]["native_settled"]
