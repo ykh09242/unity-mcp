@@ -150,6 +150,10 @@ def _normalize_edit_coordinates(edit: dict[str, Any]) -> dict[str, Any]:
     }
     if len(operations) > 1 or any(key in parsed for key in _EDIT_WRAPPERS):
         raise _EditCoordinateError("edit", "Provide one unambiguous edit operation.")
+    if any(parsed[key] is None for key in ("text", "newText") if key in parsed):
+        raise _EditCoordinateError("edit", "An explicit text value cannot be null.")
+    if "text" in parsed and "newText" in parsed and parsed["text"] != parsed["newText"]:
+        raise _EditCoordinateError("edit", "Conflicting text replacement values.")
     explicit = any(key in parsed for key in ("startLine", "startCol", "endLine", "endCol"))
     if explicit and "range" in parsed:
         raise _EditCoordinateError("range", "Provide a single coordinate representation.")
@@ -167,6 +171,8 @@ def _normalize_edit_coordinates(edit: dict[str, Any]) -> dict[str, Any]:
             for key in ("newText", "text", "insert", "content", "replacement")
             if key in parsed
         ]
+        if any(value is None for value in payloads):
+            raise _EditCoordinateError("edit", "An explicit text value cannot be null.")
         if any(value != payloads[0] for value in payloads):
             raise _EditCoordinateError("edit", "Conflicting text replacement values.")
     for field in ("startLine", "startCol", "endLine", "endCol"):

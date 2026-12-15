@@ -438,6 +438,20 @@ namespace MCPForUnityTests.Editor.Tools
                 new JObject
                 {
                     ["op"] = "anchor_replace",
+                    ["anchor"] = "ContractEditProbe",
+                    ["text"] = JValue.CreateNull(),
+                    ["replacement"] = "fallback",
+                },
+                new JObject
+                {
+                    ["op"] = "anchor_replace",
+                    ["anchor"] = "ContractEditProbe",
+                    ["text"] = "One",
+                    ["newText"] = "Two",
+                },
+                new JObject
+                {
+                    ["op"] = "anchor_replace",
                     ["anchor"] = "[",
                     ["text"] = "x",
                 },

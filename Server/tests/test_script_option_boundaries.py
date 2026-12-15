@@ -60,6 +60,34 @@ async def test_conflicting_edit_intent_never_dispatches(script_boundary, kind):
         call.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["text", "newText", "insert", "content", "replacement"])
+async def test_null_range_text_never_becomes_a_deletion(script_boundary, field):
+    ctx, _, reader, writer, _ = script_boundary
+    edit = dict(op="replace_range", startLine=1, startCol=3, endLine=1, endCol=4, replacement="X")
+    edit[field] = None
+    for result in (
+        await scripts.apply_text_edits(ctx, "Assets/Foo.cs", [edit], precondition_sha256="a" * 64),
+        await structured.script_apply_edits(ctx, "Foo", "Assets", [edit], {"verification": "off"}),
+    ):
+        assert not result["success"]
+    reader.assert_not_awaited()
+    writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["append", "prepend", "regex_replace", "anchor_replace"])
+async def test_non_range_payload_aliases_must_also_agree(script_boundary, operation):
+    ctx, _, reader, writer, _ = script_boundary
+    edit = {"op": operation, "text": "A", "newText": "B", "pattern": "X"}
+    response = await structured.script_apply_edits(
+        ctx, "Foo", "Assets", [edit], {"verification": "off"}
+    )
+    assert not response["success"] and response["code"] == "invalid_range"
+    reader.assert_not_awaited()
+    writer.assert_not_awaited()
+
+
 async def invoke(entrypoint, context, options=None, *, normalize=False, omit=False):
     """Invoke the complete public coroutine with a valid edit."""
     kwargs = {} if omit else {"options": options}

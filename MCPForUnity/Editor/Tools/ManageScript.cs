@@ -2406,6 +2406,12 @@ namespace MCPForUnity.Editor.Tools
                     || new[] { "startLine", "startCol", "endLine", "endCol", "range" }.Any(key => edit.Property(key) != null)
                 )
                     return new ErrorResponse("invalid_edit", "Structured edits cannot include text coordinates or conflicting operations.");
+                if (
+                    edit["text"]?.Type == JTokenType.Null
+                    || edit["newText"]?.Type == JTokenType.Null
+                    || (edit.Property("newText") != null && !JToken.DeepEquals(edit["newText"], edit["text"]))
+                )
+                    return new ErrorResponse("invalid_edit", "Use a single string text value for structured edits.");
                 foreach (
                     string field in new[]
                     {
