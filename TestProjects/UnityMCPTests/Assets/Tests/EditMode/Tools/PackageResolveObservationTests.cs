@@ -123,6 +123,7 @@ namespace MCPForUnityTests.Editor.Tools
                     "ResolveClock",
                     "ResolveHasPendingRequests",
                     "_registryDataPathForTests",
+                    "_beforeRegistryPublicationForTests",
                 }
             )
                 Capture(typeof(ManagePackages), name);
@@ -867,6 +868,46 @@ namespace MCPForUnityTests.Editor.Tools
                 for (int i = 0; i < readers.Length; i++)
                     readers[i].SetValue(null, fakes[i]);
                 invoker.SetValue(null, fakeMutation);
+            }
+        }
+
+        [TestCase("add_registry", true)]
+        [TestCase("remove_registry", true)]
+        [TestCase("add_registry", false)]
+        [TestCase("remove_registry", false)]
+        public void RegistryRefusesMalformedBytesOrChangedSnapshotBeforeResolve(string action, bool malformed)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "McpManifest_" + Guid.NewGuid().ToString("N"));
+            string packages = Path.Combine(root, "Packages");
+            Directory.CreateDirectory(packages);
+            string path = Path.Combine(packages, "manifest.json");
+            try
+            {
+                byte[] input = System.Text.Encoding.UTF8.GetBytes(
+                    "{\"name\":\"qxz\",\"dependencies\":{},\"scopedRegistries\":[{\"name\":\"Old\",\"url\":\"https://example.test/old\",\"scopes\":[\"com.old\"]}]}"
+                );
+                var peer = System.Text.Encoding.UTF8.GetBytes("{\"dependencies\":{},\"peer\":true}");
+                if (malformed)
+                    input[Array.IndexOf(input, (byte)'x')] = 255;
+                File.WriteAllBytes(path, input);
+                Set(typeof(ManagePackages), "_registryDataPathForTests", (Func<string>)(() => Path.Combine(root, "Assets")));
+                Set(typeof(ManagePackages), "ResolveInvoker", (Action)(() => invocations++));
+                Set(typeof(ManagePackages), "_beforeRegistryPublicationForTests", (Action)(() => File.WriteAllBytes(path, peer)));
+                var request = new JObject { ["action"] = action, ["name"] = "Old" };
+                if (action == "add_registry")
+                {
+                    request["name"] = "New";
+                    request["url"] = "https://example.test/new";
+                    request["scopes"] = new JArray("com.new");
+                }
+                var result = JObject.FromObject(ManagePackages.HandleCommand(request));
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                CollectionAssert.AreEqual(malformed ? input : peer, File.ReadAllBytes(path));
+                Assert.AreEqual(0, invocations);
+            }
+            finally
+            {
+                Directory.Delete(root, true);
             }
         }
     }

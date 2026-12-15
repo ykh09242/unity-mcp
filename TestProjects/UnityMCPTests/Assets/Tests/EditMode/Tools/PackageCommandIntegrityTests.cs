@@ -464,7 +464,7 @@ namespace MCPForUnityTests.EditMode.Tools
             );
         }
 
-        private static JObject Read(string path) => (JObject)Method("ReadRegistryManifest").Invoke(null, new object[] { path });
+        private static JObject Read(string path) => (JObject)Method("ReadRegistryManifest").Invoke(null, new object[] { path, null, null });
 
         private static object Cache(string id, object response) => Method("CacheQueryResult").Invoke(null, new[] { id, response });
 

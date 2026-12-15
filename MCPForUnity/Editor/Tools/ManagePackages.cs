@@ -91,6 +91,7 @@ namespace MCPForUnity.Editor.Tools
                 _ => throw new ArgumentException("Unknown package mutation."),
             };
         private static Func<string> _registryDataPathForTests = null;
+        private static Action _beforeRegistryPublicationForTests = null;
         internal static Func<JArray> ResolveSnapshotReader = ReadRegisteredResolveSnapshot;
         internal static Func<JObject> ResolveReadinessReader = () =>
             new JObject { ["is_compiling"] = EditorApplication.isCompiling, ["is_updating"] = EditorApplication.isUpdating };
@@ -642,7 +643,7 @@ namespace MCPForUnity.Editor.Tools
                 if (!File.Exists(manifestPath))
                     return new ErrorResponse("Packages/manifest.json not found.");
 
-                var manifest = ReadRegistryManifest(manifestPath, out _);
+                var manifest = ReadRegistryManifest(manifestPath, out _, out _);
                 var registries = manifest["scopedRegistries"] as JArray ?? new JArray();
 
                 var result = registries
@@ -702,7 +703,7 @@ namespace MCPForUnity.Editor.Tools
                 if (!File.Exists(manifestPath))
                     return new ErrorResponse("Packages/manifest.json not found.");
 
-                var manifest = ReadRegistryManifest(manifestPath, out Encoding manifestEncoding);
+                var manifest = ReadRegistryManifest(manifestPath, out Encoding manifestEncoding, out var snapshot);
                 var registries = manifest["scopedRegistries"] as JArray;
                 if (registries == null)
                 {
@@ -730,7 +731,13 @@ namespace MCPForUnity.Editor.Tools
                 };
                 registries.Add(newRegistry);
 
-                McpConfigurationHelper.WriteAtomicFile(manifestPath, manifest.ToString(Formatting.Indented), manifestEncoding);
+                McpConfigurationHelper.WriteGuardedConfiguration(
+                    manifestPath,
+                    manifest.ToString(Formatting.Indented),
+                    snapshot,
+                    _beforeRegistryPublicationForTests,
+                    manifestEncoding
+                );
                 return RegistryPublicationResult(
                     $"Added scoped registry '{nameResult.Value}'.",
                     new JObject
@@ -740,6 +747,14 @@ namespace MCPForUnity.Editor.Tools
                         ["scopes"] = new JArray(scopes),
                     }
                 );
+            }
+            catch (McpConfigurationHelper.ConfigurationConflictException)
+            {
+                return new ErrorResponse("Manifest changed before publication. Read it again before retrying.");
+            }
+            catch (McpConfigurationHelper.ConfigurationRecoveryException e)
+            {
+                return new ErrorResponse("manifest_recovery_required", new { message = e.Message, recovery_required = true });
             }
             catch (Exception e)
             {
@@ -765,7 +780,7 @@ namespace MCPForUnity.Editor.Tools
                 if (!File.Exists(manifestPath))
                     return new ErrorResponse("Packages/manifest.json not found.");
 
-                var manifest = ReadRegistryManifest(manifestPath, out Encoding manifestEncoding);
+                var manifest = ReadRegistryManifest(manifestPath, out Encoding manifestEncoding, out var snapshot);
                 var registries = manifest["scopedRegistries"] as JArray;
                 if (registries == null || registries.Count == 0)
                     return new ErrorResponse("No scoped registries configured.");
@@ -794,8 +809,22 @@ namespace MCPForUnity.Editor.Tools
                 if (registries.Count == 0)
                     manifest.Remove("scopedRegistries");
 
-                McpConfigurationHelper.WriteAtomicFile(manifestPath, manifest.ToString(Formatting.Indented), manifestEncoding);
+                McpConfigurationHelper.WriteGuardedConfiguration(
+                    manifestPath,
+                    manifest.ToString(Formatting.Indented),
+                    snapshot,
+                    _beforeRegistryPublicationForTests,
+                    manifestEncoding
+                );
                 return RegistryPublicationResult($"Removed scoped registry '{removedName}'.", new JObject { ["name"] = removedName });
+            }
+            catch (McpConfigurationHelper.ConfigurationConflictException)
+            {
+                return new ErrorResponse("Manifest changed before publication. Read it again before retrying.");
+            }
+            catch (McpConfigurationHelper.ConfigurationRecoveryException e)
+            {
+                return new ErrorResponse("manifest_recovery_required", new { message = e.Message, recovery_required = true });
             }
             catch (Exception e)
             {
@@ -1071,16 +1100,12 @@ namespace MCPForUnity.Editor.Tools
             return response;
         }
 
-        private static JObject ReadRegistryManifest(string path, out Encoding encoding)
+        private static JObject ReadRegistryManifest(string path, out Encoding encoding, out byte[] bytes)
         {
-            byte[] bytes = File.ReadAllBytes(path);
-            // A rewrite keeps the manifest's UTF-8 byte order mark, or its absence.
-            bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-            encoding = new UTF8Encoding(bom);
-            var manifest = JObject.Parse(
-                Encoding.UTF8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)),
-                new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error }
-            );
+            bytes = File.ReadAllBytes(path);
+            var text = McpConfigurationHelper.DecodeConfiguration(bytes, out bool bom);
+            encoding = new UTF8Encoding(bom, true);
+            var manifest = JObject.Parse(text, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
             var registries = manifest["scopedRegistries"];
             if (registries != null && registries.Type != JTokenType.Null && registries is not JArray)
                 throw new FormatException("'scopedRegistries' must be an array; the manifest was not changed.");
