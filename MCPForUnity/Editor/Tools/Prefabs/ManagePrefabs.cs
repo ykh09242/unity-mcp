@@ -1163,13 +1163,31 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             {
                 if (relativePathOnly && t == prefabContents.transform)
                     continue;
-                string relativePath = "";
-                for (Transform ancestor = t; ancestor != prefabContents.transform; ancestor = ancestor.parent)
-                    relativePath = ancestor.name + (relativePath.Length == 0 ? "" : "/" + relativePath);
-                bool matches =
-                    relativePathOnly ? relativePath == target
-                    : target.Contains("/") ? relativePath == target || prefabContents.name + "/" + relativePath == target
-                    : t.name == target;
+                bool matches;
+                if (!relativePathOnly && !target.Contains("/"))
+                    matches = t.name == target;
+                else
+                {
+                    // Consume real parent names. A slash inside a literal name is never a path separator.
+                    Transform current = t;
+                    int end = target.Length;
+                    matches = false;
+                    while (current != null && end > 0)
+                    {
+                        int slash = target.LastIndexOf('/', end - 1);
+                        if (end == slash + 1 || current.name != target.Substring(slash + 1, end - slash - 1))
+                            break;
+                        if (slash < 0)
+                        {
+                            matches = current.parent == prefabContents.transform || (!relativePathOnly && current == prefabContents.transform);
+                            break;
+                        }
+                        if (current == prefabContents.transform)
+                            break;
+                        end = slash;
+                        current = current.parent;
+                    }
+                }
                 if (matches)
                 {
                     if (match != null)

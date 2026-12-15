@@ -288,7 +288,7 @@ namespace MCPForUnity.Editor.Tools
                                 if (name.Length > 4096 || (frame.ParentPath.Length == 0 ? name.Length : frame.ParentPath.Length + name.Length + 1) > 4096)
                                     throw new ArgumentException();
                                 frame.Path = frame.ParentPath.Length == 0 ? name : frame.ParentPath + "/" + name;
-                                matches = string.Equals(pathSelector ? frame.Path : name, selector, StringComparison.Ordinal);
+                                matches = pathSelector ? frame.Path == selector && GameObjectLookup.MatchesPath(go, "/" + selector) : name == selector;
                             }
                             frame.Entered = true;
                             if (matches)
@@ -1229,7 +1229,10 @@ namespace MCPForUnity.Editor.Tools
                 return go;
             }
 
-            var matches = SceneObjects(includeInactive).Where(go => name.Contains("/") ? PathOf(go) == name.TrimStart('/') : go.name == name).Take(2).ToArray();
+            var matches = SceneObjects(includeInactive)
+                .Where(go => name.Contains("/") ? GameObjectLookup.MatchesPath(go, "/" + name.TrimStart('/')) : go.name == name)
+                .Take(2)
+                .ToArray();
             if (matches.Length == 0)
                 throw new ArgumentException("Target was not found in loaded scenes/current prefab stage: " + name);
             if (matches.Length > 1)

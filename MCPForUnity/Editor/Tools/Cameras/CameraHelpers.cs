@@ -82,14 +82,26 @@ namespace MCPForUnity.Editor.Tools.Cameras
 
         internal static GameObject FindTargetGameObject(JObject @params)
         {
-            string searchMethod = ParamCoercion.CoerceString(@params["searchMethod"] ?? @params["search_method"], null);
+            var method = @params["searchMethod"] ?? @params["search_method"];
+            if (@params["searchMethod"] != null && @params["search_method"] != null && !JToken.DeepEquals(@params["searchMethod"], @params["search_method"]))
+                throw new TargetException("Conflicting search methods.");
+            string searchMethod = method == null || method.Type == JTokenType.Null ? null : method.ToString();
+            if (searchMethod != null && searchMethod is not ("by_id" or "by_name" or "by_path"))
+                throw new TargetException("search_method must be by_id, by_name or by_path.");
             return ResolveGameObjectRef(@params["target"], searchMethod);
+        }
+
+        private static GameObject EligibleTarget(GameObject go, bool byId = false)
+        {
+            if (go != null && GameObjectLookup.EligibleSceneObject(go, true, restrictToCurrentStage: !byId) == null)
+                throw new TargetException("Camera targets must belong to a loaded scene or the current Prefab Stage.");
+            return go;
         }
 
         internal static GameObject ResolveGameObjectRef(object reference, string searchMethod = null)
         {
             if (searchMethod == null && reference is JToken { Type: JTokenType.Integer } integer)
-                return GameObjectLookup.FindById(integer.ReadScalar<int>());
+                return EligibleTarget(GameObjectLookup.FindById(integer.ReadScalar<int>()), byId: true);
 
             string selector = reference switch
             {
@@ -104,7 +116,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
             {
                 var byId = GameObjectLookup.FindById(id);
                 if (byId != null)
-                    return byId;
+                    return EligibleTarget(byId, byId: true);
             }
 
             var ids = GameObjectLookup.SearchGameObjects(
@@ -115,10 +127,16 @@ namespace MCPForUnity.Editor.Tools.Cameras
             );
             if (ids.Count > 1)
                 throw new AmbiguousTargetException(selector);
-            return ids.Count == 1 ? GameObjectLookup.FindById(ids[0]) : null;
+            return ids.Count == 1 ? EligibleTarget(GameObjectLookup.FindById(ids[0]), byId: searchMethod == "by_id") : null;
         }
 
-        internal sealed class AmbiguousTargetException : ArgumentException
+        internal class TargetException : ArgumentException
+        {
+            internal TargetException(string message)
+                : base(message) { }
+        }
+
+        internal sealed class AmbiguousTargetException : TargetException
         {
             internal AmbiguousTargetException(string selector)
                 : base($"Target '{selector}' is ambiguous. Use an instance ID or a unique hierarchy path.") { }

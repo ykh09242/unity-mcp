@@ -584,6 +584,18 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                             setMessage("Select a scene GameObject first.", true);
                             return;
                         }
+                        if (
+                            !useId
+                            && (
+                                string.IsNullOrEmpty(step.Scene)
+                                    ? selected.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene()
+                                    : !string.Equals(selected.scene.path, step.Scene, StringComparison.Ordinal)
+                            )
+                        )
+                        {
+                            setMessage("Choose an object in the step's scene, or the active scene when no scene is specified.", true);
+                            return;
+                        }
                         string value;
                         if (useId)
                         {
@@ -602,7 +614,14 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                         {
                             var names = new List<string>();
                             for (Transform current = selected.transform; current != null; current = current.parent)
+                            {
+                                if (string.IsNullOrWhiteSpace(current.name) || current.name.Contains("/"))
+                                {
+                                    setMessage("This hierarchy cannot be represented as a path. Use a target ID.", true);
+                                    return;
+                                }
                                 names.Add(current.name);
+                            }
                             names.Reverse();
                             value = string.Join("/", names);
                         }

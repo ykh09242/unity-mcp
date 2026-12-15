@@ -312,7 +312,11 @@ namespace MCPForUnity.Editor.Tools
                             frame.Entered = true;
                             if (!b.Charge("snapshot_and_resolver"))
                                 return false;
-                            if (string.Equals(pathSelector ? frame.Path : name, selector, StringComparison.Ordinal))
+                            if (
+                                pathSelector
+                                    ? frame.Path == selector && MCPForUnity.Editor.Helpers.GameObjectLookup.MatchesPath(go, "/" + selector)
+                                    : name == selector
+                            )
                             {
                                 if (!b.Charge("snapshot_and_resolver"))
                                     return false;

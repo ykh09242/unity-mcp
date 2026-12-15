@@ -2,7 +2,10 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using MCPForUnity.Editor.Tools;
+using MCPForUnity.Editor.Tools.Cameras;
 using MCPForUnity.Editor.Tools.GameObjects;
+using MCPForUnity.Editor.Tools.Prefabs;
 using MCPForUnity.Runtime.Helpers;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
@@ -95,6 +98,106 @@ namespace MCPForUnityTests.Editor.Tools
                 Selection.objects = originalSelection;
                 Selection.activeObject = originalActiveObject;
             }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void UGUIResolvesRealHierarchy(bool literal)
+        {
+            var r = new GameObject("BRCanvas", typeof(RectTransform));
+            var o = new GameObject(literal ? "BRCanvas/Leaf" : "Leaf", typeof(RectTransform));
+            try
+            {
+                if (!literal)
+                    o.transform.SetParent(r.transform, false);
+                var res = JObject.FromObject(
+                    ManageUGUI.HandleCommand(JObject.Parse(@"{'action':'set_rect','target':'/BRCanvas/Leaf','properties':{'anchoredPosition':[17,29]}}"))
+                );
+                var pos = ((RectTransform)o.transform).anchoredPosition;
+                Assert.AreEqual(!literal, (bool)res["success"], res.ToString());
+                Assert.AreEqual(literal ? Vector2.zero : new Vector2(17, 29), pos);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(o);
+                UnityEngine.Object.DestroyImmediate(r);
+            }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void PrefabResolvesRealHierarchy(bool literal)
+        {
+            var r = new GameObject("BRRoot");
+            var arm = new GameObject(literal ? "Rig/Arm" : "Arm");
+            CreateAssetRoot();
+            var p = assetRoot + "/BRRoot.prefab";
+            try
+            {
+                if (literal)
+                    arm.transform.SetParent(r.transform);
+                else
+                {
+                    var mid = new GameObject("Rig");
+                    mid.transform.SetParent(r.transform);
+                    arm.transform.SetParent(mid.transform);
+                }
+                PrefabUtility.SaveAsPrefabAsset(r, p);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(r);
+            }
+            var res = JObject.FromObject(
+                ManagePrefabs.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "modify_contents",
+                        ["prefabPath"] = p,
+                        ["target"] = "BRRoot/Rig/Arm",
+                        ["setActive"] = false,
+                    }
+                )
+            );
+            var disk = PrefabUtility.LoadPrefabContents(p);
+            try
+            {
+                var active = disk.GetComponentsInChildren<Transform>(true).Last().gameObject.activeSelf;
+                Assert.AreEqual(!literal, (bool)res["success"], res.ToString());
+                Assert.AreEqual(literal, active);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(disk);
+            }
+        }
+
+        [TestCase("by_tga", false)]
+        [TestCase("by_name", false)]
+        [TestCase("by_id", true)]
+        [TestCase(null, true)]
+        [TestCase("by_id", false)]
+        public void CameraLensRequiresAnEligibleSceneTarget(string method, bool persistent)
+        {
+            var go = Owned("Lens");
+            go.AddComponent<Camera>();
+            if (persistent)
+            {
+                CreateAssetRoot();
+                go = PrefabUtility.SaveAsPrefabAsset(go, assetRoot + "/Asset.prefab");
+            }
+            var request = new JObject
+            {
+                ["action"] = "set_lens",
+                ["target"] = method == "by_name" || method == "by_tga" ? new JValue(go.name) : new JValue(go.GetInstanceIDCompat()),
+                ["properties"] = new JObject { ["fieldOfView"] = 37 },
+            };
+            if (method != null)
+                request["search_method"] = method;
+            var response = JObject.FromObject(ManageCamera.HandleCommand(request));
+            bool allowed = !persistent && method != "by_tga";
+            Assert.AreEqual(allowed, (bool)response["success"], response.ToString());
+            Assert.AreEqual(allowed ? 37 : 60, go.GetComponent<Camera>().fieldOfView);
         }
 
         private GameObject Owned(string label)

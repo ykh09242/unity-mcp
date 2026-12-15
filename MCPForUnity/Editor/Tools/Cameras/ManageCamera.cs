@@ -209,7 +209,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
             {
                 throw;
             }
-            catch (CameraHelpers.AmbiguousTargetException ex)
+            catch (CameraHelpers.TargetException ex)
             {
                 return new ErrorResponse(ex.Message);
             }
