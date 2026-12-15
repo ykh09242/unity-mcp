@@ -713,7 +713,14 @@ async def test_sdk_production_long_run_and_build_policy(
                 observed["command_deadline"] = request.budget.active.expires_at
                 entered.set()
                 await release.wait()
-                await answer(command_hub, command_hub.websocket, message)
+                if message["name"] == "manage_build":
+                    job_id = message["params"]["build_id"]
+                    result = {"success": True, "data": {"job_id": job_id}}
+                    await command_hub.endpoint._handle_command_result(
+                        command_hub.websocket, CommandResultMessage(id=message["id"], result=result)
+                    )
+                else:
+                    await answer(command_hub, command_hub.websocket, message)
 
         command_hub.websocket.send_json = controlled_send
         task = asyncio.create_task(client.call_tool(tool, arguments, raise_on_error=False))
@@ -728,6 +735,9 @@ async def test_sdk_production_long_run_and_build_policy(
             release.set()
             result = await asyncio.wait_for(task, watchdog_timeout())
             assert result.structured_content["success"] is True
+            if tool == "manage_build":
+                expected_id = command_hub.sent[0]["params"]["build_id"]
+                assert result.structured_content["data"]["job_id"] == expected_id
             assert command_hub.sent[0]["timeout"] == wire_timeout
             assert command_hub.sent[0]["name"] == tool
             assert len([m for m in command_hub.sent if m["type"] == "execute"]) == 1
