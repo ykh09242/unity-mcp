@@ -699,8 +699,9 @@ namespace MCPForUnityTests.Editor.AssetGen
             }
         }
 
-        [Test]
-        public void FailedCancellationAtCapacityDoesNotRetireAnEarlierReceipt()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void FailedCancellationAtCapacityDoesNotRetireAnEarlierReceipt(bool lockIndex)
         {
             var job = Start();
             Pump(job.JobId, 2);
@@ -713,7 +714,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             }
             var prior = Path.Combine(root, oldest + ".json");
             var bytes = File.ReadAllBytes(prior);
-            using (new FileStream(Path.Combine(root, job.JobId + ".json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (new FileStream(Path.Combine(root, lockIndex ? "index.json" : job.JobId + ".json"), FileMode.Open, FileAccess.Read, FileShare.Read))
                 Assert.IsFalse(AssetGenJobManager.Cancel(job.JobId));
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(prior));
             Start();
@@ -723,6 +724,20 @@ namespace MCPForUnityTests.Editor.AssetGen
             Restart();
             Assert.AreEqual(AssetGenJobState.Canceled, AssetGenJobManager.GetJob(job.JobId).State);
             Assert.IsFalse(File.Exists(prior));
+        }
+
+        [Test]
+        public void InterruptedTerminalPublicationAtCapacityRestoresTheLatestJob()
+        {
+            var active = Start();
+            Pump(active.JobId, 2);
+            for (int i = 0; i < AssetGenJobManager.MaxTerminalJobs; i++)
+                Assert.IsTrue(AssetGenJobManager.Cancel(Start().JobId));
+            var journal = (AssetGenJobJournal)typeof(AssetGenJobManager).GetProperty("Journal", Flags).GetValue(null);
+            InjectCancellationWriteFailure(active, journal, true);
+            Assert.IsFalse(AssetGenJobManager.Cancel(active.JobId));
+            Restart();
+            Assert.AreEqual(AssetGenJobState.Canceled, AssetGenJobManager.GetJob(active.JobId).State);
         }
 
         [TestCase(1)]

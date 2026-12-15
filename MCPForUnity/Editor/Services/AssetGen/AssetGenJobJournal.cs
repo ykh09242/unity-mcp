@@ -289,10 +289,22 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 // can displace an older receipt, even when cancellation must be retried.
                 if (ids.Contains(id) && removed.Length > 0)
                 {
-                    if (
-                        !pendingPublications.ContainsKey("index.json")
-                        && Hash(ReadText(PathFor("index.json"), AssetGenJobCheckpoint.MaxIndexBytes)) != indexHash
-                    )
+                    // An interruption after the record write must also retain this job
+                    // on restoration. Reorder first, without dropping any older receipt.
+                    if (ids.Last() != id || pendingPublications.ContainsKey("index.json"))
+                    {
+                        var staged = ids.Where(value => value != id).Concat(new[] { id }).ToArray();
+                        var provisional = new JObject
+                        {
+                            ["schema"] = 1,
+                            ["owner"] = owner,
+                            ["ids"] = new JArray(staged),
+                            ["retired"] = JObject.FromObject(retired),
+                        };
+                        indexHash = Publish("index.json", provisional.ToString(Formatting.None), indexHash, AssetGenJobCheckpoint.MaxIndexBytes);
+                        ids = staged;
+                    }
+                    else if (Hash(ReadText(PathFor("index.json"), AssetGenJobCheckpoint.MaxIndexBytes)) != indexHash)
                         throw new IOException("Journal index changed outside this owner.");
                     SaveRecord();
                 }

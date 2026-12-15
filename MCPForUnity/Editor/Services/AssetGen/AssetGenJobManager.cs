@@ -2243,6 +2243,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 IEnumerable<string> order = JobOrder;
                 if (PendingCancellationIds.Contains(job.JobId) && IsTerminal(job.State))
                 {
+                    // Keep subsequent publications in the same order if the terminal
+                    // record reaches disk but its acknowledgement is interrupted.
+                    var pendingNode = JobOrderNodes[job.JobId];
+                    JobOrder.Remove(pendingNode);
+                    JobOrder.AddLast(pendingNode);
                     string oldest = TerminalJobIds.Count >= MaxTerminalJobs ? JobOrder.FirstOrDefault(TerminalJobIds.Contains) : null;
                     order = JobOrder.Where(id => id != job.JobId && id != oldest).Concat(new[] { job.JobId });
                 }
