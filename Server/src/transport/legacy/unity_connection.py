@@ -2175,7 +2175,7 @@ class UnityConnectionPool:
                 self._resync_tasks.discard(future)
             _consume_async_exception(future)
 
-        task.add_done_callback(completed)
+        task.add_done_callback(completed, context=Context())
         return True
 
     async def aclose(self) -> None:
@@ -3132,7 +3132,7 @@ class _SharedConnectionSelection:
             raise
         own_future(self.task, operation_pin, receipt_pin)
         if not self.task.done():
-            self.task.add_done_callback(self.completed)
+            self.task.add_done_callback(self.completed, context=Context())
         else:
             _consume_async_exception(self.task)
 

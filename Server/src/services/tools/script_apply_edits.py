@@ -819,6 +819,10 @@ def _with_norm(
     return resp
 
 
+_DIFF_CHARS = 512 * 1024
+_DIFF_OMITTED = "... (diff omitted: comparison budget) ..."
+
+
 def _preview_diff(original: str, candidate: str) -> tuple[str, bool]:
     import difflib
     from itertools import islice
@@ -827,13 +831,13 @@ def _preview_diff(original: str, candidate: str) -> tuple[str, bool]:
         return "", False
     # Limit matching work before constructing line arrays, independently of output size.
     if (
-        len(original) + len(candidate) > 512 * 1024
+        len(original) + len(candidate) > _DIFF_CHARS
         or sum(t.count("\n") + t.count("\r") for t in (original, candidate)) > 8192
     ):
-        return "... (diff omitted: comparison budget) ...", True
+        return _DIFF_OMITTED, True
     before, after = _edit_lines(original), _edit_lines(candidate)
     if len(before) * len(after) > 1_000_000:
-        return "... (diff omitted: comparison budget) ...", True
+        return _DIFF_OMITTED, True
     diff = list(
         islice(difflib.unified_diff(before, after, fromfile="before", tofile="after", n=3), 2001)
     )
@@ -937,9 +941,15 @@ async def _prepared_handoff(
         ):
             raise ValueError("Prepared edit count does not match the no-op status")
         if include_diff and final:
-            data["diff"], data["diff_truncated"] = await asyncio.to_thread(
-                _preview_diff, original, candidate
-            )
+            if no_op:
+                diff = ("", False)
+            elif len(original) + len(candidate) > _DIFF_CHARS:
+                diff = (_DIFF_OMITTED, True)
+            else:
+                from services.tools.response_work import response_work
+
+                diff = await response_work(lambda: _preview_diff(original, candidate), large=True)
+            data["diff"], data["diff_truncated"] = diff
         else:
             data.pop("diff", None)
             data.pop("diff_truncated", None)

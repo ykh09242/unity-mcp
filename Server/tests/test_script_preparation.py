@@ -1087,3 +1087,15 @@ async def test_older_peer_cannot_publish_ambiguous_leading_bom(wire, preview):
     )
     assert result["code"] == "ambiguous_script_signature"
     writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_oversize_preview_elides_work_before_dispatch(monkeypatch):
+    s = "x" * 300000
+    monkeypatch.setattr(
+        asyncio.get_running_loop(),
+        "run_in_executor",
+        lambda *a: pytest.fail("Omitted diff was queued"),
+    )
+    result = await tools._prepared_handoff(prepared(s, s + "y"), "Unity@abc", "Assets/Foo.cs")
+    assert result["data"]["diff_truncated"] and "omitted" in result["data"]["diff"]

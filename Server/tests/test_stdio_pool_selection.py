@@ -1257,3 +1257,48 @@ async def test_eager_completed_selectors_leave_no_pending_owners_or_workers(
         assert not pool._async_selection_owners
     finally:
         loop.set_task_factory(previous)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_selection_drops_only_request_context_before_worker_release(
+    selection_pool, monkeypatch
+):
+    import contextvars, gc, weakref
+
+    class Marker:
+        pass
+
+    key = contextvars.ContextVar("marker")
+    pool, _ = selection_pool
+    release = Event()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        loop = asyncio.get_running_loop()
+        blocker = loop.run_in_executor(executor, release.wait, watchdog_timeout(10))
+        real = uc.submit_owned_executor
+        submitted = asyncio.Event()
+
+        def submit(loop, _, function, *args):
+            submitted.set()
+            return real(loop, executor, function, *args)
+
+        monkeypatch.setattr(uc, "submit_owned_executor", submit)
+        try:
+            marker = Marker()
+            ref = weakref.ref(marker)
+            token = key.set(marker)
+            task = asyncio.create_task(
+                uc._shared_selection(pool, lambda *_: None, "Main@deadbeef", None, metadata=False)
+            )
+            key.reset(token)
+            del marker, token
+            await asyncio.wait_for(submitted.wait(), watchdog_timeout(5))
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            del task
+            for _ in range(6):
+                await asyncio.sleep(0)
+            gc.collect()
+            assert ref() is None
+        finally:
+            release.set()
+            await blocker
