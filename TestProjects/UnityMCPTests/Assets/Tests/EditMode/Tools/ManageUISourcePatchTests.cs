@@ -262,5 +262,23 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(result.Value<bool>("success"), result.ToString());
             CollectionAssert.AreEqual(before, File.ReadAllBytes(Full(path)));
         }
+
+        [TestCase("text")]
+        [TestCase("한text")]
+        [TestCase("p:text")]
+        public void UxmlSourceMatchesTheEntireAttributeName(string attr)
+        {
+            string source =
+                "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\" xmlns:p=\"urn:fixture\">\n<ui:Label name='title' " + attr + "='Before' />\n</ui:UXML>";
+            string path = Create("uxml", source, import: false);
+            var preview = Send(Request(path, "#title", new JObject { ["text"] = "After" }));
+            Assert.AreEqual(attr == "text", preview.Value<bool>("success"), preview.ToString());
+            if (preview.Value<bool>("success"))
+            {
+                var reply = Send(Request(path, "#title", new JObject { ["text"] = "After" }, false, preview["data"].Value<string>("source_hash")));
+                Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            }
+            Assert.AreEqual(attr == "text" ? source.Replace("Before", "After") : source, File.ReadAllText(Full(path)));
+        }
     }
 }

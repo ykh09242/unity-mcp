@@ -157,16 +157,18 @@ namespace MCPForUnity.Editor.Tools
             if (tags.Count != elements.Count)
                 throw new ArgumentException("Unsupported XML source structure.");
             Match tag = tags[elements.IndexOf(element)];
-            var attributes = Matches(tag.Value, "(?<name>[A-Za-z_][A-Za-z0-9_.:-]*)\\s*=\\s*(?<quote>[\\\"'])(?<value>[\\s\\S]*?)\\k<quote>")
+            var attributes = Matches(tag.Value, "(?:^|[ \\t\\r\\n])(?<name>[^\\s=/>]+)\\s*=\\s*(?<quote>[\\\"'])(?<value>[\\s\\S]*?)\\k<quote>")
                 .Cast<Match>()
                 .ToList();
+            if (!attributes.Select(m => m.Groups["name"].Value).SequenceEqual(element.Attributes.Cast<XmlAttribute>().Select(a => a.Name)))
+                throw new ArgumentException("Cannot safely locate the complete UXML attribute names.");
             var edits = new List<Edit>();
             foreach (var property in changes.Properties())
             {
                 if (property.Name != "text" && property.Name != "tooltip" && property.Name != "class")
                     throw new ArgumentException("UXML patch supports existing text, tooltip and class attributes only.");
                 var attribute = attributes.SingleOrDefault(m => m.Groups["name"].Value == property.Name);
-                if (attribute == null)
+                if (attribute == null || !element.HasAttribute(property.Name))
                     throw new ArgumentException("Attribute does not exist in the selected source element: " + property.Name);
                 string value = property.Value.Value<string>();
                 XmlConvert.VerifyXmlChars(value);
