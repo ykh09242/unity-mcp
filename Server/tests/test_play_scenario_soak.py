@@ -925,3 +925,12 @@ def test_fixture_progress_publication_is_atomic(
     assert outcome.summary.evidence_state == "complete", outcome.summary.client_error
     assert not (outcome.directory / "progress.json.tmp").exists()
     assert soak_child[1][0].poll() is not None
+
+
+@pytest.mark.parametrize("value", [b"1e999", b"-1e999", b"NaN"])
+def test_soak_native_numbers_must_be_finite(value):
+    from cli.utils.play_scenario_soak import parse_soak_json, SoakContractError
+
+    assert parse_soak_json(b'{"value":1.5}') == {"value": 1.5}
+    with pytest.raises(SoakContractError):
+        parse_soak_json(b'{"value":' + value + b"}")

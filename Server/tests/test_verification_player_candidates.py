@@ -336,3 +336,38 @@ async def test_uncertain_dispatch_stays_unsettled_without_matching_exit(
         path.write_text(json.dumps({"job_id": identity, "process_ended": True}), encoding="utf-8")
         observed = await subject.execute(ctx, "status", {"run_id": report["run_id"]})
         assert observed["data"]["native_settled"] == (identity == job["job_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        '{"status":"failed",',
+        '{"status":"succeeded",',
+        '{"extra":{"a":1,"a":2},',
+        '{"extra":{"a":2,"a":1},',
+        '{"extra":NaN,',
+        '{"extra":1e999,',
+    ],
+)
+async def test_ambiguous_report_is_not_a_registered_result(
+    registered, service, child, tmp_path, fragment
+):
+    project, _, register = registered
+    register("wind-v2", "wind-cycle", broader_check="complete-mode")
+    subject, ctx, _, native = service
+    native.return_value["data"]["projectRoot"] = str(project)
+    child[0][0] = "failed" if "succeeded" in fragment else "success"
+    program = tmp_path / "child.py"
+    source = program.read_text()
+    assert "json.dumps(report)" in source
+    program.write_text(
+        source.replace("json.dumps(report)", f"({fragment!r}+json.dumps(report)[1:])")
+    )
+    prepared = await subject.execute(ctx, "prepare", {"candidate_id": "wind-v2"})
+    started = await subject.execute(
+        ctx, "run", {"preparation_id": prepared["data"]["preparation_id"], "wait_seconds": 5}
+    )
+    result = (await subject.execute(ctx, "report", {"run_id": started["data"]["run_id"]}))["data"]
+    assert result["state"] not in {"passed", "failed"}, result
+    assert len(child[1]) == 1

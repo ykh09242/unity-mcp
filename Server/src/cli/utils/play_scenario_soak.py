@@ -184,6 +184,15 @@ def _unique_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
     return parsed
 
 
+def _finite_float(value: str) -> float:
+    import math
+
+    number = float(value)
+    if not math.isfinite(number):
+        raise SoakContractError("Soak JSON contains non-finite number")
+    return number
+
+
 def _reject_constant(value: str) -> None:
     raise SoakContractError(f"Soak JSON contains non-finite number {value}")
 
@@ -203,7 +212,10 @@ def read_soak_bytes(path: Path, limit: int = SUMMARY_LIMIT) -> bytes:
 def parse_soak_json(encoded: bytes) -> dict[str, JsonValue]:
     """Reject duplicate keys, non-finite numbers and non-object native documents."""
     parsed = json.loads(
-        encoded.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_reject_constant
+        encoded.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+        parse_float=_finite_float,
     )
     if not isinstance(parsed, dict):
         raise SoakContractError("Soak artifact must be a JSON object")
@@ -230,11 +242,7 @@ def read_soak_journal(path: Path, identity: SoakIdentity, *, partial: bool = Fal
             while encoded := stream.readline(ROW_LIMIT + 1):
                 if len(rows) >= 1000 or len(encoded) > ROW_LIMIT or not encoded.endswith(b"\n"):
                     raise SoakContractError("Soak journal row is incomplete or exceeds its bound")
-                parsed = json.loads(
-                    encoded.decode("utf-8"),
-                    object_pairs_hook=_unique_object,
-                    parse_constant=_reject_constant,
-                )
+                parsed = parse_soak_json(encoded)
                 row = SoakRow.model_validate(parsed)
                 observed = SoakIdentity.model_validate(
                     {key: getattr(row, key) for key in IDENTITY_FIELDS}

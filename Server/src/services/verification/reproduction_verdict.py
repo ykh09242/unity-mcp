@@ -3,7 +3,8 @@
 from hashlib import sha256
 
 from cli.utils.play_scenario_player import PROCESS_LOG_LIMIT, REPORT_LIMIT
-from services.verification.input_chunks import SourceSample, decode_object
+from services.verification.input_chunks import SourceSample
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 from services.verification.player_runner import _state_result
 
 
@@ -23,7 +24,7 @@ def evaluate_native(outcome, output, pair, side, job, *, expectation, save_upgra
         content = sample.read(native / filename, limit)
         files[filename] = sha256(content).hexdigest()
         if filename.endswith(".json"):
-            records[filename] = decode_object(content)
+            records[filename] = parse_report(content)
     raw, process, diagnostics = (
         records["run.json"],
         records["process.json"],

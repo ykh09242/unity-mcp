@@ -16,6 +16,7 @@ import time
 from typing import Annotated, Final, Literal
 from uuid import uuid4
 
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 from core import verification_timing
 from models.play_scenarios import (
     JobId,
@@ -383,10 +384,7 @@ def _read_bytes(path: Path, limit: int) -> bytes:
 
 
 def _read_json(path: Path, limit: int) -> dict[str, JsonValue]:
-    value = json.loads(_read_bytes(path, limit))
-    if not isinstance(value, dict):
-        raise PlayerLaunchError("Player artifact must be a JSON object")
-    return value
+    return parse_report(_read_bytes(path, limit))
 
 
 class _LogCapture:
