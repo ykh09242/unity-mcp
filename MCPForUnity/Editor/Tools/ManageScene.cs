@@ -1372,6 +1372,7 @@ namespace MCPForUnity.Editor.Tools
 
                 // Create a temporary camera
                 var tempGo = new GameObject("__MCP_MultiAngle_Temp_Camera__");
+                tempGo.hideFlags |= HideFlags.DontSaveInEditor;
                 Camera tempCam = tempGo.AddComponent<Camera>();
                 tempCam.fieldOfView = 60f;
                 tempCam.nearClipPlane = 0.1f;
@@ -1520,6 +1521,7 @@ namespace MCPForUnity.Editor.Tools
 
                 // Create a temporary camera
                 var tempGo = new GameObject("__MCP_OrbitCapture_Temp_Camera__");
+                tempGo.hideFlags |= HideFlags.DontSaveInEditor;
                 Camera tempCam = tempGo.AddComponent<Camera>();
                 tempCam.fieldOfView = fov;
                 tempCam.nearClipPlane = 0.1f;
@@ -1665,6 +1667,7 @@ namespace MCPForUnity.Editor.Tools
 
                 // Create temporary camera
                 var tempGo = new GameObject("__MCP_PositionedCapture_Temp__");
+                tempGo.hideFlags |= HideFlags.DontSaveInEditor;
                 Camera tempCam = tempGo.AddComponent<Camera>();
                 tempCam.fieldOfView = 60f;
                 tempCam.nearClipPlane = 0.1f;

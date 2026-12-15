@@ -516,6 +516,69 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("surround")]
+        [TestCase("orbit")]
+        [TestCase("positioned")]
+        public void TemporaryCameraIsNeverSerialized(string mode)
+        {
+            bool cam = mode == "surround";
+            using var c = new CancellationTokenSource();
+            string temp =
+                cam ? "__MCP_MultiAngle_Temp_Camera__"
+                : mode == "orbit" ? "__MCP_OrbitCapture_Temp_Camera__"
+                : "__MCP_PositionedCapture_Temp__";
+            string file = "Assets/CaptureCopy-" + Guid.NewGuid().ToString("N") + ".unity";
+            bool done = false;
+            string error = null;
+            void Save(Camera ca)
+            {
+                if (ca == null || ca.name != temp || done)
+                    return;
+                try
+                {
+                    done = UnityEditor.SceneManagement.EditorSceneManager.SaveScene(ca.gameObject.scene, file, true);
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                }
+                c.Cancel();
+            }
+            var sub = new CameraRenderSubscription(CameraRenderSubscription.Stage.AfterRendering, Save);
+            try
+            {
+                var cmd = new JObject
+                {
+                    ["action"] = cam ? "screenshot_multiview" : "screenshot",
+                    ["batch"] = cam ? "surround" : "orbit",
+                    ["viewTarget"] = new JArray(0, 0, 0),
+                    ["maxResolution"] = 32,
+                };
+                if (mode == "positioned")
+                {
+                    cmd.Remove("batch");
+                    cmd["viewPosition"] = new JArray(0, 1, -10);
+                }
+                try
+                {
+                    if (cam)
+                        ManageCamera.HandleCommand(cmd, c.Token);
+                    else
+                        ManageScene.HandleCommand(cmd, c.Token);
+                }
+                catch (OperationCanceledException) { }
+                Assert.IsTrue(done, error);
+                Assert.IsNull(GameObject.Find(temp));
+                StringAssert.DoesNotContain(temp, File.ReadAllText(file));
+            }
+            finally
+            {
+                sub.Dispose();
+                if (File.Exists(file))
+                    UnityEditor.AssetDatabase.DeleteAsset(file);
+            }
+        }
+
         [TestCase(false, false)]
         [TestCase(false, true)]
         [TestCase(true, false)]
