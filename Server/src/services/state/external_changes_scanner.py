@@ -8,7 +8,7 @@ import asyncio
 import threading
 from collections import OrderedDict
 from contextvars import Context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
 from typing import Awaitable, Callable, Iterable
@@ -48,6 +48,7 @@ def _in_pytest() -> bool:
 @dataclass
 class ExternalChangesState:
     project_root: str | None = None
+    suspended: bool = False
     binding: object | None = None
     last_scan_unix_ms: int | None = None
     last_seen_mtime_ns: int | None = None
@@ -57,7 +58,6 @@ class ExternalChangesState:
     last_cleared_unix_ms: int | None = None
     # Resolved file: dependency paths; directory existence is checked on each scan.
     extra_roots: list[str] | None = None
-    manifest_last_mtime_ns: int | None = None
     manifest_content_hash: bytes | None = None
     manifest_limited_reason: str | None = None
     cursor: ScanCursor | None = None
@@ -168,12 +168,42 @@ class ExternalChangesScanner:
     def set_project_root(self, instance_id: str, project_root: str | None) -> None:
         if config.http_remote_hosted:
             return
-        if len(instance_id) > 256 or (
-            project_root and (len(project_root) > 4096 or not Path(project_root).is_absolute())
-        ):
+        if len(instance_id) > 256:
             return
+        valid = (
+            isinstance(project_root, str)
+            and 0 < len(project_root) <= 4096
+            and "\0" not in project_root
+            and Path(project_root).is_absolute()
+        )
         with self._state_lock:
             st = self._get_state(instance_id)
+            if not valid:
+                if st.project_root and not st.suspended:
+                    # Revoke acknowledgement and retire the active traversal.
+                    # Keep dirty evidence only for a verified rebind to this root.
+                    self._release_state(st)
+                    self._states[instance_id] = replace(
+                        st,
+                        suspended=True,
+                        cursor=None,
+                        # The worker may be between decoding a new manifest
+                        # and publishing its associated roots.
+                        manifest_content_hash=None,
+                        manifest_limited_reason=None,
+                        extra_roots=None,
+                        binding=None,
+                        last_scan_unix_ms=None,
+                        scan_complete=None,
+                        scan_limited=None,
+                        scan_limited_reason=None,
+                    )
+                return
+            if st.suspended and Path(st.project_root) == Path(project_root):
+                self._states[instance_id] = replace(
+                    st, suspended=False, scan_complete=False, scan_limited=False
+                )
+                return
             if project_root and (
                 st.project_root is None or Path(st.project_root) != Path(project_root)
             ):
@@ -202,6 +232,8 @@ class ExternalChangesScanner:
             return False
         with self._state_lock:
             st = self._get_state(instance_id)
+            if st.suspended:
+                return False
             if expected is not None and not expected.matches(
                 ExternalChangesSnapshot(st, st.last_seen_mtime_ns, st.revision)
             ):
@@ -332,21 +364,14 @@ class ExternalChangesScanner:
             stat = manifest_path.stat()
         except FileNotFoundError:
             st.extra_roots = []
-            st.manifest_last_mtime_ns = None
+            st.manifest_content_hash = None
             st.manifest_limited_reason = None
             return []
         except OSError:
             st.manifest_limited_reason = "manifest_unreadable"
             return []
 
-        mtime_ns = getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000))
-        if (
-            st.extra_roots is not None
-            and st.manifest_last_mtime_ns == mtime_ns
-            and st.manifest_limited_reason is None
-        ):
-            return self._existing_directory_roots(st.extra_roots)
-
+        cached = st.manifest_limited_reason is None
         st.manifest_limited_reason = None
         try:
             if stat.st_size > self._max_manifest_bytes:
@@ -358,14 +383,16 @@ class ExternalChangesScanner:
             if len(raw) > self._max_manifest_bytes:
                 st.manifest_limited_reason = "manifest_byte_limit"
                 raise ValueError("Local package manifest exceeds scanner budget")
-            st.manifest_content_hash = blake2b(raw, digest_size=32).digest()
+            digest = blake2b(raw, digest_size=32).digest()
+            if cached and st.extra_roots is not None and st.manifest_content_hash == digest:
+                return self._existing_directory_roots(st.extra_roots)
+            st.manifest_content_hash = digest
             doc = json.loads(raw)
         except (OSError, ValueError, UnicodeError):
             st.manifest_limited_reason = (
                 st.manifest_limited_reason or "manifest_unreadable_or_invalid"
             )
             st.extra_roots = []
-            st.manifest_last_mtime_ns = mtime_ns
             return []
 
         deps = doc.get("dependencies") if isinstance(doc, dict) else None
@@ -373,7 +400,6 @@ class ExternalChangesScanner:
             if deps is not None or not isinstance(doc, dict):
                 st.manifest_limited_reason = "manifest_invalid_dependencies"
             st.extra_roots = []
-            st.manifest_last_mtime_ns = mtime_ns
             return []
 
         roots: list[str] = []
@@ -413,7 +439,6 @@ class ExternalChangesScanner:
                 deduped.append(r)
 
         st.extra_roots = deduped
-        st.manifest_last_mtime_ns = mtime_ns
         return self._existing_directory_roots(deduped)
 
     def update_and_get(self, instance_id: str) -> dict[str, int | bool | str | None]:
@@ -550,7 +575,7 @@ class ExternalChangesScanner:
     def _cached_result(self, instance_id: str) -> dict[str, int | bool | str | None]:
         with self._state_lock:
             st = self._states.get(instance_id)
-            if st is None:
+            if st is None or st.suspended:
                 return _EMPTY_RESULT.copy()
             return {
                 "external_changes_dirty": st.dirty,
@@ -601,6 +626,8 @@ class ExternalChangesScanner:
           - last_cleared_unix_ms
         """
         st = self._get_state(instance_id)
+        if st.suspended:
+            return _EMPTY_RESULT.copy()
 
         if _in_pytest():
             return {
@@ -652,11 +679,19 @@ class ExternalChangesScanner:
         root = Path(project_root)
         paths = [root / "Assets", root / "ProjectSettings", root / "Packages"]
         # Include any local package roots referenced by file: deps in Packages/manifest.json
+        with self._state_lock:
+            if self._states.get(instance_id) is not st:
+                return self._cached_result(instance_id)
+            self._scan_state = st
+        previous_digest = st.manifest_content_hash
         try:
             paths.extend(self._resolve_manifest_extra_roots(root, st))
         except Exception:
             st.manifest_limited_reason = "manifest_resolution_failed"
-        self._scan_state = st
+        if previous_digest != st.manifest_content_hash and st.cursor is not None:
+            st.cursor.close()
+            st.cursor = None
+            st.scan_complete = False
         newest = self._scan_paths_max_mtime_ns(paths)
         with self._state_lock:
             if (
@@ -669,10 +704,16 @@ class ExternalChangesScanner:
             if cursor is not None and cursor.complete:
                 current = (cursor.count, cursor.digest)
                 if (
-                    cursor.watched_digest is not None
+                    not st.manifest_limited_reason
                     and cursor.watched_digest != st.manifest_content_hash
                 ):
-                    st.manifest_last_mtime_ns = None
+                    # The walker observed different package selection bytes.
+                    # Never advance the dirty watermark for a mixed traversal.
+                    st.scan_complete = False
+                    st.last_scan_unix_ms = None
+                    cursor.close()
+                    st.cursor = None
+                    return self._cached_result(instance_id)
                 changed = st.scan_limited or (
                     st.fingerprint is not None and current != st.fingerprint
                 )

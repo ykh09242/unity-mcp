@@ -172,12 +172,20 @@ def test_same_root_and_missing_root_preserve_dirty_state_and_throttle(
     assert _completed_scan(scanner)["external_changes_dirty"] is True
     before = vars(scanner._get_state("one")).copy()
     before.pop("project_root")
-    for root in (str(project), str(project) + os.sep, None, ""):
+    for root in (str(project), str(project) + os.sep):
         scanner.set_project_root("one", root)
         scanner.update_and_get("one")
         after = vars(scanner._get_state("one")).copy()
         assert Path(after.pop("project_root")) == project
         assert after == before
+    for root in (None, ""):
+        scanner.set_project_root("one", root)
+        hidden = scanner.update_and_get("one")
+        assert hidden["external_changes_scan_complete"] is None
+        assert not hidden["external_changes_dirty"]
+        assert scanner._get_state("one").dirty
+    scanner.set_project_root("one", str(project))
+    assert _completed_scan(scanner)["external_changes_dirty"]
 
 
 def test_root_reassignment_does_not_change_other_instance(tmp_path, scanner_module):

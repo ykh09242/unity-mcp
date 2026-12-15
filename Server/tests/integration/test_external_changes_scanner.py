@@ -146,6 +146,11 @@ def test_cached_manifest_discovers_package_created_later(tmp_path, monkeypatch):
             reads.append(path)
         return original_read(path, *args, **kwargs)
 
+    from services.state import external_changes_scanner as module
+    from unittest.mock import Mock
+
+    parse = Mock(wraps=module.json.loads)
+    monkeypatch.setattr(module.json, "loads", parse)
     monkeypatch.setattr(Path, "open", counted_read)
     scanner = ExternalChangesScanner(scan_interval_ms=0)
     scanner.set_project_root("Late@one", str(root))
@@ -155,7 +160,10 @@ def test_cached_manifest_discovers_package_created_later(tmp_path, monkeypatch):
     observed = scanner.update_and_get("Late@one")
     assert observed["external_changes_dirty"] is True
     assert observed["dirty_since_unix_ms"] is not None
-    assert len(reads) == 1, "An unchanged manifest should not be reparsed to discover its package."
+    assert len(reads) == 2
+    assert parse.call_count == 1, (
+        "An unchanged manifest should not be reparsed to discover its package."
+    )
 
 
 def test_cached_package_can_disappear_and_reappear(tmp_path, monkeypatch):

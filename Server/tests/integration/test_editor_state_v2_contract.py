@@ -156,3 +156,53 @@ async def test_scan_readiness_distinguishes_unavailable_root_from_unstarted_scan
     assert advice["warnings"] == ["external_changes_scan_unknown"]
     assert advice["recommended_next_action"] == "inspect_scan_scope"
     assert advice["recommended_retry_after_ms"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [None, "relative", OSError("unavailable")])
+async def test_lost_project_root_suspends_scans_and_cannot_acknowledge_prior_edits(
+    tmp_path, monkeypatch, invalid
+):
+    from unittest.mock import AsyncMock
+    from services.resources import editor_state as state
+    from services.state import external_changes_scanner as changes
+
+    scanner = changes.ExternalChangesScanner(scan_interval_ms=0)
+    instance = "Owned@scope"
+    (tmp_path / "Assets").mkdir()
+    source = tmp_path / "Assets" / "Code.cs"
+    source.write_text("a")
+    monkeypatch.setattr(changes, "_in_pytest", lambda: False)
+    monkeypatch.setattr(state.config, "transport_mode", "http")
+    monkeypatch.setattr(state.config, "http_remote_hosted", False)
+    monkeypatch.setattr(state, "get_unity_instance_from_context", AsyncMock(return_value=instance))
+    monkeypatch.setattr(
+        state, "_local_project_root", AsyncMock(side_effect=[str(tmp_path), invalid, str(tmp_path)])
+    )
+    monkeypatch.setattr(state, "external_changes_scanner", scanner)
+    monkeypatch.setattr(
+        state.unity_transport,
+        "send_with_unity_instance",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "data": {
+                    "observed_at_unix_ms": state._now_unix_ms(),
+                    "compilation": {"is_compiling": False, "is_domain_reload_pending": False},
+                },
+            }
+        ),
+    )
+    first = await state.get_editor_state_authoritative(DummyContext())
+    assert first.data["assets"]["external_changes_scan_complete"] is True
+    source.write_text("later")
+    assert scanner.update_and_get(instance)["external_changes_dirty"]
+    previous = scanner.capture_dirty_state(instance)
+    result = await state.get_editor_state_authoritative(DummyContext())
+    assert result.data["assets"]["external_changes_scan_complete"] is None
+    assert not result.data["assets"]["external_changes_dirty"]
+    assert "external_changes_scan_unknown" in result.data["advice"]["warnings"]
+    assert not scanner.clear_dirty(instance, expected=previous)
+    rebound = await state.get_editor_state_authoritative(DummyContext())
+    assert rebound.data["assets"]["external_changes_dirty"]
+    assert not scanner.clear_dirty(instance, expected=previous)

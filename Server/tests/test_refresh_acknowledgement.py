@@ -26,6 +26,8 @@ from services.tools import refresh_unity as refresh_module
         "retry_rejected",
         "no_wait",
         "unchanged",
+        "manifest_same",
+        "manifest_earlier",
         "new_sampled",
         "same_time",
         "earlier",
@@ -47,7 +49,21 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
     target = root / "Assets" / "script.cs"
     target.write_text("// original", encoding="utf-8")
     os.utime(target, ns=(100_000_000_000, 100_000_000_000))
-    if case == "first_bound":
+    if case.startswith("manifest_"):
+        target = root / "Packages" / "manifest.json"
+        target.parent.mkdir()
+        scanner.set_project_root(instance, str(root))
+        for index, name in enumerate(("PkgA", "PkgB")):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "Code.cs").write_text(name)
+            target.write_text(
+                json.dumps({"dependencies": {"com.example.package": "file:../../" + name}})
+            )
+            stamp = (100 - int(index and case == "manifest_earlier")) * 10**9
+            os.utime(target, ns=(stamp, stamp))
+            scanner.update_and_get(instance)
+        assert scanner._states[instance].revision == 1
+    elif case == "first_bound":
         scanner.set_project_root(instance, str(root))
     elif not case.startswith("first_"):
         scanner.set_project_root(instance, str(root))
@@ -125,7 +141,7 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
         assert polls == []
     else:
         assert response["success"] is True
-        if case in ("first_scan", "first_bound"):
+        if case in ("first_scan", "first_bound", "manifest_same", "manifest_earlier"):
             assert not response["data"].get("concurrent_external_changes")
         if compile_mode == "request" and case in (
             "same_time",
@@ -140,7 +156,7 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
         assert "execution is unconfirmed" in response["message"]
         assert scanner.update_and_get(instance)["external_changes_dirty"] is True
         return
-    if case in ("unchanged", "first_scan", "first_bound"):
+    if case in ("unchanged", "first_scan", "first_bound", "manifest_same", "manifest_earlier"):
         assert scanner.update_and_get(instance)["external_changes_dirty"] is False
         target.write_text("// edit after acknowledgement", encoding="utf-8")
         os.utime(target, ns=(300_000_000_000, 300_000_000_000))

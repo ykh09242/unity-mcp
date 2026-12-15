@@ -673,9 +673,11 @@ async def _read_editor_state(
         ):
             instance_id = await infer_single_instance_id(ctx)
         if not config.http_remote_hosted and isinstance(instance_id, str) and instance_id.strip():
-            project_root = await _local_project_root(instance_id)
-            if isinstance(project_root, str) and project_root.strip():
-                external_changes_scanner.set_project_root(instance_id, project_root)
+            try:
+                project_root = await _local_project_root(instance_id)
+            except Exception:
+                project_root = None
+            external_changes_scanner.set_project_root(instance_id, project_root)
 
             ext = await external_changes_scanner.update_and_get_async(instance_id)
 

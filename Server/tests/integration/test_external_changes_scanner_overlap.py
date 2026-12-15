@@ -101,6 +101,10 @@ def test_visited_directories_are_request_local_and_manifest_cache_stays_fresh(
             reads.append(path)
         return open_file(path, *args, **kwargs)
 
+    from unittest.mock import Mock
+
+    parse = Mock(wraps=module.json.loads)
+    monkeypatch.setattr(module.json, "loads", parse)
     monkeypatch.setattr(Path, "open", counted_open)
     scanner = module.ExternalChangesScanner(scan_interval_ms=0)
     scanner.set_project_root("one", str(root))
@@ -109,7 +113,8 @@ def test_visited_directories_are_request_local_and_manifest_cache_stays_fresh(
     assert scanner.update_and_get("one")["external_changes_dirty"]
     assert scanner._states["one"].last_seen_mtime_ns == 3_000_000_000
     assert counts[package] == 2, "The next scan must traverse the package again"
-    assert len(reads) == 1, "An unchanged manifest must retain its parsing cache"
+    assert len(reads) == 2
+    assert parse.call_count == 1, "An unchanged manifest must retain its parsing cache"
 
 
 def test_explicit_hidden_root_is_not_removed_by_ancestor_filter(
