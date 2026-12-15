@@ -796,6 +796,53 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [Test]
+        public void BusyRestorationResumesPollingWithoutAnotherRequest()
+        {
+            var active = Start();
+            Pump(active.JobId, 2);
+            using (File.Open(Path.Combine(root, active.JobId + ".json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                Restart();
+            var type = typeof(AssetGenJobManager);
+            var flags = BindingFlags.NonPublic | BindingFlags.Static;
+            type.GetField("nextRecovery", flags).SetValue(null, 0d);
+            type.GetMethod("Tick", flags).Invoke(null, null);
+            Assert.IsFalse((bool)type.GetField("retryBusyCheckpoint", flags).GetValue(null));
+            Assert.IsNotNull(AssetGenJobManager.GetJob(active.JobId));
+            Assert.AreEqual(1, http.RecordedRequests.Count(r => r.Method == "POST"));
+        }
+
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void BusyActiveCheckpointSurvivesHistoryPressure(bool locked, bool add)
+        {
+            var active = Start();
+            Pump(active.JobId, 2);
+            string id = active.JobId;
+            for (int i = 0; i < AssetGenJobManager.MaxTerminalJobs; i++)
+                Assert.IsTrue(AssetGenJobManager.Cancel(Start().JobId));
+            string path = Path.Combine(root, id + ".json");
+            if (locked)
+            {
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                    Restart();
+            }
+            else
+                Restart();
+            if (add)
+                Start();
+            Restart();
+            var ids = JObject.Parse(File.ReadAllText(Path.Combine(root, "index.json")))["ids"];
+            var job = AssetGenJobManager.GetJob(id);
+            Assert.IsTrue(ids.Values<string>().Contains(id));
+            Assert.IsTrue(File.Exists(path));
+            Assert.NotNull(job);
+            Assert.AreEqual(AssetGenJobState.Running, job.State);
+            Assert.AreEqual(1, http.RecordedRequests.Count(r => r.Method == "POST"));
+            Assert.IsTrue(AssetGenJobManager.Cancel(id));
+        }
+
+        [Test]
         public void InterruptedTerminalPublicationAtCapacityRestoresTheLatestJob()
         {
             var active = Start();

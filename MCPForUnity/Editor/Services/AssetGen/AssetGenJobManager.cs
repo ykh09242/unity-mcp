@@ -98,6 +98,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
         private static string _journalOwnerForTests;
         private static string _journalInstanceForTests;
         private static Func<DateTimeOffset> _journalUtcForTests;
+        private static double nextRecovery;
+        private static bool retryBusyCheckpoint;
         private static string _journalError;
 
         // Existing fake-transport fixtures remain session-only unless they explicitly select an
@@ -187,13 +189,21 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             SessionState.SetString(JobKeyPrefix + (string)record["JobId"], record.ToString(Formatting.None));
                         SessionState.SetString(JobIndexKey, string.Join(",", records.Select(r => (string)r["JobId"]).Concat(sessionOnly)));
                     }
+                    retryBusyCheckpoint = false;
                     _journalError = null;
                 }
-                catch (Exception)
+                catch (Exception error)
                 {
                     _journalError =
                         "Durable asset-generation recovery is unavailable or owned by another instance. Retained records must be verified before new work.";
-                    McpLog.Warn(_journalError);
+                    if (!retryBusyCheckpoint)
+                        McpLog.Warn(_journalError);
+                    retryBusyCheckpoint = error is AssetGenJobJournal.BusyCheckpointException;
+                    if (retryBusyCheckpoint)
+                    {
+                        nextRecovery = EditorApplication.timeSinceStartup + 2;
+                        EnsureTicking();
+                    }
                     return;
                 }
             }
@@ -336,8 +346,17 @@ namespace MCPForUnity.Editor.Services.AssetGen
             return true;
         }
 
+        private static void RetryJournalRecovery()
+        {
+            // RestoreJobs publishes no jobs until every indexed record has been read.
+            if (!JournalEnabled || _journalError == null || Jobs.Count != 0)
+                return;
+            RestoreJobs();
+        }
+
         private static void EnsureCapacity()
         {
+            RetryJournalRecovery();
             if (JournalEnabled && _journalError != null)
                 throw new IOException(_journalError);
             int active = Jobs.Values.Count(job => !IsTerminal(job.State) || PendingCancellationIds.Contains(job.JobId));
@@ -673,6 +692,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
         internal static void AppendActivity(List<OperationActivityRow> rows)
         {
+            if (retryBusyCheckpoint && EditorApplication.timeSinceStartup >= nextRecovery)
+                RetryJournalRecovery();
             foreach (var job in Jobs.Values)
             {
                 Runners.TryGetValue(job.JobId, out var runner);
@@ -733,6 +754,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             if (string.IsNullOrEmpty(jobId))
                 return null;
+            RetryJournalRecovery();
             if (Jobs.TryGetValue(jobId, out var job))
                 return job;
             if (JournalEnabled && _journalError != null)
@@ -759,6 +781,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         /// <summary>Most-recent-first snapshot of known jobs (for the GUI readout). Never contains keys.</summary>
         public static IReadOnlyList<AssetGenJob> RecentJobs(int max = 20)
         {
+            RetryJournalRecovery();
             var recent = new List<AssetGenJob>();
             for (var node = JobOrder.Last; node != null && recent.Count < max; node = node.Previous)
                 if (Jobs.TryGetValue(node.Value, out var job))
@@ -770,6 +793,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             if (string.IsNullOrEmpty(jobId))
                 return false;
+            RetryJournalRecovery();
             if (Runners.TryGetValue(jobId, out var r))
             {
                 r.Job.ProgressEvidence?.RequestCancellation();
@@ -946,6 +970,13 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             if (EditorApplication.isCompiling || EditorApplication.isUpdating)
                 return;
+            if (retryBusyCheckpoint)
+            {
+                if (EditorApplication.timeSinceStartup >= nextRecovery)
+                    RetryJournalRecovery();
+                if (retryBusyCheckpoint)
+                    return;
+            }
             if (Runners.Count == 0)
             {
                 EditorApplication.update -= Tick;
@@ -2410,6 +2441,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             _journalOwnerForTests = null;
             _journalInstanceForTests = null;
             _journalUtcForTests = null;
+            retryBusyCheckpoint = false;
             _journalError = null;
             AssetGenModelCatalog.ResetForTests();
         }

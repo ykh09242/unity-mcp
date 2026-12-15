@@ -13,6 +13,12 @@ namespace MCPForUnity.Editor.Services.AssetGen
     /// <summary>Durable continuation evidence; never stores provider credentials or opaque responses.</summary>
     internal sealed class AssetGenJobJournal : IDisposable
     {
+        internal sealed class BusyCheckpointException : IOException
+        {
+            internal BusyCheckpointException(Exception inner)
+                : base("A checkpoint is temporarily unreadable.", inner) { }
+        }
+
         private const int EnvelopeBytes = AssetGenJobCheckpoint.MaxRecordBytes + 4096;
         private readonly string root;
         private readonly string owner;
@@ -81,7 +87,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (input.Length > maximum)
-                throw new IOException("Journal metadata exceeds its schema bound.");
+                throw new InvalidDataException("Journal metadata exceeds its schema bound.");
             using var reader = new StreamReader(input, new UTF8Encoding(false, true));
             return reader.ReadToEnd();
         }
@@ -180,9 +186,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
             var records = new List<JObject>(ids.Length);
             foreach (string id in ids)
             {
+                bool reading = true;
                 try
                 {
                     string text = ReadText(PathFor(id + ".json"), EnvelopeBytes);
+                    reading = false;
                     var envelope = Parse(text);
                     if (
                         envelope["job"] is not JObject job
@@ -224,8 +232,14 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     }
                     records.Add(job);
                 }
+                // Read contention cannot turn an active job into evictable terminal history.
+                catch (Exception ex) when (reading && (ex is UnauthorizedAccessException || (ex is IOException && ex is not FileNotFoundException)))
+                {
+                    throw new BusyCheckpointException(ex);
+                }
                 catch (Exception ex)
                     when (ex is IOException
+                        || ex is InvalidDataException
                         || ex is UnauthorizedAccessException
                         || ex is JsonException
                         || ex is ArgumentException
