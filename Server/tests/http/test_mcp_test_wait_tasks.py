@@ -333,7 +333,10 @@ async def test_isolated_authenticated_task_owner_result_and_per_request_opt_in(
 
 
 @pytest.mark.asyncio
-async def test_isolated_wait_cancel_is_intent_until_actual_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("transient", [True, False])
+async def test_isolated_wait_cancel_is_intent_until_actual_cleanup(
+    tmp_path, monkeypatch, transient
+):
     started, cleanup, release = anyio.Event(), anyio.Event(), anyio.Event()
 
     async def execute(_captured):
@@ -361,6 +364,16 @@ async def test_isolated_wait_cancel_is_intent_until_actual_cleanup(tmp_path, mon
         # Repeating intent must not interrupt cleanup and falsely release its slot.
         await wire(client, "tasks/cancel", {"taskId": task_id})
         assert len(extension.admission.active) == 1
+        if transient:
+            import os
+
+            replace = os.replace
+
+            def fail_once(*args, **kwargs):
+                monkeypatch.setattr(os, "replace", replace)
+                raise OSError("terminal commit interrupted")
+
+            monkeypatch.setattr(os, "replace", fail_once)
         release.set()
         with anyio.fail_after(watchdog_timeout()):
             while extension._workers:

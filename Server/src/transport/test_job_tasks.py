@@ -424,7 +424,7 @@ class TestJobTasks(ServerExtension):
         if self._closed:
             try:
                 await self._io(
-                    self.journal.finish,
+                    self.journal.finish_worker,
                     record.task_id,
                     "failed",
                     error={
@@ -492,12 +492,12 @@ class TestJobTasks(ServerExtension):
             if captured.credential_lease is not None:
                 await captured.credential_lease.check()
             if result is not None:
-                await self._io(self.journal.finish, task_id, "completed", result=result)
+                await self._io(self.journal.finish_worker, task_id, "completed", result=result)
             elif task_id in self._cancelled:
-                await self._io(self.journal.finish, task_id, "cancelled")
+                await self._io(self.journal.finish_worker, task_id, "cancelled")
             else:
                 await self._io(
-                    self.journal.finish,
+                    self.journal.finish_worker,
                     task_id,
                     "failed",
                     error={
@@ -512,7 +512,7 @@ class TestJobTasks(ServerExtension):
                 )
         except CredentialLeaseError:
             await self._io(
-                self.journal.finish,
+                self.journal.finish_worker,
                 task_id,
                 "failed",
                 error={
@@ -522,10 +522,10 @@ class TestJobTasks(ServerExtension):
             )
         except asyncio.CancelledError:
             if task_id in self._cancelled:
-                await self._io(self.journal.finish, task_id, "cancelled")
+                await self._io(self.journal.finish_worker, task_id, "cancelled")
             else:
                 await self._io(
-                    self.journal.finish,
+                    self.journal.finish_worker,
                     task_id,
                     "failed",
                     error={
@@ -540,14 +540,14 @@ class TestJobTasks(ServerExtension):
                 )
         except MCPError as error:
             await self._io(
-                self.journal.finish,
+                self.journal.finish_worker,
                 task_id,
                 "failed",
                 error=error.error.model_dump(by_alias=True, exclude_none=True),
             )
         except Exception:
             await self._io(
-                self.journal.finish,
+                self.journal.finish_worker,
                 task_id,
                 "failed",
                 error={"code": INTERNAL_ERROR, "message": "Bounded wait execution failed"},

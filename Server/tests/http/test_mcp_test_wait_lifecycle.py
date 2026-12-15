@@ -619,6 +619,63 @@ def test_posix_privacy_policy_units_are_not_native_permission_evidence(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+@pytest.mark.parametrize("failure", ["replace", "read", "stat"])
+async def test_interrupted_worker_recovers_without_reopening(
+    tmp_path, monkeypatch, cancel, failure
+):
+    from contextvars import Context
+    from transport.test_job_tasks import CapturedWait, TestJobTasks, WaitAdmission
+
+    now = [1000.0]
+    journal = WaitJournal(tmp_path / "waits", clock=lambda: now[0])
+    op = operation()
+    record = journal.create(op)
+    if cancel:
+        journal.request_cancel(record.task_id, "alice")
+    runtime = TestJobTasks(
+        journal,
+        capture=AsyncMock(),
+        execute=AsyncMock(return_value={"content": []}),
+        owner=AsyncMock(),
+        admission=WaitAdmission(),
+    )
+    async with runtime.lifespan():
+        deadline = asyncio.get_running_loop().time() + 5
+        captured = CapturedWait(op, deadline, deadline, {"content": []})
+        admission = runtime.admission.acquire(op)
+        runtime._scopes[record.task_id] = anyio.CancelScope()
+
+        def reject(*args):
+            raise OSError("busy")
+
+        with monkeypatch.context() as patch:
+            if failure == "replace":
+                patch.setattr(os, "replace", reject)
+            else:
+                method = "read_bytes" if failure == "read" else "lstat"
+                original = getattr(Path, method)
+
+                def deny(path):
+                    return reject() if path.name == record.task_id + ".json" else original(path)
+
+                patch.setattr(Path, method, deny)
+            task = asyncio.create_task(
+                runtime._run(record.task_id, captured, admission), context=Context()
+            )
+            runtime._workers[record.task_id] = task
+            await task
+            with pytest.raises(JournalUnavailable):
+                journal.get(record.task_id, "alice")
+        assert not runtime._workers
+        assert journal.get(record.task_id, "alice").status == ("cancelled" if cancel else "failed")
+        now[0] += 7200
+        journal.prune()
+        assert journal.charged_bytes < 1024
+        journal.create(operation(now=now[0]))
+
+
+@pytest.mark.asyncio
 async def test_final_worker_cleanup_does_not_close_over_a_live_read_thread(tmp_path, monkeypatch):
     from contextvars import Context
     from transport.test_job_tasks import CapturedWait, TestJobTasks, WaitAdmission

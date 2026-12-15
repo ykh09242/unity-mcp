@@ -198,6 +198,7 @@ class WaitJournal:
         self._writer = None
         self._poisoned = False
         self._index: dict[str, tuple[int, bool]] = {}
+        self._interrupted: set[str] = set()
         self._retention: dict[str, _Retention] = {}
         self.installation_id = ""
         try:
@@ -339,8 +340,8 @@ class WaitJournal:
 
     def _read(self, task_id: str, *, metadata_only: bool = False) -> WaitRecord:
         path = self.root / f"{task_id}.json"
-        identity = self._record_identity(path)
         try:
+            identity = self._record_identity(path)
             if metadata_only:
                 if identity[2] > self.metadata_bytes:
                     raise JournalUnavailable("Wait control metadata exceeds supported bounds")
@@ -375,6 +376,8 @@ class WaitJournal:
                     self._poisoned = True
                     raise JournalUnavailable("Journal exceeds physical quota")
             return record
+        except OSError as error:
+            raise JournalUnavailable("Unable to read wait record") from error
         except (ValueError, RecursionError) as error:
             raise JournalUnavailable("Invalid journal record") from error
 
@@ -485,6 +488,7 @@ class WaitJournal:
             self._check_open()
             if task_id not in self._index:
                 raise TaskNotFound("Task not found")
+            self._repair_interrupted(task_id)
             if metadata_only:
                 cached = self._retention.get(task_id)
                 if cached is not None and cached.identity == self._record_identity(
@@ -513,6 +517,38 @@ class WaitJournal:
                 self._write(record, active=True)
             return record
 
+    def finish_worker(self, task_id, status, **fields):
+        """Hand finalization back to the journal if the worker loses its writer."""
+        try:
+            self.finish(task_id, status, **fields)
+        except (JournalUnavailable, OSError):
+            with self._lock:
+                if not self._index.get(task_id, (0, False))[1]:
+                    raise
+                # Never convert a failed terminal commit into a different
+                # worker outcome. Reconcile on the next read or admission.
+                self._interrupted.add(task_id)
+
+    def _repair_interrupted(self, task_id):
+        if task_id not in self._interrupted:
+            return
+        record = self._read(task_id)
+        if record.status != "working":
+            # Never replace a terminal payload found on disk.
+            self._index[task_id] = (self._retention[task_id].identity[2], False)
+        elif record.cancel_requested:
+            self.finish(task_id, "cancelled")
+        else:
+            self.finish(
+                task_id,
+                "failed",
+                error={
+                    "code": -32603,
+                    "message": "Bounded wait persistence interrupted; native job state is unchanged",
+                },
+            )
+        self._interrupted.discard(task_id)
+
     def finish(
         self,
         task_id: str,
@@ -537,11 +573,15 @@ class WaitJournal:
             record.error = error
             record.updated_at = self.clock()
             self._write(record, active=False)
+            self._interrupted.discard(task_id)
 
     def prune(self) -> None:
         with self._lock:
             self._check_open()
             for task_id, (_, active) in tuple(self._index.items()):
+                if active and task_id in self._interrupted:
+                    self._repair_interrupted(task_id)
+                    active = self._index[task_id][1]
                 if active:
                     continue
                 path = self.root / f"{task_id}.json"
