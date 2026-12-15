@@ -554,16 +554,16 @@ namespace MCPForUnityTests.Editor.Tools
             JObject response;
             try
             {
-                response = Send(
-                    action,
-                    new JObject
-                    {
-                        ["newName"] = "RenamedInactive",
-                        ["reference_object"] = reference.GetInstanceIDCompat(),
-                        ["offset"] = new JArray(1, 2, 3),
-                        ["look_at_target"] = new JArray(4, 5, 6),
-                    }
-                );
+                var args = new JObject();
+                if (action == "modify" || action == "duplicate")
+                    args["newName"] = "RenamedInactive";
+                if (action == "move_relative" || action == "duplicate")
+                    args["offset"] = new JArray(1, 2, 3);
+                if (action == "move_relative")
+                    args["reference_object"] = reference.GetInstanceIDCompat();
+                if (action == "look_at")
+                    args["look_at_target"] = new JArray(4, 5, 6);
+                response = Send(action, args);
             }
             finally
             {

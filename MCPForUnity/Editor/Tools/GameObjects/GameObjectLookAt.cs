@@ -43,7 +43,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 )
                     return new ErrorResponse("'look_at_target' must be a position [x,y,z] or a GameObject name/path/ID.");
                 var referenceError = ManageGameObjectCommon.ResolveSecondaryTarget(
-                    lookAtToken,
+                    lookAtToken.Type == JTokenType.Date ? new JValue(lookAtToken.ToString()) : lookAtToken,
                     "look_at_target",
                     out GameObject lookAtGo,
                     preferNumericName: searchMethod == "by_name"
