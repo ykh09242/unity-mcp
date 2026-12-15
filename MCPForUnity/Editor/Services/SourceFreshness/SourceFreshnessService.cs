@@ -150,12 +150,11 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 };
                 cancellation.ThrowIfCancellationRequested();
                 var summary = CompilationJobTracker.Ledger.Summary();
-                if ((long?)summary["generation"] != observation.Generation)
+                if (observation.Generation > 0 && (long?)summary["generation"] != observation.Generation)
                 {
                     observation.Complete = false;
                     observation.Reason = "later_compilation_observed";
-                    if ((string)summary["outcome"] == "failed")
-                        observation.Outcome = "failed";
+                    observation.Outcome = "unknown";
                 }
                 if (EditorStateCache.GetActualIsCompiling() || EditorApplication.isUpdating || EditorStateCache.IsDomainReloadPending)
                     observation.Finished = false;

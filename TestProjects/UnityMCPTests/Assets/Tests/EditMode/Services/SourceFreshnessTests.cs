@@ -338,6 +338,65 @@ namespace MCPForUnityTests.Editor.Services
                 Assemblies = new[] { new AssemblyIdentity("A", "abc", loaded ? "abc" : "old") },
             };
 
+        [TestCase("abc", "abc")]
+        [TestCase("bbb", "bbb")]
+        [TestCase("bbb", "abc")]
+        public void NoOpRequiresMatchingVerifiedOutputSet(string disk, string loaded)
+        {
+            var s = Snapshot();
+            var ledger = new SourceFreshnessLedger("project", "session");
+            var a = Compilation();
+            ledger.BeginCompilation(a.CompileId, s, "A");
+            ledger.ObserveCompilation(s, a);
+            ledger.Invalidate("compilation_started");
+            ledger = new SourceFreshnessLedger("project", "session", ledger.Encode());
+            var b = Compilation("unknown");
+            b.CompileId = new string('2', 32);
+            b.Generation = 3;
+            b.AssemblyCount = 0;
+            b.Reason = "no_assembly_compilation";
+            b.ReloadObserved = false;
+            b.Assemblies = new[] { new AssemblyIdentity("A", disk, loaded) };
+            ledger.BeginCompilation(b.CompileId, s, "B");
+            var result = ledger.ObserveCompilation(s, b);
+            bool same = disk == "abc" && loaded == "abc";
+            Assert.AreEqual(same, ledger.CheckAdmission(s.Token));
+            Assert.AreEqual(same ? "observed_current" : "incomplete", result.Status);
+            b.Assemblies = new[] { new AssemblyIdentity("A", "abc", "abc"), new AssemblyIdentity("B", "bbb", "bbb") };
+            Assert.AreEqual("incomplete", ledger.ObserveCompilation(s, b).Status);
+        }
+
+        [Test]
+        public void ReplayingTheSameSuccessCannotBlessDifferentOutput()
+        {
+            var ledger = new SourceFreshnessLedger("project", "session");
+            var s = Snapshot();
+            var a = Compilation();
+            ledger.BeginCompilation(a.CompileId, s, "A");
+            Assert.AreEqual("observed_current", ledger.ObserveCompilation(s, a).Status);
+            ledger = new SourceFreshnessLedger("project", "session", ledger.Encode());
+            a.Assemblies = new[] { new AssemblyIdentity("A", "bbb", "bbb") };
+            Assert.AreEqual("incomplete", ledger.ObserveCompilation(s, a).Status);
+            Assert.IsFalse(ledger.CheckAdmission(s.Token));
+            a.Generation++;
+            a.CompileId = new string('3', 32);
+            ledger.BeginCompilation(a.CompileId, s, "B");
+            Assert.AreEqual("observed_current", ledger.ObserveCompilation(s, a).Status);
+        }
+
+        [Test]
+        public void FailedSuccessorDoesNotChangeRequestedCompilationOutcome()
+        {
+            var ledger = new SourceFreshnessLedger("project", "session");
+            var f = Compilation("failed");
+            var s = Snapshot();
+            ledger.BeginCompilation(f.CompileId, s, "A");
+            Assert.AreEqual("compile_failed", ledger.ObserveCompilation(s, f).Status);
+            f.Complete = false;
+            f.Reason = "later_compilation_observed";
+            Assert.AreEqual("incomplete", ledger.ObserveCompilation(s, f).Status);
+        }
+
         [Test]
         public void LaterInvalidationWinsOverPendingIdentityCapture()
         {

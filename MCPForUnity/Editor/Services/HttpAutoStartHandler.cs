@@ -83,6 +83,13 @@ namespace MCPForUnity.Editor.Services
         /// Drops a reload-interrupted auto-start connect. Called when the user takes manual
         /// control of the bridge lifecycle, so no later domain load revives the connect.
         /// </summary>
+        internal static void StopForSession()
+        {
+            // An explicit stop can precede the first successful auto-start tick.
+            SessionState.SetBool(SessionInitKey, true);
+            CancelPendingReconnect();
+        }
+
         internal static void CancelPendingReconnect()
         {
             _connectGeneration++;

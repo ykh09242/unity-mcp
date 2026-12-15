@@ -156,6 +156,8 @@ namespace MCPForUnity.Editor.Services
     internal static class HttpAutoStartHandler
     {
         internal static void CancelPendingReconnect() { }
+
+        internal static void StopForSession() { }
     }
 
     internal static class StdioBridgeReloadHandler

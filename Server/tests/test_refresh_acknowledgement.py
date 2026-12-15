@@ -24,6 +24,8 @@ from services.tools import refresh_unity as refresh_module
         "no_wait",
         "unchanged",
         "new_sampled",
+        "same_time",
+        "earlier",
         "new_unsampled",
         "lost_response",
         "lost_response_no_wait",
@@ -74,10 +76,11 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
 
     async def state(ctx):
         polls.append(True)
-        if case in ("new_sampled", "new_unsampled"):
+        if case in ("new_sampled", "new_unsampled", "same_time", "earlier"):
             target.write_text("// newer concurrent edit", encoding="utf-8")
-            os.utime(target, ns=(300_000_000_000, 300_000_000_000))
-            if case == "new_sampled":
+            stamp = {"same_time": 200, "earlier": 150}.get(case, 300) * 1_000_000_000
+            os.utime(target, ns=(stamp, stamp))
+            if case != "new_unsampled":
                 scanner.update_and_get(instance)
         return {"success": True, "data": {"advice": {"ready_for_tools": True}}}
 
@@ -113,6 +116,8 @@ async def test_public_refresh_acknowledges_only_confirmed_snapshot(
         assert polls == []
     else:
         assert response["success"] is True
+        if compile_mode == "request" and case in ("same_time", "earlier", "new_sampled"):
+            assert response["data"]["concurrent_external_changes"] is True
         assert bool(polls) is (case != "no_wait")
     if case == "lost_response":
         assert response["data"]["recovered_from_disconnect"] is True

@@ -15,10 +15,14 @@ namespace MCPForUnityTests.Editor
         private bool _sessionPin;
         private bool _hadHttpPreference;
         private bool _httpPreference;
+        private bool _hadLatch,
+            _latch;
 
         [SetUp]
         public void SuspendSessionTransportOverride()
         {
+            _latch = SessionState.GetBool(HttpAutoStartHandler.SessionInitKey, false);
+            _hadLatch = _latch == SessionState.GetBool(HttpAutoStartHandler.SessionInitKey, true);
             string key = EditorConfigurationCache.SessionKeyForceStdio;
             _sessionPin = SessionState.GetBool(key, false);
             _hadSessionPin = _sessionPin == SessionState.GetBool(key, true);
@@ -33,6 +37,10 @@ namespace MCPForUnityTests.Editor
         [TearDown]
         public void RestoreSessionTransportOverride()
         {
+            if (_hadLatch)
+                SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, _latch);
+            else
+                SessionState.EraseBool(HttpAutoStartHandler.SessionInitKey);
             if (_hadHttpPreference)
                 EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _httpPreference);
             else

@@ -15,6 +15,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         private SourceSnapshot _before;
         private string _verifiedToken;
         private long _verifiedGeneration;
+        private string _verifiedAssemblies;
 
         internal SourceFreshnessLedger(string projectId, string sessionId, string checkpoint = null)
         {
@@ -36,6 +37,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 CompileId = (string)data["compile_id"];
                 RequestDomain = (string)data["domain"];
                 _verifiedToken = (string)data["verified_token"];
+                _verifiedAssemblies = (string)data["verified_assemblies"];
                 _verifiedGeneration = (long?)data["verified_generation"] ?? 0;
                 if ((_before != null && !Owns(_before)) || _verifiedGeneration < 0 || (CompileId != null && !CompilationLedger.ValidId(CompileId)))
                     throw new FormatException();
@@ -44,7 +46,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             catch (Exception error) when (error is JsonException || error is FormatException || error is InvalidCastException || error is ArgumentException)
             {
                 _before = null;
-                CompileId = RequestDomain = _verifiedToken = null;
+                CompileId = RequestDomain = _verifiedToken = _verifiedAssemblies = null;
                 _verifiedGeneration = 0;
                 Observation.Reason = "checkpoint_unavailable";
             }
@@ -58,6 +60,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 ["compile_id"] = CompileId,
                 ["domain"] = RequestDomain,
                 ["verified_token"] = _verifiedToken,
+                ["verified_assemblies"] = _verifiedAssemblies,
                 ["verified_generation"] = _verifiedGeneration,
             };
             return new JObject
@@ -121,6 +124,8 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 return Set("incomplete", "input_coverage_incomplete", snapshot, compilation);
             if (_before.Token != snapshot.Token)
                 return Set("changed", "inputs_changed_since_request", snapshot, compilation);
+            if (compilation.Reason == "later_compilation_observed")
+                return Set("incomplete", compilation.Reason, snapshot, compilation);
             if (compilation.Outcome == "failed")
                 return Set("compile_failed", "compiler_errors", snapshot, compilation);
             if (!compilation.Finished)
@@ -139,6 +144,19 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 return Set("pending", "reload_not_observed", snapshot, compilation);
             if (compilation.Assemblies.Length == 0 || compilation.Assemblies.Length > 512 || compilation.Assemblies.Any(a => !a.Matches))
                 return Set("incomplete", "loaded_output_identity_mismatch_or_unavailable", snapshot, compilation);
+            // The current disk/loaded pair can agree while differing from the last successful build.
+            string identities = SourceSnapshot.Hash(
+                JsonConvert.SerializeObject(
+                    compilation.Assemblies.OrderBy(a => a.Name, StringComparer.Ordinal).Select(a => new[] { a.Name, a.OutputMvid }),
+                    Formatting.None
+                )
+            );
+            if (
+                compilation.Generation < _verifiedGeneration
+                || ((reused || compilation.Generation == _verifiedGeneration) && (_verifiedToken != snapshot.Token || _verifiedAssemblies != identities))
+            )
+                return Set("incomplete", "successful_compilation_required", snapshot, compilation);
+            _verifiedAssemblies = identities;
             _verifiedToken = snapshot.Token;
             _verifiedGeneration = compilation.Generation;
             return Set("observed_current", "", snapshot, compilation);

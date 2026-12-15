@@ -79,6 +79,13 @@ class ExternalChangesSnapshot:
     last_seen_mtime_ns: int | None
     revision: int = 0
 
+    def matches(self, other: "ExternalChangesSnapshot") -> bool:
+        return (
+            self.state is other.state
+            and self.last_seen_mtime_ns == other.last_seen_mtime_ns
+            and self.revision == other.revision
+        )
+
 
 class ExternalChangesScanner:
     """Detect external changes with resumable traversal and complete-pass fingerprints.
@@ -173,10 +180,8 @@ class ExternalChangesScanner:
             return False
         with self._state_lock:
             st = self._get_state(instance_id)
-            if expected is not None and (
-                st is not expected.state
-                or st.last_seen_mtime_ns != expected.last_seen_mtime_ns
-                or st.revision != expected.revision
+            if expected is not None and not expected.matches(
+                ExternalChangesSnapshot(st, st.last_seen_mtime_ns, st.revision)
             ):
                 return False
             st.dirty = False

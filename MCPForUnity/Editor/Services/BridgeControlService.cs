@@ -146,7 +146,7 @@ namespace MCPForUnity.Editor.Services
             ++_transitionGeneration;
             StdioBridgeReloadHandler.CancelPendingResume();
             HttpBridgeReloadHandler.CancelPendingResume();
-            HttpAutoStartHandler.CancelPendingReconnect();
+            HttpAutoStartHandler.StopForSession();
             try
             {
                 var mode = ResolvePreferredMode();

@@ -59,6 +59,20 @@ namespace MCPForUnityTests.Editor.Services
             MCPServiceLocator.Register(new TransportManager());
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void StopBeforeInitialAutoStartRemainsStoppedAcrossTicks(bool latch)
+        {
+            EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, true);
+            SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, latch);
+            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            var pre = HttpAutoStartHandler.TickCore(false);
+            new BridgeControlService().StopAsync().GetAwaiter().GetResult();
+            Assert.AreEqual(latch ? HttpAutoStartHandler.TickDecision.Skip : HttpAutoStartHandler.TickDecision.DeferToResume, pre);
+            Assert.AreEqual(HttpAutoStartHandler.TickDecision.Skip, HttpAutoStartHandler.TickCore(false));
+            Assert.IsTrue(EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false));
+        }
+
         private static bool LatchSet => SessionState.GetBool(HttpAutoStartHandler.SessionInitKey, false);
 
         private static bool ConnectPendingSet => SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false);

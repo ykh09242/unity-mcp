@@ -61,6 +61,7 @@ namespace MCPForUnityTests.Editor.Windows
                 string key in new[]
                 {
                     "MCPForUnity.ResumeHttpAfterReload",
+                    HttpAutoStartHandler.SessionInitKey,
                     "HttpAutoStartHandler.ConnectPending",
                     "MCPForUnity.ResumeHttpAfterReload.Migrated",
                     StdioBridgeReloadHandler.ResumeSessionKey,
