@@ -108,6 +108,8 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("projector")]
         [TestCase("image")]
         [TestCase("terrain")]
+        [TestCase("texture")]
+        [TestCase("init")]
         [TestCase("single")]
         public void InstanceEditsRespectAdditionalMaterialConsumers(string mode)
         {
@@ -115,10 +117,19 @@ namespace MCPForUnityTests.Editor.Tools
             Material clone = renderer.sharedMaterials[1];
             var other = new GameObject("Other", typeof(RectTransform), typeof(CanvasRenderer));
             var asset = ScriptableObject.CreateInstance<VerificationAsset>();
+            CustomRenderTexture texture = null;
             if (mode == "scriptable")
                 asset.reference = clone;
             try
             {
+                if (mode is "texture" or "init")
+                {
+                    texture = new CustomRenderTexture(16, 16);
+                    if (mode == "texture")
+                        texture.material = clone;
+                    else
+                        texture.initializationMaterial = clone;
+                }
                 if (mode == "terrain")
                     other.AddComponent<Terrain>().materialTemplate = clone;
                 if (mode == "projector")
@@ -144,6 +155,8 @@ namespace MCPForUnityTests.Editor.Tools
             }
             finally
             {
+                if (texture != null)
+                    UnityEngine.Object.DestroyImmediate(texture);
                 UnityEngine.Object.DestroyImmediate(asset);
                 UnityEngine.Object.DestroyImmediate(other);
             }

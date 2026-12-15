@@ -416,12 +416,56 @@ namespace MCPForUnityTests.Editor.Tools
             public static Action<string> trigger;
 
             public static void OnWillCreateAsset(string p) => trigger?.Invoke(p);
+
+            public static Action<string> deleting;
+
+            public static AssetDeleteResult OnWillDeleteAsset(string path, RemoveAssetOptions options)
+            {
+                deleting?.Invoke(path);
+                return AssetDeleteResult.DidNotDelete;
+            }
+        }
+
+        [Test]
+        public void RollbackRechecksAdoptionAfterEarlierDeletion()
+        {
+            var other = Child(Root(), "Peer", Material(Color.blue));
+            string a = assetRoot + "/First.mat",
+                b = assetRoot + "/Second.mat";
+            Material second = null;
+            string guid = null;
+            try
+            {
+                using (var tx = new ManagePrefabs.RuntimeMaterialTransaction())
+                {
+                    var first = tx.CreateMaterial(other.sharedMaterial.shader, a);
+                    second = tx.CreateMaterial(first.shader, b);
+                    guid = AssetDatabase.AssetPathToGUID(b);
+                    MaterialPublicationHook.deleting = p =>
+                    {
+                        if (p == a)
+                            other.sharedMaterial = second;
+                    };
+                }
+                Assert.IsNull(AssetDatabase.LoadAssetAtPath<Material>(a));
+                Assert.IsNotEmpty(guid);
+                AssetDatabase.ImportAsset(b, ImportAssetOptions.ForceSynchronousImport);
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(b));
+                var saved = AssetDatabase.LoadAssetAtPath<Material>(b);
+                Assert.IsTrue(saved != null && other.sharedMaterial == saved);
+            }
+            finally
+            {
+                MaterialPublicationHook.deleting = null;
+            }
         }
 
         [TestCase("unshared")]
         [TestCase("renderer")]
         [TestCase("asset")]
         [TestCase("unloaded")]
+        [TestCase("texture")]
+        [TestCase("init")]
         [TestCase("terrain")]
         [TestCase("subasset")]
         public void RollbackChecksWhetherAnotherOwnerAdoptedPublishedMaterial(string adopter)
@@ -435,6 +479,7 @@ namespace MCPForUnityTests.Editor.Tools
             Renderer source = Child(root, "Shared", first, original);
             var other = Child(Root(), "Peer", Material(Color.blue));
             var later = Material(Color.white);
+            CustomRenderTexture texture = null;
             string path = null;
             MaterialPublicationHook.trigger = n =>
             {
@@ -456,6 +501,14 @@ namespace MCPForUnityTests.Editor.Tools
                 {
                     AssetDatabase.AddObjectToAsset(ScriptableObject.CreateInstance<VerificationAsset>(), slots[0]);
                     AssetDatabase.SaveAssetIfDirty(slots[0]);
+                }
+                else if (adopter is "texture" or "init")
+                {
+                    texture = new CustomRenderTexture(16, 16);
+                    if (adopter == "texture")
+                        texture.material = slots[0];
+                    else
+                        texture.initializationMaterial = slots[0];
                 }
                 else if (adopter == "terrain")
                     other.gameObject.AddComponent<Terrain>().materialTemplate = slots[0];
@@ -495,6 +548,8 @@ namespace MCPForUnityTests.Editor.Tools
                     }
                     if (adopter == "unloaded")
                         Assert.AreEqual(kept, AssetDatabase.LoadAssetAtPath<VerificationAsset>(assetRoot + "/Peer.asset").reference);
+                    if (texture != null)
+                        Assert.AreSame(kept, adopter == "texture" ? texture.material : texture.initializationMaterial);
                     if (adopter == "terrain")
                         Assert.AreEqual(kept, other.GetComponent<Terrain>().materialTemplate);
                     if (adopter == "asset")
@@ -505,6 +560,8 @@ namespace MCPForUnityTests.Editor.Tools
             }
             finally
             {
+                if (texture != null)
+                    UnityEngine.Object.DestroyImmediate(texture);
                 MaterialPublicationHook.trigger = null;
             }
         }

@@ -653,24 +653,23 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 }
                 if (created.Count == 0)
                     return;
-                HashSet<Material> exclusive;
-                try
-                {
-                    RetainExternalDependencies();
-                    exclusive = MaterialLifetimeStore.ExclusiveMaterials(created.Select(item => item.material));
-                }
-                catch (Exception ex)
-                {
-                    McpLog.Warn($"[ManagePrefabs] Preserved runtime materials because adoption could not be checked: {ex.Message}");
-                    return;
-                }
+                HashSet<Material> exclusive = null;
                 foreach (var item in created)
                 {
-                    if (item.material == null || savedDependencies.Contains(item.path) || retained.Any(material => SameMaterial(material, item.material)))
+                    if (item.material == null)
                         continue;
                     try
                     {
-                        if (!exclusive.Contains(item.material))
+                        if (exclusive == null)
+                        {
+                            RetainExternalDependencies();
+                            exclusive = MaterialLifetimeStore.ExclusiveMaterials(created.Select(candidate => candidate.material));
+                        }
+                        if (
+                            !exclusive.Contains(item.material)
+                            || savedDependencies.Contains(item.path)
+                            || retained.Any(material => SameMaterial(material, item.material))
+                        )
                         {
                             McpLog.Warn($"[ManagePrefabs] Preserved shared runtime material '{item.path}' after rollback.");
                             continue;
@@ -683,15 +682,21 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                                 McpLog.Warn($"[ManagePrefabs] Preserved material container '{item.path}' with additional contents.");
                                 continue;
                             }
+                            // Deletion callbacks may publish another material. A prior
+                            // ownership decision is no longer evidence after this call.
+                            exclusive = null;
                             if (!AssetDatabase.DeleteAsset(item.path))
                                 McpLog.Warn($"[ManagePrefabs] Could not remove runtime material '{item.path}'.");
                         }
                         else if (!EditorUtility.IsPersistent(item.material))
+                        {
+                            exclusive = null;
                             UnityEngine.Object.DestroyImmediate(item.material);
+                        }
                     }
                     catch (Exception ex)
                     {
-                        McpLog.Warn($"[ManagePrefabs] Could not remove runtime material '{item.path}': {ex.Message}");
+                        McpLog.Warn($"[ManagePrefabs] Preserved runtime material '{item.path}' because cleanup could not be verified: {ex.Message}");
                     }
                 }
             }

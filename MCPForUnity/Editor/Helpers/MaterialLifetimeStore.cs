@@ -164,8 +164,7 @@ namespace MCPForUnity.Editor.Helpers
         {
             if (candidate == null || candidate is MaterialLifetimeStore || candidate is UnityEditor.Editor || candidate is EditorWindow)
                 return false;
-            var type = candidate.GetType();
-            if (type.Namespace?.StartsWith("UnityEditor", StringComparison.Ordinal) == true)
+            if (candidate.GetType().Assembly == typeof(UnityEditor.Editor).Assembly)
                 return false;
             using var serialized = new SerializedObject(candidate);
             using var property = serialized.GetIterator();
@@ -198,6 +197,11 @@ namespace MCPForUnity.Editor.Helpers
             if (remaining.Count == 0)
                 return remaining;
             remaining.Remove(RenderSettings.skybox);
+            foreach (var texture in UnityEngine.Resources.FindObjectsOfTypeAll<CustomRenderTexture>())
+            {
+                remaining.Remove(texture.material);
+                remaining.Remove(texture.initializationMaterial);
+            }
             foreach (var projector in UnityEngine.Resources.FindObjectsOfTypeAll<Projector>())
                 remaining.Remove(projector.material);
             if (UnityEngine.SceneManagement.SceneManager.sceneCount > 1)
