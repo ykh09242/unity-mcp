@@ -1095,5 +1095,65 @@ namespace MCPForUnityTests.Editor.Helpers
             File.Delete(_tokenPath);
             Assert.AreEqual(string.Empty, HttpEndpointUtility.ReadLocalAuthToken(new Uri("http://localhost:8080")));
         }
+
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(false, false)]
+        public void OpenClawOwnedServerUsesOneCaseInsensitiveIdentity(bool legacy, bool duplicate)
+        {
+            WithOwnedConfiguration(false, (_, path) =>
+            {
+                var client = new OwnedOpenClaw(path);
+                var doc = JObject.Parse(client.GetManualSnippet());
+                var config = (JObject)doc.SelectToken("plugins.entries.openclaw-mcp-bridge.config");
+                var entry = (JObject)config["servers"]["unityMCP"];
+                entry["name"] = "UnityMCP";
+                entry["custom"] = "keep";
+                var other = (JObject)entry.DeepClone();
+                other["name"] = "unityMCP";
+                if (legacy)
+                    config["servers"] = duplicate ? new JArray(entry, other) : new JArray(entry);
+                else
+                {
+                    var map = new JObject { ["UnityMCP"] = entry };
+                    if (duplicate)
+                        map["unityMCP"] = other;
+                    config["servers"] = map;
+                }
+                File.WriteAllText(path, doc.ToString());
+                byte[] before = File.ReadAllBytes(path);
+                if (duplicate)
+                {
+                    Assert.AreEqual(McpStatus.Error, client.CheckStatus(false));
+                    Assert.Throws<FormatException>(client.Configure);
+                    CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+                    return;
+                }
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+                client.Configure();
+                client.Configure();
+                var saved = (JObject)JObject.Parse(File.ReadAllText(path)).SelectToken("plugins.entries.openclaw-mcp-bridge.config.servers");
+                Assert.AreEqual(1, saved.Count);
+                Assert.AreEqual("keep", (string)saved["UnityMCP"]["custom"]);
+                Assert.AreEqual(McpStatus.Configured, client.CheckStatus(false));
+            });
+        }
+
+        [Test]
+        public void JsonUnregisterKeepsTheOriginalUtf16Encoding()
+        {
+            WithOwnedConfiguration(false, (client, path) =>
+            {
+                File.WriteAllText(path, File.ReadAllText(path), System.Text.Encoding.Unicode);
+                client.Unregister();
+                var bytes = File.ReadAllBytes(path);
+                Assert.AreEqual(255, bytes[0]);
+                Assert.AreEqual(254, bytes[1]);
+                var doc = JObject.Parse(File.ReadAllText(path));
+                Assert.IsNull(doc["mcpServers"]?["unityMCP"]);
+                Assert.AreEqual("other-owned-value", (string)doc["other"]);
+            });
+        }
     }
 }

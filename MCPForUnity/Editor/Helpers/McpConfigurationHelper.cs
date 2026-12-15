@@ -294,17 +294,6 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
-        private static string DecodeJsonConfiguration(byte[] snapshot, out Encoding encoding)
-        {
-            using var stream = new MemoryStream(snapshot, false);
-            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), true);
-            reader.Peek(); // Detect the same UTF BOMs as the ordinary configuration reader.
-            encoding = (Encoding)reader.CurrentEncoding.Clone();
-            encoding.DecoderFallback = DecoderFallback.ExceptionFallback;
-            int preamble = encoding.GetPreamble().Length;
-            return encoding.GetString(snapshot, preamble, snapshot.Length - preamble);
-        }
-
         private static bool MatchesExpectedFile(string path, byte[] expected)
         {
             if (!File.Exists(path))
@@ -327,12 +316,41 @@ namespace MCPForUnity.Editor.Helpers
             return offset == expected.Length && stream.ReadByte() == -1;
         }
 
+        internal static string DecodeJsonConfiguration(byte[] snapshot, out Encoding encoding)
+        {
+            encoding = new UTF8Encoding(false, true);
+            if (snapshot == null)
+                return "";
+            using var stream = new MemoryStream(snapshot, false);
+            using var reader = new StreamReader(stream, encoding, true);
+            reader.Peek();
+            encoding = (Encoding)reader.CurrentEncoding.Clone();
+            encoding.DecoderFallback = DecoderFallback.ExceptionFallback;
+            encoding.EncoderFallback = EncoderFallback.ExceptionFallback;
+            int preamble = encoding.GetPreamble().Length;
+            string text = encoding.GetString(snapshot, preamble, snapshot.Length - preamble);
+            if (text.IndexOf('\0') >= 0)
+                throw new FormatException("Unexpected NUL in the configuration.");
+            return text;
+        }
+
         internal sealed class ConfigurationConflictException : IOException { }
 
         internal sealed class ConfigurationRecoveryException : IOException
         {
             internal ConfigurationRecoveryException(string backup, Exception error = null)
                 : base($"Configuration changed during publication. Inspect the target and recovery file '{backup}' before retrying.", error) { }
+        }
+
+        internal static ConfigurationRecoveryException FindRecovery(Exception error)
+        {
+            if (error is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                    if (FindRecovery(inner) is { } found)
+                        return found;
+            }
+            return error as ConfigurationRecoveryException ?? (error?.InnerException == null ? null : FindRecovery(error.InnerException));
         }
 
         private static readonly object guardedWriteGate = new object();

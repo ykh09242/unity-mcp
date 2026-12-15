@@ -54,7 +54,7 @@ namespace MCPForUnity.Editor.Clients
                     return client.status;
                 }
 
-                string configJson = File.ReadAllText(path);
+                string configJson = McpConfigurationHelper.DecodeJsonConfiguration(File.ReadAllBytes(path), out _);
                 string[] args = null;
                 string configuredUrl = null;
                 bool configExists = false;
@@ -467,22 +467,25 @@ namespace MCPForUnity.Editor.Clients
             string path = GetConfigPath();
             try
             {
-                ClientConfigurationChangeService.Shared.MutateFile(path, document =>
-                    new JsonConfigSource(document).Edit(root =>
-                    {
-                        if (client.IsVsCodeLayout)
+                ClientConfigurationChangeService.Shared.MutateFile(
+                    path,
+                    document =>
+                        new JsonConfigSource(document).Edit(root =>
                         {
-                            RemoveEntry(root["servers"]);
-                            if (root["mcp"] != null && root["mcp"] is not JObject)
-                                throw new FormatException("Invalid MCP configuration container.");
-                            RemoveEntry(root["mcp"]?["servers"]);
-                        }
-                        else
-                        {
-                            string key = string.IsNullOrEmpty(client.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
-                            RemoveEntry(root[key]);
-                        }
-                    })
+                            if (client.IsVsCodeLayout)
+                            {
+                                RemoveEntry(root["servers"]);
+                                if (root["mcp"] != null && root["mcp"] is not JObject)
+                                    throw new FormatException("Invalid MCP configuration container.");
+                                RemoveEntry(root["mcp"]?["servers"]);
+                            }
+                            else
+                            {
+                                string key = string.IsNullOrEmpty(client.ServerContainerKey) ? "mcpServers" : client.ServerContainerKey;
+                                RemoveEntry(root[key]);
+                            }
+                        }),
+                    json: true
                 );
 
                 client.SetStatus(McpStatus.NotConfigured);

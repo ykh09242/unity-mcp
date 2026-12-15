@@ -119,7 +119,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
                         pluginConfig["servers"] = UpsertUnityServer(pluginConfig["servers"]);
                     });
                 },
-                createIfMissing: true
+                createIfMissing: true,
+                json: true
             );
             CheckStatus(attemptAutoRewrite: false);
         }
@@ -170,7 +171,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 "Restart OpenClaw if the plugin does not hot-reload the new config",
             };
 
-        private JObject LoadConfig(string path) => ParseConfig(File.ReadAllText(path)).Root;
+        private JObject LoadConfig(string path) => ParseConfig(McpConfigurationHelper.DecodeJsonConfiguration(File.ReadAllBytes(path), out _)).Root;
 
         private static JsonConfigSource ParseConfig(string text)
         {
@@ -184,38 +185,53 @@ namespace MCPForUnity.Editor.Clients.Configurators
             }
         }
 
-        private JObject FindUnityServer(JToken serversToken)
+        internal static JObject SavedUnityServer(JObject root)
         {
-            if (serversToken is JObject serverMap)
+            var plugin = root["plugins"]?["entries"]?[PluginName] as JObject;
+            var config = plugin?["config"];
+            var server = FindUnityServer(config?["servers"]);
+            if (server == null)
+                return null;
+            return new JObject
             {
-                return serverMap[ServerName] as JObject;
-            }
+                ["enabled"] = plugin["enabled"],
+                ["timeout"] = config["timeout"],
+                ["retries"] = config["retries"],
+                ["server"] = server,
+            };
+        }
 
-            if (serversToken is JArray legacyServers)
+        private static JObject FindUnityServer(JToken serversToken)
+        {
+            JObject owned = null;
+            void Consider(string key, JToken value)
             {
-                foreach (JToken token in legacyServers)
-                {
-                    JObject server = token as JObject;
-                    if (server == null)
-                    {
-                        continue;
-                    }
-
-                    string name = server["name"]?.ToString();
-                    if (string.Equals(name, ServerName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return server;
-                    }
-                }
+                if (!string.Equals(key, ServerName, StringComparison.OrdinalIgnoreCase))
+                    return;
+                if (owned != null || value is not JObject server)
+                    throw new FormatException("OpenClaw has ambiguous or invalid Unity server entries. Inspect the configuration before retrying.");
+                owned = server;
             }
-
-            return null;
+            if (serversToken is JObject map)
+                foreach (var property in map.Properties())
+                    Consider(property.Name, property.Value);
+            else if (serversToken is JArray legacy)
+            {
+                foreach (var child in legacy)
+                    if (child is JObject row)
+                        Consider(row["name"]?.ToString(), row);
+            }
+            else if (serversToken != null)
+                throw new FormatException("OpenClaw servers must be a map or legacy array.");
+            return owned;
         }
 
         private JObject UpsertUnityServer(JToken serversToken)
         {
+            var current = FindUnityServer(serversToken);
             JObject servers = serversToken as JObject ?? new JObject();
-            JObject entry = servers[ServerName] as JObject ?? new JObject();
+            string key = (current?.Parent as JProperty)?.Name ?? ServerName;
+            JObject entry = current ?? new JObject();
             JObject desiredEntry = BuildUnityServerEntry();
 
             entry.Remove("name");
@@ -232,7 +248,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 entry[property.Name] = property.Value.DeepClone();
             }
 
-            servers[ServerName] = entry;
+            servers[key] = entry;
 
             return servers;
         }

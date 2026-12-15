@@ -61,7 +61,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
             string content;
             try
             {
-                content = File.ReadAllText(path);
+                content = McpConfigurationHelper.DecodeJsonConfiguration(File.ReadAllBytes(path), out _);
             }
             catch (Exception ex)
             {
@@ -212,6 +212,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                         return updated;
                     },
                     createIfMissing: true,
+                    json: true,
                     beforeCommit: automatic == null ? null : () => automatic.ValidateProposal((string)writtenEntry["url"])
                 );
                 GeneratedClientConfigOwnership.Record("OpenCode", path, GeneratedStdioEntry(writtenEntry));

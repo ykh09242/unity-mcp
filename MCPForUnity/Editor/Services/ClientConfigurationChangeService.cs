@@ -130,7 +130,7 @@ namespace MCPForUnity.Editor.Services
             OriginalEntry,
             OriginalOwnership;
         internal byte[] Original;
-        internal bool Bom;
+        internal Encoding FileEncoding;
     }
 
     public sealed class ClientConfigurationReceipt
@@ -194,7 +194,7 @@ namespace MCPForUnity.Editor.Services
                 if (target == null)
                     return Refused("unsupported_client");
                 byte[] bytes = Read(target.Path);
-                string document = Decode(bytes, out bool bom);
+                string document = Decode(bytes, out var encoding, target.Format == "json");
                 string original = Entry(document, target);
                 ValidatePreflight(document, target);
                 var inputs = CaptureInputs(target);
@@ -222,7 +222,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 else
                     return Refused("unsupported_client");
-                if (Encoding.UTF8.GetByteCount(proposal) > FileLimit)
+                if (encoding.GetByteCount(proposal) + encoding.GetPreamble().Length > FileLimit)
                     throw new ConfigurationLimitException();
                 string proposedEntry = Entry(proposal, target);
                 string operation =
@@ -242,7 +242,7 @@ namespace MCPForUnity.Editor.Services
                         ? GeneratedClientConfigOwnership.Receipt(ownershipFormat, target.Path)
                         : null,
                     Proposed = proposal,
-                    Bom = bom,
+                    FileEncoding = encoding,
                     Operation = operation,
                     DisplayText =
                         "Change: "
@@ -312,7 +312,7 @@ namespace MCPForUnity.Editor.Services
                     pending = null;
                     return Result("unchanged");
                 }
-                CommitWithOwnership(target, preview.Proposed, preview.Bom, preview.Original, writtenOwnership);
+                CommitWithOwnership(target, preview.Proposed, preview.FileEncoding, preview.Original, writtenOwnership);
                 undo = new ClientConfigurationReceipt
                 {
                     Target = target,
@@ -346,7 +346,7 @@ namespace MCPForUnity.Editor.Services
                 if (readLock())
                     return Result("locked");
                 byte[] bytes = Read(target.Path);
-                string document = Decode(bytes, out bool bom);
+                string document = Decode(bytes, out var encoding, target.Format == "json");
                 if (!SameEntry(Entry(document, target), receipt.WrittenEntry, target.Format))
                     return Result("owned_entry_changed");
                 string ownershipFormat = OwnershipFormat(target);
@@ -364,7 +364,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 else
                     restored = CodexConfigHelper.RestoreOwnedSource(document, receipt.OriginalToml, receipt.WrittenToml);
-                CommitWithOwnership(target, restored, bom, bytes, receipt.OriginalOwnership);
+                CommitWithOwnership(target, restored, encoding, bytes, receipt.OriginalOwnership);
                 undo = null;
                 pending = null;
                 return Result("restored");
@@ -377,17 +377,17 @@ namespace MCPForUnity.Editor.Services
 
         // Unregister shares the same bounded reader and final guarded replacement as preview/apply.
         // The transformation runs on the snapshot; no writer may silently replace a later edit.
-        internal void MutateFile(string path, Func<string, string> transform, bool createIfMissing = false, Action beforeCommit = null)
+        internal void MutateFile(string path, Func<string, string> transform, bool createIfMissing = false, Action beforeCommit = null, bool json = false)
         {
             if (readLock())
                 throw new ConfigurationLockedException();
             byte[] original = Read(path);
             if (original == null && !createIfMissing)
                 return;
-            string document = Decode(original, out bool bom);
+            string document = Decode(original, out var encoding, json);
             string updated = transform(original == null ? null : document);
             if (updated != document)
-                Commit(path, updated, bom, original, beforeCommit);
+                Commit(path, updated, encoding, original, beforeCommit);
             else
                 McpConfigurationHelper.CheckUnchangedConfiguration(path, original, beforeCommit);
         }
@@ -410,12 +410,12 @@ namespace MCPForUnity.Editor.Services
                 : null;
         }
 
-        private void CommitWithOwnership(ClientConfigurationFileTarget target, string text, bool bom, byte[] expected, string ownership)
+        private void CommitWithOwnership(ClientConfigurationFileTarget target, string text, Encoding encoding, byte[] expected, string ownership)
         {
             string format = OwnershipFormat(target);
             if (format == null)
             {
-                Commit(target.Path, text, bom, expected);
+                Commit(target.Path, text, encoding, expected);
                 return;
             }
             string previous = GeneratedClientConfigOwnership.Receipt(format, target.Path);
@@ -424,7 +424,7 @@ namespace MCPForUnity.Editor.Services
             GeneratedClientConfigOwnership.RestoreReceipt(format, target.Path, ownership);
             try
             {
-                Commit(target.Path, text, bom, expected, () =>
+                Commit(target.Path, text, encoding, expected, () =>
                 {
                     if (GeneratedClientConfigOwnership.Receipt(format, target.Path) != ownership)
                         throw new McpConfigurationHelper.ConfigurationConflictException();
@@ -438,20 +438,26 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private void Commit(string path, string text, bool bom, byte[] expected, Action validateOwnership = null)
+        private void Commit(string path, string text, Encoding encoding, byte[] expected, Action validateOwnership = null)
         {
-            if (Encoding.UTF8.GetByteCount(text) + (bom ? 3 : 0) > FileLimit)
+            if (encoding.GetByteCount(text) + encoding.GetPreamble().Length > FileLimit)
                 throw new ConfigurationLimitException();
             ValidatePath(path);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            McpConfigurationHelper.WriteGuardedConfiguration(path, (bom ? "\uFEFF" : "") + text, expected, () =>
-            {
-                beforeCommitComparison?.Invoke();
-                validateOwnership?.Invoke();
-                if (readLock())
-                    throw new ConfigurationLockedException();
-                ValidatePath(path);
-            });
+            McpConfigurationHelper.WriteGuardedConfiguration(
+                path,
+                text,
+                expected,
+                () =>
+                {
+                    beforeCommitComparison?.Invoke();
+                    validateOwnership?.Invoke();
+                    if (readLock())
+                        throw new ConfigurationLockedException();
+                    ValidatePath(path);
+                },
+                encoding
+            );
         }
 
         private static ClientConfigurationPreview Refused(string code) =>
@@ -512,7 +518,14 @@ namespace MCPForUnity.Editor.Services
             return output.ToArray();
         }
 
-        private static string Decode(byte[] bytes, out bool bom) => McpConfigurationHelper.DecodeConfiguration(bytes, out bom);
+        private static string Decode(byte[] bytes, out Encoding encoding, bool json = false)
+        {
+            if (json)
+                return McpConfigurationHelper.DecodeJsonConfiguration(bytes, out encoding);
+            string text = McpConfigurationHelper.DecodeConfiguration(bytes, out bool bom);
+            encoding = new UTF8Encoding(bom, true);
+            return text;
+        }
 
         private static JObject ParseJson(string document) => new JsonConfigSource(document, allowBlank: true).Root;
 
@@ -571,6 +584,23 @@ namespace MCPForUnity.Editor.Services
             if (entry != null && Encoding.UTF8.GetByteCount(entry) > 262144)
                 throw new ConfigurationLimitException();
             return entry;
+        }
+
+        // Setup remembers only the managed entry, not other servers or the cleartext credentials.
+        internal static string SetupEntryFingerprint(IMcpClientConfigurator client)
+        {
+            if (client is not (JsonFileMcpConfigurator or OpenCodeConfigurator or CodexMcpConfigurator or OpenClawConfigurator))
+                return null;
+            var path = client.GetConfigPath();
+            var bytes = Read(path) ?? throw new FileNotFoundException();
+            bool toml = client is CodexMcpConfigurator;
+            string document = Decode(bytes, out _, json: !toml);
+            var descriptor = ((McpClientConfiguratorBase)client).Client;
+            if (toml)
+                return Hash(Entry(document, new ClientConfigurationFileTarget(client, client.Id, path, "toml", descriptor)) ?? throw new FormatException());
+            var root = ParseJson(document);
+            var saved = client is OpenClawConfigurator ? OpenClawConfigurator.SavedUnityServer(root) : JsonContainer(root, descriptor)?["unityMCP"] as JObject;
+            return Hash((saved ?? throw new FormatException()).ToString(Formatting.None));
         }
 
         private static ClientConfigurationFileTarget Resolve(IMcpClientConfigurator client)

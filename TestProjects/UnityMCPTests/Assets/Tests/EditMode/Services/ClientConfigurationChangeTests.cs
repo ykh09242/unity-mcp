@@ -202,9 +202,11 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(modified, File.ReadAllText(path));
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void JsonApplyAndRestorePreserveVerbatimNeighborsAndOriginalEntry(bool hadEntry)
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        public void JsonApplyAndRestorePreserveVerbatimNeighborsAndOriginalEntry(bool hadEntry, bool utf16)
         {
             string path = Path.Combine(root, "client.jsonc");
             const string neighbor = "// other server 🐈\r\n\t'other' : { 'args' : [ '2024-01-01T00:00:00.000Z', 2.500e+2 ] }";
@@ -212,7 +214,7 @@ namespace MCPForUnityTests.Editor.Services
             const string prefix = "/* user settings */\r\n{ 'mcpServers' : {";
             const string suffix = " /* trailing */ , }, }\r\n";
             string original = prefix + neighbor + (hadEntry ? ",\r\n 'u\\u006eityMCP' : " + originalEntry : "") + suffix;
-            var encoding = new UTF8Encoding(true);
+            Encoding encoding = utf16 ? Encoding.Unicode : new UTF8Encoding(true);
             File.WriteAllText(path, original, encoding);
             byte[] before = File.ReadAllBytes(path);
             var harness = new Harness(path, "json");
