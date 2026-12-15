@@ -1702,7 +1702,14 @@ namespace MCPForUnity.Editor.Tools
             }
             catch (Exception ex)
             {
-                s_pendingCaptureFailure = ex.Message;
+                if (capture.Generation == s_pendingCaptureGeneration && ReferenceEquals(capture, s_pendingPanelCapture))
+                    s_pendingCaptureFailure = ex.Message;
+            }
+            if (capture.Generation != s_pendingCaptureGeneration || !ReferenceEquals(capture, s_pendingPanelCapture))
+            {
+                if (texture != null)
+                    UnityEngine.Object.DestroyImmediate(texture);
+                return;
             }
             try
             {
@@ -1710,7 +1717,8 @@ namespace MCPForUnity.Editor.Tools
             }
             catch (Exception ex)
             {
-                s_pendingCaptureFailure = ex.Message;
+                if (capture.Generation == s_pendingCaptureGeneration)
+                    s_pendingCaptureFailure = ex.Message;
                 if (texture != null)
                     UnityEngine.Object.DestroyImmediate(texture);
                 texture = null;
@@ -1718,7 +1726,24 @@ namespace MCPForUnity.Editor.Tools
             CompletePendingCapture(capture.Generation, texture);
         }
 
+        private static bool s_releasingCapture;
+
         private static void CleanupPendingCapture()
+        {
+            if (s_releasingCapture)
+                return;
+            s_releasingCapture = true;
+            try
+            {
+                ReleaseCaptureResources();
+            }
+            finally
+            {
+                s_releasingCapture = false;
+            }
+        }
+
+        private static void ReleaseCaptureResources()
         {
             // Invalidate callbacks before releasing the result, including callbacks during play-mode teardown.
             unchecked
@@ -1910,8 +1935,12 @@ namespace MCPForUnity.Editor.Tools
             return new SuccessResponse($"UI render saved to '{request.ProjectPath}'.", data);
         }
 
+        private static bool s_startingCapture;
+
         private static object RenderUI(JObject @params)
         {
+            if (s_releasingCapture || s_startingCapture)
+                return new ErrorResponse("A capture is starting or releasing resources.", new { retry_after_ms = 100, reason = "capture_in_progress" });
             var p = new ToolParams(@params);
 
             int warmupUpdates = ReadWarmupUpdates(@params);
@@ -1920,6 +1949,19 @@ namespace MCPForUnity.Editor.Tools
                 return ResumePendingCapture(@params, captureId);
             if (p.GetBool("cancel_capture"))
                 return new ErrorResponse("cancel_capture requires the owning capture_id.");
+            s_startingCapture = true;
+            try
+            {
+                return StartUICapture(@params, p, warmupUpdates);
+            }
+            finally
+            {
+                s_startingCapture = false;
+            }
+        }
+
+        private static object StartUICapture(JObject @params, ToolParams p, int warmupUpdates)
+        {
             ExpirePendingCapture();
             if (s_pendingCaptureRequest != null)
                 return new ErrorResponse(

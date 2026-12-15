@@ -22,6 +22,37 @@ namespace MCPForUnityTests.EditMode.Tools
         private Fixture fixture;
         private bool ownsSlot;
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SetupCallbackCannotAcquireAnUnpublishedSlot(bool samePanel)
+        {
+            fixture = new Fixture(Color.clear);
+            using var other = new Fixture(Color.blue);
+            JObject nested = null;
+            void Hook()
+            {
+                Canvas.willRenderCanvases -= Hook;
+                nested = Send((samePanel ? fixture : other).Request("other.png", 2));
+            }
+            Canvas.willRenderCanvases += Hook;
+            JObject first;
+            try
+            {
+                first = Send(fixture.Request("primary.png", 2));
+            }
+            finally
+            {
+                Canvas.willRenderCanvases -= Hook;
+            }
+            Assert.IsTrue(first.Value<bool>("success"), first.ToString());
+            Assert.IsNotNull(nested);
+            Assert.IsFalse(nested.Value<bool>("success"), nested.ToString());
+            var cancel = Poll(first);
+            cancel["cancel_capture"] = true;
+            Assert.IsTrue(Send(cancel).Value<bool>("success"));
+            Assert.IsTrue(Send(fixture.Request("again.png", 2)).Value<bool>("success"));
+        }
+
         private sealed class Fixture : IDisposable
         {
             internal readonly GameObject Object;
