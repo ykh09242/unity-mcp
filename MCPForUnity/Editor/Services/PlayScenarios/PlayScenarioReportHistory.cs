@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
@@ -107,6 +108,26 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         // can leave both records; the next save finishes the eviction and the full report wins on replay.
         // Check the whole retirement set before removing any attachments. A
         // locked manifest must not leave an otherwise readable report incomplete.
+        internal static string Digest(byte[] bytes, int count)
+        {
+            using var hash = SHA256.Create();
+            return Hex(hash.ComputeHash(bytes, 0, count));
+        }
+
+        private static string Hex(byte[] digest) => BitConverter.ToString(digest).Replace("-", "").ToLowerInvariant();
+
+        // Hash the file as a stream even for the largest allowed screenshots.
+        internal static bool Matches(string path, long size, string expected, long maximum)
+        {
+            if (size < 1 || size > maximum || expected?.Length != 64 || !File.Exists(path))
+                return false;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length != size)
+                return false;
+            using var hash = SHA256.Create();
+            return Hex(hash.ComputeHash(stream)) == expected;
+        }
+
         internal static void CheckRemoval(string path)
         {
             try

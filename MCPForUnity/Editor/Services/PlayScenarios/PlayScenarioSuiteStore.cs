@@ -139,10 +139,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         // One in-progress suite may publish sidecars before its terminal manifest exists.
         // Fence those IDs first so an interrupted Editor leaves at most one abandoned set.
-        private void ReserveChildFile(string suiteId, string jobId)
+        private const int ReceiptLimit = 16384;
+
+        private void ReserveChildFile(string suiteId, string jobId, int size, string digest)
         {
             string receiptPath = Checked(Reports + "/pending-children");
-            JObject receipt = File.Exists(receiptPath) ? Read(receiptPath, 4096) : null;
+            JObject receipt = File.Exists(receiptPath) ? Read(receiptPath, ReceiptLimit) : null;
+            var proofs = receipt?["proofs"] as JObject ?? new JObject();
+            var proof = new JObject { ["bytes"] = size, ["sha256"] = digest };
             var jobs = new HashSet<string>(StringComparer.Ordinal);
             if (receipt != null)
             {
@@ -167,18 +171,40 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     if (Directory.Exists(directory))
                     {
                         foreach (string id in jobs)
-                            File.Delete(Checked(ChildPath(previous, id)));
+                        {
+                            var old = proofs[id] as JObject;
+                            string path = Checked(ChildPath(previous, id));
+                            if (old != null && PlayScenarioReportHistory.Matches(path, (long?)old["bytes"] ?? 0, (string)old["sha256"], ReportLimit))
+                                File.Delete(Checked(path));
+                        }
                         if (!Directory.EnumerateFileSystemEntries(directory).Any())
                             Directory.Delete(directory);
                     }
                     jobs.Clear();
+                    proofs = new JObject();
                 }
             }
             if (!jobs.Add(jobId))
+            {
+                if (!JToken.DeepEquals(proofs[jobId], proof))
+                    throw new InvalidDataException("The pending suite child has different or missing publication evidence.");
                 return;
+            }
             if (jobs.Count > PlayScenarioDefinition.MaximumSuiteScenarios || File.Exists(Checked(ChildPath(suiteId, jobId))))
                 throw new InvalidDataException("Suite child storage already contains an unowned report or has reached its limit.");
-            Write(receiptPath, Encode(new JObject { ["suite_id"] = suiteId, ["jobs"] = new JArray(jobs) }, 4096));
+            proofs[jobId] = proof;
+            Write(
+                receiptPath,
+                Encode(
+                    new JObject
+                    {
+                        ["suite_id"] = suiteId,
+                        ["jobs"] = new JArray(jobs),
+                        ["proofs"] = proofs,
+                    },
+                    ReceiptLimit
+                )
+            );
         }
 
         private static string ChildPath(string suiteId, string jobId)
@@ -225,17 +251,21 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 PlayScenarioStore.ValidateReport(report);
                 CheckChildIdentity(report, child.JobId, child.Name, child.Status, child.DefinitionHash);
                 var summary = Summarize(report);
-                if ((string)report["report_path"] != original || !JToken.DeepEquals(summary, Summarize(observed)))
+                if ((string)report["report_path"] != original || !JToken.DeepEquals(report, observed))
                     throw new InvalidDataException("Published child report differs from the observed child outcome.");
-                ReserveChildFile(suiteId, child.JobId);
+                byte[] bytes = Encode(report, ReportLimit);
+                string digest = PlayScenarioReportHistory.Digest(bytes, bytes.Length);
+                ReserveChildFile(suiteId, child.JobId, bytes.Length, digest);
                 string path = Checked(relative);
                 if (File.Exists(path))
                 {
-                    if (!JToken.DeepEquals(report, Read(path, ReportLimit)))
+                    if (!PlayScenarioReportHistory.Matches(path, bytes.Length, digest, ReportLimit))
                         throw new InvalidDataException("Suite child report already contains different evidence.");
                 }
                 else
-                    Write(path, Encode(report, ReportLimit), createOnly: true);
+                    Write(path, bytes, createOnly: true);
+                child.ReportBytes = bytes.Length;
+                child.ReportSha256 = digest;
                 child.ReportSummary = summary;
                 child.ReportRef = relative;
             }
@@ -256,7 +286,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 throw new InvalidDataException("The suite has no retained report for this child.");
             lock (Gate)
             {
-                JObject report = Read(Checked(relative), ReportLimit);
+                JObject report = Read(Checked(relative), ReportLimit, child.ReportBytes, child.ReportSha256);
                 PlayScenarioStore.ValidateReport(report);
                 CheckChildIdentity(report, jobId, child.Name, child.Status, child.DefinitionHash);
                 if ((string)report["report_path"] != PlayScenarioStore.ReportPath(jobId) || !JToken.DeepEquals(child.ReportSummary, Summarize(report)))
@@ -275,14 +305,22 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 // Only remove the checked, suite-owned references from this report.
                 var report = GetReport(suiteId);
-                foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null))
-                    if (File.Exists(Checked(ChildPath(suiteId, child.JobId))))
-                    {
-                        ReadChild(report, child.JobId);
-                        PlayScenarioReportHistory.CheckRemoval(Checked(ChildPath(suiteId, child.JobId)));
-                    }
-                foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null))
-                    File.Delete(Checked(ChildPath(suiteId, child.JobId)));
+                var removals = new List<(string Path, PlayScenarioSuiteChild Child)>();
+                foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null && entry.ReportBytes.HasValue))
+                {
+                    string path = Checked(ChildPath(suiteId, child.JobId));
+                    if (!File.Exists(path))
+                        continue;
+                    ReadChild(report, child.JobId);
+                    PlayScenarioReportHistory.CheckRemoval(path);
+                    removals.Add((path, child));
+                }
+                foreach (var (path, child) in removals)
+                {
+                    if (!PlayScenarioReportHistory.Matches(Checked(path), child.ReportBytes.Value, child.ReportSha256, ReportLimit))
+                        throw new InvalidDataException("Suite child changed during cleanup.");
+                    File.Delete(Checked(path));
+                }
                 if (!Directory.EnumerateFileSystemEntries(directory).Any())
                     Directory.Delete(Checked(directory));
             }
@@ -394,7 +432,19 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 if (!(token is JObject child))
                     throw new ArgumentException("Suite child must be an object.");
-                PlayScenarioDefinition.Fields(child, "name", "status", "definition_hash", "job_id", "report", "report_ref", "report_summary", "skip_reason");
+                PlayScenarioDefinition.Fields(
+                    child,
+                    "name",
+                    "status",
+                    "definition_hash",
+                    "job_id",
+                    "report",
+                    "report_ref",
+                    "report_summary",
+                    "report_bytes",
+                    "report_sha256",
+                    "skip_reason"
+                );
                 string name = RequiredText(child, "name", 64);
                 PlayScenarioDefinition.ValidateName(name);
                 string id = RequiredText(child, "job_id", 32);
@@ -424,6 +474,16 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 }
                 else if (child["report"] == null || child["report"].Type != JTokenType.Null)
                     throw new ArgumentException("Child report must be an object or null.");
+                if (child.Property("report_bytes") != null || child.Property("report_sha256") != null)
+                {
+                    PlayScenarioDefinition.Integer(child, "report_bytes", 1, ReportLimit, 0);
+                    if (
+                        child["report_bytes"]?.Type != JTokenType.Integer
+                        || child["report_ref"]?.Type != JTokenType.String
+                        || !Regex.IsMatch(RequiredText(child, "report_sha256", 64), @"\A[a-f0-9]{64}\z")
+                    )
+                        throw new ArgumentException("Invalid suite attachment receipt.");
+                }
                 if (child.Property("report_ref") != null || child.Property("report_summary") != null)
                 {
                     if (
@@ -542,7 +602,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
         }
 
-        private JObject Read(string path, int maximum)
+        private JObject Read(string path, int maximum, int? expectedLength = null, string expectedDigest = null)
         {
             using (var stream = new FileStream(Checked(path), FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var output = new MemoryStream())
@@ -557,6 +617,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         throw new InvalidDataException("Stored suite JSON exceeds its byte limit.");
                     output.Write(buffer, 0, count);
                 }
+                if (
+                    (expectedLength.HasValue || expectedDigest != null)
+                    && (output.Length != expectedLength || PlayScenarioReportHistory.Digest(output.GetBuffer(), (int)output.Length) != expectedDigest)
+                )
+                    throw new ArgumentException("Retained child bytes do not match the published receipt.");
                 using (
                     var reader = new JsonTextReader(new StringReader(Utf8.GetString(output.GetBuffer(), 0, (int)output.Length)))
                     {

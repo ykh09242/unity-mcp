@@ -562,6 +562,11 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             // A different, independently valid child in this location cannot satisfy the read.
             File.WriteAllText(childPath, restored.Scenarios[2].Report.ToString(Formatting.None));
             Assert.Throws<ArgumentException>(() => reader.ReadChild(restored, linked.JobId));
+            // A same-length replacement can preserve every visible summary field.
+            detail["steps"][4095]["detail"] = new string('z', host.Detail.Length);
+            File.WriteAllText(childPath, detail.ToString(Formatting.None));
+            Assert.AreEqual(originalChild.Length, new FileInfo(childPath).Length);
+            Assert.Throws<ArgumentException>(() => reader.ReadChild(restored, linked.JobId));
             File.SetLastWriteTimeUtc(parentPath, DateTime.UtcNow.AddDays(-1));
             for (int i = 0; i < 19; i++)
                 suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report);
@@ -574,8 +579,9 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.That(File.Exists(parentPath), Is.False);
         }
 
-        [Test]
-        public void InterruptedChildStorageReclaimsOnlyTheUnpublishedSuiteReferences()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void InterruptedChildStorageReclaimsOnlyTheUnpublishedSuiteReferences(bool replace)
         {
             (PlayScenarioSuiteReport report, PlayScenarioSuiteChild child) Retain()
             {
@@ -592,8 +598,12 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             string oldFile = Path.Combine(root, abandoned.child.ReportRef);
             string unrelated = Path.Combine(Path.GetDirectoryName(oldFile), "other.txt");
             File.WriteAllText(unrelated, "external");
+            if (replace)
+                File.WriteAllText(oldFile, "unowned");
             var published = Retain();
-            Assert.That(File.Exists(oldFile), Is.False);
+            Assert.AreEqual(replace, File.Exists(oldFile));
+            if (replace)
+                Assert.AreEqual("unowned", File.ReadAllText(oldFile));
             Assert.That(File.ReadAllText(unrelated), Is.EqualTo("external"));
             suites.SaveReport(published.report);
             var active = Retain();
