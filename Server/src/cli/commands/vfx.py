@@ -594,7 +594,15 @@ def vfx_raw(
     if component_index is not None:
         request_params["componentIndex"] = component_index
 
-    # Merge extra params
-    request_params.update(extra_params)
+    from cli.utils.input_errors import CLIInputError
+
+    aliases = {"search_method": "searchMethod", "component_index": "componentIndex"}
+    for key, value in extra_params.items():
+        field = aliases.get(key, key)
+        if field in request_params and (
+            value != request_params[field] or type(value) is not type(request_params[field])
+        ):
+            raise CLIInputError("invalid_json_input", f"Conflicting VFX parameter: {field}")
+        request_params.setdefault(field, value)
     result = run_command("manage_vfx", _normalize_vfx_params(request_params), config)
     click.echo(format_output(result, config.format))

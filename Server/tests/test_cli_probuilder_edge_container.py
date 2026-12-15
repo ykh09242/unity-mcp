@@ -176,3 +176,24 @@ def test_probuilder_equivalent_and_ordinary_options(dispatch):
     )
     assert result.exit_code == 0
     assert state["encoded"][0]["params"]["properties"] == {"shapeType": "Cube", "width": 3}
+
+
+@pytest.mark.parametrize(
+    "args,extra",
+    [
+        (["probuilder", "create-shape", "Cube"], {"properties": "{'shapeType':'Sphere'}"}),
+        (["vfx", "raw", "particle_get_info", "A"], {"action": "particle_stop"}),
+        (["vfx", "raw", "particle_get_info", "A"], {"target": "B"}),
+        (
+            ["vfx", "raw", "particle_get_info", "A", "--component-index", "0"],
+            {"component_index": False},
+        ),
+    ],
+)
+def test_raw_extras_never_replace_explicit_operation(dispatch, monkeypatch, args, extra):
+    cli, state = dispatch
+    module = importlib.import_module("cli.commands.vfx")
+    monkeypatch.setattr(module, "run_command", lambda *a: pytest.fail("Unexpected VFX dispatch"))
+    result = CliRunner().invoke(cli, ["--format", "json", *args, "--params", json.dumps(extra)])
+    assert not state["calls"]
+    assert json.loads(result.stdout)["code"] == "invalid_json_input"

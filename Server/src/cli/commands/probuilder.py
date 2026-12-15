@@ -25,7 +25,11 @@ def _merge_pb_options(request: dict[str, Any], extra: dict[str, Any]) -> None:
         try:
             nested = json.loads(nested)
         except json.JSONDecodeError:
-            # Malformed property bags retain the native diagnostic.
+            if "shapeType" in request:
+                raise CLIInputError(
+                    "invalid_json_input", "create-shape requires JSON object properties."
+                ) from None
+            # Raw actions retain their native property diagnostic.
             nested = None
     for fields in (extra, nested):
         if not isinstance(fields, dict):
