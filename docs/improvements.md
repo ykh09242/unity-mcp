@@ -1,5 +1,197 @@
 # Unity MCP improvement record
 
+## December 15 independent follow-up on beta
+
+**Review only, December 15, 2026 (Asia/Seoul).** This pass records 23 open findings (9 P1, 14 P2), including a repeat of REPORT-15, plus five optimization candidates and one unconfirmed race. Prioritize incorrect writes and recovery. The largest measured increase in database work was about 58 times for one additional prefab. Repeated material edits left native objects after rollback. A separate callback queue retained large replies until it drained.
+
+| Priority | Evidence and scope |
+| --- | --- |
+| P1 · Editing and dispatch | EDIT-33, SCRIPT-27/28/31 and CLIENT-17 cover parent mutations, text ranges, readback and action selection. Script and CLI recorders show outgoing requests. Only the identified native cases exercised actual Editor writes. |
+| P1 · Persistence and recovery | OPS-45, REPORT-16/17 and GRAPH-10 cover job ordering, published status, attachment ownership and a required database migration. |
+| P2 · State, limits and lifetimes | EDIT-32/34, OPS-43/44/46–48, REPORT-15, GRAPH-11–14 and SCRIPT-29/30 include direct reproductions and narrower component checks. GRAPH-13 needs an explicit decision on historical visibility. GRAPH-14 was tested before native commit delivery. |
+| Measurements and open hypothesis | [OPT-11/15/16/25/26](#measured-costs-and-optional-optimizations) have measured costs. [OPS-49](#verification-limits-and-follow-up) is a static timing hypothesis. |
+
+| Comparison | Revision | Tree |
+| --- | --- | --- |
+| Previous [independent review](#december-15-memory-database-and-structural-review-on-beta) | `839dd0be38d39be0742de84239158a51ccdeeb21` | `b45f06e74153f1ede4ac90bc149e8f7b332d4561` |
+| Integrated product | `1dd5ed32c953e4f7335f65bcc770837dbfb713ed` | `ef14547b50d9e3fe052ac6b5d87fb4d554cf1d02` |
+| Last tested implementation with regression additions | `c2ae02e505c06f576318292bc074b240f90519ca` | `3cafc1d4f734fc7e856eba4d0b5f18d502c33018` |
+| Clean checkout reviewed | `edc9824a4d555a4108b192310370682c5b46b1cb` | `2fbb66f6caa21baf1d58d08dc818ceefd9b0884f` |
+
+`git log edc9824a4..HEAD` was empty. Of the 22 commits since the previous independent review, those after `1dd5ed32c` changed only tests and the [remediation record](#december-15-remediation-and-measured-costs-on-beta). No product code changed after that implementation. Only this record changes in the tracked checkout for this review. No fixing revision, push or hosted CI check.
+
+**Starting scope.** Read the [starting ledger](#starting-ledger-and-coverage), December 15 review and remediation dispositions first. Prioritized REPORT-15 and adjacent REPORT-11–14, EDIT-13/29, OPS-12/34–42, GRAPH-04–09, SCRIPT-13–26, CLIENT-09/11–16 and OPT-07/11/15–23. Other recorded open, unconfirmed and optional boundaries in EDIT-01/10/12/14–16/19–28/30–31, MENU-01/02, INPUT-01–12, OPS-07–11/13–33, SCRIPT-04/07/09/11/12, REPORT-01–10, GRAPH-01–03, CI-03/04/07–09, SETUP-02/03/06–18 and OPT-01–06/08–10/12–14/24 retain their dispositions. This inventory includes passing controls and previously excluded cases. No blanket reclassification.
+
+**Evidence.** Eight read-only assignments covered native ownership, journals, reload, server lifetimes, request contracts, script preparation, graph storage and traversal. Server lifetime and request-contract reviews returned partial evidence. The main reviewer checked the cases below independently. **Native** means Unity 6000.0.69f1 on Windows in an isolated Editor project. **Executed** means Python 3.14.11 and SQLite 3.50.4 with local data. Simulated peers and injected callbacks are identified below. **Static** means a source trace only. Locations refer to the reviewed revision. Editor paths start at `MCPForUnity/Editor/` and server paths at `Server/src/`. P1 denotes potential incorrect writes, loss of access or contradictory durable results. P2 denotes a narrower failure, lifetime or cost issue.
+
+### Native ownership and pending work
+
+#### EDIT-32 · P2 · Material copies survive rollback and Undo
+
+**Native.** [Nested component getters](../MCPForUnity/Editor/Tools/GameObjects/GameObjectComponentHelpers.cs#L791) at 791–852, 942 and 1030–1045 via `Tools/GameObjects/GameObjectModify.cs:105–106`. EDIT-29's mesh control still matters. More precisely, the code observes the instance returned by `MeshFilter.mesh` and registers creation when it differs from the borrowed mesh. `Renderer.material`, `materials[i]` and `Collider.material` can instantiate without that registration. On a BoxCollider write `material.dynamicFriction` or a MeshRenderer write `material.name` followed by an invalid member, the binding rolled back but the native object delta after GC was +1, +2, +3 on successive failures. A fourth successful write and Undo left +4. With two slots, either `materials[0].name` or `materials[1].name` left +2, +4, +6 and then +8. An invalid member alone left zero. Redo recovered the edited binding. Counted before unused-asset unloading. No permanent retention after unload is established.
+
+**Fix and verify.** Capture the actual binding and all affected slots before getter access. Register only new, request-owned nonpersistent instances, preserve borrowed objects and re-record owners as for meshes. Require stable counts on failures, creation rollback and Undo, plus valid Redo and shared-slot identity. Creation and unloading remain untested for these materials.
+
+#### EDIT-33 · P1 · A rejected nested edit can change the parent GameObject
+
+**Native.** [Nested Undo](../MCPForUnity/Editor/Tools/GameObjects/GameObjectComponentHelpers.cs#L1030) at 414–415, 942–944 and 1030–1045 records the component that exposes a setter. A child `manage_gameobject.modify` wrote `parent.name` or `parent.tag` and then a nonexistent Transform member. The request failed but the parent GameObject kept the new name or tag. Both `parent.gameObject.name` and `parent.gameObject.tag` rolled back. Detach and null-parent controls preserved the hierarchy. Separate `manage_components.set_property` controls on Transform and a selected Collider restored the name or tag and scale or size on Undo.
+
+**Fix and verify.** Resolve the backing GameObject for forwarded component properties and record its prefab overrides. Require rollback, Undo/Redo and save/reopen agreement for both spellings, including cross-object prefab instances. Cinemachine callers remain static.
+
+#### EDIT-34 · P2 · A nested render can lose an accepted capture ID
+
+**Native re-entry.** [ManageUI.cs](../MCPForUnity/Editor/Tools/ManageUI.cs#L1923) at 1749–1756, 1923–1928, 2073–2074 and 2110–2116 publishes a deferred capture after callback-capable setup. During A, a one-shot `willRenderCanvases` callback started B with a different PanelSettings and `warmup_updates=2`. Both returned success with IDs. B's immediate poll failed and A's succeeded. A sequential second start was refused correctly. EDIT-13's saved panel target controls covered serialization.
+
+**Fix and verify.** Reserve the pending slot before any callback, publish only to that reservation and release the same owner on early exits. Require every accepted ID to remain observable through completion or cancellation, including nested failure. External concurrent dispatch was not demonstrated.
+
+#### OPS-43 · P2 · A stalled callback queue retains completed results
+
+**Native with a queued synchronization context.** [TransportCommandDispatcher.cs](../MCPForUnity/Editor/Services/Transport/TransportCommandDispatcher.cs#L346) at 346–358, 370–414 and 490–500 queues a callback through both wakeup routes. After native ticks completed eight 4 MiB results and external references were released, forced collection left 8/8 weak targets alive while the context stalled. Draining it reduced this to 1/8. Without that context, two and then one survived. The losing callback retains the completion source and result. Earlier cancellation checks covered input release.
+
+**Fix and verify.** Use a single claimable payload that clears the delegate and completion source after handoff. Extend `TransportMainThreadLifetimeTests.cs:45–61,124–137` to cover success and cancellation, once-only execution and bounded retention before drain. Account for conservative GC roots. Real context lag is unmeasured.
+
+#### OPS-44 · P2 · A refused analysis can evict a still-charged result
+
+**Executed with a simulated quality host.** [script_quality/service.py](../Server/src/services/script_quality/service.py#L174) at 104–112, 174–196 and `services/script_quality/results.py:113–133`. With one completed analysis, 496 or 497 `host_files_missing` refusals and 14 queued starts, another start failed with `analysis_retention_capacity` in both runs. At 511 entries the completed job stayed readable. At 512, pruning before reservation removed it and status returned `analysis_not_found`. Its result still existed. The total accounting charge including reservations remained 132,121,116 bytes in both cases. This differs from the parent completion proof tested in OPS-38.
+
+**Fix and verify.** Admit and prune as one operation, prefer disposable refusals and keep charged results reachable. Check both thresholds, failed and successful admission, baseline recovery and eventual reclamation. The charge is not resident memory.
+
+### Recovery and publication
+
+#### OPS-45 · P1 · Asset generation recovery can persist a partial or stale job index
+
+**Native with fake providers.** [AssetGenJobManager.cs](../MCPForUnity/Editor/Services/AssetGen/AssetGenJobManager.cs#L239) at 239–268, 790–809, 2236–2244 and 2259–2327 and `Services/AssetGen/AssetGenJobJournal.cs:258–296,331–372`. Cancellation persists the index before terminal reordering. Start A, start and cancel one B, then cancel A. The two-entry disk index did not put A last, but restart still found it. With 100 intervening cancellations, A was `Canceled` in memory and oldest among 101 persisted entries. An immediate simulated restart lost A from the retained set. Recovery also rewrites the index while still loading it. One interrupted submission persisted `submission_outcome_unknown` in the current job envelope. With two, both became failed in memory and only one persisted that proof. Checked the current job separately from embedded prior phases. OPS-42 exercised locked retirement and digest checks.
+
+**Fix and verify.** Stage the complete recovered ID and digest inventory before writing, and publish the projected final order on every transition. Extend `AssetGenDurableRestartTests.cs:123–148,178–201,661–689` with mixed completion orders and repeated reopen. Require the latest 100 terminal jobs, all active jobs and every recovered outcome to agree with disk. Process death between writes remains open.
+
+#### REPORT-16 · P1 · A cleanup failure changes a published suite's live status
+
+**Native.** [PlayScenarioSuiteStore.cs](../MCPForUnity/Editor/Services/PlayScenarios/PlayScenarioSuiteStore.cs#L114) at 114–117 publishes the JSON and assigns `ReportPath` before a second trim. At the 20 to 21 rollover, keeping the oldest JSON open with `FileShare.Read` made that trim throw. [Suite finalization](../MCPForUnity/Editor/Services/PlayScenarios/PlayScenarioSuiteService.cs#L303) at 303–321 marked a successful suite failed. Status at 227–233 and the fresh store then disagreed, failed versus succeeded. REPORT-14's bounded listing and retry tests did not compare terminal state across publication.
+
+**Fix and verify.** Track cleanup debt separately from publication failure. Verify success and failure before and after the write, unlock, retry and reopen, including `PlayScenarioService.cs:706–713` for individual reports. **Static** for the individual route and re-publication of a retiring ID in `PlayScenarioReportHistory.cs:140–147`.
+
+#### REPORT-17 · P1 · Suite cleanup can delete replaced child files
+
+**Native.** [Suite attachment ownership](../MCPForUnity/Editor/Services/PlayScenarios/PlayScenarioSuiteStore.cs#L254) at 23–34, 135–176, 186–197 and 254–280. REPORT-14 correctly blocked a child with a different identity. A replacement with the same identity and summary changed 2,048 characters in `steps[4095].detail` without changing the 9,476,715-byte length. `ReadChild` returned the changed detail and rollover deleted the replacement. An abandoned pending child replaced with unrelated text was also deleted by the next suite's `RetainChild`. The pending receipt records IDs only.
+
+**Fix and verify.** Persist raw length and digest with ownership, validate both committed and pending copies on read or retirement, and preserve unverifiable legacy files. Require unchanged bytes to retire on retry and altered bytes to survive both routes. **Static** for equivalent PNG byte validation in `PlayScenarioStore.cs:241–272,558–587`.
+
+#### REPORT-15 · P2 · An unpublished report can leave an image behind
+
+**Native reproduction of the [existing open item](#additional-evidence-and-limits).** Repeated the unpublished failure-image sentinel at `Services/PlayScenarios/PlayScenarioStore.cs:199,214` and the pre-publication failure at `PlayScenarioService.cs:706`. After reopening and 21 saves, 20 reports were listed, the original JSON was absent and its PNG remained. The prior finding stands.
+
+**Fix and verify.** Specify the lifetime of recoverable unpublished diagnostics, journal attachment proof before publication and test interruption, replacement, active jobs and checkpoints before enabling reclamation. A directory sweep has no ownership proof.
+
+#### OPS-48 · P2 · An intentional stop can leave HTTP resume armed
+
+**Native with a controlled transport.** [BridgeControlService.StopAsync](../MCPForUnity/Editor/Services/BridgeControlService.cs#L143) at 143–150 cancels pending stdio resume. With an HTTP resume scheduled, public stop left it pending and [HttpBridgeReloadHandler.cs](../MCPForUnity/Editor/Services/HttpBridgeReloadHandler.cs#L207) at 207–240 made one later start. Explicit cancellation as in the UI left zero pending starts.
+
+**Fix and verify.** Invalidate both resume paths on intentional stop while preserving automatic recovery on reload. Require no restart after stop before a timer fires or during an awaited start, and normal resume without a stop. This did not exercise a physical foreground change or establish its cause.
+
+### Graph admission, persistence and continuation
+
+All locations here are under `Server/src/services/reference_graph/` unless specified. These are local SQLite executions on synthetic stores. They do not estimate the frequency of these conditions in an existing project.
+
+#### GRAPH-10 · P1 · Optional indexes can block a required database upgrade
+
+**Executed.** [Store initialization](../Server/src/services/reference_graph/store.py#L318) at 318–356 precedes `workspace.py:175–199`, `runtime.py:36–46` and the capacity guard in `storage_budget.py:348–366`. OPT-18 tested low-capacity deferral and small v2 upgrades. In a simulated v2 store with 20,000 external edges and two retained events, 1,364 4 KiB pages were allocated. At a 1,654-page allowance, optional indexes took the file to 1,469 pages first. The mandatory upgrade then raised `StorageBudgetError` on two opens. Giving the mandatory migration first use of the same allowance reached v3 at 1,654 pages and returned both events. At 1,854 pages both fit. In a separate v3 file with 1,990 of 2,000 pages allocated and 336 reusable, the optional DDL ran and rolled back on each of two opens, about 241,000 SQLite instructions and 22 ms each. The reserve check uses allocated pages plus 64.
+
+**Fix and verify.** Prioritize required upgrades, account for reusable capacity and avoid rebuilding an index known to be inadmissible until capacity changes. Check schema version, event identity, release, subsequent opens, refusal when mandatory growth truly cannot fit and successful optional retry after growth.
+
+#### GRAPH-11 · P2 · Configuration writers can create unreadable rows
+
+**Executed.** [Configuration writes](../Server/src/services/reference_graph/service.py#L1648) at 1284–1287, 1388 and 1648–1690, `operations.py:45–61,93–116` and `store.py:1039–1067,1232–1238,1351–1364`. GRAPH-08 bounded snapshot names. A 1,500,000-character ASCII ID still persisted through `set_source`, `set_rule` and both `import_config` variants. Disabled sources used empty configuration and explicit reauthorization on import. Stored provider length was 1,500,009 including the prefix. Both lists, `export_config(limit=1)` and reopened bounded reads failed with `GraphResponseTooLarge`. Snapshot creation failed for the source and succeeded for the rule. Direct 12-character controls passed.
+
+**Fix and verify.** Validate the full encoded row before either writer mutates state and provide a bounded way to identify and repair old rows. Verify exact boundaries, escaped values, unchanged versions after refusals and recovery after reopen without relaxing total page limits.
+
+#### GRAPH-12 · P2 · Unchanged large evidence can block a snapshot diff
+
+**Executed.** [Snapshot diff](../Server/src/services/reference_graph/queries.py#L893) at 864–920 and `response_budget.py:63–66,91–96` charge both payloads before equality is recognized. Two snapshots under a 128 MiB reservation shared unchanged manual evidence A of 4,200,000 ASCII bytes. Only B changed. Both snapshots listed but `diff(limit=1)` failed on A with `GraphResponseTooLarge`, including after reopen. At 4,000,000 bytes the one-row comparison worked.
+
+**Fix and verify.** Detect byte equality before materializing or charging duplicate evidence and preserve identity, visibility checks, cursor progress and limits on genuinely changed pairs. Require unchanged A to lead to B without omission or replay drift. Escaped name pairs remain untested.
+
+#### GRAPH-13 · P2 · A move into an ignored path separates runtime and graph visibility
+
+**Executed with a simulated catalog.** [Runtime binding checks](../Server/src/services/reference_graph/runtime.py#L371) at 24–33, 49–77, 261–270, 371–425 and `workspace.py:655–707,1081–1106`. Ingest a Resources acquire with GUID, public path, key and handle, matching the fields in `MCPForUnity/Editor/Tools/ReferenceGraphRuntimeCapture.cs:347–366`. Reconcile the same GUID at an ignored `Private.prefab`. Acquire edges fell from one to zero, while events and handles remained readable. Release produced one visible edge. The split survived reopening. Moving back restored both edges with balance zero. GRAPH-09 concerned the unread lookahead row. Here the returned binding itself has moved.
+
+**Fix and verify.** Specify current visibility for historical events versus graph edges, preserve resolved identity and revalidate aliases on both reads and release. Require a consistent documented result after move, ignore, release and reopen for GUID, key, path and older records. Live Editor capture remains static.
+
+#### GRAPH-14 · P2 · A traversal cursor can produce a page too large for commit evidence
+
+**Executed query and validator separately.** [Traversal paging](../Server/src/services/reference_graph/queries.py#L653) at 291–302, 419–440 and 653–682, `commit_evidence.py:26–39` and `service.py:1605–1617,1861–1864`. Outgoing traversal from a root through 16 parents to 16 distinct leaves with limit 16 returned 17 distinct assets on page one and 33 on page two including the original root. `page_nodes` rejected the latter with `graph_commit_asset_limit`. Replaying repeated the failure. A smaller limit changed the cursor signature. With 15 branches, 16 and 31 passed.
+
+**Fix and verify.** Apply the 32-asset bound before committing continuation state or split evidence into independently verifiable pages. Require retryable progress across the boundary, a useful restart instruction for old cursors and no omitted edges. An end-to-end native commit was not run.
+
+#### OPS-46 · P2 · Traversal cleanup can mask the original database error
+
+**Executed in a local transaction.** [dependency_diff.py](../Server/src/services/verification/dependency_diff.py#L245) at 245–258, 269–283, 304–306 and 343–346. Under `BEGIN`, interrupting either `INSERT INTO ancestors` or the coverage insert through SQLite's progress callback rolled back the temporary tables. The unconditional cleanup raised `no such table: temp.coverage` over `interrupted`. The control returned 1,024 rows.
+
+**Fix and verify.** Protect partial creation and cleanup, allow absent tables after rollback and preserve the primary exception. Test both interruptions and successful reuse or close, including cancellation at the actual comparison entry point.
+
+### Script edits, command intent and refresh
+
+#### SCRIPT-27 · P1 · Index conversion can target the wrong character despite a matching SHA
+
+**Executed at the public tool with a recording writer.** [apply_text_edits](../Server/src/services/tools/manage_script.py#L378) at 378–408, 451–479 and 608–625 converts offsets on an intermediate read without binding that read to the outgoing SHA. For A equal to `//a\n//bcd\nclass X {}`, replacing [7,8) with Z should give `//bZd`. If the conversion reads B whose first line is `//aa` and the file reverts to A before writing, the command still carries A's SHA but column 3 instead of 4. Local replay gives `//Zcd`. A stable A read gave column 4. No disk write was issued.
+
+**Fix and verify.** Require the conversion buffer and outgoing precondition to identify the same logical contents or fail before sending. Test A/B/A and A/B schedules for index and UTF-16 LSP ranges through the real writer. Explicit line and column coordinates do not require this conversion.
+
+#### SCRIPT-28 · P1 · Reverse regex matches can lose text ranges
+
+**Executed with a recording peer.** [Regex replacement assembly](../Server/src/services/tools/script_apply_edits.py#L471) at 447–478 and 1085–1100. Replacing all matches of `(?r)(?=q)|q` with Z in `//q` produced `//ZZq`. The engine and forward control produced `//ZZ`. At a common start, the later empty span overwrites the consuming end. In an ordered operation followed by a method replacement, `(?r)q` with count 2 on `//q q` produced 1:5 through 1:4 and `invalid_preview`. Forward order produced 1:3 through 1:6 and `Z Z`.
+
+**Fix and verify.** Preserve engine selection and payload order at equal positions, merge the full consumed interval and build the ordered envelope in source order. Require standalone, mixed and ordered previews and writes to agree with engine results, including empty, adjacent and limited matches. OPT-21 covered search ordering and OPT-22 covered forward edit assembly.
+
+#### SCRIPT-29 · P2 · Malformed regex patterns can produce writes
+
+**Executed with a recording peer.** `services/script_edit_normalization.py:275–282` and [script_apply_edits.py](../Server/src/services/tools/script_apply_edits.py#L530) at 530–545 coerce missing and false patterns to the empty regex. A missing or false pattern could emit an unintended append of Z. The mixed conversion prepended it. A false `regex_delete` could send a no-op.
+
+**Fix and verify.** Require a string before normalization across replace and delete, including ordered mode. Test omitted, null, false, zero and explicit empty separately. Preserve any deliberately supported empty-pattern behavior and assert no writer calls for malformed input.
+
+#### SCRIPT-30 · P2 · A regex quantifier can trigger closing-brace selection
+
+**Executed and native helper.** `services/tools/script_apply_edits.py:661–673,729–737` and [ManageScript.cs](../MCPForUnity/Editor/Tools/ManageScript.cs#L4146) at 4146–4182 infer a closing brace from pattern text. With two `// AA` lines, `A{2}$` returned no anchor (`no_spans` on the server) while equivalent `AA$` selected index 9. First-match selection still worked. The OPT-22 control rejected actual comment-only closing braces.
+
+**Fix and verify.** Check for an actual brace in the match before switching selection rules. Require parity for quantifiers, real closing braces inside and outside comments, multiple hits and UTF-16 offsets through both public routes.
+
+#### SCRIPT-31 · P1 · A leading character can disappear on readback
+
+**Native.** [ManageScript.cs](../MCPForUnity/Editor/Tools/ManageScript.cs#L1102) at 492–506, 1102–1187, 1443–1449 and 1515–1546. Inserting a leading logical U+FEFF succeeded in preview and apply on files initially with and without a UTF-8 BOM. The new bytes began `EF BB BF 75 73 69`. A fresh read consumed the prefix as a signature and returned the original text with a hash different from the reported result. An ordinary leading space round-tripped.
+
+**Fix and verify.** Distinguish content from encoding metadata, or refuse the unrepresentable edit before success. Require preview, applied SHA, raw bytes and fresh logical reads to agree on both inputs, including chained preconditions. Other script writers remain open.
+
+#### CLIENT-17 · P1 · Extra ProBuilder parameters can override the requested action
+
+**Executed with Click and a command recorder.** [ProBuilder commands](../Server/src/cli/commands/probuilder.py#L110) at 110–125 and 814–822 merge `--params` after explicit arguments. `create-shape Cube` could send `get_mesh_info` for B. A raw target A could become B and a raw `get_mesh_info` could become `center_pivot`. Ordinary width parameters survived. These are the two exact `request.update(extra)` sites in the CLI.
+
+**Fix and verify.** Normalize aliases and reject conflicting action, target, shape or search fields before dispatch. Verify both commands, equal duplicates and extra options with the actual wire payload and zero sends on conflicts. No scene operation ran. Other merge spellings require separate inventory.
+
+#### OPS-47 · P2 · An unrelated compile ID can retain a positive goal flag
+
+**Executed with a simulated peer.** [refresh_unity.py](../Server/src/services/tools/refresh_unity.py#L521) at 521–524, 551–568, 642–649 and `services/tools/get_compile_job.py:216`. A response for a different compile ID was correctly normalized to unknown with `job_identity_mismatch` and `source_revision_confirmed=false`. A peer-supplied true `compilation_goal_satisfied` survived with either value of `wait_for_ready`. A false flag stayed false on mismatch and an observed matching cycle returned true.
+
+**Fix and verify.** Recompute the goal from the validated observation on every return, as the CLI does. Require consistent tool, batch and CLI results for mismatched, unsupported, matching and missing IDs. Keep cycle observation distinct from compilation outcome and loaded revision proof.
+
+### Measured costs and optional optimizations
+
+These proposals remain open. The measurements describe the specific fixtures. SQLite instruction estimates use progress callbacks every 1,000 instructions. Timings are local observations.
+
+| Item and entry point | Observed cost and control | Recommended experiment and acceptance check |
+| --- | --- | --- |
+| **OPT-15 · Executed.** [Dependency traversal](../Server/src/services/verification/dependency_diff.py#L198) at 198–221, 245–304 and 309–322 | Earlier fixes covered 33 candidates, 15/16 changes and an unrelated tail. New fixture with a 1,024-edge chain from the scene, a separate changed leaf and 1,025 changed owners. Increasing prefabs pointing to that leaf from 1,024 to 1,025 moved the relevant root count above the owner count. Output grew from 3,074 to 3,075 rows. Estimated work rose from 825,000 to 47,507,000 instructions, about 58 times, and elapsed time from 37.3 to 1,676.6 ms. On the 512-edge variant the estimates were 409,000 and 11,955,000. | Avoid choosing repeated reverse walks for an entire shared chain based solely on root count. Compare partitioning shared and independent regions or bounding work before switching. Keep the exact ordered owner and locator sequence from individual reverse walks on both sides. Measure CPU, peak temporary storage and memory across each boundary below. |
+| **OPT-15 · Executed, opposite topology.** Same selector | At 128 prefabs over a shared 5,000-node tail, increasing changes from 128 to 129 increased work from 8.597 to 21.636 million instructions for 384 to 386 rows. At 2,048 assets and 64 changes, 129,024 to 129,025 mostly unrelated edges changed 731,000 to 1,579,000 instructions. The 2,049-asset control at 129,025 edges used about 17,000 for 128 rows. All results matched the reference for their own input. | A higher fixed cutoff alone trades one discontinuity for another. Include sparse, dense, shared-tail, cyclic and unrelated-growth controls. Keep the current behavior for small changes unless the alternative demonstrably improves it. |
+| **OPT-16 · Executed.** [Runtime reads](../Server/src/services/reference_graph/runtime.py#L375) at 375–380, 408–412 and `workspace.py:2227–2247` | Empty ingestion retained its earlier fast path. With an 8,192-entry catalog after cold reopen, it loaded zero catalog rows, peaked at 20,308 traced bytes and took 10.9 ms. Empty event and handle pages each loaded all 8,192 rows, peaked at 17,417,942 and 17,423,417 bytes and took about 305 and 306 ms. | Delay key admission until a returned binding needs it, keeping revision and visibility checks within the same read. Verify zero catalog rows for empty and terminal pages, visibility on the first real row, excluded lookahead behavior and consistent reads after moves. Warm latency and total process memory were not measured. |
+| **OPT-25 · Executed with a simulated Editor.** [Reconcile](../Server/src/services/reference_graph/reconcile.py#L1681) at 791–815, 1681–1703, 1783–1793, `workspace.py:1005–1025,1081–1106,1144–1149` and `external_changes.py:353–390` | Fifty external JSON files were idle at zero reads. Reimport of an already ignored asset with unchanged metadata advanced the catalog from 2 to 3 and graph revision from 108 to 211. All 50 files were read, then all 50 again on the next poll. | Separate acknowledgment of an observed event from changes to admitted catalog contents. Require stable revisions and no external rescan on a proven no-op, but preserve invalidation on real moves, changed ignore rules, removal and interruption. Check edit, full reconcile and reopen. |
+| **OPT-26 · Executed.** [Prepared diff](../Server/src/services/tools/script_apply_edits.py#L896) at 896–914, 1020, 1131 and `services/tools/refresh_unity.py:369–387` | `_prepared_handoff` computes a synchronous unified diff. Limiting output to 2,001 lines leaves matching work unbounded by that limit. Replacing every second line of 500, 1,000, 2,000 and 4,000 numbered comment pairs delayed the event-loop marker by about 46, 179, 708 and 2,840 ms. The last input was 50,901 characters. One change near its end took 6.29 ms. | Skip unused intermediate diffs. Set a work limit before matching, move required comparisons off the loop and return explicit truncation while retaining hashes and coordinates. Check ordered and refresh callers, cancellation, concurrent heartbeat, small exact previews and bounded fallback on repeated lines. |
+| **OPT-11 · Native measurement only.** [ReadConsole.cs](../MCPForUnity/Editor/Tools/ReadConsole.cs#L407) at 407–423 | With 20,000 logs and count 3, both collapse settings returned the newest matches. Dense filters took 228–231 ms, sparse matches every 100 entries took 660–672 ms. Instrumentation observed 20,004–20,007 reads including fixture activity. | Exact counts still need a scan. Compare a bounded projection against the same query with stable collapse state, order, filters and counts before adopting another pass. No faster alternative was demonstrated. |
+
+### Verification limits and follow-up
+
+- **Executed.** 571 existing Python tests passed with warnings treated as errors. The 13 selected suites cover quality, script contracts, regex worker lifetime, graph queries, runtime and release, response budgeting, ignore follow-up, external changes, store, dependency consumers, refresh compile observation and CLI readiness. The additional synthetic probes above demonstrate cases beyond those assertions.
+- **Native.** Three local Editor runs completed 23, 16 and 6 cases including controls and diagnostic probes. Some probes log the incorrect outcome by design. The completion counts include those probes. No tracked tests were added. A separate scratch project with a lingering lock was left untouched after a diagnostic compile failure. All cited observations used the idle isolated project.
+- **Static follow-up, OPS-49.** [SourceFreshnessService.cs](../MCPForUnity/Editor/Services/SourceFreshness/SourceFreshnessService.cs#L117) at 117–155 reads the compile summary before awaiting identity capture and `Services/SourceFreshness/SourceFreshnessLedger.cs:112–146` consumes the observation. Pause capture for A, finish compilation B during the await, then verify that B's invalidation cannot be overwritten by A. Compare against an unchanged generation. Recheck generation and ownership before publication if confirmed. No incorrect readiness was demonstrated on this path.
+- **Outside executed coverage.** Configuration rebinding, disposal races with a test transport, a modern stream lost before registration, real client reconnect, interactive Editor foreground/background transitions, overlapping domain reloads and physical process death remain unverified. No production data, large live project, actual provider or build submission, full Player or platform matrix, failed snapshot-pair receipt replay, full repository sweep or independent OPT-14 shader session was exercised. The earlier passing controls and exclusions remain scoped to their recorded revisions. Validate remaining caller variants at their public boundary before closing any item.
+
 ## December 15 remediation and measured costs on beta
 
 **Local remediation, December 15, 2026 (Asia/Seoul).** This entry updates the [memory, database and structural review](#december-15-memory-database-and-structural-review-on-beta). The comparisons below use the same checkout. The original review and its failure cases remain below. Other open, unconfirmed, optional and declined items retain their previous dispositions. No push or hosted CI check was performed.
