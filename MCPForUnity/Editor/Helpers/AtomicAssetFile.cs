@@ -40,8 +40,8 @@ namespace MCPForUnity.Editor.Helpers
         // Texture generation intentionally supports updating an existing target.
         internal static void Write(string path, byte[] contents) => Publish(path, contents, null, true, null);
 
-        internal static void Replace(string path, byte[] contents, string expectedDigest = null, Action beforeCommit = null) =>
-            Publish(path, contents, expectedDigest, false, beforeCommit);
+        internal static void Replace(string path, byte[] contents, string expectedDigest = null, Action beforeCommit = null, Action stageRead = null) =>
+            Publish(path, contents, expectedDigest, false, beforeCommit, stageRead: stageRead);
 
         private static FileStream OpenSource(string path) => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
 
@@ -57,7 +57,15 @@ namespace MCPForUnity.Editor.Helpers
 
         private static string Metadata(string path) => File.Exists(Checked(path + ".meta")) ? DigestFile(path + ".meta") : null;
 
-        private static void Publish(string path, byte[] contents, string expectedDigest, bool allowCreate, Action beforeCommit, bool createOnly = false)
+        private static void Publish(
+            string path,
+            byte[] contents,
+            string expectedDigest,
+            bool allowCreate,
+            Action beforeCommit,
+            bool createOnly = false,
+            Action stageRead = null
+        )
         {
             if (contents == null)
                 throw new ArgumentNullException(nameof(contents));
@@ -92,7 +100,7 @@ namespace MCPForUnity.Editor.Helpers
                 if (File.Exists(Checked(backup)))
                     throw new IOException("An unexpected replacement backup already exists.");
                 attempted = true;
-                CommitPrepared(stage, path, backup, observed, metadata, Digest(contents));
+                CommitPrepared(stage, path, backup, observed, metadata, Digest(contents), stageRead);
                 confirmed = true;
             }
             finally
@@ -106,10 +114,25 @@ namespace MCPForUnity.Editor.Helpers
 
         // A separate commit boundary lets the caller finish admission before any publication.
         // Its actual displaced preimage, including a post-admission external replacement, is verified.
-        internal static void CommitPrepared(string stage, string path, string backup, string observed, string metadata, string candidate)
+        internal static void CommitPrepared(
+            string stage,
+            string path,
+            string backup,
+            string observed,
+            string metadata,
+            string candidate,
+            Action stageRead = null
+        )
         {
             try
             {
+                // Check after callbacks. Windows ReplaceFile needs the stage handle closed.
+                string stagedDigest = DigestFile(stage);
+                // A transient read failure leaves recovery eligible. A readable foreign
+                // stage, or an exchange with uncertain outcome, surrenders ownership.
+                stageRead?.Invoke();
+                if (stagedDigest != candidate)
+                    throw new IOException("Staged bytes changed before publication.");
                 if (observed == null)
                     AtomicFilePublication.Create(Checked(stage), Checked(path));
                 else

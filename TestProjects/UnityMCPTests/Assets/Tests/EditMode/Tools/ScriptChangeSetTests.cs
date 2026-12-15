@@ -376,7 +376,10 @@ namespace MCPForUnityTests.Editor.Tools
                     (stage, index) =>
                     {
                         if (stage == "after_replace" && index == 0)
+                        {
+                            File.WriteAllText(Path.Combine(storage, id, "00.candidate"), "corrupt after publication");
                             throw new IOException("owned postcommit failure");
+                        }
                     }
                 )
             );
@@ -416,6 +419,7 @@ namespace MCPForUnityTests.Editor.Tools
             string id = Prepare();
             SetSeam("_continueForTests", (Func<int, bool>)(_ => false));
             Command("apply_change_set", id);
+            byte[] approved = Bytes("First");
             byte[] external = new UTF8Encoding(false).GetBytes("class First { /* external */ }\n");
             File.WriteAllBytes(Path.Combine(folder, "First.cs"), external);
             SetSeam("_domainForTests", (Func<string>)(() => "second-domain"));
@@ -424,6 +428,9 @@ namespace MCPForUnityTests.Editor.Tools
             // Then: it reports uncertainty and preserves the external source.
             Assert.AreEqual("uncertain", (string)response["data"]["files"][0]["state"]);
             CollectionAssert.AreEqual(external, Bytes("First"));
+            File.WriteAllBytes(Path.Combine(folder, "First.cs"), approved);
+            Assert.IsFalse(Command("recover_change_set", id).Value<bool>("success"));
+            CollectionAssert.AreEqual(approved, Bytes("First"));
         }
 
         [Test]
@@ -461,6 +468,67 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("uncertain", (string)recovered["data"]["files"][0]["state"]);
             CollectionAssert.AreEqual(candidate, Bytes("First"), "Unverified displaced preimages require explicit reconciliation.");
             Assert.AreEqual("external displaced bytes", File.ReadAllText(stage));
+        }
+
+        [TestCase("unissued")]
+        [TestCase("stage")]
+        [TestCase("peer")]
+        public void RecoveryBindsTheRestoredSourceAndReleasesOwnership(string interference)
+        {
+            byte[] original = Bytes("First");
+            string id = Prepare();
+            SetSeam("_continueForTests", (Func<int, bool>)(_ => false));
+            Command("apply_change_set", id);
+            byte[] candidate = Bytes("First");
+            var target = Path.Combine(folder, "First.cs");
+            File.WriteAllText(Path.Combine(storage, id, "01.candidate"), "unrelated corrupt blob");
+            SetSeam(
+                "_stageForTests",
+                (Action<string, int>)(
+                    (stage, i) =>
+                    {
+                        if (stage != "before_restore" || i != 0)
+                            return;
+                        if (interference == "stage")
+                            File.WriteAllText(Directory.GetFiles(folder, "*.tmp").Single(), "not approved");
+                        if (interference == "peer")
+                        {
+                            var peer = Path.Combine(folder, "peer");
+                            File.WriteAllBytes(peer, original);
+                            File.Replace(peer, target, null);
+                        }
+                    }
+                )
+            );
+            var recovered = Command("recover_change_set", id);
+            Assert.AreEqual(interference != "stage", (bool)recovered["success"], recovered.ToString());
+            if (interference == "peer")
+                Assert.AreEqual("original_observed", (string)recovered["data"]["files"][0]["state"]);
+            CollectionAssert.AreEqual(interference == "stage" ? candidate : original, Bytes("First"));
+            SetSeam("_stageForTests", null);
+            SetSeam("_domainForTests", (Func<string>)(() => "new-domain"));
+            File.WriteAllBytes(target, candidate);
+            Command("recover_change_set", id);
+            CollectionAssert.AreEqual(candidate, Bytes("First"));
+        }
+
+        [Test]
+        public void ObservingOriginalWithForeignMetadataReleasesAuthority()
+        {
+            string id = Prepare();
+            var original = Bytes("First");
+            string path = Path.Combine(folder, "First.cs");
+            byte[] meta = File.ReadAllBytes(path + ".meta");
+            SetSeam("_continueForTests", (Func<int, bool>)(_ => false));
+            Command("apply_change_set", id);
+            var approved = Bytes("First");
+            File.WriteAllBytes(path, original);
+            File.AppendAllText(path + ".meta", "# other");
+            Assert.IsFalse((bool)Command("recover_change_set", id)["success"]);
+            File.WriteAllBytes(path, approved);
+            File.WriteAllBytes(path + ".meta", meta);
+            Assert.IsFalse((bool)Command("recover_change_set", id)["success"]);
+            CollectionAssert.AreEqual(approved, Bytes("First"));
         }
 
         [Test]
@@ -515,6 +583,129 @@ namespace MCPForUnityTests.Editor.Tools
             // Then: no source has been written and the validation refusal is explicit.
             Assert.AreEqual("validation_failed", (string)response["code"]);
             CollectionAssert.AreEqual(first, Bytes("First"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RecoveryDoesNotReacquireRestorationRights(bool restoreA)
+        {
+            string id = Prepare();
+            var a = Bytes("First");
+            var b = Bytes("Second");
+            byte[] cand = null;
+            string f = Path.Combine(folder, "First.cs"),
+                s = Path.Combine(folder, "Second.cs");
+            SetSeam(
+                "_stageForTests",
+                (Action<string, int>)(
+                    (stage, index) =>
+                    {
+                        if (stage == "before_replace" && index == 1)
+                        {
+                            cand = Bytes("First");
+                            if (restoreA)
+                                File.WriteAllBytes(f, a);
+                            File.WriteAllBytes(s, new UTF8Encoding(false).GetBytes(Candidate("Second")));
+                        }
+                    }
+                )
+            );
+            var applied = Command("apply_change_set", id);
+            SetSeam("_stageForTests", null);
+            SetSeam("_domainForTests", (Func<string>)(() => "second"));
+            File.WriteAllBytes(f, cand);
+            File.WriteAllBytes(s, b);
+            var rec = Command("recover_change_set", id);
+            Assert.IsTrue((bool)rec["success"], rec.ToString());
+            CollectionAssert.AreEqual(cand, Bytes("First"));
+            Command("recover_change_set", id);
+            CollectionAssert.AreEqual(cand, Bytes("First"));
+        }
+
+        [TestCase("before")]
+        [TestCase("during")]
+        [TestCase("staged")]
+        [TestCase("control")]
+        public void PublicationUsesOnlyVerifiedCandidateBytes(string when)
+        {
+            var id = Prepare();
+            var old = Bytes("Second");
+            string rogue = "class Second { /* changed after admission */ }\n";
+            string blob = Path.Combine(storage, id, "01.candidate");
+            Action swap = () => File.WriteAllText(blob, rogue, new UTF8Encoding(false));
+            if (when == "before")
+                swap();
+            if (when == "during")
+                SetSeam(
+                    "_stageForTests",
+                    (Action<string, int>)(
+                        (stage, i) =>
+                        {
+                            if (stage == "after_replace" && i == 0)
+                                swap();
+                        }
+                    )
+                );
+            if (when == "staged")
+                SetSeam(
+                    "_stageForTests",
+                    (Action<string, int>)(
+                        (stage, i) =>
+                        {
+                            if (stage == "before_replace" && i == 1)
+                                File.WriteAllText(Directory.GetFiles(folder, "*.tmp").Single(), rogue);
+                        }
+                    )
+                );
+            var res = Command("apply_change_set", id);
+            var read = Encoding.UTF8.GetString(Bytes("Second"));
+            var recovered = when == "control" ? null : Command("recover_change_set", id);
+            if (when == "control")
+                Assert.AreEqual(Candidate("Second"), read);
+            Assert.AreEqual(when == "control", (bool)res["success"], res.ToString());
+            if (when != "control")
+            {
+                CollectionAssert.AreEqual(old, Bytes("Second"));
+                Assert.IsTrue((bool)recovered["success"], recovered.ToString());
+            }
+            Assert.AreNotEqual(rogue, read);
+        }
+
+        [Test]
+        public void RecoveryRetriesAfterTransientStageReadFailure()
+        {
+            var original = Bytes("First");
+            var id = Prepare();
+            SetSeam("_continueForTests", (Func<int, bool>)(_ => false));
+            Command("apply_change_set", id);
+            var candidate = Bytes("First");
+            FileStream held = null;
+            try
+            {
+                SetSeam(
+                    "_stageForTests",
+                    (Action<string, int>)(
+                        (phase, i) =>
+                        {
+                            if (phase == "before_restore" && i == 0)
+                                held = File.Open(Directory.GetFiles(folder, "*.tmp").Single(), FileMode.Open, FileAccess.Read, FileShare.None);
+                        }
+                    )
+                );
+                var failed = Command("recover_change_set", id);
+                Assert.NotNull(held);
+                Assert.IsFalse(failed.Value<bool>("success"), failed.ToString());
+                CollectionAssert.AreEqual(candidate, Bytes("First"));
+            }
+            finally
+            {
+                held?.Dispose();
+                SetSeam("_stageForTests", null);
+            }
+            SetSeam("_domainForTests", (Func<string>)(() => "next-domain"));
+            var recovered = Command("recover_change_set", id);
+            Assert.IsTrue(recovered.Value<bool>("success"), recovered.ToString());
+            CollectionAssert.AreEqual(original, Bytes("First"));
         }
     }
 }

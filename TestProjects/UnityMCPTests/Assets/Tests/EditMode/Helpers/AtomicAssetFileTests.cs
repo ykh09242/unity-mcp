@@ -51,7 +51,7 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.IsNotNull(method);
             try
             {
-                method.Invoke(null, new object[] { target, value, expected, beforeCommit });
+                method.Invoke(null, new object[] { target, value, expected, beforeCommit, null });
             }
             catch (TargetInvocationException ex)
             {

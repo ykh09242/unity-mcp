@@ -295,7 +295,10 @@ namespace MCPForUnity.Editor.Tools
                     string backup = Staged(plan, i, "bak");
                     if (File.Exists(backup))
                         throw new Refusal("staging_conflict", "A replacement backup path already exists and was not overwritten.");
-                    WriteNew(stage, ReadBounded(Blob(plan, i, true), MaxFileBytes));
+                    byte[] candidate = ReadBounded(Blob(plan, i, true), MaxFileBytes);
+                    if (Digest(candidate) != entry.Candidate)
+                        throw new Refusal("manifest_invalid", "The candidate changed after admission.");
+                    WriteNew(stage, candidate);
                     entry.StageCreated = true;
                     entry.State = "writing";
                     Save(plan);
@@ -306,6 +309,8 @@ namespace MCPForUnity.Editor.Tools
                         throw new Refusal("staging_conflict", "A replacement backup appeared and was not overwritten.");
                     entry.ReplaceAttempted = true;
                     Save(plan);
+                    if (Digest(ReadBounded(stage, MaxFileBytes)) != entry.Candidate)
+                        throw new Refusal("staging_conflict", "The staged source changed before replacement.");
                     AtomicFilePublication.Replace(stage, Target(entry), backup);
                     entry.ReplaceReturned = true;
                     entry.State = "confirmed";
@@ -335,17 +340,31 @@ namespace MCPForUnity.Editor.Tools
         {
             if (plan.Phase == "prepared" || plan.Phase == "applied" || plan.Phase == "compensated" || plan.Phase == "refused")
                 return Reply(plan, true);
-            ValidateBlobs(plan);
+            // Recovery uses only a verified displaced preimage. A corrupt candidate must not strand an earlier write.
             Compensate(plan);
             return Reply(plan, plan.Phase == "compensated", plan.Phase == "compensated" ? null : "change_set_conflict");
         }
+
+        private static string ReleaseFile(Plan plan, int index) => Artifact(plan, index.ToString("D2") + ".released");
+
+        private static void Release(Plan plan, int index)
+        {
+            // Independent of the replaceable manifest. A stale manifest must not grant a second exchange.
+            string marker = ReleaseFile(plan, index);
+            if (!File.Exists(marker))
+                WriteNew(marker, Array.Empty<byte>());
+        }
+
+        // Observing the original releases authority permanently, even if a later writer
+        // independently produces exactly the candidate while another entry is in conflict.
+        private static bool Released(Entry entry) => entry.State is "unchanged" or "restored" or "original_observed" or "restored_external_preimage";
 
         private static void Compensate(Plan plan)
         {
             plan.Phase = "compensating";
             if (!TrySave(plan))
             {
-                foreach (var entry in plan.Files.Where(entry => entry.State != "prepared" && entry.State != "unchanged"))
+                foreach (var entry in plan.Files.Where(entry => entry.State != "prepared" && !Released(entry)))
                 {
                     entry.State = "uncertain";
                     entry.Reason = "recovery_manifest_unavailable";
@@ -356,7 +375,7 @@ namespace MCPForUnity.Editor.Tools
             for (int i = plan.Files.Count - 1; i >= 0; i--)
             {
                 Entry entry = plan.Files[i];
-                if (entry.State == "unchanged" || entry.State == "restored")
+                if (Released(entry))
                     continue;
                 if (!entry.ReplaceAttempted)
                 {
@@ -369,7 +388,10 @@ namespace MCPForUnity.Editor.Tools
                 try
                 {
                     if (MetaDigest(entry.Path) != entry.Meta)
+                    {
+                        Release(plan, i);
                         throw new Refusal("metadata_changed", "Metadata changed externally.");
+                    }
                     byte[] restore = null;
                     string restoreDigest = null;
                     string backup = Staged(plan, i, "bak");
@@ -397,22 +419,40 @@ namespace MCPForUnity.Editor.Tools
                     string observed = AtomicAssetFile.DigestFile(fullPath);
                     if (observed == entry.Original)
                     {
-                        entry.State = entry.ReplaceAttempted ? "original_observed" : "not_applied";
-                        entry.Reason = entry.ReplaceAttempted ? "original_bytes_observed_without_restoration" : "replacement_not_attempted";
+                        Release(plan, i);
+                        entry.State = "original_observed";
+                        entry.Reason = "original_bytes_observed_without_restoration";
+                        if (!TrySave(plan))
+                        {
+                            plan.Phase = "conflict";
+                            return;
+                        }
                         continue;
                     }
+                    if (File.Exists(ReleaseFile(plan, i)))
+                        throw new Refusal("restoration_released", "An earlier recovery surrendered write ownership. Inspect the source.");
+                    // The live digest and displaced preimage are sufficient for recovery.
                     if (observed != entry.Candidate)
+                    {
+                        Release(plan, i);
                         throw new Refusal("external_writer", "Current source differs from the prepared candidate; it was not overwritten.");
+                    }
                     if (restore == null)
                         throw new Refusal("replacement_unproven", "The displaced replacement preimage is unavailable; current source was not overwritten.");
                     entry.State = "restoring";
                     Save(plan);
-                    AtomicAssetFile.Replace(fullPath, restore, entry.Candidate, () =>
-                    {
-                        _stageForTests?.Invoke("before_restore", i);
-                        if (MetaDigest(entry.Path) != entry.Meta)
-                            throw new Refusal("metadata_changed", "Metadata changed externally.");
-                    });
+                    AtomicAssetFile.Replace(
+                        fullPath,
+                        restore,
+                        entry.Candidate,
+                        () =>
+                        {
+                            _stageForTests?.Invoke("before_restore", i);
+                            if (MetaDigest(entry.Path) != entry.Meta)
+                                throw new Refusal("metadata_changed", "Metadata changed externally.");
+                        },
+                        stageRead: () => Release(plan, i)
+                    );
                     if (!Matches(entry, restoreDigest))
                         throw new IOException("Restored bytes could not be confirmed.");
                     entry.State = restoreDigest == entry.Original ? "restored" : "restored_external_preimage";
@@ -420,13 +460,33 @@ namespace MCPForUnity.Editor.Tools
                 }
                 catch (Exception ex)
                 {
-                    entry.State = "uncertain";
-                    entry.Reason = Short(ex.Message);
+                    // A failed read alone does not prove ownership changed.
+                    bool changed;
+                    try
+                    {
+                        changed = MetaDigest(entry.Path) != entry.Meta || AtomicAssetFile.DigestFile(Target(entry)) != entry.Candidate;
+                    }
+                    catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidOperationException or Refusal)
+                    {
+                        changed = false;
+                    }
+                    if (changed)
+                        Release(plan, i);
+                    if (Matches(entry, entry.Original))
+                    {
+                        entry.State = "original_observed";
+                        entry.Reason = "original_bytes_observed_after_conflict";
+                    }
+                    else
+                    {
+                        entry.State = "uncertain";
+                        entry.Reason = Short(ex.Message);
+                    }
                 }
                 if (!TrySave(plan))
                 {
-                    entry.State = "uncertain";
-                    entry.Reason = "recovery_manifest_unavailable";
+                    plan.Phase = "conflict";
+                    return;
                 }
             }
             plan.Phase = plan.Files.Any(entry => entry.State == "uncertain" || entry.State == "restored_external_preimage") ? "conflict" : "compensated";
@@ -435,11 +495,11 @@ namespace MCPForUnity.Editor.Tools
             CleanupStaging(plan);
         }
 
-        private static bool Matches(Entry entry, string digest)
+        private static bool Matches(Entry entry, string digest, bool checkMeta = true)
         {
             try
             {
-                return Digest(ReadBounded(Target(entry), MaxFileBytes)) == digest && MetaDigest(entry.Path) == entry.Meta;
+                return Digest(ReadBounded(Target(entry), MaxFileBytes)) == digest && (!checkMeta || MetaDigest(entry.Path) == entry.Meta);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException || ex is Refusal)
             {
@@ -682,8 +742,9 @@ namespace MCPForUnity.Editor.Tools
             {
                 allowed.Add(i.ToString("D2") + ".original");
                 allowed.Add(i.ToString("D2") + ".candidate");
+                allowed.Add(i.ToString("D2") + ".released");
             }
-            string[] entries = Directory.EnumerateFileSystemEntries(directory).Take(2 * MaxFiles + 3).ToArray();
+            string[] entries = Directory.EnumerateFileSystemEntries(directory).Take(3 * MaxFiles + 3).ToArray();
             if (entries.Any(path => !allowed.Contains(System.IO.Path.GetFileName(path)) || Directory.Exists(path)))
                 throw new Refusal("artifact_changed", "An owned record contains unexpected entries and was not removed.");
             foreach (string entry in entries)
