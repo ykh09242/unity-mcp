@@ -1,10 +1,9 @@
 """Verify real CLI invocations and bounded session retention evidence."""
 
-import json
 import re
 from pathlib import Path
 
-from player_e2e_artifacts import contained, digest, read_json, unique_object
+from player_e2e_artifacts import contained, digest, read_json, decode_artifact
 from player_e2e_reports import check_report, check_progress, require
 
 
@@ -73,7 +72,7 @@ def check_cli(directory: Path, bundle: dict, process: dict, expected: str) -> No
         1 <= len(lines) <= 2000 and all(len(line) <= 4096 for line in lines),
         "Session outcome count/line bounds exceeded",
     )
-    outcomes = [json.loads(line, object_pairs_hook=unique_object) for line in lines]
+    outcomes = [decode_artifact(line) for line in lines]
     require(
         len(outcomes) == summary.get("children_started") == summary.get("children_finalized"),
         "Session child totals differ from real outcomes",

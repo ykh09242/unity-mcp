@@ -107,6 +107,11 @@ def parse_report(encoded: bytes) -> dict[str, JsonValue]:
     """Decode the admitted original UTF-8 bytes of one bounded JSON object."""
     if len(encoded) > REPORT_LIMIT:
         raise ValueError("Input exceeds 16 MiB")
+    return parse_bounded_object(encoded)
+
+
+def parse_bounded_object(encoded: bytes) -> dict[str, JsonValue]:
+    """Decode a document whose caller has already applied the artifact's own byte bound."""
     decoded = encoded.decode("utf-8-sig")
     _check_depth(decoded)
     value = json.loads(

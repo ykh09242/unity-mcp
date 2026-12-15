@@ -1,7 +1,6 @@
 """Owned subprocess execution with bounded logs and fresh main-loop observations."""
 
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,7 +9,7 @@ from threading import Event, Thread
 import time
 from collections.abc import Callable
 
-from player_e2e_artifacts import read_json, write_json, unique_object
+from player_e2e_artifacts import read_json, write_json, decode_artifact
 
 LOG_LIMIT = 4 * 1024 * 1024
 
@@ -120,9 +119,7 @@ def execute(invocation: Invocation) -> dict:
                 try:
                     from cli.utils.play_scenario_player_progress import read_progress_bytes
 
-                    progress = json.loads(
-                        read_progress_bytes(progress_path), object_pairs_hook=unique_object
-                    )
+                    progress = decode_artifact(read_progress_bytes(progress_path))
                     if not isinstance(progress, dict):
                         raise ValueError("Progress snapshot must be an object")
                     distinct = not observations or progress != observations[-1]
@@ -179,7 +176,7 @@ def execute(invocation: Invocation) -> dict:
                         deadline = min(deadline, time.monotonic() + 20)
                 except FileNotFoundError:
                     pass
-                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                except (OSError, ValueError) as exc:
                     if len(progress_errors) < 16:
                         progress_errors.append(str(exc))
             if time.monotonic() >= deadline:

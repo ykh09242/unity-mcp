@@ -371,3 +371,20 @@ async def test_ambiguous_report_is_not_a_registered_result(
     result = (await subject.execute(ctx, "report", {"run_id": started["data"]["run_id"]}))["data"]
     assert result["state"] not in {"passed", "failed"}, result
     assert len(child[1]) == 1
+
+
+def test_process_settlement_requires_an_unambiguous_final_receipt(tmp_path):
+    from types import SimpleNamespace
+    from services.verification.player_runner import PlayerVerificationRunner
+
+    runner = SimpleNamespace(
+        player_job_id="job",
+        dispatch=SimpleNamespace(confirmed_not_started=False),
+        prepared=SimpleNamespace(root=tmp_path, candidate_id="candidate"),
+    )
+    path = tmp_path / "candidate" / "verification-runs" / "job" / "process.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"job_id":"job","process_ended":false,"process_ended":true}')
+    assert not PlayerVerificationRunner.player_settled(runner, "job")
+    path.write_text('{"job_id":"job","process_ended":true}')
+    assert PlayerVerificationRunner.player_settled(runner, "job")

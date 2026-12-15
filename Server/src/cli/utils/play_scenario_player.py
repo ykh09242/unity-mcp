@@ -16,7 +16,7 @@ import time
 from typing import Annotated, Final, Literal
 from uuid import uuid4
 
-from unity_mcp_evidence.play_scenario_report_json import parse_report
+from unity_mcp_evidence.play_scenario_report_json import parse_bounded_object
 from core import verification_timing
 from models.play_scenarios import (
     JobId,
@@ -385,7 +385,7 @@ def _read_bytes(path: Path, limit: int) -> bytes:
 
 
 def _read_json(path: Path, limit: int) -> dict[str, JsonValue]:
-    return parse_report(_read_bytes(path, limit))
+    return parse_bounded_object(_read_bytes(path, limit))
 
 
 class _LogCapture:
@@ -481,7 +481,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
             raise PlayerLaunchError("Player suite manifest changed after suite admission")
         bundle, suite_identity = selected.bundle, selected.identity
     else:
-        manifest_value = json.loads(manifest_bytes)
+        manifest_value = parse_bounded_object(manifest_bytes)
         if isinstance(manifest_value, dict) and manifest_value.get("schema_version") == 3:
             raise PlayerLaunchError(
                 "Frozen suite builds require player-suite-run with fresh-process children"

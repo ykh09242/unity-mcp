@@ -1122,3 +1122,27 @@ def test_session_junit_filters_xml_controls_without_changing_native_error(
     assert junit.find("testcase/error[@type='player_child_error']").text == expected
     assert junit.attrib["errors"] == "2"
     assert len(child[1]) == 1 and child[1][0].poll() == 1
+
+
+def test_replay_manifest_and_native_report_keep_separate_bounds(verified_bundle):
+    from cli.utils.play_scenario_replay import Build
+    from cli.utils.play_scenario_player import REPORT_LIMIT, _read_json, PlayerLaunchError
+
+    build, _, manifest = verified_bundle
+    path = build / "scenario-bundle.json"
+    path.write_bytes(path.read_bytes().ljust(REPORT_LIMIT + 1, b" "))
+    assert Build.read(build).manifest.build_id == manifest["build_id"]
+    with pytest.raises(PlayerLaunchError):
+        _read_json(path, REPORT_LIMIT)
+
+
+def test_ambiguous_heartbeat_cannot_prove_progress(verified_bundle, child, tmp_path):
+    program = tmp_path / "child.py"
+    program.write_text(
+        program.read_text().replace(
+            "json.dumps(progress)", """('{"main_loop_sequence":0,' + json.dumps(progress)[1:])"""
+        )
+    )
+    build, output, _ = verified_bundle
+    outcome = run_player(PlayerRunOptions(build, output))
+    assert outcome.exit_code != 0 and not outcome.diagnostics["heartbeat_observed"]

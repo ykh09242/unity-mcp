@@ -779,3 +779,13 @@ def test_owned_stdout_pipe_is_closed_after_actual_process(tmp_path, monkeypatch,
         assert result["forced_termination"] == (outcome == "timeout")
     assert children[0].poll() is not None
     assert children[0].stdout.closed
+
+
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-1e999"])
+def test_non_finite_artifact_cannot_prove_native_execution(tmp_path, raw):
+    from player_e2e_artifacts import read_json
+
+    path = tmp_path / "run.json"
+    path.write_text('{"extra":' + raw + "}")
+    with pytest.raises(ValueError):
+        read_json(path)

@@ -325,7 +325,9 @@ class PlayerVerificationRunner(VerificationRunner):
             return True
         directory = self.prepared.root / self.prepared.candidate_id / "verification-runs" / job_id
         try:
-            process = json.loads(read_bytes(directory / "process.json", 64 * 1024))
+            from unity_mcp_evidence.play_scenario_report_json import parse_report
+
+            process = parse_report(read_bytes(directory / "process.json", 64 * 1024))
             return (
                 isinstance(process, dict)
                 and process.get("job_id") == job_id

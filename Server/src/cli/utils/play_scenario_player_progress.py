@@ -165,7 +165,9 @@ class ProgressObserver:
                 raise ValueError("progress is linked")
             encoded = read_progress_bytes(path)
             parser = SoakPlayerProgress if self.max_iteration > MAX_REPEATS else PlayerProgress
-            receipt = parser.model_validate_json(encoded)
+            from unity_mcp_evidence.play_scenario_report_json import parse_report
+
+            receipt = parser.model_validate(parse_report(encoded))
             if receipt.iteration > self.max_iteration:
                 raise ValueError("progress iteration exceeds the owned request")
         except OSError as exc:

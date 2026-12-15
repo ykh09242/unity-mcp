@@ -1,11 +1,10 @@
 """Later-iteration cases backed by actual CLI/native Player evidence."""
 
-import json
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
-from player_e2e_artifacts import contained, digest, read_json, unique_object
+from player_e2e_artifacts import contained, digest, read_json, decode_artifact
 from player_e2e_cli_evidence import check_child
 from player_e2e_reports import require
 
@@ -156,10 +155,7 @@ def check_iteration_case(directory: Path, bundle: dict, process: dict, case: str
     require(summary.get("schema_version") == 2, "Session iteration schema differs")
     journal = root / "outcomes.jsonl"
     require(journal.stat().st_size < 65536, "Bounded iteration journal exceeds its case scope")
-    outcomes = [
-        json.loads(line, object_pairs_hook=unique_object)
-        for line in journal.read_bytes().splitlines()
-    ]
+    outcomes = [decode_artifact(line) for line in journal.read_bytes().splitlines()]
     require(len(outcomes) == batches, "Later failure stop/continue admission differs")
     require(
         summary.get("children_started") == summary.get("children_finalized") == batches

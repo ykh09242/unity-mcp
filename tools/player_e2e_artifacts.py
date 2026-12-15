@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -20,6 +21,23 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict:
             raise ValueError("Duplicate JSON artifact key")
         value[key] = item
     return value
+
+
+def _finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite artifact number")
+    return value
+
+
+def decode_artifact(content):
+    """Validate original artifact bytes, including embedded inventory and journal rows."""
+    return json.loads(
+        content,
+        object_pairs_hook=unique_object,
+        parse_float=_finite_number,
+        parse_constant=_finite_number,
+    )
 
 
 def portable(relative: str) -> None:
@@ -53,7 +71,7 @@ def read_json(path: Path, limit: int = JSON_LIMIT) -> dict:
         payload = stream.read(limit + 1)
     if len(payload) > limit:
         raise ValueError("Artifact grew beyond its byte bound")
-    value = json.loads(payload, object_pairs_hook=unique_object)
+    value = decode_artifact(payload)
     if not isinstance(value, dict):
         raise ValueError(f"Artifact must be an object: {path.name}")
     return value
@@ -62,7 +80,7 @@ def read_json(path: Path, limit: int = JSON_LIMIT) -> dict:
 def write_json(path: Path, value: dict) -> None:
     """Create immutable evidence, refusing to overwrite earlier proof."""
     with path.open("x", encoding="utf-8", newline="\n") as stream:
-        json.dump(value, stream, ensure_ascii=True, indent=2)
+        json.dump(value, stream, ensure_ascii=True, indent=2, allow_nan=False)
         stream.write("\n")
 
 
@@ -170,7 +188,7 @@ def verify_bundle(root: Path, revision: str | None) -> dict:
     canonical = bundle.get("payload_inventory_json")
     if not isinstance(canonical, str) or len(canonical.encode()) > INVENTORY_LIMIT:
         raise ValueError("Missing or oversized canonical payload inventory")
-    entries = json.loads(canonical, object_pairs_hook=unique_object)
+    entries = decode_artifact(canonical)
     if entries != bundle.get("payload_inventory"):
         raise ValueError("Canonical inventory differs from bundle inventory")
     if hashlib.sha256(canonical.encode()).hexdigest() != bundle.get("payload_hash"):

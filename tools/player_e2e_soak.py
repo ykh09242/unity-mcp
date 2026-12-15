@@ -1,11 +1,10 @@
 """Maintained genuine same-process Player soak commands and independent evidence checks."""
 
-import json
 from pathlib import Path
 import sys
 from xml.etree import ElementTree
 
-from player_e2e_artifacts import digest, read_json, unique_object
+from player_e2e_artifacts import digest, read_json, decode_artifact
 from player_e2e_reports import require
 
 CASES = {
@@ -82,7 +81,7 @@ def _rows(path: Path, limit: int, rows: int, line_limit: int) -> list[dict]:
         len(lines) <= rows and all(len(line) <= line_limit for line in lines),
         "Journal row bound exceeded",
     )
-    return [json.loads(line, object_pairs_hook=unique_object) for line in lines]
+    return [decode_artifact(line) for line in lines]
 
 
 def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) -> None:

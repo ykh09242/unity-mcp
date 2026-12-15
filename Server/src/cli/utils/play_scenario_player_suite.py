@@ -215,7 +215,9 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
     root = options.build_directory.resolve(strict=True)
     raw = _read_bytes(root / "scenario-bundle.json", PAYLOAD_MANIFEST_LIMIT)
     manifest_hash = sha256(raw).hexdigest()
-    bundle = PlayerSuiteBundle.model_validate(json.loads(raw))
+    from unity_mcp_evidence.play_scenario_report_json import parse_bounded_object
+
+    bundle = PlayerSuiteBundle.model_validate(parse_bounded_object(raw))
     del raw
     if options.expected_build_id is not None and options.expected_build_id != bundle.build_id:
         raise PlayerLaunchError("Player suite build ID does not match the expected ID")
