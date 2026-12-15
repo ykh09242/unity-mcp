@@ -41,6 +41,26 @@ def test_shared_cleanup_limit_defers_interrupted_capture(graph):
         assert db.execute("SELECT count(*) FROM graph_mutation_append").fetchone()[0] == 1
 
 
+def test_count_backfill_and_duplicate_appends_use_published_members(graph):
+    w, r = graph
+    native = {"epoch": "epoch", "revision": 3}
+    items = [{**probe(present=False), "path": f"Assets/{k}.asset"} for k in range(260)]
+    identity = r.begin(items[:130], native)["id"]
+    r.add(identity, items[100:], native)
+    r.add(identity, items[100:], native)
+    assert r.read(identity)["targets"] == 260
+    with w.store._connect(write=True) as db:
+        db.execute("DROP TABLE graph_mutation_counts")
+        db.execute("UPDATE graph_mutations_schema SET version=2")
+    reopened = MutationReceipts(w)
+    assert reopened.read(identity)["targets"] == 260
+    with w.store._connect() as db:
+        seen = []
+        db.set_trace_callback(seen.append)
+        assert reopened._read(db, identity)["targets"] == 260
+        assert all("graph_mutation_targets" not in q for q in seen)
+
+
 @pytest.fixture
 def graph(tmp_path):
     workspace = GraphWorkspace(GraphStore.open(tmp_path, GraphScope("user", "editor", "project")))

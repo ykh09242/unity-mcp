@@ -428,10 +428,9 @@ def capture(receipts, mode, identity, probes, native, revision, token):
         prepare(reader, identity, probes, mode == "complete")
         target_count = None
         if mode != "complete":
-            target_count = reader.execute(
-                f"SELECT (SELECT count(*) FROM new_targets) + (SELECT count(*) FROM graph_mutation_targets WHERE receipt IN {MEMBERS})",
-                (identity,),
-            ).fetchone()[0]
+            target_count = reader.execute("SELECT count(*) FROM new_targets").fetchone()[0]
+            if mode != "begin":
+                target_count += receipts._target_count(reader, identity)
         receipts._capture(reader, previous)
         # Existing databases missing historical collection stamps repair only
         # registered owners. Usually every candidate already has a version.
@@ -535,6 +534,11 @@ def capture(receipts, mode, identity, probes, native, revision, token):
                 )
                 reclamation.enqueue(db, "mutation_events", identity)
                 db.execute("DELETE FROM graph_mutation_validation WHERE receipt=?", (identity,))
+            if target_count is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO graph_mutation_counts VALUES (?,?)",
+                    (identity, target_count),
+                )
             if large:
                 db.execute("DELETE FROM graph_mutation_stage WHERE id=?", (stage,))
             result = None if mode == "complete" else receipts._read(db, identity, target_count)

@@ -26,7 +26,7 @@ class MutationReceipts:
                 "CREATE TABLE IF NOT EXISTS graph_mutations_schema(version INTEGER NOT NULL)"
             )
             row = connection.execute("SELECT version FROM graph_mutations_schema").fetchone()
-            if row and row[0] not in (1, 2):
+            if row and row[0] not in (1, 2, 3):
                 raise ValueError("Unsupported mutation receipt schema")
             if row is None:
                 for statement in (
@@ -39,8 +39,16 @@ class MutationReceipts:
                     connection.execute(statement)
                 connection.execute("INSERT INTO graph_mutations_schema VALUES (1)")
             mutation_capture.initialize(connection)
-            if row is None or row[0] == 1:
-                connection.execute("UPDATE graph_mutations_schema SET version=2")
+            if row is None or row[0] < 3:
+                connection.execute(
+                    "CREATE TABLE graph_mutation_counts(receipt TEXT PRIMARY KEY, targets INTEGER NOT NULL)"
+                )
+                # Only committed batches are members. Private, interrupted
+                # stages must never contribute to the published count.
+                connection.execute(
+                    "INSERT INTO graph_mutation_counts SELECT m.id,(SELECT count(*) FROM graph_mutation_targets t WHERE t.receipt=m.id) + COALESCE((SELECT SUM((SELECT count(*) FROM graph_mutation_targets t WHERE t.receipt=b.batch)) FROM graph_mutation_batches b WHERE b.receipt=m.id),0) FROM graph_mutations m"
+                )
+                connection.execute("UPDATE graph_mutations_schema SET version=3")
         mutation_capture.recover_on_open(self.workspace)
 
     @staticmethod
@@ -138,6 +146,15 @@ class MutationReceipts:
             mutation_capture.cleanup_page(self.workspace, db, gate, mutation_capture.ROWS)
         return receipt, True
 
+    @staticmethod
+    def _target_count(connection, identity):
+        row = connection.execute(
+            "SELECT targets FROM graph_mutation_counts WHERE receipt=?", (identity,)
+        ).fetchone()
+        if row is None:
+            raise RevisionConflict("Mutation target inventory is incomplete")
+        return row[0]
+
     def _read(self, connection, identity, target_count=None):
         row = self._row(connection, identity)
         return {
@@ -152,10 +169,7 @@ class MutationReceipts:
             "checked": json.loads(row["checked"]) if row["checked"] else None,
             "targets": target_count
             if target_count is not None
-            else connection.execute(
-                f"SELECT count(*) FROM graph_mutation_targets WHERE receipt IN {mutation_capture.MEMBERS}",
-                (identity,),
-            ).fetchone()[0],
+            else self._target_count(connection, identity),
             "coverage": "direct_incident_edges; imported_state; not_exclusive_causation",
         }
 
@@ -351,6 +365,7 @@ class MutationReceipts:
             connection.execute(
                 "DELETE FROM graph_mutation_repairs WHERE snapshot=?", (row["before_snapshot"],)
             )
+            connection.execute("DELETE FROM graph_mutation_counts WHERE receipt=?", (identity,))
             connection.execute("DELETE FROM graph_mutations WHERE id=?", (identity,))
             for snapshot in snapshots:
                 if snapshot:
