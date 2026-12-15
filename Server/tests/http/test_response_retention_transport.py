@@ -3,6 +3,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
+from uuid import UUID
 from tests.transport_socket import bind_json_text
 from unittest.mock import AsyncMock
 
@@ -191,13 +192,14 @@ class PostCompletionGate:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", ["hex", "hyphen", "upper", "header"])
 @pytest.mark.parametrize("stream_exit", ["complete", "disconnect"])
 @pytest.mark.parametrize(
     ("message_path", "stream_path", "mount"),
     [("/messages/", "/sse", ""), ("/custom/inbox/", "/events", "/mounted")],
 )
 async def test_legacy_post_202_retains_result_until_configured_stream_delivery(
-    plugin_result_delivery, monkeypatch, stream_exit, message_path, stream_path, mount
+    plugin_result_delivery, monkeypatch, stream_exit, message_path, stream_path, mount, spelling
 ):
     from main import UnityMCP
 
@@ -254,6 +256,11 @@ async def test_legacy_post_202_retains_result_until_configured_stream_delivery(
                 },
             )
             await asyncio.wait_for(initialized.run(), watchdog_timeout())
+            base, session = post_url.split("?session_id=")
+            if spelling == "hyphen":
+                post_url = base + "?session_id=" + str(UUID(session))
+            if spelling == "upper":
+                post_url = base + "?session_id=" + session.upper()
             post = Wire(
                 app,
                 "POST",
@@ -264,6 +271,7 @@ async def test_legacy_post_202_retains_result_until_configured_stream_delivery(
                     "method": "tools/call",
                     "params": {"name": "preview", "arguments": {}},
                 },
+                [(b"mcp-session-id", str(UUID(session)).encode())] if spelling == "header" else (),
             )
             post_task = asyncio.create_task(post.run())
             await await_signal(stream.blocked, "legacy response blocked", producers=[stream_task])
@@ -303,3 +311,17 @@ async def test_legacy_post_202_retains_result_until_configured_stream_delivery(
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+
+def test_local_legacy_post_tracks_last_session_parameter_but_modern_ids_are_opaque():
+    from transport.response_limit_middleware import _scope_session, _LEGACY_POST
+
+    canonical = "a" * 32
+    scope = {
+        "state": {_LEGACY_POST: True},
+        "headers": [(b"mcp-session-id", b"Opaque")],
+        "query_string": b"session_id=other&session_id=" + str(UUID(canonical)).encode(),
+    }
+    assert _scope_session(scope) == canonical
+    scope["state"].clear()
+    assert _scope_session(scope) == "Opaque"

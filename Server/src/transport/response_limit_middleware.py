@@ -8,6 +8,7 @@ import re
 from hashlib import sha256
 from typing import Any
 from urllib.parse import parse_qs
+from uuid import UUID
 
 from fastmcp.server.middleware import MiddlewareContext, CallNext
 from fastmcp.tools.base import ToolResult
@@ -48,7 +49,8 @@ _response_envelope = re.compile(
     rb'^\s*\{\s*"jsonrpc"\s*:\s*"2\.0"\s*,\s*"id"\s*:\s*'
     rb'("(?:[^"\\]|\\.)*"|-?[0-9]+)\s*,\s*"(?:result|error)"\s*:'
 )
-_endpoint_session = re.compile(rb"session_id=([a-f0-9]{32})")
+_endpoint_session = re.compile(rb"[?&]session_id=([^&\s]+)")
+_LEGACY_POST = "unity_mcp_legacy_sse_post"
 _OWNER_STATE = "unity_mcp_response_owners"
 
 
@@ -69,13 +71,26 @@ def _frame_id(body: bytes) -> str | int | None:
         return None
 
 
+def _legacy_session(value: str) -> str:
+    try:
+        return UUID(value).hex
+    except ValueError:
+        return value
+
+
 def _scope_session(scope) -> str | None:
     headers = dict(scope.get("headers", []))
     header = headers.get(b"mcp-session-id")
-    if header is not None:
+    legacy = scope.get("state", {}).get(_LEGACY_POST)
+    if header is not None and not legacy:
         return header.decode("latin-1")
     query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
-    return next(iter(query.get("session_id", [])), None)
+    sessions = query.get("session_id", [])
+    if legacy and sessions:
+        # Starlette exposes the last supplied value to the SSE transport.
+        return _legacy_session(sessions[-1])
+    value = next(iter(sessions), None)
+    return value
 
 
 def _owner_key(scope, session: str, request_id: str | int) -> tuple[str, str, type, str]:
@@ -377,11 +392,26 @@ class ResponseRetentionMiddleware:
             return
         owner = ResponseOwner()
         token = response_owner.set(owner)
-        session = _scope_session(scope)
+        legacy_post = (
+            scope.get("method") == "POST"
+            and self.legacy_sse_message_prefix is not None
+            and scope.get("path", "")
+            .removeprefix(scope.get("root_path", ""))
+            .startswith(self.legacy_sse_message_prefix)
+            and "session_id" in parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        )
         sse = False
         legacy_sse = False
         request_owners: list[tuple[str | int, ResponseOwner]] = []
-        owned_scope = {**scope, "state": {**scope.get("state", {}), _OWNER_STATE: request_owners}}
+        owned_scope = {
+            **scope,
+            "state": {
+                **scope.get("state", {}),
+                _OWNER_STATE: request_owners,
+                _LEGACY_POST: legacy_post,
+            },
+        }
+        session = _scope_session(owned_scope)
 
         async def send_owned(message):
             nonlocal session, sse, legacy_sse
@@ -405,7 +435,7 @@ class ResponseRetentionMiddleware:
                 match = _endpoint_session.search(body[:65_536])
                 if match is not None:
                     legacy_sse = True
-                    session = match.group(1).decode("ascii")
+                    session = _legacy_session(match.group(1).decode("latin-1"))
             request_id = _frame_id(body) if body else None
             await send(message)
             # Release only after the actual socket/ASGI consumer accepts the
@@ -430,15 +460,6 @@ class ResponseRetentionMiddleware:
         finally:
             response_owner.reset(token)
             owner.release()
-            legacy_post = (
-                scope.get("method") == "POST"
-                and self.legacy_sse_message_prefix is not None
-                and scope.get("path", "")
-                .removeprefix(scope.get("root_path", ""))
-                .startswith(self.legacy_sse_message_prefix)
-                and "session_id" in parse_qs(scope.get("query_string", b"").decode("latin-1"))
-                and b"mcp-session-id" not in dict(scope.get("headers", []))
-            )
             if not legacy_post:
                 for _, request_owner in request_owners:
                     request_owner.release()
