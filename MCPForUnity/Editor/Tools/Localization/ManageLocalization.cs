@@ -367,7 +367,7 @@ namespace MCPForUnity.Editor.Tools.Localization
             foreach (object fallback in fallbacks)
                 if (FallbackTarget(fallback) == null)
                     findings.Add(new JObject { ["code"] = "missing_fallback_reference" });
-            if (HasCycle(locale, locale, new HashSet<int>(), 0, false))
+            if (HasFallbackCycle(locale, FallbackTargets))
                 findings.Add(new JObject { ["code"] = "fallback_cycle" });
             return new JObject
             {
@@ -812,34 +812,56 @@ namespace MCPForUnity.Editor.Tools.Localization
             }
         }
 
-        private static bool HasCycle(Object current, Object target, HashSet<int> visited, int depth, bool followSelf)
+        private static IEnumerable<Object> FallbackTargets(Object locale)
         {
-            return VisitFallback(current, target, visited, new HashSet<int>(), depth, followSelf);
-        }
-
-        private static bool VisitFallback(Object current, Object target, HashSet<int> active, HashSet<int> completed, int depth, bool followSelf)
-        {
-            if (current == target && followSelf)
-                return true;
-            if (depth > 32 || completed.Count + active.Count >= 256)
-                throw new ArgumentException("fallback_limit: graph exceeds bounded 32 depth/256 locales.");
-            int instance = current.GetInstanceIDCompat();
-            if (completed.Contains(instance))
-                return false;
-            if (!active.Add(instance))
-                return true;
-            object[] links = Fallbacks(current);
+            var links = Fallbacks(locale);
             if (links.Length > 32)
                 throw new ArgumentException("fallback_limit: too many fallback metadata entries.");
-            foreach (object link in links)
+            foreach (var link in links)
             {
-                Object next = FallbackTarget(link);
-                if (next != null && VisitFallback(next, target, active, completed, depth + 1, true))
-                    return true;
+                var next = FallbackTarget(link);
+                if (next != null)
+                    yield return next;
             }
-            active.Remove(instance);
-            completed.Add(instance);
-            return false;
+        }
+
+        // Validate the proposed root and all its arms together. A visited bit alone
+        // cannot bound a shared suffix reached later through a longer prefix.
+        internal static bool HasFallbackCycle<T>(T root, Func<T, IEnumerable<T>> edges)
+        {
+            var heights = new Dictionary<T, int>();
+            var active = new HashSet<T>();
+            const string limit = "fallback_limit: graph exceeds bounded 32 depth/256 locales.";
+            int Height(T node, int depth)
+            {
+                if (active.Contains(node))
+                    return -1;
+                if (depth > 32)
+                    throw new ArgumentException(limit);
+                if (heights.TryGetValue(node, out int known))
+                {
+                    if (known + depth > 32)
+                        throw new ArgumentException(limit);
+                    return known;
+                }
+                if (active.Count + heights.Count >= 256)
+                    throw new ArgumentException(limit);
+                active.Add(node);
+                int height = 0,
+                    count = 0;
+                foreach (var child in edges(node))
+                {
+                    if (++count > 32)
+                        throw new ArgumentException("fallback_limit: too many fallback metadata entries.");
+                    int remaining = Height(child, depth + 1);
+                    if (remaining < 0)
+                        return -1;
+                    height = Math.Max(height, 1 + remaining);
+                }
+                active.Remove(node);
+                return heights[node] = height;
+            }
+            return Height(root, 0) < 0;
         }
 
         private static object SetFallbacks(JObject p)
@@ -850,9 +872,8 @@ namespace MCPForUnity.Editor.Tools.Localization
             if (HasSingleFallback && paths.Length > 1)
                 throw new ArgumentException("fallback_limit: this Locale format supports at most one fallback.");
             Object[] targets = paths.Select(path => Load(path, localeType)).ToArray();
-            foreach (Object target in targets)
-                if (HasCycle(target, locale, new HashSet<int>(), 0, true))
-                    throw new ArgumentException("fallback_cycle: requested fallbacks return to the selected locale.");
+            if (HasFallbackCycle(locale, current => current == locale ? targets : FallbackTargets(current)))
+                throw new ArgumentException("fallback_cycle: requested fallbacks return to the selected locale.");
             object[] prior = Fallbacks(locale);
             if (prior.Length > 32)
                 throw new ArgumentException("fallback_limit: too many existing fallback metadata entries.");

@@ -15,6 +15,36 @@ namespace MCPForUnityTests.Editor.Tools
 {
     public class LocalizationPackageCapabilitiesTests
     {
+        [TestCase(false, 32)]
+        [TestCase(true, 32)]
+        [TestCase(false, 33)]
+        [TestCase(true, 33)]
+        public void ProposedFallbacksCountEveryRootEdgeAndSharedSuffix(bool reversed, int depth)
+        {
+            IEnumerable<int> Edges(int node)
+            {
+                if (node == 0)
+                    return reversed ? new[] { 1, 3 } : new[] { 3, 1 };
+                return node < depth ? new[] { node + 1 } : Array.Empty<int>();
+            }
+            bool Cycle() => MCPForUnity.Editor.Tools.Localization.ManageLocalization.HasFallbackCycle(0, Edges);
+            if (depth == 32)
+                Assert.IsFalse(Cycle());
+            else
+                StringAssert.Contains("fallback_limit", Assert.Throws<ArgumentException>(() => Cycle()).Message);
+        }
+
+        [Test]
+        public void ProposedFallbacksCheckTheCombinedGraphBudgetAndCycles()
+        {
+            Assert.IsTrue(MCPForUnity.Editor.Tools.Localization.ManageLocalization.HasFallbackCycle(0, x => new[] { 1 - x }));
+            IEnumerable<int> Edges(int node) =>
+                node == 0 ? Enumerable.Range(1, 32)
+                : node <= 32 ? Enumerable.Range(100 + 8 * node, 8)
+                : Array.Empty<int>();
+            Assert.Throws<ArgumentException>(() => MCPForUnity.Editor.Tools.Localization.ManageLocalization.HasFallbackCycle(0, Edges));
+        }
+
         [Test]
         public void ReportsIdentityAndFallbacksFromTheInstalledFormat()
         {
