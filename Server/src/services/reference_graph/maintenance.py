@@ -428,11 +428,18 @@ def _copy_file(
     _verify(source, record)
     # Both partial paths are reserved by an archive manifest or a recovery note.
     temporary = temporary or destination.with_name(destination.name + ".partial")
-    _exact_file(temporary)
+    # Never truncate a partial on resume. Recheck its bytes on the same
+    # handle before appending the missing tail, also for recovery scratch.
+    exists = _exact_file(temporary)
+    flags = os.O_RDWR if exists else os.O_CREAT | os.O_EXCL | os.O_RDWR
     with (
         source.open("rb") as source_stream,
-        os.fdopen(os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "wb") as target,
+        os.fdopen(os.open(temporary, flags, 0o600), "r+b") as target,
     ):
+        while staged := target.read(1024 * 1024):
+            if source_stream.read(len(staged)) != staged:
+                raise ValueError("Archive partial does not match the source; preserve both files")
+        target.seek(0, os.SEEK_END)
         while chunk := source_stream.read(1024 * 1024):
             target.write(chunk)
         target.flush()
@@ -512,13 +519,15 @@ def _verify_partial(source: Path, partial: Path) -> None:
 
 
 def _verify_resume_destination(
-    root: Path, destination: Path, manifest: dict, note: dict | None
+    root: Path, destination: Path, manifest: dict, note: dict | None, *, pending: bool = False
 ) -> None:
-    if (
-        note is None
-        or note["manifest"] != manifest
-        or not destination.is_dir()
-        or _directory_identity(destination) != note["directory"]
+    if not destination.is_dir() or (
+        (not pending or note is not None)
+        and (
+            note is None
+            or note["manifest"] != manifest
+            or _directory_identity(destination) != note["directory"]
+        )
     ):
         raise ValueError("Use a new archive directory; existing destination data is preserved")
     metadata = destination / MANIFEST
@@ -649,8 +658,8 @@ def archive_scope(
         resuming = note is not None and note["manifest"] == manifest
         if pending.exists() and note is not None and not resuming:
             raise ValueError("Archive recovery note conflicts with the pending archive")
-        if not pending.exists() and destination.exists():
-            _verify_resume_destination(root, destination, manifest, note)
+        if destination.exists():
+            _verify_resume_destination(root, destination, manifest, note, pending=pending.exists())
         if not apply:
             return {
                 **manifest["report"],

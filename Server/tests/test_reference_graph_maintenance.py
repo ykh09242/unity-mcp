@@ -146,6 +146,55 @@ def test_ambiguous_scope_input_is_rejected_without_changes(tmp_path, scope):
     assert not (tmp_path / "archive").exists()
 
 
+@pytest.mark.parametrize(
+    "manifest_written,kind",
+    [(False, "foreign"), (False, "prefix"), (True, "foreign"), (True, "prefix")],
+)
+def test_pending_partial_requires_manifest_and_matching_bytes(
+    tmp_path, monkeypatch, manifest_written, kind
+):
+    m = _maintenance()
+    root = tmp_path / "state"
+    scope, _ = _seed(root, "pending")
+    source = root / (scope.key + ".sqlite")
+    original = source.read_bytes()
+    destination = tmp_path / "archive"
+
+    def run():
+        return m.archive_scope(root, scope.key, destination, all_servers_stopped=True, apply=True)
+
+    write = m._write_new
+
+    def interrupted(*args):
+        raise OSError("interrupted")
+
+    def stop(path, value, **kwargs):
+        if path == destination / m.MANIFEST:
+            interrupted()
+        return write(path, value, **kwargs)
+
+    with monkeypatch.context() as injected:
+        if manifest_written:
+            injected.setattr(m, "_copy_file", interrupted)
+        else:
+            injected.setattr(m, "_write_new", stop)
+        with pytest.raises(OSError, match="interrupted"):
+            run()
+    partial = destination / (source.name + ".partial")
+    content = original[:120] if kind == "prefix" else b"operator file"
+    partial.write_bytes(content)
+    if not manifest_written or kind == "foreign":
+        with pytest.raises(ValueError, match="partial"):
+            run()
+        assert partial.read_bytes() == content and source.read_bytes() == original
+        assert (root / m.ARCHIVE_PENDING).exists()
+        with closing(sqlite3.connect(root / ".storage.sqlite")) as db:
+            assert db.execute("SELECT count(*) FROM scopes").fetchone()[0] == 1
+        partial.unlink()
+    assert run()["outcome"] == "archived"
+    assert (destination / source.name).read_bytes() == original
+
+
 def test_archive_requires_explicit_offline_assertion_and_outside_destination(tmp_path):
     maintenance = _maintenance()
     root = tmp_path / "state"
