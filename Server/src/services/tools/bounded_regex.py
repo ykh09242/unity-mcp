@@ -1,6 +1,7 @@
 """Budgets for caller-controlled patterns used by script search and editing."""
 
 import asyncio
+from contextvars import Context
 from itertools import islice
 import re
 from threading import BoundedSemaphore, Event
@@ -276,6 +277,7 @@ async def run_work(
     except asyncio.CancelledError:
         budget.cancelled.set()
         future.add_done_callback(
-            lambda finished: finished.exception() if not finished.cancelled() else None
+            lambda finished: finished.exception() if not finished.cancelled() else None,
+            context=Context(),
         )
         raise

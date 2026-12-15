@@ -120,7 +120,7 @@ async def run_discovery(
                 )
                 if pool is not None:
                     pool._track_resync_worker(worker)
-            worker.add_done_callback(_consume_async_exception)
+            worker.add_done_callback(_consume_async_exception, context=Context())
             result = await asyncio.shield(worker)
             selection.check()
             return result
@@ -2149,7 +2149,7 @@ class UnityConnectionPool:
     def _track_resync_worker(self, future):
         if not future.done():
             self._resync_workers.add(future)
-            future.add_done_callback(self._resync_workers.discard)
+            future.add_done_callback(self._resync_workers.discard, context=Context())
 
     def schedule_tool_resync(self, connection: UnityConnection) -> bool:
         """Own reconnect metadata in the selected pool's event-loop lifetime."""
@@ -2613,7 +2613,7 @@ async def get_authenticated_stdio_generation(
         async with asyncio.timeout_at(deadline if deadline is not None else loop.time() + 1):
             while True:
                 future = submit_owned_executor(loop, None, inspect)
-                future.add_done_callback(_consume_async_exception)
+                future.add_done_callback(_consume_async_exception, context=Context())
                 generation = await asyncio.shield(future)
                 if generation is not False:
                     return generation
@@ -3204,7 +3204,7 @@ class _SharedConnectionSelection:
             )
             self.pool._track_resync_worker(self.worker)
             if not self.worker.done():
-                self.worker.add_done_callback(_consume_async_exception)
+                self.worker.add_done_callback(_consume_async_exception, context=Context())
             return await asyncio.shield(self.worker)
 
     def observe(self, getter, instance_id):
@@ -3644,7 +3644,7 @@ async def _cancel_stdio_resume(
             pool._control_capacity.release()
             raise
         pool._track_resync_worker(worker)
-    worker.add_done_callback(_consume_async_exception)
+    worker.add_done_callback(_consume_async_exception, context=Context())
     with anyio.move_on_after(max(0.0, control_deadline - time.monotonic()), shield=True):
         await asyncio.shield(worker)
 
@@ -3801,7 +3801,7 @@ async def _async_send_command_attempt(
         if completion.done():
             completed(completion)
         else:
-            completion.add_done_callback(completed)
+            Context().run(completion.add_done_callback, completed)
         try:
             if deadline is None:
                 dispatch_result = await asyncio.shield(completion)

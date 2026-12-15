@@ -1,6 +1,7 @@
 """Bounded ownership of outbound HTTP command parameters before admission."""
 
 import asyncio
+from contextvars import Context
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -141,7 +142,7 @@ async def prepare_command(
         if not future.cancelled():
             future.exception()
 
-    worker.add_done_callback(completed)
+    worker.add_done_callback(completed, context=Context())
     try:
         await asyncio.shield(worker)
         return result.pop()

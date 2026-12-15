@@ -214,8 +214,11 @@ async def remote_delivery(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("transport", ["http", "sse"])
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize(
+    "transport,cancel",
+    [(mode, stop) for mode in ("http", "sse") for stop in (False, True)]
+    + [("http", "before_return")],
+)
 @pytest.mark.parametrize("query", [False, True])
 async def test_real_sdk_retains_results_until_http_or_sse_delivery(
     remote_delivery, monkeypatch, transport, cancel, query
@@ -248,10 +251,18 @@ async def test_real_sdk_retains_results_until_http_or_sse_delivery(
     bind_json_text(ws)
     server = UnityMCP("inert-delivery")
     server.add_middleware(ResponseLimitMiddleware())
+    received = asyncio.Event()
+    resume = asyncio.Event()
+    settled = asyncio.Event()
 
     @server.tool
     async def preview() -> dict:
-        return await PluginHub.send_command("unity", "run_tests", {})
+        result = await PluginHub.send_command("unity", "run_tests", {})
+        if cancel == "before_return" and not received.is_set():
+            asyncio.current_task().add_done_callback(lambda _: settled.set())
+            received.set()
+            await resume.wait()
+        return result
 
     @server.tool
     async def failing() -> dict:
@@ -329,6 +340,18 @@ async def test_real_sdk_retains_results_until_http_or_sse_delivery(
                 app, "POST", path, call, headers, blocked_id=9 if transport == "http" else None
             )
             blocked_task = asyncio.create_task(blocked.run())
+            if cancel == "before_return":
+                await await_signal(received, "received result")
+                blocked_task.cancel()
+                await asyncio.gather(blocked_task, return_exceptions=True)
+                assert len(PluginHub._retained_results) == 1
+                resume.set()
+                await await_signal(settled, "producer settled")
+                assert not PluginHub._retained_results and not _http_response_owners
+                recovered = Wire(app, "POST", path, {**call, "id": 11}, headers)
+                await asyncio.wait_for(recovered.run(), watchdog_timeout())
+                assert b"preview" in b"".join(msg.get("body", b"") for msg in recovered.sent)
+                return
             consumer = blocked if transport == "http" else stream
             await await_signal(consumer.blocked, "consumer.blocked")
             if transport == "sse":
@@ -372,6 +395,7 @@ async def test_real_sdk_retains_results_until_http_or_sse_delivery(
                 else:
                     assert b"preview" in b"".join(msg.get("body", b"") for msg in recovered.sent)
     finally:
+        resume.set()
         if stream is not None:
             stream.disconnect.set()
         for task in (stream_task, blocked_task):

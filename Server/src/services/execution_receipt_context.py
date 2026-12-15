@@ -91,7 +91,9 @@ def submit_owned_executor(loop, executor, function: Callable[..., T], *args) -> 
         and observation is None
         and dispatch is None
     ):
-        return loop.run_in_executor(executor, function, *args)
+        # asyncio also captures context for the future bridge. A cancelled queue
+        # item must not pin the original request via its completion callbacks.
+        return Context().run(loop.run_in_executor, executor, function, *args)
     # Existing executor callers had no request Context. Restore only the opaque
     # ownership handle; never copy HTTP request/header or SDK session material.
     context = Context()
@@ -107,7 +109,7 @@ def submit_owned_executor(loop, executor, function: Callable[..., T], *args) -> 
         pin = owner.acquire_worker() if owner is not None else None
         if owner is not None:
             context.run(execution_owner.set, owner)
-        future = loop.run_in_executor(executor, context.run, function, *args)
+        future = Context().run(loop.run_in_executor, executor, context.run, function, *args)
     except BaseException:
         if pin is not None:
             pin.close()
@@ -144,7 +146,7 @@ def own_future(future: asyncio.Future, *pins: Worker | None) -> None:
             if future.done():
                 pin.close()
             else:
-                future.add_done_callback(lambda _: pin.close())
+                Context().run(future.add_done_callback, lambda _: pin.close())
     finally:
         # One failed close must not leave the other pins held.
         if rest:

@@ -114,6 +114,12 @@ def _release_http_owner(key: tuple[str, str, type, str], *, closing: bool = Fals
         owner.release()
 
 
+class _RequestOwners(list[tuple[str | int, ResponseOwner]]):
+    """The SDK producer can settle after its ASGI POST has unwound."""
+
+    closed = False
+
+
 class _WireCallToolResult(CallToolResult):
     """Freeze admitted JSON extras using only the trusted SDK result schema."""
 
@@ -210,6 +216,13 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
             if delivery_entry is not None and not owner.entries:
                 owner.release()
             if key is not None and owner.entries:
+                request_owners = request.scope.get("state", {}).get(_OWNER_STATE)
+                if isinstance(request_owners, _RequestOwners) and request_owners.closed:
+                    # No writer remains. Retain the charge only until the producer settles.
+                    key = None
+                    if task is None:
+                        owner.release()
+                    return result
                 _http_response_owners.setdefault(key, []).append(owner)
 
                 def forget_owner() -> None:
@@ -219,7 +232,6 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
                         _http_response_owners.pop(key, None)
 
                 owner.on_release.append(forget_owner)
-                request_owners = request.scope.get("state", {}).get(_OWNER_STATE)
                 if request_owners is not None:
                     request_owners.append((request_id, owner))
             return result
@@ -402,7 +414,7 @@ class ResponseRetentionMiddleware:
         )
         sse = False
         legacy_sse = False
-        request_owners: list[tuple[str | int, ResponseOwner]] = []
+        request_owners = _RequestOwners()
         owned_scope = {
             **scope,
             "state": {
@@ -461,6 +473,7 @@ class ResponseRetentionMiddleware:
             response_owner.reset(token)
             owner.release()
             if not legacy_post:
+                request_owners.closed = True
                 for _, request_owner in request_owners:
                     request_owner.release()
             if session is not None:

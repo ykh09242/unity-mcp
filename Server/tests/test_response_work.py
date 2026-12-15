@@ -156,7 +156,25 @@ async def test_copy_plan_fallback_does_not_call_metaclass_equality():
 
 
 @pytest.mark.asyncio
-async def test_cancellation_aborts_an_unstarted_executor_operation(monkeypatch):
+@pytest.mark.parametrize("route", ["response", "discovery"])
+async def test_cancellation_aborts_an_unstarted_executor_operation(monkeypatch, route):
+    from transport.legacy import unity_connection as discovery
+    from services.execution_receipt_context import execution_owner
+
+    pins = []
+
+    class Owner:
+        expires_at = float("inf")
+
+        def acquire_worker(self):
+            class Pin:
+                def close(self):
+                    pins.remove(self)
+
+            result = Pin()
+            pins.append(result)
+            return result
+
     from concurrent.futures import ThreadPoolExecutor
     import gc
     import weakref
@@ -175,33 +193,55 @@ async def test_cancellation_aborts_an_unstarted_executor_operation(monkeypatch):
     original = module.submit_owned_executor
     submitted = asyncio.Event()
 
-    def submit(owner_loop, _executor, operation):
-        result = original(owner_loop, executor, operation)
+    def submit(owner_loop, _executor, operation, *args):
+        result = original(owner_loop, executor, operation, *args)
         submitted.set()
         return result
 
     monkeypatch.setattr(module, "submit_owned_executor", submit)
+    monkeypatch.setattr(discovery, "submit_owned_executor", submit)
 
     class Payload:
         pass
 
-    payload = Payload()
-    retained = weakref.ref(payload)
+    from contextvars import ContextVar
+
+    marker = ContextVar("request_payload")
+    retained = []
     invoked = []
-    task = asyncio.create_task(
-        module.response_work(lambda item=payload: invoked.append(item), large=True)
-    )
-    del payload
+
+    async def submit_response():
+        payload = Payload()
+        context_payload = Payload()
+        retained.extend((weakref.ref(payload), weakref.ref(context_payload)))
+        marker.set(context_payload)
+        execution_owner.set(Owner())
+        if route == "response":
+            await module.response_work(lambda item=payload: invoked.append(item), large=True)
+        else:
+            await discovery.run_discovery(lambda: None)
+
+    task = None
     try:
-        await await_signal(submitted, "response work submitted", producers=(task,))
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(asyncio.shield(task), watchdog_timeout())
+        for _ in range(16):
+            submitted.clear()
+            task = asyncio.create_task(submit_response())
+            await await_signal(submitted, "response work submitted", producers=(task,))
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            assert task.cancelled()
+            task = None  # A task itself owns its context until it is collected.
+        await asyncio.sleep(0)
         gc.collect()
-        assert retained() is None
+        assert all(ref() is None for ref in retained)
+        assert len(pins) == 16
         assert not invoked
     finally:
         gate.set()
         await blocker
-        await asyncio.gather(task, return_exceptions=True)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
         executor.shutdown(wait=True)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not pins
