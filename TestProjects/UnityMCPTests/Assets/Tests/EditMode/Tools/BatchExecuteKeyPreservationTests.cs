@@ -17,6 +17,83 @@ namespace MCPForUnityTests.Editor.Tools
     /// </summary>
     public class BatchExecuteKeyPreservationTests
     {
+        [TestCase("unity_instance", false)]
+        [TestCase("unityInstance", false)]
+        [TestCase("unity_instance", true)]
+        [TestCase("unityInstance", true)]
+        [TestCase("", false)]
+        public async System.Threading.Tasks.Task BatchInstanceRoutingIsCheckedBeforeAnyWrite(string k, bool envelope)
+        {
+            CommandRegistry.Initialize();
+            var go = new GameObject("Marker6Private");
+            var first = new GameObject("First6Private");
+            try
+            {
+                JObject Member(GameObject target) =>
+                    new JObject
+                    {
+                        ["tool"] = "manage_gameobject",
+                        ["params"] = new JObject
+                        {
+                            ["target"] = target.name,
+                            ["action"] = "modify",
+                            ["position"] = new JArray(5, 0, 0),
+                        },
+                    };
+                var second = Member(go);
+                if (k != "")
+                    (envelope ? second : second["params"])[k] = "ProjectB@test";
+                var b = new JObject { ["commands"] = new JArray(Member(first), second) };
+                var result = JObject.FromObject(await BatchExecute.HandleCommand(b));
+                Assert.AreEqual(k == "", (bool)result["success"]);
+                Assert.AreEqual(k == "" ? 5 : 0, first.transform.position.x);
+                Assert.AreEqual(k == "" ? 5 : 0, go.transform.position.x);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(first);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void VfxSelectorCannotHideBehindAnotherContainer(bool nested)
+        {
+            var go = new GameObject("Fire6Private");
+            try
+            {
+                var ps = go.AddComponent<ParticleSystem>();
+                ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                var args = new JObject
+                {
+                    ["action"] = "particle_set_main",
+                    ["target"] = go.name,
+                    ["Properties"] = new JObject { ["componentIndex"] = 99 },
+                    ["duration"] = 4,
+                };
+                if (nested)
+                    args = new JObject
+                    {
+                        ["action"] = "particle_set_main",
+                        ["target"] = go.name,
+                        ["properties"] = new JObject
+                        {
+                            ["Properties"] = new JObject { ["componentIndex"] = 99 },
+                            ["duration"] = 4,
+                        },
+                    };
+                var old = ps.main.duration;
+                var result = JObject.FromObject(MCPForUnity.Editor.Tools.Vfx.ManageVFX.HandleCommand(args));
+                Assert.IsFalse((bool)result["success"]);
+                Assert.AreEqual(old, ps.main.duration);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
         [Test]
         public void UiCaptureAliasesCannotDisagree()
         {

@@ -395,6 +395,7 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("{position:[9,8,7],componentIndex:99,looping:false}")]
         [TestCase("{position:[9,8,7],rotation:[0,'bad',0]}")]
         [TestCase("{position:[9,8,7],rotation:[0,20,0],scale:[1,'bad',1]}")]
         [TestCase("{position:[9,8,7],playOnAwake:'bad'}")]

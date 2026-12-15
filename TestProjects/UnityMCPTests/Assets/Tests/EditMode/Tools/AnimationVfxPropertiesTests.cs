@@ -27,7 +27,17 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ObjectPropertiesPreserveValuesAndTopLevelPrecedence(bool vfx)
+        public void DuplicatePropertyContainersAreRejected(bool vfx)
+        {
+            var p = JObject.Parse("{'action':'invalid','properties':{},'Properties':{'componentIndex':1}}");
+            var answer = JObject.FromObject(vfx ? ManageVFX.HandleCommand(p) : ManageAnimation.HandleCommand(p));
+            Assert.IsFalse((bool)answer["success"]);
+            StringAssert.Contains("properties", (answer["error"] ?? answer["message"]).ToString());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ObjectPropertiesPreserveValuesAndRejectConflictingTargets(bool vfx)
         {
             var type = vfx ? typeof(ManageVFX) : typeof(ManageAnimation);
             var normalize = type.GetMethod("NormalizeParams", BindingFlags.NonPublic | BindingFlags.Static);
@@ -41,6 +51,14 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 var parameters = new JObject { ["properties"] = properties, ["target"] = "explicit" };
                 var original = parameters.DeepClone();
+                var conflict = Assert.Throws<TargetInvocationException>(() => normalize.Invoke(null, new object[] { parameters }));
+                Assert.IsInstanceOf<ArgumentException>(conflict.InnerException);
+                StringAssert.Contains("target", conflict.InnerException.Message);
+                Assert.IsTrue(JToken.DeepEquals(original, parameters));
+                var valid = JObject.Parse(properties.ToString());
+                valid.Remove("target");
+                parameters["properties"] = properties.Type == JTokenType.String ? new JValue(valid.ToString()) : (JToken)valid;
+                original = parameters.DeepClone();
                 var result = (JObject)normalize.Invoke(null, new object[] { parameters });
                 Assert.IsFalse(result.Value<bool>("enabled"));
                 Assert.AreEqual(0, result.Value<int>("speed"));

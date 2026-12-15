@@ -196,6 +196,8 @@ namespace MCPForUnity.Editor.Tools
                         error = "Each command must include a non-empty string 'tool' field.";
                     else if (IsBatchName(toolName))
                         return InvalidBatch("Nested batch_execute commands are not allowed.", commandsToken, previewScope: previewScope);
+                    else if (HasMemberRouting(entry))
+                        error = "Set unity_instance on the outer batch only.";
                     else if (entry["params"] is JToken parameters && parameters.Type != JTokenType.Null && parameters is not JObject)
                         error = "Command 'params' must be a JSON object or null when provided.";
                     else if (entry["params"] is JObject inputs && UnsupportedMember(toolName, inputs) is string reason)
@@ -599,11 +601,23 @@ namespace MCPForUnity.Editor.Tools
             return true;
         }
 
+        private static bool HasMemberRouting(JObject member)
+        {
+            foreach (var field in member.Properties())
+                if (string.Equals(field.Name.Replace("_", ""), "unityInstance", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
         private static string UnsupportedMember(string tool, JObject parameters)
         {
+            if (HasMemberRouting(parameters))
+                return "Set unity_instance on the outer batch only.";
             string name = tool.ToLowerInvariant();
             string source = Capabilities.ToolCapabilityCatalog.GetSource(name) ?? name;
             string action = parameters["action"]?.ToString().Trim().ToLowerInvariant();
+            if (source == "manage_vfx" && Vfx.ManageVFX.HasDuplicateContainers(parameters))
+                return "Only one VFX properties container is allowed.";
             if (source == "manage_build")
                 return ManageBuild.GuardError(parameters, action);
             if (source == "manage_packages" && action == "status")

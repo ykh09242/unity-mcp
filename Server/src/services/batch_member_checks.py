@@ -41,6 +41,11 @@ def refused_member_input(tool, params):
     tool = tool.lower()
     source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
     action = str(params.get("action", "")).strip().lower()
+    if (
+        source == "manage_vfx"
+        and sum(isinstance(k, str) and k.lower() == "properties" for k in params) > 1
+    ):
+        return "Only one VFX properties container is allowed."
     from models.unity_response import job_request_error
 
     if reason := job_request_error(source, action, params):
@@ -121,6 +126,13 @@ def direct_only_member(tool: object, params: object) -> str | None:
     return None
 
 
+def reject_member_routing(values):
+    if isinstance(values, dict) and any(
+        key.replace("_", "").lower() == "unityinstance" for key in values if isinstance(key, str)
+    ):
+        raise ValueError("Set unity_instance on the outer batch only.")
+
+
 def prepare_raw_command(tool: str, params: dict) -> dict:
     """Keep native paths and mutation guards intact for CLI and direct local HTTP callers."""
     from utils.script_paths import mark_script_directory, mark_script_member
@@ -142,6 +154,8 @@ def prepare_raw_command(tool: str, params: dict) -> dict:
         if not isinstance(member, dict):
             return member
         name, values = member.get("tool"), member.get("params")
+        reject_member_routing(member)
+        reject_member_routing(values)
         if reason := refused_member_input(name, values):
             raise ValueError(reason)
         if direct := direct_only_member(name, values):

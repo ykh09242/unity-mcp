@@ -12,6 +12,15 @@ from cli.utils.parsers import parse_json_list_or_exit, parse_json_dict_or_exit
 from cli.utils.constants import SEARCH_METHOD_CHOICE_TAGGED
 
 
+def _unique_vfx_fields(pairs):
+    from cli.utils.input_errors import CLIInputError
+
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise CLIInputError("invalid_json_input", "Duplicate VFX property.")
+    return values
+
+
 _VFX_TOP_LEVEL_KEYS = {"action", "target", "searchMethod", "properties", "componentIndex"}
 
 
@@ -29,7 +38,9 @@ def _normalize_vfx_params(params: dict[str, Any]) -> dict[str, Any]:
 
     existing = params.get("properties")
     if isinstance(existing, str):
-        existing = parse_json_dict_or_exit(existing, "properties")
+        existing = parse_json_dict_or_exit(
+            existing, "properties", object_pairs_hook=_unique_vfx_fields
+        )
     if existing is not None and not isinstance(existing, dict):
         print_error(
             f"Invalid JSON for properties: expected an object, got {type(existing).__name__}"
@@ -584,7 +595,7 @@ def vfx_raw(
 
     config = get_config()
 
-    extra_params = parse_json_dict_or_exit(params, "params")
+    extra_params = parse_json_dict_or_exit(params, "params", object_pairs_hook=_unique_vfx_fields)
 
     request_params: dict[str, Any] = {"action": action}
     if target:
@@ -599,10 +610,30 @@ def vfx_raw(
     aliases = {"search_method": "searchMethod", "component_index": "componentIndex"}
     for key, value in extra_params.items():
         field = aliases.get(key, key)
+        if key.lower() == "properties":
+            field = "properties"
+            if field in request_params:
+                raise CLIInputError(
+                    "invalid_json_input", "Only one VFX properties container is allowed."
+                )
         if field in request_params and (
             value != request_params[field] or type(value) is not type(request_params[field])
         ):
             raise CLIInputError("invalid_json_input", f"Conflicting VFX parameter: {field}")
         request_params.setdefault(field, value)
-    result = run_command("manage_vfx", _normalize_vfx_params(request_params), config)
+    normalized = _normalize_vfx_params(request_params)
+    properties = normalized.get("properties", {})
+    if isinstance(properties, str):
+        properties = parse_json_dict_or_exit(
+            properties, "properties", object_pairs_hook=_unique_vfx_fields
+        )
+    for name, value in properties.items():
+        if name.lower() == "properties":
+            raise CLIInputError("invalid_json_input", "Nested VFX properties are not supported.")
+        field = aliases.get(name, name)
+        if field in normalized and (
+            value != normalized[field] or type(value) is not type(normalized[field])
+        ):
+            raise CLIInputError("invalid_json_input", f"Conflicting VFX parameter: {field}")
+    result = run_command("manage_vfx", normalized, config)
     click.echo(format_output(result, config.format))

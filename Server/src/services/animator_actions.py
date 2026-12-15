@@ -192,7 +192,7 @@ class _RepeatedBatchObject(dict):
         return [value for key, value in self.pairs if key == name]
 
 
-def _animation_member(member):
+def _guarded_member(member):
     if not isinstance(member, dict):
         return False
     tools = (
@@ -200,7 +200,10 @@ def _animation_member(member):
         if isinstance(member, _RepeatedBatchObject)
         else [member.get("tool")]
     )
-    return any(isinstance(tool, str) and tool.lower() == "manage_animation" for tool in tools)
+    return any(
+        isinstance(tool, str) and tool.lower() in {"manage_animation", "manage_vfx"}
+        for tool in tools
+    )
 
 
 def _batch_json_object(pairs):
@@ -211,11 +214,19 @@ def _batch_json_object(pairs):
 def validate_batch_animation_json(commands):
     if not isinstance(commands, list):
         return
-    pending = [member for member in commands if _animation_member(member)]
+    for member in commands:
+        if not _guarded_member(member):
+            continue
+        _validate_member_keys(member)
+
+
+def _validate_member_keys(member):
+    pending = [member]
     while pending:
         obj = pending.pop()
         if isinstance(obj, _RepeatedBatchObject):
-            raise ValueError("Duplicate animation property in a batch member.")
+            kind = "VFX" if str(member.get("tool")).lower() == "manage_vfx" else "animation"
+            raise ValueError(f"Duplicate {kind} property in a batch member.")
         if isinstance(obj, dict):
             pending.extend(obj.values())
         elif isinstance(obj, list):
@@ -225,8 +236,8 @@ def validate_batch_animation_json(commands):
 def validate_animation_envelope(command, value):
     if not isinstance(value, dict):
         return
-    if command.lower() == "manage_animation":
-        validate_batch_animation_json([{"tool": "manage_animation", "params": value}])
+    if command.lower() in {"manage_animation", "manage_vfx"}:
+        validate_batch_animation_json([{"tool": command, "params": value}])
     elif command.lower() in {"batch_execute", "batch_validate", "batch_apply_preview"}:
         lists = (
             value.candidates("commands")
@@ -234,7 +245,7 @@ def validate_animation_envelope(command, value):
             else [value.get("commands")]
         )
         if len(lists) > 1 and any(
-            isinstance(rows, list) and any(_animation_member(row) for row in rows) for rows in lists
+            isinstance(rows, list) and any(_guarded_member(row) for row in rows) for rows in lists
         ):
             raise ValueError("Duplicate commands arrays in an animation batch.")
         validate_batch_animation_json(value.get("commands"))

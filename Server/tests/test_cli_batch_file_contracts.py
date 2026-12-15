@@ -59,6 +59,65 @@ def batch_transport(monkeypatch, tmp_path):
     assert all(instance.is_closed for instance in clients)
 
 
+@pytest.mark.parametrize("key", ["unity_instance", "unityInstance"])
+@pytest.mark.parametrize(
+    "route", ["run", "inline", "batch_execute", "batch_validate", "batch_apply_preview"]
+)
+@pytest.mark.parametrize("envelope", [True, False])
+def test_instance_is_selected_only_on_the_outer_batch(
+    batch_transport, tmp_path, route, key, envelope
+):
+    cli, requests, _ = batch_transport
+    command = {
+        "tool": "manage_gameobject",
+        "params": {"action": "modify", "target": "Marker", "position": [5, 0, 0]},
+    }
+    commands = [command, {**command, "params": {**command["params"], key: "B@test"}}]
+    if envelope:
+        commands[1] = {**command, key: "B@test"}
+    if route == "inline":
+        args = ["batch", route, json.dumps(commands)]
+    elif route == "run":
+        path = tmp_path / "commands.json"
+        path.write_text(json.dumps(commands), encoding="utf-8")
+        args = ["batch", route, str(path)]
+    else:
+        args = ["raw", route, json.dumps({"commands": commands})]
+    result = CliRunner().invoke(cli, ["--instance", "A@test", *args])
+    assert not requests
+    assert result.exit_code and "unity_instance" in result.output
+
+
+def test_vfx_refuses_duplicate_selector_containers_before_dispatch(batch_transport):
+    cli, requests, _ = batch_transport
+    params = '{"properties":{"componentIndex":99},"properties":{},"duration":4}'
+    commands = '[{"tool":"manage_vfx","params":' + params + "}]"
+    for args in (
+        ["vfx", "raw", "particle_set_main", "Fire", "--params", params],
+        ["raw", "manage_vfx", params],
+        ["batch", "inline", commands],
+    ):
+        assert CliRunner().invoke(cli, args).exit_code != 0
+        assert not requests
+
+
+@pytest.mark.parametrize("name", ["properties", "Properties", "PROPERTIES"])
+def test_vfx_raw_preserves_nested_component_index(batch_transport, name):
+    cli, requests, _ = batch_transport
+    args = ["vfx", "raw", "particle_set_main", "Fire", "--params"]
+    result = CliRunner().invoke(
+        cli, [*args, json.dumps({name: {"componentIndex": 99}, "duration": 4})]
+    )
+    assert result.exit_code == 0, result.output
+    assert requests[-1]["params"]["properties"] == {"componentIndex": 99, "duration": 4}
+    for extra in [
+        {"Properties": {}, "properties": {"componentIndex": 99}},
+        {name: {"componentIndex": 99}, "component_index": 0},
+    ]:
+        result = CliRunner().invoke(cli, [*args, json.dumps(extra)])
+        assert result.exit_code != 0 and len(requests) == 1
+
+
 @pytest.mark.parametrize("batch", [None, "batch_execute", "batch_validate", "batch_apply_preview"])
 def test_raw_cli_does_not_dispatch_ignored_mutation_inputs(batch_transport, batch):
     cli, requests, _ = batch_transport

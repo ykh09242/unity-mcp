@@ -127,6 +127,20 @@ namespace MCPForUnity.Editor.Tools.Vfx
             { "material", "materialPath" },
         };
 
+        internal static bool HasDuplicateContainers(JObject source)
+        {
+            bool seen = false;
+            foreach (var property in source.Properties())
+            {
+                if (!string.Equals(property.Name, "properties", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (seen)
+                    return true;
+                seen = true;
+            }
+            return false;
+        }
+
         private static JObject NormalizeParams(JObject source)
         {
             if (source == null)
@@ -142,12 +156,16 @@ namespace MCPForUnity.Editor.Tools.Vfx
                     throw new ArgumentException($"Conflicting VFX values for '{key}'.");
                 normalized[key] = value;
             }
+            if (HasDuplicateContainers(source))
+                throw new ArgumentException("Only one VFX properties container is allowed.");
             var properties = ExtractProperties(source);
             if (properties != null)
             {
                 foreach (var prop in properties.Properties())
                 {
                     string key = NormalizeKey(prop.Name, true);
+                    if (string.Equals(key, "properties", StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("Nested VFX properties containers are not supported.");
                     // Selectors inside properties would bypass the typed top-level target contract.
                     if (
                         string.Equals(key, "target", StringComparison.OrdinalIgnoreCase)
@@ -196,7 +214,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             {
                 try
                 {
-                    return JObject.Parse(token.ToString());
+                    return JObject.Parse(token.ToString(), new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
                 }
                 catch (JsonException ex)
                 {
@@ -331,6 +349,8 @@ namespace MCPForUnity.Editor.Tools.Vfx
             switch (action)
             {
                 case "create":
+                    if (@params["componentIndex"] is JToken selector && (selector.Type != JTokenType.Integer || selector.ToString() != "0"))
+                        return new { success = false, message = "particle_create supports component_index 0 only." };
                     return ParticleControl.Create(@params);
                 case "get_info":
                     return ParticleRead.GetInfo(@params);

@@ -16,6 +16,7 @@ from services.credential_lease import CredentialLeaseError, require_credential_l
 from services.command_progress import claim_command_progress
 from services.animator_actions import guarded_animator_batch_member
 from services.batch_member_checks import (
+    reject_member_routing,
     check_batch_members,
     direct_only_member,
     refused_member_input,
@@ -234,6 +235,7 @@ async def batch_execute(
                 f"Command at index {index} must be an object with 'tool' and 'params' keys"
             )
 
+        reject_member_routing(command)
         tool_name = command.get("tool")
         params = command.get("params", {})
 
