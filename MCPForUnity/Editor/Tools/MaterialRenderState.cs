@@ -178,7 +178,7 @@ namespace MCPForUnity.Editor.Tools
                 if (method != null && method.Type != JTokenType.String)
                     throw new ArgumentException("searchMethod must be a string.");
                 GameObject gameObject;
-                if (edit)
+                if (edit || AssetPathUtility.NormalizeSeparators(parameters.Value<string>("target")).StartsWith("Assets/", StringComparison.Ordinal))
                 {
                     var error = ManageMaterial.ResolveRendererMutationTarget(parameters.Value<string>("target"), method?.Value<string>(), out gameObject);
                     if (error != null)

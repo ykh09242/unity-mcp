@@ -376,6 +376,105 @@ namespace MCPForUnityTests.EditMode.Tools
             }
         }
 
+        [TestCase("by_name")]
+        [TestCase("by_id")]
+        [TestCase("default")]
+        public void PrefabPathRejectsExplicitSceneSearch(string selector)
+        {
+            string path = _root + "/Same.prefab";
+            var p = Persist(_root + "/Blue.mat");
+            p.color = Color.blue;
+            _material.color = Color.green;
+            EditorUtility.SetDirty(p);
+            EditorUtility.SetDirty(_material);
+            AssetDatabase.SaveAssets();
+            _renderer.sharedMaterials = new[] { p };
+            PrefabUtility.SaveAsPrefabAsset(_target, path);
+            _renderer.sharedMaterials = new[] { _material };
+            _target.name = path;
+            var req = ColorRequest("shared", 0);
+            req["target"] = path;
+            req["color"] = new JArray(1, 0, 0, 1);
+            if (selector == "default")
+                req.Remove("searchMethod");
+            else
+                req["searchMethod"] = selector;
+            if (selector != "default")
+            {
+                foreach (var action in new[] { "get_render_state", "set_render_state", "assign_material_to_renderer" })
+                {
+                    var check = new JObject
+                    {
+                        ["target"] = path,
+                        ["action"] = action,
+                        ["searchMethod"] = selector,
+                    };
+                    if (action == "assign_material_to_renderer")
+                        check["materialPath"] = _root + "/Fixture.mat";
+                    Assert.IsFalse(Call(check).Value<bool>("success"), action);
+                }
+            }
+            var result = Call(req);
+            AssetDatabase.ImportAsset(_root + "/Blue.mat", ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(_root + "/Fixture.mat", ImportAssetOptions.ForceUpdate);
+            var c = AssetDatabase.LoadAssetAtPath<Material>(_root + "/Blue.mat").color;
+            var s = AssetDatabase.LoadAssetAtPath<Material>(_root + "/Fixture.mat").color;
+            Assert.AreEqual(selector == "default", result.Value<bool>("success"));
+            Assert.AreEqual(selector == "default", c.r > 0.9);
+            Assert.Greater(s.g, 0.9f);
+        }
+
+        private sealed class MaterialCreationHooks : UnityEditor.AssetModificationProcessor
+        {
+            public static System.Action<string> callback;
+
+            public static void OnWillCreateAsset(string name) => callback?.Invoke(name);
+        }
+
+        [TestCase(-2)]
+        [TestCase(-1)]
+        [TestCase(0)]
+        [TestCase(1)]
+        public void OnlyUnchangedSelectedSlotIsPublished(int slot)
+        {
+            var c = Persist(_root + "/Third.mat");
+            var request = ColorRequest("create_unique", 0);
+            var transient = slot == -2 ? new Material(c) : null;
+            if (slot == -2)
+                _renderer.sharedMaterials = new[] { transient };
+            bool called = false;
+            MaterialCreationHooks.callback = (name) =>
+            {
+                if (slot == -1 || called || !name.Replace('\\', '/').EndsWith("_mat.mat"))
+                    return;
+                called = true;
+                var arr = _renderer.sharedMaterials;
+                if (slot == -2)
+                    arr[0] = null;
+                else
+                    arr[slot] = c;
+                _renderer.sharedMaterials = arr;
+                if (slot == -2)
+                    UnityEngine.Object.DestroyImmediate(transient);
+            };
+            try
+            {
+                var response = Call(request);
+                var r = _renderer.sharedMaterials;
+                Assert.AreEqual(slot != 0 && slot != -2, response.Value<bool>("success"));
+                if (slot == -2)
+                    Assert.IsTrue(called && r[0] == null);
+                else if (slot != -1)
+                    Assert.IsTrue(called && c == r[slot]);
+            }
+            finally
+            {
+                MaterialCreationHooks.callback = null;
+                if (transient != null)
+                    UnityEngine.Object.DestroyImmediate(transient);
+            }
+        }
+
         [Test]
         public void InstanceColorRestoresEmptySlotWithOneUndo()
         {

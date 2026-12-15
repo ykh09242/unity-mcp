@@ -22,6 +22,17 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("Action is required");
             }
 
+            if (
+                action is "assign_material_to_renderer" or "set_renderer_color" or "get_render_state" or "set_render_state"
+                && @params["search_method"] is JToken alias
+            )
+            {
+                if (@params["searchMethod"] is JToken method && !JToken.DeepEquals(method, alias))
+                    return new ErrorResponse("Provide one unambiguous search method.");
+                @params = (JObject)@params.DeepClone();
+                @params["searchMethod"] = alias;
+                @params.Remove("search_method");
+            }
             try
             {
                 switch (action)
@@ -237,9 +248,14 @@ namespace MCPForUnity.Editor.Tools
 
         internal static ErrorResponse ResolveRendererMutationTarget(string target, string searchMethod, out GameObject go)
         {
-            // An explicit asset path addresses one prefab root, independently of scene search.
+            // Only implicit lookup addresses a prefab asset. Explicit methods describe scene objects.
             if (AssetPathUtility.NormalizeSeparators(target).StartsWith("Assets/", StringComparison.Ordinal))
             {
+                if (!string.IsNullOrEmpty(searchMethod) && !string.Equals(searchMethod, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase))
+                {
+                    go = null;
+                    return new ErrorResponse("Omit searchMethod to address a prefab asset. Use a scene object ID for scene lookup.");
+                }
                 go = ObjectResolver.Resolve<GameObject>(new JObject { ["find"] = target });
                 return go != null ? null : new ErrorResponse($"Could not find target GameObject: {target}");
             }
@@ -591,6 +607,7 @@ namespace MCPForUnity.Editor.Tools
             if (existingAsset != null && existing == null)
                 return new ErrorResponse($"An asset already exists at {matPath}");
             Material selected = slot < sharedMats.Length ? sharedMats[slot] : null;
+            int? selectedId = selected != null ? selected.GetInstanceIDCompat() : null;
             if (selected != null && IsGeneratedAlternative(AssetDatabase.GetAssetPath(selected), matPath))
                 existing = selected;
             Shader shader = existing != null ? existing.shader : RenderPipelineUtility.ResolveShader("Standard");
@@ -632,6 +649,20 @@ namespace MCPForUnity.Editor.Tools
                         return new ErrorResponse($"Failed to create material asset at {matPath}");
                     AssetDatabase.SaveAssetIfDirty(existing);
                 }
+
+                // Asset import invokes project callbacks. Publish against the latest binding,
+                // retaining other slots and any durable asset a callback may already use.
+                var current = renderer != null ? renderer.sharedMaterials : null;
+                if (
+                    current == null
+                    || (slot < sharedMats.Length) != (slot < current.Length)
+                    || (slot < current.Length && (current[slot] != null ? (int?)current[slot].GetInstanceIDCompat() : null) != selectedId)
+                    || (slot >= current.Length && current.Length != 0)
+                    || existing == null
+                    || AssetDatabase.GetAssetPath(existing) != matPath
+                )
+                    return new ErrorResponse($"Renderer or material changed during creation. Check the asset at {matPath} before retrying.");
+                sharedMats = current;
 
                 if (selected != existing)
                 {

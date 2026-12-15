@@ -97,7 +97,7 @@ async def manage_material(
             "get_render_state",
             "set_render_state",
         ),
-        "Search method for target",
+        "Scene search method. For an Assets/ prefab path omit search_method. Use by_id and the scene instance ID for a same-named scene object.",
     ] = None,
     slot: Annotated[
         int | None,
