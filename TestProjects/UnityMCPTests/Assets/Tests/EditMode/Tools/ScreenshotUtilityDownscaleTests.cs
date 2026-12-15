@@ -516,6 +516,111 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SceneCopyDuringRenderKeepsOriginalTarget(bool tool)
+        {
+            string id = Guid.NewGuid().ToString("N");
+            string rt = "Assets/A" + id + ".renderTexture",
+                file = "Assets/After" + id + ".unity",
+                control = "Assets/Before" + id + ".unity";
+            var go = new GameObject("CameraAudit8_" + id);
+            var camera = go.AddComponent<Camera>();
+            var asset = new RenderTexture(32, 32, 24);
+            using var cancel = new CancellationTokenSource();
+            bool done = false;
+            try
+            {
+                UnityEditor.AssetDatabase.CreateAsset(asset, rt);
+                camera.targetTexture = asset;
+                string guid = UnityEditor.AssetDatabase.AssetPathToGUID(rt);
+                Assert.IsTrue(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(go.scene, control, true));
+                using var sub = new CameraRenderSubscription(CameraRenderSubscription.Stage.AfterRendering, ca =>
+                {
+                    if (ca != camera || done)
+                        return;
+                    done = UnityEditor.SceneManagement.EditorSceneManager.SaveScene(go.scene, file, true);
+                    cancel.Cancel();
+                });
+                var cmd = new JObject
+                {
+                    ["action"] = "screenshot",
+                    ["camera"] = go.name,
+                    ["maxResolution"] = 32,
+                };
+                Assert.Throws<OperationCanceledException>(() =>
+                    (tool ? ManageCamera.HandleCommand(cmd, cancel.Token) : ManageScene.HandleCommand(cmd, cancel.Token)).GetAwaiter().GetResult()
+                );
+                Assert.IsTrue(done);
+                bool before = File.ReadAllText(control).Contains(guid),
+                    after = File.ReadAllText(file).Contains(guid);
+                var copy = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(file, UnityEditor.SceneManagement.OpenSceneMode.Additive);
+                bool reloaded = false;
+                foreach (var o in copy.GetRootGameObjects())
+                    if (o.name == go.name)
+                        reloaded = o.GetComponent<Camera>().targetTexture == asset;
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(copy, true);
+                Assert.IsTrue(before && after && reloaded);
+                Assert.AreEqual(asset, camera.targetTexture);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                foreach (var path in new[] { rt, file, control })
+                    if (File.Exists(path))
+                        UnityEditor.AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RenderCallbackOwnsReplacementTarget(bool change)
+        {
+            var go = new GameObject("Audit8_" + Guid.NewGuid().ToString("N"));
+            var camera = go.AddComponent<Camera>();
+            var rt = new RenderTexture(32, 32, 24);
+            var folder = "Assets/" + go.name;
+            bool observed = false;
+            using var sub = new CameraRenderSubscription(CameraRenderSubscription.Stage.AfterRendering, c =>
+            {
+                if (c == camera)
+                {
+                    observed = true;
+                    if (change)
+                        c.targetTexture = rt;
+                }
+            });
+            try
+            {
+                var res = JObject.FromObject(
+                    ManageScene
+                        .HandleCommand(
+                            new JObject
+                            {
+                                ["action"] = "screenshot",
+                                ["camera"] = go.name,
+                                ["maxResolution"] = 32,
+                                ["outputFolder"] = folder,
+                            },
+                            CancellationToken.None
+                        )
+                        .GetAwaiter()
+                        .GetResult()
+                );
+                Assert.IsTrue(observed);
+                Assert.AreEqual(!change, res.Value<bool>("success"));
+                Assert.AreEqual(change ? rt : null, camera.targetTexture);
+            }
+            finally
+            {
+                camera.targetTexture = null;
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(rt);
+                if (Directory.Exists(folder))
+                    UnityEditor.AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         [TestCase("surround")]
         [TestCase("orbit")]
         [TestCase("positioned")]

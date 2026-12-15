@@ -330,7 +330,7 @@ namespace MCPForUnity.Runtime.Helpers
             try
             {
                 camera.targetTexture = rt;
-                camera.Render();
+                RenderWithTemporaryTarget(camera, rt, prevRT, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
 
                 RenderTexture.active = rt;
@@ -363,7 +363,8 @@ namespace MCPForUnity.Runtime.Helpers
             }
             finally
             {
-                camera.targetTexture = prevRT;
+                if (camera != null && camera.targetTexture == rt)
+                    camera.targetTexture = prevRT;
                 RenderTexture.active = prevActive;
                 RenderTexture.ReleaseTemporary(rt);
                 DestroyTexture(tex);
@@ -375,6 +376,45 @@ namespace MCPForUnity.Runtime.Helpers
                 return new ScreenshotCaptureResult(result.FullPath, result.ProjectRelativePath, result.SuperSize, false, imageBase64, imgW, imgH);
             }
             return result;
+        }
+
+        private static void RenderWithTemporaryTarget(
+            Camera camera,
+            RenderTexture temporary,
+            RenderTexture original,
+            CancellationToken token,
+            CaptureBatchBudget budget = null
+        )
+        {
+#if UNITY_EDITOR
+            // A render callback can synchronously serialize this camera. Give up the
+            // capture before serialization and never reclaim a replacement binding.
+            void BeforeSave(UnityEngine.SceneManagement.Scene scene, string path)
+            {
+                if (
+                    camera != null
+                    && (camera.gameObject.hideFlags & HideFlags.DontSaveInEditor) == 0
+                    && camera.gameObject.scene == scene
+                    && camera.targetTexture == temporary
+                )
+                    camera.targetTexture = original;
+            }
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaving += BeforeSave;
+            try
+            {
+#endif
+                camera.Render();
+                token.ThrowIfCancellationRequested();
+                budget?.ThrowIfCancellationRequested();
+                if (camera == null || camera.targetTexture != temporary)
+                    throw new InvalidOperationException("Capture render target changed during rendering.");
+#if UNITY_EDITOR
+            }
+            finally
+            {
+                UnityEditor.SceneManagement.EditorSceneManager.sceneSaving -= BeforeSave;
+            }
+#endif
         }
 
         /// <summary>
@@ -706,9 +746,7 @@ namespace MCPForUnity.Runtime.Helpers
                     camera.projectionMatrix = projection; // Preserve framing despite integer tile-aspect rounding.
                 budget?.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
-                camera.Render();
-                cancellationToken.ThrowIfCancellationRequested();
-                budget?.ThrowIfCancellationRequested();
+                RenderWithTemporaryTarget(camera, rt, prevRT, cancellationToken, budget);
                 if (budget != null && (camera.targetTexture != rt || rt.width != renderWidth || rt.height != renderHeight))
                     throw new InvalidOperationException("Capture render target changed during rendering.");
 
@@ -732,8 +770,9 @@ namespace MCPForUnity.Runtime.Helpers
             }
             finally
             {
-                camera.targetTexture = prevRT;
-                if (renderTile)
+                if (camera != null && camera.targetTexture == rt)
+                    camera.targetTexture = prevRT;
+                if (renderTile && camera != null)
                     camera.projectionMatrix = projection;
                 RenderTexture.active = prevActive;
                 if (reduced != null)
