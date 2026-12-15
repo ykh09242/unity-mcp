@@ -133,6 +133,13 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
     )
 
 
+def _pristine(db):
+    # A migration marker is independent of Editor ownership and policy history.
+    return not db.execute(
+        "SELECT 1 FROM graph_state WHERE key<>'asset_history_fenced' LIMIT 1"
+    ).fetchone()
+
+
 def open_workspace(root: Path, scope: GraphScope) -> GraphWorkspace:
     workspace = GraphWorkspace(GraphStore.open(root, scope))
     with workspace.store._connect() as db:
@@ -140,7 +147,7 @@ def open_workspace(root: Path, scope: GraphScope) -> GraphWorkspace:
             workspace.restart_policy_pending = workspace._state(db, "restart_policy_pending", False)
             workspace.store._budget.identify_project(scope.project_id)
             return workspace
-        fresh = not db.execute("SELECT 1 FROM graph_state LIMIT 1").fetchone()
+        fresh = _pristine(db)
     previous = _previous(workspace.store) if fresh else None
     with workspace.store._connect(write=True) as db:
         if workspace._state(db, "editor_identity") is not None:
@@ -148,11 +155,7 @@ def open_workspace(root: Path, scope: GraphScope) -> GraphWorkspace:
             workspace.store._budget.identify_project(scope.project_id)
             return workspace
         # An existing Editor retains its own policy and its collection history.
-        if (
-            previous
-            and previous[2]
-            and not db.execute("SELECT 1 FROM graph_state LIMIT 1").fetchone()
-        ):
+        if previous and previous[2] and _pristine(db):
             instance, exclusions, versions = previous
             workspace._set(db, "restart_policy_inputs", versions)
             workspace._set(db, "restart_from", instance)
