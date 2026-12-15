@@ -193,32 +193,12 @@ def _retargeted(db, commits):
 
 def _consumers(db, side, summary):
     owner_count = db.execute("SELECT count(*) FROM affected WHERE side=?", (side,)).fetchone()[0]
-    nodes, edges = summary["reachable_assets"], summary["scanned_edges"]
-    limit = 0
-    if owner_count >= 16 and type(nodes) is int and nodes > 0 and type(edges) is int and edges >= 0:
-        # A forward walk can visit every reachable node and edge. Reduce the
-        # candidate budget in dense graphs using counts already read for the report.
-        limit = min(32, owner_count // 4, owner_count * nodes // (nodes + edges))
-    if limit:
-        if nodes > 32 * owner_count:
-            # A LIMIT on matches cannot bound the number of unrelated assets
-            # inspected before the first scene. Restrict sparse diffs up front.
-            yield from _shared_consumers(db, side, owner_count)
-            return
-        # Probe at most one more candidate than we are willing to walk. For
-        # small changes keep the indexed reverse searches without scanning assets.
-        candidates = db.execute(
-            f"SELECT a.node,a.path FROM {side}.reachable r CROSS JOIN {side}.assets a USING(node) "
-            "WHERE lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab' LIMIT ?",
-            (limit + 1,),
-        ).fetchall()
-        if len(candidates) > limit:
-            yield from _shared_consumers(db, side, owner_count)
-        else:
-            yield from _forward_consumers(db, side, candidates)
-        return
-
-    yield from _reverse_consumers(db, side)
+    # Small sets fit individual indexed walks. Global asset and edge counts say
+    # little about overlap on the paths that actually changed.
+    if owner_count <= 16:
+        yield from _reverse_consumers(db, side)
+    else:
+        yield from _shared_consumers(db, side, owner_count)
 
 
 def _reverse_consumers(db, side):
@@ -228,12 +208,44 @@ def _reverse_consumers(db, side):
                 SELECT ? UNION SELECT e.owner FROM upstream u JOIN {side}.edges e ON e.target=u.node
                 JOIN {side}.reachable r ON r.node=e.owner)
             SELECT a.node,a.path,o.path AS owner_path FROM upstream u
-            JOIN {side}.assets a ON a.node=u.node JOIN {side}.assets o ON o.node=?
+            CROSS JOIN {side}.assets a ON a.node=u.node JOIN {side}.assets o ON o.node=?
             WHERE a.node=? OR lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab'
-            ORDER BY a.path
+        ORDER BY a.path,a.node
         """
         for row in db.execute(query, (owner, owner, owner)):
             yield {"kind": "consumer", "side": side, "owner": owner, **dict(row)}
+
+
+def _prefer_reverse(db, side, owner_count):
+    """Compare actual reachability costs, keeping only one origin's visited set.
+
+    Interleave probes so the larger side never runs more than one walk ahead
+    of the smaller side. Keep sparse changes on the indexed reverse path.
+    """
+    owners = db.execute("SELECT owner FROM affected WHERE side=? ORDER BY owner", (side,))
+    roots = db.execute(f"""SELECT a.node FROM ancestors u CROSS JOIN {side}.assets a USING(node)
+        WHERE lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab'""")
+    reverse = f"""WITH RECURSIVE seen(node) AS (
+        SELECT ? UNION SELECT e.owner FROM seen s JOIN {side}.edges e ON e.target=s.node
+        JOIN {side}.reachable r ON r.node=e.owner)
+        SELECT count(*) FROM seen"""
+    forward = f"""WITH RECURSIVE seen(node) AS (
+        SELECT ? UNION SELECT e.target FROM seen s JOIN {side}.edges e ON e.owner=s.node
+        JOIN {side}.reachable r ON r.node=s.node JOIN ancestors a ON a.node=e.target)
+        SELECT count(*) FROM seen"""
+    # Avoid a potentially expensive root walk until shared work is established.
+    threshold = 2 * db.execute("SELECT count(*) FROM ancestors").fetchone()[0] + owner_count
+    up = down = 0
+    for (owner,) in owners:
+        up += db.execute(reverse, (owner,)).fetchone()[0]
+        if up < threshold:
+            continue
+        while down < up:
+            root = roots.fetchone()
+            if root is None:
+                return False
+            down += db.execute(forward, tuple(root)).fetchone()[0]
+    return True
 
 
 def _shared_consumers(db, side, owner_count):
@@ -242,14 +254,16 @@ def _shared_consumers(db, side, owner_count):
     The checkpoint connection uses file-backed temporary storage. Only one
     recursive walk is active at once, independent of the number of consumers.
     """
-    db.execute("CREATE TEMP TABLE ancestors(node TEXT PRIMARY KEY) WITHOUT ROWID")
-    db.execute(
-        "CREATE TEMP TABLE roots(block INTEGER,bit INTEGER,node TEXT,path TEXT,PRIMARY KEY(block,bit)) WITHOUT ROWID"
-    )
-    db.execute(
-        "CREATE TEMP TABLE coverage(owner TEXT,block INTEGER,mask INTEGER,PRIMARY KEY(owner,block)) WITHOUT ROWID"
-    )
+    created = []
+    interrupted = False
     try:
+        for table, columns in (
+            ("ancestors", "node TEXT PRIMARY KEY"),
+            ("roots", "block INTEGER,bit INTEGER,node TEXT,path TEXT,PRIMARY KEY(block,bit)"),
+            ("coverage", "owner TEXT,block INTEGER,mask INTEGER,PRIMARY KEY(owner,block)"),
+        ):
+            db.execute(f"CREATE TEMP TABLE {table}({columns}) WITHOUT ROWID")
+            created.append(table)
         db.execute(
             f"""WITH RECURSIVE upstream(node) AS (
             SELECT owner FROM affected WHERE side=?
@@ -258,11 +272,7 @@ def _shared_consumers(db, side, owner_count):
             INSERT INTO ancestors SELECT node FROM upstream""",
             (side,),
         )
-        # A wide fan-in can put thousands of prefabs above one shared
-        # dependency. Do not walk that tail once per prefab for a small diff.
-        upstream_count = db.execute(f"""SELECT count(*) FROM ancestors u CROSS JOIN {side}.assets a USING(node)
-            WHERE lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab'""").fetchone()[0]
-        if upstream_count > owner_count:
+        if _prefer_reverse(db, side, owner_count):
             yield from _reverse_consumers(db, side)
             return
         candidates = db.execute(f"""SELECT a.node,a.path FROM ancestors u CROSS JOIN {side}.assets a USING(node)
@@ -301,43 +311,17 @@ def _shared_consumers(db, side, owner_count):
                 yield {**base, "node": node, "path": path}
             if pending:
                 yield {**base, "node": owner, "path": owner_path}
+    except BaseException:
+        interrupted = True
+        raise
     finally:
-        for table in ("coverage", "roots", "ancestors"):
-            db.execute(f"DROP TABLE temp.{table}")
-
-
-def _forward_consumers(db, side, candidates):
-    # Store one mask per affected owner. Even overlapping scenes need only one
-    # live recursive walk and no temporary table of (scene, visited node) pairs.
-    for index, (node, _) in enumerate(candidates):
-        db.execute(
-            f"""
-            WITH RECURSIVE downstream(node) AS (
-                SELECT ? UNION SELECT e.target FROM downstream d
-                JOIN {side}.reachable r ON r.node=d.node JOIN {side}.edges e ON e.owner=r.node)
-            UPDATE affected SET consumer_mask=consumer_mask | ?
-            WHERE side=? AND owner IN (SELECT node FROM downstream)
-            """,
-            (node, 1 << index, side),
-        )
-    for owner, owner_path, mask in db.execute(
-        f"SELECT o.owner,a.path,o.consumer_mask FROM affected o JOIN {side}.assets a "
-        "ON a.node=o.owner WHERE o.side=? ORDER BY o.owner",
-        (side,),
-    ):
-        consumers = [(owner_path, owner)]
-        for index, (node, path) in enumerate(candidates):
-            if mask & (1 << index) and node != owner:
-                consumers.append((path, node))
-        for path, node in sorted(consumers):
-            yield {
-                "kind": "consumer",
-                "side": side,
-                "owner": owner,
-                "node": node,
-                "path": path,
-                "owner_path": owner_path,
-            }
+        # SQLITE_INTERRUPT may have rolled back the transaction and its DDL.
+        for table in reversed(created):
+            try:
+                db.execute(f"DROP TABLE IF EXISTS temp.{table}")
+            except sqlite3.Error:
+                if not interrupted:
+                    raise
 
 
 def compare_scans(baseline, candidate):

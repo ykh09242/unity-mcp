@@ -182,3 +182,95 @@ def test_wide_fan_in_keeps_the_shared_tail_on_the_reverse_path(consumer_db):
         assert len(rows) == 128 + 2 * count
         costs.append(len(cost))
     assert costs[1] < costs[0] * 3
+
+
+@pytest.mark.parametrize("stage", ["ancestors", "coverage"])
+def test_consumer_interruption_keeps_primary_error(consumer_db, stage):
+    db = consumer_db
+    n = 128
+    paths = {i: f"{i}.asset" for i in range(n)}
+    paths[0] = "root.unity"
+    summary = _graph(db, paths, paths, [(i, i + 1) for i in range(n - 1)])
+    _affected(db, range(1, n))
+    db.commit()
+    db.execute("BEGIN")
+    active = False
+
+    def trace(sql):
+        nonlocal active
+        active = f"INSERT INTO {stage}" in sql
+
+    def interrupt():
+        if active:
+            db.set_progress_handler(None, 0)
+            return 1
+        return 0
+
+    db.set_trace_callback(trace)
+    db.set_progress_handler(interrupt, 1)
+    with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+        list(_consumers(db, "main", summary))
+    db.set_progress_handler(None, 0)
+    db.set_trace_callback(None)
+    db.rollback()
+    assert len(list(_consumers(db, "main", summary))) == 2 * (n - 1)
+
+
+@pytest.mark.parametrize("extra", [256, 257])
+def test_independent_fan_in_does_not_repeat_a_shared_chain(consumer_db, extra):
+    paths = {i: f"{i}.asset" for i in range(258)}
+    paths[0] = "root.unity"
+    paths.update({-i: f"{i}.prefab" for i in range(1, extra + 1)})
+    edges = (
+        [(i, i + 1) for i in range(256)]
+        + [(-i, 257) for i in range(1, extra + 1)]
+        + [(0, -i) for i in range(1, extra + 1)]
+    )
+    summary = _graph(consumer_db, paths, paths, edges)
+    _affected(consumer_db, range(1, 258))
+    samples = []
+    consumer_db.set_progress_handler(lambda: samples.append(None), 1000)
+    result = list(_consumers(consumer_db, "main", summary))
+    consumer_db.set_progress_handler(None, 0)
+    from services.verification.dependency_diff import _reverse_consumers
+
+    assert result == list(_reverse_consumers(consumer_db, "main"))
+    assert len(samples) < 900
+
+
+def test_sparse_reverse_plan_avoids_ordered_full_asset_scan_and_releases_tables(consumer_db):
+    paths = {i: f"{i}.asset" for i in range(2048)}
+    paths[0] = "root.unity"
+    summary = _graph(consumer_db, paths, paths, [(0, i) for i in range(1, len(paths))])
+    _affected(consumer_db, range(1, 65))
+    for _ in range(2):
+        cost = []
+        consumer_db.set_progress_handler(lambda samples=cost: samples.append(None), 1000)
+        result = list(_consumers(consumer_db, "main", summary))
+        consumer_db.set_progress_handler(None, 0)
+        assert len(result) == 128 and len(cost) < 50
+
+
+def test_three_changed_leaves_do_not_multiply_long_shared_prefab_tail(consumer_db):
+    n = 500
+    paths = {i: f"{i}.asset" for i in range(n + 19)}
+    paths[0] = "root.unity"
+    paths.update({-i: f"{i}.prefab" for i in range(1, 129)})
+    edges = (
+        [(0, -i) for i in range(1, 129)]
+        + [(-i, 1) for i in range(1, 129)]
+        + [(i, i + 1) for i in range(1, n)]
+        + [(0, i) for i in range(n + 1, n + 16)]
+        + [(n, i) for i in range(n + 16, n + 19)]
+    )
+    summary = _graph(consumer_db, paths, paths, edges)
+    costs = []
+    for k in (17, 18):
+        _affected(consumer_db, range(n + 1, n + 1 + k))
+        cost = []
+        consumer_db.set_progress_handler(lambda samples=cost: samples.append(None), 1000)
+        result = list(_consumers(consumer_db, "main", summary))
+        consumer_db.set_progress_handler(None, 0)
+        assert len(result) == 2 * k + 128 * (k - 15)
+        costs.append(len(cost))
+    assert costs[1] < 4 * costs[0]
