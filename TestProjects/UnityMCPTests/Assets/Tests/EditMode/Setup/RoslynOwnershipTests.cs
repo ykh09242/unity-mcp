@@ -219,5 +219,27 @@ namespace MCPForUnityTests.Editor.Setup
             foreach (string name in Names)
                 Assert.That(File.ReadAllText(Path.Combine(root, name)), Is.EqualTo("old" + name));
         }
+
+        [Test]
+        public void GateSurvivesAnExitButNeverAdmitsTwoWritersOrDiscardsRecovery()
+        {
+            var gate = Path.Combine(root, ".mcp-roslyn.lock");
+            File.WriteAllBytes(gate, Array.Empty<byte>());
+            using (var first = new RoslynFileSet(root, Names))
+                Assert.Throws<IOException>(() =>
+                {
+                    using var second = new RoslynFileSet(root, Names);
+                });
+            using (new RoslynFileSet(root, Names)) { }
+            var abandoned = Path.Combine(root, ".mcp-roslyn-stage-stopped");
+            Directory.CreateDirectory(abandoned);
+            using (new RoslynFileSet(root, Names)) { }
+            string recovery = Path.Combine(abandoned, "previous-1");
+            File.WriteAllText(recovery, "user");
+            Assert.Throws<IOException>(() => RoslynInstaller.UninstallOwned(root));
+            Assert.Throws<IOException>(() => Install("new"));
+            Assert.AreEqual("user", File.ReadAllText(recovery));
+            Assert.IsFalse(File.Exists(Path.Combine(root, Names[0])));
+        }
     }
 }

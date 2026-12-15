@@ -32,10 +32,22 @@ namespace MCPForUnity.Editor.Setup
             foreach (string name in names)
                 allowed.Add(name + ".meta");
             lockPath = PathFor(".mcp-roslyn.lock");
-            gate = new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             stage = PathFor(".mcp-roslyn-stage-" + Guid.NewGuid().ToString("N"));
+            // Keep a stable gate inode. Deleting it on close can unlink a successor's lock.
+            gate = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             try
             {
+                gate.Lock(0, 1);
+                if (gate.Length != 0)
+                    throw new IOException($"Inspect the unexpected Roslyn lock contents at {lockPath}.");
+                foreach (var prior in Directory.EnumerateDirectories(this.folder, ".mcp-roslyn-stage-*"))
+                {
+                    var checkedStage = GuardedFileSystem.CheckPath(prior);
+                    // A stopped process may have left a displaced or partially installed
+                    // assembly. Never discard or install an unclassified staged file.
+                    if (Directory.EnumerateFileSystemEntries(checkedStage).Any())
+                        throw new IOException($"Inspect the retained Roslyn installation at {checkedStage} before retrying.");
+                }
                 Directory.CreateDirectory(stage);
                 string recordPath = PathFor(Record);
                 recordHash = HashOrNull(recordPath);
@@ -235,14 +247,6 @@ namespace MCPForUnity.Editor.Setup
             finally
             {
                 gate.Dispose();
-                try
-                {
-                    File.Delete(GuardedFileSystem.CheckPath(lockPath));
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"[MCP] Roslyn lock retained at {lockPath}: {ex.Message}");
-                }
             }
         }
     }
