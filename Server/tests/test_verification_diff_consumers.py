@@ -174,7 +174,7 @@ def test_wide_fan_in_keeps_the_shared_tail_on_the_reverse_path(consumer_db):
     for count in (15, 16):
         _affected(consumer_db, range(n, n + count))
         cost = []
-        consumer_db.set_progress_handler(lambda: cost.append(None), 1000)
+        consumer_db.set_progress_handler(lambda samples=cost: samples.append(None), 1000)
         try:
             rows = list(_consumers(consumer_db, "main", summary))
         finally:
