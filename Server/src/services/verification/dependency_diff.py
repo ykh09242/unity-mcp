@@ -92,7 +92,9 @@ def _side(db, side, other):
     query = f"""
         SELECT DISTINCT e.owner, a.path AS owner_path, e.target, t.path AS target_path,
                CASE WHEN covered.node IS NULL THEN
-       CASE WHEN ({coverage.format(field="owner")}) OR other_owner.node IS NOT NULL
+      -- An observed owner outside reachable can be downstream of an
+      -- omitted file type. Its presence in assets does not prove a move.
+      CASE WHEN ({coverage.format(field="owner")}) AND other_owner.node IS NULL
                              THEN ? ELSE 'owner_visibility_unknown' END
        WHEN ({coverage.format(field="target")}) OR other_target.node IS NOT NULL THEN ?
                     ELSE 'target_visibility_unknown' END AS change

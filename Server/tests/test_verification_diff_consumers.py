@@ -219,7 +219,7 @@ def test_wide_fan_in_keeps_the_shared_tail_on_the_reverse_path(consumer_db):
     assert costs[1] < costs[0] * 3
 
 
-@pytest.mark.parametrize("stage", ["ancestors", "coverage"])
+@pytest.mark.parametrize("stage", ["ancestors", "branches", "coverage"])
 def test_consumer_interruption_keeps_primary_error(consumer_db, stage):
     db = consumer_db
     n = 128
@@ -233,7 +233,7 @@ def test_consumer_interruption_keeps_primary_error(consumer_db, stage):
 
     def trace(sql):
         nonlocal active
-        active = f"INSERT INTO {stage}" in sql
+        active = f"INTO {stage}" in sql and "INSERT" in sql
 
     def interrupt():
         if active:

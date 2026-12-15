@@ -159,6 +159,34 @@ def _material(index):
     ).encode()
 
 
+def test_missing_and_duplicate_identity_preserve_their_checkpoint_contracts(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    paths = ["Assets/Room.unity", "Assets/Candidate.mat"]
+    project = tmp_path / "project"
+    _assets(project, paths)
+    meta = project / (paths[1] + ".meta")
+    meta.unlink()
+    missing = _commit(project)
+    meta.write_bytes((project / (paths[0] + ".meta")).read_bytes())
+    duplicate = _commit(project)
+    pages = _archive_graph(tmp_path, paths, {0: [1]}, "source")
+    db = tmp_path / "checkpoint.db"
+    result = _scan(project, duplicate, paths[0], db, pages)
+    assert result.exit_code != 0 and "ambiguous_guid" in result.output
+    with closing(sqlite3.connect(db)) as conn:
+        for table in ("assets", "slots", "issues", "pages"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    _ok(_scan(project, missing, paths[0], db, pages))
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT path FROM assets").fetchall() == [(paths[0],)]
+        assert conn.execute("SELECT reason FROM issues").fetchall() == [
+            ("committed_asset_identity_mismatch",)
+        ]
+        assert conn.execute("SELECT count(*) FROM slots").fetchone()[0] == 0
+
+
 def test_selection_gap_is_unknown_in_both_directions_without_hiding_a_real_change(tmp_path):
     import sqlite3
     from contextlib import closing
@@ -169,6 +197,9 @@ def test_selection_gap_is_unknown_in_both_directions_without_hiding_a_real_chang
         "Assets/Leaf.png",
         "Assets/Material.mat",
         "Assets/Removed.png",
+        "Assets/Descendant.png",
+        "Assets/Shared.mat",
+        "Assets/StillVisible.png",
     ]
     project = tmp_path / "project"
     _assets(project, paths)
@@ -185,7 +216,9 @@ def test_selection_gap_is_unknown_in_both_directions_without_hiding_a_real_chang
             before,
             paths[0],
             old,
-            _archive_graph(tmp_path, paths, {0: [1, 3], 1: [2], 3: [4]}, "old"),
+            _archive_graph(
+                tmp_path, paths, {0: [1, 3, 6], 1: [2, 6], 2: [5], 3: [4], 6: [7]}, "old"
+            ),
         )
     )
     _ok(
@@ -194,7 +227,7 @@ def test_selection_gap_is_unknown_in_both_directions_without_hiding_a_real_chang
             after,
             paths[0],
             new,
-            _archive_graph(tmp_path, renamed, {0: [1, 3], 1: [2]}, "new"),
+            _archive_graph(tmp_path, renamed, {0: [1, 3, 6], 1: [2, 6], 2: [5], 6: [7]}, "new"),
         )
     )
 
@@ -221,6 +254,8 @@ def test_selection_gap_is_unknown_in_both_directions_without_hiding_a_real_chang
         assert changes == {
             paths[1]: "target_visibility_unknown",
             paths[2]: "owner_visibility_unknown",
+            paths[5]: "owner_visibility_unknown",
+            paths[6]: "owner_visibility_unknown",
             paths[4]: change,
         }
         assert consumers == {paths[3]}

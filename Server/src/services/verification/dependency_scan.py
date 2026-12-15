@@ -265,15 +265,13 @@ def _record_edges(db, rows):
             reason = "outside_selected_asset_types"
             if endpoints:
 
-                def endpoint(field, path):
-                    if _asset(edge[path]):
-                        return None
+                def endpoint(field):
                     value = edge.get(field)
                     return value if isinstance(value, str) and NODE.fullmatch(value) else ""
 
                 db.execute(
                     "INSERT INTO selection_gaps VALUES (?,?,?)",
-                    (identity, endpoint("owner", "source_path"), endpoint("target", "target_path")),
+                    (identity, endpoint("owner"), endpoint("target")),
                 )
         elif edge.get("provider") == "unity":
             reason = "native_dependency_unresolved"
