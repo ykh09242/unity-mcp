@@ -49,8 +49,13 @@ namespace MCPForUnity.Editor.Services.Transport
 
             // A changed destination needs a new, explicit connection and credential snapshot.
             // Do not let a pending reload/auto-start reconnect using the newly displayed settings.
+            if (!selectionChanged && HttpBridgeReloadHandler.IsResumePending && HttpBridgeReloadHandler.SameDestination())
+                return;
+            if (HttpBridgeReloadHandler.IsResumePending)
+                HttpAutoStartHandler.StopForSession();
+            else
+                HttpAutoStartHandler.CancelPendingReconnect();
             HttpBridgeReloadHandler.CancelPendingResume();
-            HttpAutoStartHandler.CancelPendingReconnect();
             if (selectionChanged)
                 StdioBridgeReloadHandler.CancelPendingResume();
             var manager = MCPServiceLocator.ExistingTransportManager;

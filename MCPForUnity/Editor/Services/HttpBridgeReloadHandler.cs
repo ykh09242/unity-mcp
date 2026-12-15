@@ -34,7 +34,7 @@ namespace MCPForUnity.Editor.Services
             SessionState.EraseBool(ResumeSessionKey);
         }
 
-        private static bool SameDestination() =>
+        internal static bool SameDestination() =>
             EditorConfigurationCache.Instance.UseHttpTransport
             && SessionState.GetString(DestinationKey, string.Empty) == HttpEndpointUtility.ConnectionIdentity();
 

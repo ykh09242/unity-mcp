@@ -226,14 +226,14 @@ internal static class ConnectionLifecycleHarness
         // Given the final HTTP resume attempt suspended in a real manager start.
         var client = new Client { PendingStart = new TaskCompletionSource<bool>() };
         MCPServiceLocator.Register(Manager(client));
-        SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+        HttpBridgeReloadHandler.RecordResume("fixture-destination");
         Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero });
         Check(!resume.IsCompleted, "The final resume attempt must be suspended.");
         if (replaceOwner)
             MCPServiceLocator.Register(new TransportManager());
         else
             HttpBridgeReloadHandler.CancelPendingResume();
-        SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+        HttpBridgeReloadHandler.RecordResume("fixture-destination");
         SessionState.SetString(HttpBridgeReloadHandler.ResumeStatusSessionKey, "new-owner-intent");
 
         // When the retired attempt faults after replacement intent exists.
@@ -253,7 +253,7 @@ internal static class ConnectionLifecycleHarness
         // Given a current final resume attempt waiting for its transport start.
         var client = new Client { PendingStart = new TaskCompletionSource<bool>() };
         MCPServiceLocator.Register(Manager(client));
-        SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+        HttpBridgeReloadHandler.RecordResume("fixture-destination");
         Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero });
 
         // When that current attempt fails with no replacement intent.

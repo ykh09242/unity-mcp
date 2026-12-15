@@ -348,6 +348,54 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void EquivalentEndpointNotificationKeepsPendingResume()
+        {
+            var config = EditorConfigurationCache.Instance;
+            config.SetHttpBaseUrl("http://127.0.0.1:8080");
+            _manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult();
+            HttpBridgeReloadHandler.OnBeforeAssemblyReloadCore(_manager);
+            Assert.IsTrue(HttpBridgeReloadHandler.IsResumePending);
+            config.SetHttpBaseUrl("http://localhost:8080/mcp");
+            Assert.IsTrue(HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ChangingResumeDestinationConsumesFirstStart(bool notify)
+        {
+            var key = EditorPrefKeys.AutoStartOnLoad;
+            bool had = EditorPrefs.HasKey(key),
+                previous = EditorPrefs.GetBool(key, false);
+            var init = SessionState.GetBool(HttpAutoStartHandler.SessionInitKey, false);
+            try
+            {
+                EditorPrefs.SetBool(key, true);
+                SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, false);
+                _manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult();
+                HttpBridgeReloadHandler.OnBeforeAssemblyReloadCore(_manager);
+                Assert.IsTrue(HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
+                if (notify)
+                    EditorConfigurationCache.Instance.SetHttpBaseUrl("http://127.0.0.1:8081");
+                else
+                {
+                    EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8081");
+                    HttpBridgeReloadHandler.OnAfterAssemblyReloadCore();
+                }
+                Assert.IsFalse(HttpBridgeReloadHandler.IsResumePending);
+                var value = HttpAutoStartHandler.TickCore(false);
+                Assert.AreEqual("Skip", value.ToString());
+            }
+            finally
+            {
+                if (had)
+                    EditorPrefs.SetBool(key, previous);
+                else
+                    EditorPrefs.DeleteKey(key);
+                SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, init);
+            }
+        }
+
+        [Test]
         public void DestinationIsBoundBeforeReloadEvenIfUrlChangesWithoutAnEvent()
         {
             EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");

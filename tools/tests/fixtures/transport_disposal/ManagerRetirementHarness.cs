@@ -137,6 +137,8 @@ namespace MCPForUnity.Editor.Helpers
 
     internal static class HttpEndpointUtility
     {
+        internal static string ConnectionIdentity() => "fixture-destination";
+
         internal static string RedactUrls(string value) => value;
     }
 
