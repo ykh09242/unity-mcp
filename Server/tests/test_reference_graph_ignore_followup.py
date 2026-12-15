@@ -844,6 +844,58 @@ async def test_resolved_capture_follows_target_into_exclusion_and_back(setup, up
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["active", "retired", "reclaimed"])
+async def test_runtime_upgrade_only_fences_active_hidden_evidence(setup, state):
+    from services.reference_graph.operations import cleanup
+    from tests.test_reference_graph_queries import snapshot
+    from tests.test_reference_graph_runtime import event, page
+
+    store, w, editor, engine = setup
+    editor.ignore_files[".gitignore"] = b"Assets/Resources/Private.prefab\n"
+    names = ("Public", "Other")
+    paths = [f"Assets/Resources/{name}.prefab" for name in names]
+    targets = [
+        editor.add(i, path, keys=[dict(scheme="resources", value=name)])
+        for i, (name, path) in enumerate(zip(names, paths, strict=True), 1)
+    ]
+    assert await engine.reconcile()
+    runtime = RuntimeObservations(w)
+    sessions = []
+    for name, path, target in zip(names, paths, targets, strict=True):
+        sid = runtime.begin()["id"]
+        sessions.append(sid)
+        ev = dict(event(handle="h"), key=name, target_path=path, target_guid=target[6:])
+        runtime.ingest(sid, 0, page([ev], 1))
+    path = "Assets/Resources/Private.prefab"
+    editor.assets[targets[0][6:]].update(
+        path=path, keys=[dict(scheme="resources", value="Private")]
+    )
+    editor.event(path)
+    assert await engine.reconcile()
+    if state != "active":
+        assert runtime.release(sessions[0])
+    if state == "reclaimed":
+        cleanup(w, before=0, limit=100)
+    with store._connect(write=True) as db:
+        hidden = db.execute(
+            "SELECT 1 FROM graph_excluded_nodes WHERE id=?", (f"runtime:{sessions[0]}:1",)
+        ).fetchone()
+        assert bool(hidden) == (state != "reclaimed")
+        db.execute("UPDATE graph_runtime_schema SET version=3")
+        db.execute("DELETE FROM graph_runtime_bindings WHERE scheme='guid'")
+    q = w.queries()
+    a, b = snapshot(q, "A"), snapshot(q, "B")
+    assert not q.diff(a, b)["changes"]
+    migrated = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert RuntimeObservations(migrated).handles(sessions[1])["handles"][0]["balance"] == 1
+    if state == "active":
+        with pytest.raises(RevisionConflict, match="policy changed"):
+            migrated.queries().diff(a, b)
+    else:
+        assert not migrated.queries().diff(a, b)["changes"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("uppercase", [False, True])
 async def test_guid_only_capture_checks_deleted_private_targets_before_publishing(setup, uppercase):
     from tests.test_reference_graph_runtime import event, page

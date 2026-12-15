@@ -194,9 +194,8 @@ class GraphWorkspace:
                 # graph edges still need the same visibility check as events.
                 if previous_runtime in (2, 3) and self._has_runtime_evidence(connection):
                     gate.enter_context(self.requested_page_guard())
-                    self._refresh_runtime_admission(connection, self._admission(connection))
-                    connection.execute(
-                        "UPDATE graph_admission SET revision=(SELECT revision+1 FROM graph_meta) WHERE id=1 AND EXISTS (SELECT 1 FROM graph_excluded_nodes WHERE id GLOB 'runtime:*')"
+                    self._refresh_runtime_admission(
+                        connection, self._admission(connection), fence_legacy=True
                     )
                     self.store._bump(connection)
                 if previous_runtime < 2:
@@ -698,7 +697,7 @@ class GraphWorkspace:
         if runtime:
             self._refresh_runtime_admission(connection, admitted)
 
-    def _refresh_runtime_admission(self, connection, admitted) -> None:
+    def _refresh_runtime_admission(self, connection, admitted, *, fence_legacy=False) -> None:
         if not connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_runtime_schema'"
         ).fetchone():
@@ -793,7 +792,12 @@ class GraphWorkspace:
             connection.execute(
                 "INSERT OR IGNORE INTO nodes SELECT o.owner,COALESCE(json_extract(c.published,'$.path'),''),'runtime_observation',1 FROM observations o JOIN sources s USING(provider) LEFT JOIN evidence_context c USING(owner,provider) WHERE o.provider LIKE 'runtime:%' AND s.enabled=1 AND NOT EXISTS (SELECT 1 FROM graph_excluded_nodes x WHERE x.id=o.owner)"
             )
-            if changed:
+            # Old snapshots may predate the policy fence. Only enabled captures in
+            # this pass can still expose their evidence, even before reclamation.
+            if changed or (
+                fence_legacy
+                and connection.execute("SELECT 1 FROM runtime_admission_stage LIMIT 1").fetchone()
+            ):
                 connection.execute(
                     "UPDATE graph_admission SET revision=(SELECT revision+1 FROM graph_meta) WHERE id=1"
                 )
