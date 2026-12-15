@@ -899,7 +899,7 @@ async def test_edit_only_batch_can_exceed_default_without_reading_editor_setting
         }.get(name)
 
     ctx = SimpleNamespace(get_state=state)
-    command = {"tool": "manage_gameobject", "params": {"action": "create"}}
+    command = {"tool": "manage_gameobject", "params": {"action": "create", "name": "Fixture"}}
     async with permission_service(monkeypatch, claims) as fixture:
         requester = (await fixture.service.validate("request")).lease
         plugin = (await fixture.service.validate("plugin")).lease
