@@ -215,8 +215,9 @@ async def remote_delivery(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["http", "sse"])
+@pytest.mark.parametrize("sessions", [1, 4])
 async def test_idle_sdk_session_does_not_accumulate_previous_large_exchanges(
-    remote_delivery, transport
+    remote_delivery, transport, sessions
 ):
     import gc
     from mcp.shared.message import SessionMessage
@@ -230,7 +231,8 @@ async def test_idle_sdk_session_does_not_accumulate_previous_large_exchanges(
         return {"preview": "Z" * len(data)}
 
     app = server.http_app(transport=transport, json_response=True)
-    stream = listener = None
+    barrier = asyncio.Barrier(sessions)
+    bases = [71000 + index * 10 for index in range(sessions)]
 
     def retained():
         gc.collect()
@@ -240,8 +242,9 @@ async def test_idle_sdk_session_does_not_accumulate_previous_large_exchanges(
             if type(item) is SessionMessage
         }
 
-    try:
-        async with app.router.lifespan_context(app):
+    async def exercise(base):
+        stream = listener = None
+        try:
             path = "/mcp"
             headers = []
             if transport == "sse":
@@ -309,23 +312,31 @@ async def test_idle_sdk_session_does_not_accumulate_previous_large_exchanges(
                 assert b"Z" * size in b"".join(r.get("body", b"") for r in channel.sent)
                 channel.sent.clear()
 
-            await exchange(71001, 256 * 1024)
-            await exchange(71002, 256 * 1024)
-            await exchange(71003, 8)
-            # The SDK may retain the last exchange while idle. Earlier
-            # ones must be collectible without disconnecting the client.
-            await asyncio.sleep(0)
-            assert retained().isdisjoint({71001, 71002})
-            assert not _http_response_owners
+            for offset, size in enumerate((256 * 1024, 256 * 1024, 8), start=1):
+                await exchange(base + offset, size)
+                await asyncio.wait_for(barrier.wait(), watchdog_timeout())
+            # Keep every session idle until collection has been checked.
+            if base == bases[0]:
+                await asyncio.sleep(0)
+                large = {start + i for start in bases for i in (1, 2)}
+                assert retained().isdisjoint(large)
+                assert not _http_response_owners
+            await asyncio.wait_for(barrier.wait(), watchdog_timeout())
             if stream is not None:
                 stream.disconnect.set()
                 await asyncio.wait_for(listener, watchdog_timeout())
-    finally:
-        if listener is not None and not listener.done():
-            listener.cancel()
-            await asyncio.gather(listener, return_exceptions=True)
+        finally:
+            if listener is not None and not listener.done():
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+
+    async with app.router.lifespan_context(app):
+        async with asyncio.TaskGroup() as group:
+            for base in bases:
+                group.create_task(exercise(base))
     await asyncio.sleep(0)
-    assert retained().isdisjoint({71001, 71002, 71003})
+    assert retained().isdisjoint({start + i for start in bases for i in (1, 2, 3)})
+    assert not _http_response_owners
 
 
 @pytest.mark.asyncio
