@@ -318,6 +318,82 @@ namespace MCPForUnityTests.EditMode.Tools
                 ["shader"] = _shader.name,
             };
 
+        [Test]
+        public void OrphanSidecarProtectsEveryMaterialCreationPath()
+        {
+            Persist(_root + "/Materials/FolderControl.mat");
+            var path = UniquePath();
+            var file = AssetPathUtility.GetFullAssetPath(path);
+            var original = _renderer.sharedMaterial;
+            AssetDatabase.DisallowAutoRefresh();
+            try
+            {
+                File.WriteAllText(file + ".meta", "fileFormatVersion: 2\nguid: " + Guid.NewGuid().ToString("N") + "\n");
+                var prior = File.ReadAllBytes(file + ".meta");
+                Assert.IsFalse((bool)Call(ColorRequest("create_unique", 0))["success"]);
+                var response = JObject.FromObject(
+                    ManageAsset.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "create",
+                            ["path"] = path,
+                            ["assetType"] = "material",
+                        }
+                    )
+                );
+                Assert.IsFalse((bool)response["success"]);
+                using (var tx = new MCPForUnity.Editor.Tools.Prefabs.ManagePrefabs.RuntimeMaterialTransaction())
+                    Assert.Throws<InvalidOperationException>(() => tx.CreateMaterial(_shader, path));
+                Assert.IsFalse(File.Exists(file));
+                CollectionAssert.AreEqual(prior, File.ReadAllBytes(file + ".meta"));
+                Assert.AreSame(original, _renderer.sharedMaterial);
+            }
+            finally
+            {
+                AssetDatabase.AllowAutoRefresh();
+            }
+        }
+
+        [Test]
+        public void CreateUniquePreservesUnimportedFile()
+        {
+            Persist(_root + "/Materials/FolderControl.mat");
+            AssetDatabase.DisallowAutoRefresh();
+            try
+            {
+                var full = AssetPathUtility.GetFullAssetPath(UniquePath());
+                File.Copy(AssetPathUtility.GetFullAssetPath(AssetDatabase.GetAssetPath(_material)), full);
+                var prior = File.ReadAllBytes(full);
+                bool known = !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(UniquePath()));
+                var result = Call(ColorRequest("create_unique", 0));
+                Assert.IsFalse(known);
+                Assert.IsFalse((bool)result["success"]);
+                CollectionAssert.AreEqual(prior, File.ReadAllBytes(full));
+            }
+            finally
+            {
+                AssetDatabase.AllowAutoRefresh();
+            }
+        }
+
+        [Test]
+        public void InstanceColorRestoresEmptySlotWithOneUndo()
+        {
+            var r = _target.GetComponent<Renderer>();
+            r.sharedMaterial = null;
+            Undo.IncrementCurrentGroup();
+            var result = Call(ColorRequest("instance", 0));
+            Undo.FlushUndoRecordObjects();
+            Assert.IsTrue((bool)result["success"]);
+            var clone = r.sharedMaterial;
+            Undo.IncrementCurrentGroup();
+            Undo.PerformUndo();
+            Assert.IsNull(r.sharedMaterial);
+            Undo.PerformRedo();
+            Assert.IsNotNull(r.sharedMaterial);
+            Assert.AreEqual(clone, r.sharedMaterial);
+        }
+
         private JObject ColorRequest(string mode, int slot) =>
             new JObject
             {

@@ -104,6 +104,65 @@ namespace MCPForUnityTests.Editor.Tools
             AssertNativeInstanceCount(1);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SkyboxMaterialIsNotEditedInPlace(bool global)
+        {
+            var previous = RenderSettings.skybox;
+            var other = new GameObject("ExtraSkybox", typeof(Camera), typeof(Skybox));
+            try
+            {
+                Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2501 } });
+                var original = renderer.sharedMaterials[1];
+                if (global)
+                    RenderSettings.skybox = original;
+                else
+                    other.GetComponent<Skybox>().material = original;
+                Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
+                Assert.AreEqual(original, global ? RenderSettings.skybox : other.GetComponent<Skybox>().material);
+                Assert.AreEqual(2501, original.renderQueue);
+                Assert.AreEqual(2502, renderer.sharedMaterials[1].renderQueue);
+            }
+            finally
+            {
+                if (global)
+                    RenderSettings.skybox = previous;
+                UnityEngine.Object.DestroyImmediate(other);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MaterialUsedByCanvasIsNotEditedInPlace(bool pop)
+        {
+            Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2501 } });
+            Material clone = renderer.sharedMaterials[1];
+            var other = new GameObject("SharedCanvasMaterial", typeof(RectTransform), typeof(CanvasRenderer));
+            try
+            {
+                var c = other.GetComponent<CanvasRenderer>();
+                if (pop)
+                {
+                    c.popMaterialCount = 1;
+                    c.SetPopMaterial(clone, 0);
+                }
+                else
+                {
+                    c.materialCount = 1;
+                    c.SetMaterial(clone, 0);
+                }
+                int before = clone.renderQueue;
+                Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
+                Assert.AreEqual(before, (pop ? c.GetPopMaterial(0) : c.GetMaterial(0)).renderQueue);
+                Assert.AreNotEqual(clone, renderer.sharedMaterials[1]);
+                Assert.AreEqual(2502, renderer.sharedMaterials[1].renderQueue);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(other);
+            }
+        }
+
         [Test]
         public void AnOwnedMaterialSharedElsewhere_IsClonedBeforeEditing()
         {

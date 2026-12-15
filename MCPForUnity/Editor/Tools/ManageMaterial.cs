@@ -366,6 +366,38 @@ namespace MCPForUnity.Editor.Tools
             // and any persistent replacement before that helper records Undo or changes the renderer.
             if (mode == "shared" && slot < sharedMaterials.Length)
                 RequireCleanMaterialFile(sharedMaterials[slot]);
+            if (mode == "instance")
+            {
+                Undo.IncrementCurrentGroup();
+                int group = Undo.GetCurrentGroup();
+                try
+                {
+                    if (slot == 0)
+                    {
+                        RendererHelpers.EnsureMaterial(renderer);
+                        sharedMaterials = renderer.sharedMaterials;
+                    }
+                    if (slot >= sharedMaterials.Length || sharedMaterials[slot] == null)
+                    {
+                        Undo.RevertAllDownToGroup(group);
+                        return new ErrorResponse($"No material in slot {slot}");
+                    }
+                    Material mat = MaterialLifetimeStore.instance.PrepareInstance(renderer, slot, sharedMaterials[slot], "Set Instance Material Color");
+                    SetColorProperties(mat, color);
+                    EditorUtility.SetDirty(mat);
+                    var response = new SuccessResponse(
+                        "Set instance material color",
+                        new { verification = RenderingObservation.Material(mat, ColorProperties(mat, requireColor: true), renderer, slot, "instance") }
+                    );
+                    Undo.CollapseUndoOperations(group);
+                    return response;
+                }
+                catch
+                {
+                    Undo.RevertAllDownToGroup(group);
+                    throw;
+                }
+            }
             if (slot == 0 && mode != "create_unique")
             {
                 RendererHelpers.EnsureMaterial(renderer, mode == "shared" ? RequireCleanMaterialFile : null);
@@ -436,33 +468,6 @@ namespace MCPForUnity.Editor.Tools
                         "Set shared material color",
                         new { verification = RenderingObservation.Material(mat, ColorProperties(mat, requireColor: true), renderer, slot) }
                     );
-                }
-                return new ErrorResponse("Invalid slot");
-            }
-            else if (mode == "instance")
-            {
-                if (slot < sharedMaterials.Length)
-                {
-                    if (sharedMaterials[slot] == null)
-                        return new ErrorResponse($"No material in slot {slot}");
-                    Undo.IncrementCurrentGroup();
-                    int group = Undo.GetCurrentGroup();
-                    try
-                    {
-                        Material mat = MaterialLifetimeStore.instance.PrepareInstance(renderer, slot, sharedMaterials[slot], "Set Instance Material Color");
-                        SetColorProperties(mat, color);
-                        EditorUtility.SetDirty(mat);
-                        Undo.CollapseUndoOperations(group);
-                        return new SuccessResponse(
-                            "Set instance material color",
-                            new { verification = RenderingObservation.Material(mat, ColorProperties(mat, requireColor: true), renderer, slot, "instance") }
-                        );
-                    }
-                    catch
-                    {
-                        Undo.RevertAllDownToGroup(group);
-                        throw;
-                    }
                 }
                 return new ErrorResponse("Invalid slot");
             }
@@ -620,7 +625,8 @@ namespace MCPForUnity.Editor.Tools
                     foreach (string property in colorProperties)
                         existing.SetColor(property, color);
                     folders.EnsureParentDirectory(matPath);
-                    AssetPathUtility.GetFullAssetPath(matPath);
+                    if (AssetPathUtility.IsAssetDestinationOccupied(matPath))
+                        return new ErrorResponse($"An asset already exists at {matPath}");
                     AssetDatabase.CreateAsset(existing, matPath);
                     if (!AssetDatabase.Contains(existing) || AssetDatabase.GetAssetPath(existing) != matPath)
                         return new ErrorResponse($"Failed to create material asset at {matPath}");

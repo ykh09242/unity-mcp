@@ -161,11 +161,26 @@ namespace MCPForUnity.Editor.Helpers
         {
             // Recheck on an explicit edit, never per frame: copying a renderer or assigning
             // its material through another editor/script can create an unobserved shared use.
+            if (RenderSettings.skybox == material)
+                return false;
+            foreach (var skybox in UnityEngine.Resources.FindObjectsOfTypeAll<Skybox>())
+                if (skybox.material == material)
+                    return false;
             foreach (Renderer renderer in UnityEngine.Resources.FindObjectsOfTypeAll<Renderer>())
             {
                 var materials = renderer.sharedMaterials;
                 for (int index = 0; index < materials.Length; index++)
                     if (materials[index] == material && (renderer != owner || index != slot))
+                        return false;
+            }
+            // CanvasRenderer isn't a Renderer. Its normal and masking slots can share this instance.
+            foreach (var canvas in UnityEngine.Resources.FindObjectsOfTypeAll<CanvasRenderer>())
+            {
+                for (int i = 0; i < canvas.materialCount; i++)
+                    if (canvas.GetMaterial(i) == material)
+                        return false;
+                for (int i = 0; i < canvas.popMaterialCount; i++)
+                    if (canvas.GetPopMaterial(i) == material)
                         return false;
             }
             return true;

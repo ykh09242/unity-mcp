@@ -440,7 +440,8 @@ namespace MCPForUnity.Editor.Tools
                             MaterialOps.ApplyProperties(mat, propertiesForApply, UnityJsonSerializer.Instance);
                         }
                     }
-                    AssetPathUtility.GetFullAssetPath(fullPath);
+                    if (AssetPathUtility.IsAssetDestinationOccupied(fullPath))
+                        return new ErrorResponse($"Asset already exists at path: {fullPath}");
                     AssetSearchSnapshots.Invalidate();
                     AssetDatabase.CreateAsset(mat, fullPath);
                 }
@@ -451,7 +452,8 @@ namespace MCPForUnity.Editor.Tools
                     newAsset = pmat;
                     if (properties != null)
                         ApplyPhysicsMaterialProperties(pmat, properties);
-                    AssetPathUtility.GetFullAssetPath(fullPath);
+                    if (AssetPathUtility.IsAssetDestinationOccupied(fullPath))
+                        return new ErrorResponse($"Asset already exists at path: {fullPath}");
                     AssetSearchSnapshots.Invalidate();
                     AssetDatabase.CreateAsset(pmat, fullPath);
                 }

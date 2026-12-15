@@ -546,8 +546,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 
             internal Material CreateMaterial(Shader shader, string path)
             {
-                string fullPath = AssetPathUtility.GetFullAssetPath(path);
-                if (AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path) != null || File.Exists(fullPath) || Directory.Exists(fullPath))
+                if (AssetPathUtility.IsAssetDestinationOccupied(path))
                     throw new InvalidOperationException($"Material destination '{path}' is already occupied.");
                 var material = new Material(shader);
                 created.Add((material, path));
