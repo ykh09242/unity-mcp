@@ -835,6 +835,56 @@ async def test_folder_readmission_fences_owners_once_per_move(setup):
 
 
 @pytest.mark.asyncio
+async def test_folder_readmission_preserves_generation_and_dependencies_across_restarts(setup):
+    from services.reference_graph.collection_protocol import (
+        CollectionBudgetExceeded,
+        CollectionLimits,
+    )
+
+    store, _, editor, engine = setup
+    editor.ignore_files[".gitignore"] = b"Assets/Private/\n"
+    owner = editor.add(1, "Assets/Uses.asset")
+    targets = [editor.add(i, f"Assets/Private/T{i}.asset") for i in range(2, 5)]
+
+    async def collect(action, **params):
+        page = await editor(action, **params)
+        if action == "dependencies" and params["guid"] == owner[6:]:
+            page["targets"] = [key[6:] for key in targets]
+        return page
+
+    def generation():
+        with store._connect() as db:
+            return db.execute(
+                "SELECT generation FROM observations WHERE owner=? AND provider='unity'", (owner,)
+            ).fetchone()[0]
+
+    engine._collector = collect
+    assert await engine.reconcile()
+    before = generation()
+    assert not store.query(owner)["edges"]
+    for number, target in enumerate(targets, 2):
+        editor.assets[target[6:]]["path"] = f"Assets/Public/T{number}.asset"
+    editor.event("Assets/Private", deleted=True)
+    editor.event("Assets/Public")
+    editor.snapshot = None
+
+    for count in range(1, len(targets) + 1):
+        workspace = GraphWorkspace(GraphStore(store.path, store.scope))
+        worker = Reconciler(workspace, collect, allowed, limits=CollectionLimits(max_pages=3))
+        with pytest.raises(CollectionBudgetExceeded):
+            await worker.reconcile()
+        assert not workspace.delivery_fence()[2]
+        assert len(workspace.catalog()) == count + 1
+        assert generation() == before + 1
+
+    workspace = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert await Reconciler(workspace, collect, allowed).reconcile()
+    assert generation() == before + 1
+    assert not store.publish(owner, "unity", before, [])
+    assert {edge["target"] for edge in store.query(owner)["edges"]} == set(targets)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("move", [False, True])
 async def test_folder_journal_resumes_after_each_budgeted_guid_and_reopen(setup, move):
     from services.reference_graph.collection_protocol import (
