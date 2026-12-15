@@ -97,7 +97,10 @@ def _offline(root: Path, all_servers_stopped: bool):
                 if entry.name.startswith(LIVE_PREFIX):
                     if not re.fullmatch(r"\.graph-live-\d+-[a-f0-9]{32}\.lock", entry.name):
                         raise ValueError("Unknown live ownership file; preserve the directory")
-                    stack.enter_context(file_lock(entry, wait=False))
+                    # claim_directory registers every new live owner under .storage.lock.
+                    # Keep that lock, not a descriptor for every historical process.
+                    with file_lock(entry, wait=False):
+                        pass
         except (BlockingIOError, StorageBudgetError) as error:
             raise ValueError(
                 "A live graph server or maintenance owner still uses this directory"
@@ -529,7 +532,10 @@ def _verify_resume_destination(
             or _directory_identity(destination) != note["directory"]
         )
     ):
-        raise ValueError("Use a new archive directory; existing destination data is preserved")
+        raise ValueError(
+            "Use a new archive directory; existing destination data is preserved. "
+            "If interrupted before publishing the pending file, preserve the directory and choose a vacant path."
+        )
     metadata = destination / MANIFEST
     has_manifest = _exact_file(metadata)
     if has_manifest and _load(metadata) != manifest:
@@ -615,8 +621,18 @@ def archive_scope(
         recovery = root / (".archive-recovery-" + scope + ".json")
         note = _recovery_note(recovery, name)
         _exact_file(pending)
+        binding = None
         if pending.exists():
-            manifest = _load(pending)
+            manifest = _load(pending, limit=MAX_MANIFEST_BYTES + 256)
+            if "directory" in manifest:
+                binding = manifest.pop("directory")
+                if (
+                    not isinstance(binding, list)
+                    or len(binding) != 2
+                    or any(type(n) is not int for n in binding)
+                    or _directory_identity(destination) != binding
+                ):
+                    raise ValueError("Archive destination changed; preserve the pending archive")
         else:
             with _ledger(root) as db:
                 archived = db.execute(
@@ -672,6 +688,29 @@ def archive_scope(
                     "report": report,
                 }
         _validate_manifest(manifest, root, name, destination)
+        if (
+            note is not None
+            and note["directory"] is not None
+            and note["manifest"] == manifest
+            and not destination.exists()
+        ):
+            raise ValueError("Archive destination is missing; preserve the pending archive")
+        if (
+            pending.exists()
+            and binding is None
+            and not (note and note["directory"])
+            and destination.exists()
+        ):
+            # Legacy unbound gates can authenticate completed copies but a
+            # manifest alone is portable and cannot authorize new writes here.
+            if (
+                not _exact_file(destination / MANIFEST)
+                or _load(destination / MANIFEST) != manifest
+                or not all(_exact_file(destination / row["name"]) for row in manifest["files"])
+            ):
+                raise ValueError(
+                    "Cannot verify the original archive destination; preserve it and retry with the path vacant"
+                )
         resuming = note is not None and note["manifest"] == manifest
         if pending.exists() and note is not None and not resuming:
             raise ValueError("Archive recovery note conflicts with the pending archive")
@@ -735,8 +774,23 @@ def archive_scope(
                     raise ValueError("A prior recovery still owns its scratch; preserve it")
                 recovery.unlink()
                 note = None
-            _write_new(pending, manifest)
-        destination.mkdir(mode=0o700, exist_ok=True)
+            if not resuming:
+                destination.mkdir(mode=0o700)
+            binding = _directory_identity(destination)
+            if binding is None:
+                raise ValueError("Archive destination is unavailable")
+            _write_new(pending, {**manifest, "directory": binding}, limit=MAX_MANIFEST_BYTES + 256)
+        elif binding is None:
+            # An older gate requires complete verified copies, a vacant path,
+            # or an independently bound recovery note.
+            if not destination.exists():
+                destination.mkdir(mode=0o700)
+            binding = _directory_identity(destination)
+            if note is None and not (destination / MANIFEST).exists():
+                note = {"manifest": manifest, "directory": binding, "scratch": uuid.uuid4().hex}
+                _write_new(recovery, note, limit=MAX_MANIFEST_BYTES + 256)
+        if binding is None or _directory_identity(destination) != binding:
+            raise ValueError("Archive destination changed; preserve the pending archive")
         # Interrupted metadata writes and unknown files are preserved. Only the
         # exact manifest inventory and its named partial copies are ever changed.
         archive_manifest = destination / MANIFEST
@@ -750,6 +804,8 @@ def archive_scope(
         # No original is removed until every archive copy has been verified.
         for record in manifest["files"]:
             _verify(destination / record["name"], record)
+        if _directory_identity(destination) != binding:
+            raise ValueError("Archive destination changed before retirement")
         # A recovery scratch is tied to the first missing original. Remove
         # verified scratch before deleting any original can change that order.
         if note is not None and _verified_scratch(root, destination, manifest, note):

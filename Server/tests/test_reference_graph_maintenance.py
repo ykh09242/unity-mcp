@@ -853,6 +853,9 @@ def test_legacy_unbound_recovery_after_original_removal(tmp_path, monkeypatch):
         with pytest.raises(OSError, match="after removal"):
             archive()
     manifest = m._load(root / m.ARCHIVE_PENDING)
+    # Reconstruct the old gate as well as the old recovery note.
+    manifest.pop("directory")
+    (root / m.ARCHIVE_PENDING).write_text(json.dumps(manifest), encoding="utf-8")
     note = root / (".archive-recovery-" + scope.key + ".json")
     m._write_new(note, {"manifest": manifest, "scratch": "a" * 32, "directory": None})
     assert archive()["outcome"] == "archived"
@@ -1094,3 +1097,101 @@ def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
     if legacy_pending:
         assert (destination / "operator.txt").read_bytes() == b"keep"
     assert not list(root.glob(".archive-recovery-*"))
+
+
+def test_pre_manifest_archive_never_adopts_replacement_directory(tmp_path, monkeypatch):
+    m = _maintenance()
+    root = tmp_path / "state"
+    scope, _ = _seed(root, "mine")
+    destination = tmp_path / "archive"
+    source = root / (scope.key + ".sqlite")
+    original = source.read_bytes()
+
+    def run():
+        return m.archive_scope(root, scope.key, destination, all_servers_stopped=True, apply=True)
+
+    write = m._write_new
+
+    def stop(path, value, **kwargs):
+        if path == destination / m.MANIFEST:
+            raise OSError("publication stopped")
+        return write(path, value, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(m, "_write_new", stop)
+        with pytest.raises(OSError, match="publication stopped"):
+            run()
+    saved = tmp_path / "original"
+    destination.rename(saved)
+    destination.mkdir()
+    foreign = destination / "foreign"
+    foreign.write_bytes(b"keep")
+    with pytest.raises(ValueError, match="destination"):
+        run()
+    assert source.read_bytes() == original and _count(root) == 1
+    assert list(destination.iterdir()) == [foreign] and foreign.read_bytes() == b"keep"
+    destination.rename(tmp_path / "replacement")
+    saved.rename(destination)
+    assert run()["outcome"] == "archived"
+    assert (destination / source.name).read_bytes() == original
+
+
+@pytest.mark.parametrize("markers", [8, 128, 600, 2048])
+def test_offline_probe_releases_each_dormant_marker(tmp_path, monkeypatch, markers):
+    from contextlib import contextmanager
+
+    m = _maintenance()
+    root = tmp_path / "state"
+    scope, _ = _seed(root, "mine")
+    for i in range(markers):
+        (root / f".graph-live-{i + 10000}-{i:032x}.lock").touch()
+    original = m.file_lock
+    active = 0
+
+    @contextmanager
+    def counted(path, **kwargs):
+        nonlocal active
+        with original(path, **kwargs):
+            marker = path.name.startswith(m.LIVE_PREFIX)
+            active += marker
+            try:
+                assert active <= 1
+                yield
+            finally:
+                active -= marker
+
+    monkeypatch.setattr(m, "file_lock", counted)
+    m.list_scopes(root, all_servers_stopped=True)
+    m.archive_scope(root, scope.key, tmp_path / "archive", all_servers_stopped=True, apply=True)
+    assert active == 0
+
+
+def test_legacy_gate_rejects_a_manifest_without_its_verified_copy(tmp_path, monkeypatch):
+    m = _maintenance()
+    root, dest = tmp_path / "root", tmp_path / "out"
+    scope, _ = _seed(root, "original")
+    source = root / (scope.key + ".sqlite")
+    original = source.read_bytes()
+
+    def run():
+        return m.archive_scope(root, scope.key, dest, all_servers_stopped=True, apply=True)
+
+    def stop(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(m, "_copy_file", stop)
+        with pytest.raises(OSError, match="interrupted"):
+            run()
+    pending = root / m.ARCHIVE_PENDING
+    manifest = m._load(pending)
+    manifest.pop("directory")
+    pending.write_text(json.dumps(manifest), encoding="utf-8")
+    saved = tmp_path / "saved"
+    dest.rename(saved)
+    dest.mkdir()
+    (dest / m.MANIFEST).write_bytes((saved / m.MANIFEST).read_bytes())
+    with pytest.raises(ValueError, match="destination"):
+        run()
+    assert not (dest / source.name).exists()
+    assert source.read_bytes() == original and _count(root) == 1 and pending.is_file()
