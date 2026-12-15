@@ -1544,6 +1544,119 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(anchor, renderer.probeAnchor);
         }
 
+        [TestCase("BoxCollider", "material")]
+        [TestCase("MeshRenderer", "material")]
+        [TestCase("MeshRenderer", "materials[0]")]
+        [TestCase("MeshRenderer", "materials[1]")]
+        public void MaterialCopiesFollowTheBindingUndoGroup(string kind, string path)
+        {
+            var go = Owned("BorrowedMaterial");
+            var collider = go.AddComponent<BoxCollider>();
+            var renderer = go.AddComponent<MeshRenderer>();
+            var physics = new Material3D(prefix + "Physics");
+            var a = new Material(Shader.Find("Sprites/Default")) { name = prefix + "First" };
+            var b = new Material(a) { name = prefix + "Second" };
+            collider.sharedMaterial = physics;
+            renderer.sharedMaterials = new[] { a, b };
+            UnityEngine.Object[] Inventory() =>
+                kind == "BoxCollider"
+                    ? (UnityEngine.Object[])UnityEngine.Resources.FindObjectsOfTypeAll<Material3D>()
+                    : UnityEngine.Resources.FindObjectsOfTypeAll<Material>();
+            var before = Inventory();
+            var previous = LogAssert.ignoreFailingMessages;
+            try
+            {
+                LogAssert.ignoreFailingMessages = true;
+                for (int i = 0; i < 4; i++)
+                {
+                    var edits = new JObject();
+                    if (kind == "BoxCollider")
+                        edits[path + ".dynamicFriction"] = 0.25f;
+                    else
+                        edits[path + ".name"] = prefix + "Changed";
+                    if (i < 3)
+                        edits[path + ".NoSuchProperty_ValidationAudit"] = 1;
+                    var result = Call(
+                        new JObject
+                        {
+                            ["action"] = "modify",
+                            ["target"] = go.GetInstanceIDCompat(),
+                            ["searchMethod"] = "by_id",
+                            ["componentProperties"] = new JObject { [kind] = edits },
+                        }
+                    );
+                    if (i < 3)
+                        Assert.IsFalse(result.Value<bool>("success"));
+                    else
+                    {
+                        Succeeded(result);
+                        Undo.FlushUndoRecordObjects();
+                        Undo.PerformUndo();
+                    }
+                    Assert.AreSame(physics, collider.sharedMaterial);
+                    CollectionAssert.AreEqual(new[] { a, b }, renderer.sharedMaterials);
+                    // Redo must reference the original live PhysX material instance.
+                    Assert.AreEqual(
+                        i == 3 && kind == "BoxCollider" ? 1 : 0,
+                        Inventory().Except(before).Count(x => x.name.StartsWith(prefix, StringComparison.Ordinal))
+                    );
+                }
+                Undo.PerformRedo();
+                if (kind == "BoxCollider")
+                    Assert.AreEqual(.25f, collider.sharedMaterial.dynamicFriction);
+                else
+                    Assert.AreEqual(prefix + "Changed", renderer.sharedMaterials[path == "materials[1]" ? 1 : 0].name);
+                Undo.PerformUndo();
+            }
+            finally
+            {
+                LogAssert.ignoreFailingMessages = previous;
+                collider.sharedMaterial = null;
+                renderer.sharedMaterials = Array.Empty<Material>();
+                foreach (var item in Inventory().Except(before).Where(x => x.name.StartsWith(prefix, StringComparison.Ordinal)))
+                    UnityEngine.Object.DestroyImmediate(item);
+                UnityEngine.Object.DestroyImmediate(physics);
+                UnityEngine.Object.DestroyImmediate(a);
+                UnityEngine.Object.DestroyImmediate(b);
+            }
+        }
+
+        [TestCase("parent.")]
+        [TestCase("parent.gameObject.")]
+        public void NestedForwardedPropertiesRestoreTheActualParent(string path)
+        {
+            var parent = Owned("Parent");
+            var go = Owned("Child");
+            go.transform.SetParent(parent.transform);
+            string original = parent.name;
+            JObject Set(bool fail)
+            {
+                var properties = new JObject { [path + "name"] = prefix + "Edited", [path + "tag"] = "Player" };
+                if (fail)
+                    properties["transform.NoSuchProperty_ValidationAudit"] = 1;
+                return Call(
+                    new JObject
+                    {
+                        ["action"] = "modify",
+                        ["target"] = go.GetInstanceIDCompat(),
+                        ["searchMethod"] = "by_id",
+                        ["componentProperties"] = new JObject { ["Transform"] = properties },
+                    }
+                );
+            }
+            Assert.IsFalse(Set(true).Value<bool>("success"));
+            Assert.AreEqual(original, parent.name);
+            Assert.AreEqual("Untagged", parent.tag);
+            Succeeded(Set(false));
+            Undo.FlushUndoRecordObjects();
+            Undo.PerformUndo();
+            Assert.AreEqual(original, parent.name);
+            Assert.AreEqual("Untagged", parent.tag);
+            Undo.PerformRedo();
+            Assert.AreEqual(prefix + "Edited", parent.name);
+            Assert.AreEqual("Player", parent.tag);
+        }
+
         [Test]
         public void InvalidNestedColliderMaterial_PreservesSharedBindingAndInventory()
         {

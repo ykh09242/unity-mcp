@@ -340,7 +340,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
             }
 
             // Set properties on body component
-            propertyError = bodyTypeName == null ? ApplyPreparedComponentProperties(bodyComponent, setters) : null;
+            propertyError = bodyTypeName == null ? ConfigureComponentAtomically(() => bodyComponent, setters, out _) : null;
             if (propertyError != null)
                 return PostEditVerification.Attach(propertyError, RenderingObservation.Properties(bodyComponent, props));
             CameraHelpers.MarkDirty(go);
@@ -412,7 +412,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
                     return propertyError;
             }
 
-            propertyError = aimTypeName == null ? ApplyPreparedComponentProperties(aimComponent, setters) : null;
+            propertyError = aimTypeName == null ? ConfigureComponentAtomically(() => aimComponent, setters, out _) : null;
             if (propertyError != null)
                 return PostEditVerification.Attach(propertyError, RenderingObservation.Properties(aimComponent, props));
             CameraHelpers.MarkDirty(go);
@@ -470,7 +470,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
             bool added = noiseComponent == null;
             propertyError = added
                 ? ConfigureComponentAtomically(() => SwapPipelineComponent(go, "Noise", noiseType), setters, out noiseComponent)
-                : ApplyPreparedComponentProperties(noiseComponent, setters);
+                : ConfigureComponentAtomically(() => noiseComponent, setters, out _);
             if (propertyError != null)
                 return PostEditVerification.Attach(propertyError, RenderingObservation.Properties(noiseComponent, props));
             CameraHelpers.MarkDirty(go);
@@ -608,6 +608,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
 
         private static ErrorResponse ConfigureComponentAtomically(Func<Component> acquire, List<Action<Component>> setters, out Component component)
         {
+            using var bindings = new ComponentOps.BindingTransaction();
             Undo.FlushUndoRecordObjects();
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
@@ -630,7 +631,10 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 component = null;
             }
             else
+            {
                 Undo.CollapseUndoOperations(group);
+                bindings.Commit();
+            }
             Undo.IncrementCurrentGroup();
             return error;
         }

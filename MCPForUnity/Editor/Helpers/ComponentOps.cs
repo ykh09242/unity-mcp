@@ -249,7 +249,7 @@ namespace MCPForUnity.Editor.Helpers
                     return TryPrepareUnityEvent(property.PropertyType, propertyName, value, out apply, out error);
                 if (!TryPreparePropertyValue(property.PropertyType, value, out object converted, out error))
                     return false;
-                apply = component => property.SetValue(component, converted);
+                apply = component => ApplyPreparedProperty(component, property, converted);
                 return true;
             }
             FieldInfo field = componentType.GetField(propertyName, flags)
@@ -545,6 +545,140 @@ namespace MCPForUnity.Editor.Helpers
         }
 
         // Read known borrowed native references without invoking Unity's instantiating getters.
+        internal static UnityEngine.Object PropertyOwner(object receiver, MemberInfo member, UnityEngine.Object fallback)
+        {
+            if (
+                receiver is Component component
+                && member is PropertyInfo property
+                && (
+                    (property.DeclaringType == typeof(UnityEngine.Object) && property.Name == "name")
+                    || (property.DeclaringType == typeof(Component) && property.Name == "tag")
+                )
+            )
+                return component.gameObject;
+            return fallback;
+        }
+
+        // Redo restores a collider's native shape before a re-created physics material
+        // is usable. Keep successful copies alive for Redo and destroy only failed edits.
+        internal sealed class BindingTransaction : IDisposable
+        {
+            [ThreadStatic]
+            private static BindingTransaction current;
+            private readonly BindingTransaction previous;
+#if MCP_FOR_UNITY_PHYSICS
+            private List<UnityEngine.Object> created;
+
+            internal static void Track(UnityEngine.Object material)
+            {
+                if (current != null)
+                    (current.created ??= new List<UnityEngine.Object>()).Add(material);
+            }
+#endif
+
+            internal BindingTransaction()
+            {
+                previous = current;
+                current = this;
+            }
+
+            internal void Commit()
+            {
+#if MCP_FOR_UNITY_PHYSICS
+                created = null;
+#endif
+            }
+
+            public void Dispose()
+            {
+                current = previous;
+#if MCP_FOR_UNITY_PHYSICS
+                if (created == null)
+                    return;
+                // A callback may have rebound an instance. Check live references only on rollback.
+                var bound = new HashSet<UnityEngine.Object>(
+                    UnityEngine.Resources.FindObjectsOfTypeAll<Collider>().Select(c => (UnityEngine.Object)c.sharedMaterial)
+                );
+                foreach (var item in created)
+                    if (item != null && !bound.Contains(item) && !EditorUtility.IsPersistent(item))
+                        UnityEngine.Object.DestroyImmediate(item);
+#endif
+            }
+        }
+
+        // Unity may instantiate on first access, including every slot of Renderer.materials.
+        // A binding snapshot identifies creations without scanning the Editor's object inventory.
+        internal static object ReadForNestedWrite(object receiver, MemberInfo member, UnityEngine.Object root)
+        {
+            if (member is FieldInfo field)
+                return field.GetValue(receiver);
+            var property = (PropertyInfo)member;
+            UnityEngine.Object[] Bindings()
+            {
+                if (
+                    receiver is Renderer renderer
+                    && property.DeclaringType == typeof(Renderer)
+                    && (property.Name == "material" || property.Name == "materials")
+                )
+                    return renderer.sharedMaterials;
+                if (receiver is MeshFilter filter && property.Name == "mesh")
+                    return new UnityEngine.Object[] { filter.sharedMesh };
+#if MCP_FOR_UNITY_PHYSICS
+                if (receiver is Collider collider && property.DeclaringType == typeof(Collider) && property.Name == "material")
+                    return new UnityEngine.Object[] { collider.sharedMaterial };
+#endif
+                return null;
+            }
+            var before = Bindings();
+            if (before == null)
+                return property.GetValue(receiver);
+            var owner = (UnityEngine.Object)receiver;
+            Undo.RecordObject(owner, "Set Component Binding");
+            try
+            {
+                return property.GetValue(receiver);
+            }
+            finally
+            {
+                var seen = new HashSet<UnityEngine.Object>(before);
+                bool created = false;
+                foreach (var instance in Bindings())
+                    if (instance != null && seen.Add(instance) && !EditorUtility.IsPersistent(instance))
+                    {
+#if MCP_FOR_UNITY_PHYSICS
+                        if (owner is Collider)
+                        {
+                            BindingTransaction.Track(instance);
+                            if (PrefabUtility.IsPartOfPrefabInstance(owner))
+                                PrefabUtility.RecordPrefabInstancePropertyModifications(owner);
+                            continue;
+                        }
+#endif
+                        Undo.RegisterCreatedObjectUndo(instance, "Create Editable Instance");
+                        created = true;
+                    }
+                if (created)
+                {
+                    // RegisterCreatedObjectUndo flushes earlier RecordObject registrations.
+                    Undo.RecordObject(owner, "Set Component Properties");
+                    if (root != null && root != owner)
+                        Undo.RecordObject(root, "Set Component Properties");
+                    if (PrefabUtility.IsPartOfPrefabInstance(owner))
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(owner);
+                }
+            }
+        }
+
+        private static void ApplyPreparedProperty(object receiver, PropertyInfo member, object value)
+        {
+            var owner = PropertyOwner(receiver, member, receiver as UnityEngine.Object);
+            if (owner != null)
+                Undo.RecordObject(owner, "Set Component Property");
+            member.SetValue(receiver, value);
+            if (owner != null && PrefabUtility.IsPartOfPrefabInstance(owner))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(owner);
+        }
+
         internal static bool TryReadBorrowedMember(object owner, MemberInfo member, out object value)
         {
             value = null;
@@ -634,11 +768,11 @@ namespace MCPForUnity.Editor.Helpers
                 var owners = new object[members.Count];
                 owners[0] = component;
                 for (int i = 0; i < members.Count - 1; i++)
-                    owners[i + 1] = members[i] is PropertyInfo property ? property.GetValue(owners[i]) : ((FieldInfo)members[i]).GetValue(owners[i]);
+                    owners[i + 1] = ReadForNestedWrite(owners[i], members[i], component);
                 void Set(int i, object writeValue)
                 {
                     if (members[i] is PropertyInfo property)
-                        property.SetValue(owners[i], writeValue);
+                        ApplyPreparedProperty(owners[i], property, writeValue);
                     else
                         ((FieldInfo)members[i]).SetValue(owners[i], writeValue);
                 }

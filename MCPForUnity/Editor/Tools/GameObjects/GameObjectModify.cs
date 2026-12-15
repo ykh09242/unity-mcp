@@ -76,6 +76,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         + "No changes from this request were applied."
                 );
 
+            using var bindings = new ComponentOps.BindingTransaction();
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName("Modify GameObject");
@@ -91,6 +92,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     Undo.FlushUndoRecordObjects();
                     Undo.CollapseUndoOperations(group);
                     Undo.IncrementCurrentGroup();
+                    bindings.Commit();
                     return PostEditVerification.Attach(result, observations.Observe());
                 }
             }

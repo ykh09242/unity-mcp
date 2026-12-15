@@ -30,6 +30,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             string createdTag = null;
             object result = null;
             var observations = new PostEditVerification.Batch();
+            using var bindings = new ComponentOps.BindingTransaction();
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             try
@@ -42,6 +43,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 if (result is SuccessResponse)
                 {
                     Undo.CollapseUndoOperations(group);
+                    bindings.Commit();
                     Undo.IncrementCurrentGroup();
                 }
                 else
