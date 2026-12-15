@@ -8,13 +8,15 @@ import re
 
 from cli.utils.play_scenario_analysis_io import read_bytes, write_new
 from cli.utils.play_scenario_player import PROCESS_LOG_LIMIT, REPORT_LIMIT
-from services.verification.input_chunks import decode_object
+from models.play_scenarios import PlayScenario, normalize_native_definition
+from services.verification.reproduction_verdict import validate_pair_steps
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 from services.verification.player_candidate import StateCheck
 from services.verification.player_runner import _state_result
 
 
 def _receipt(directory, pin):
-    report = decode_object(read_bytes(directory / "reproduction.json", 16 * 1024**2))
+    report = parse_report(read_bytes(directory / "reproduction.json", 16 * 1024**2))
     if (
         report.get("kind") != "verification_player_reproduction"
         or report.get("status") != "reproduced"
@@ -62,10 +64,16 @@ def _receipt(directory, pin):
             if sha256(content).hexdigest() != row["files"][file]:
                 raise ValueError("retained_replay_evidence_changed: " + name + "/" + file)
             if file.endswith(".json"):
-                record = decode_object(content)
+                record = parse_report(content)
                 if record["job_id"] != job:
                     raise ValueError("retained_replay_job_mismatch")
                 if file == "run.json":
+                    # Offline comparison can check only the recorded plan. Online
+                    # admission additionally binds it to the launcher's bundle.
+                    definition = PlayScenario.model_validate(
+                        normalize_native_definition(record.get("scenario"))
+                    )
+                    validate_pair_steps(record, report["scenario"], admitted=definition)
                     steps = [
                         {key: step.get(key) for key in ("stage", "name", "action", "status")}
                         for step in record["steps"]
@@ -88,6 +96,9 @@ def _receipt(directory, pin):
         verdict, observed = _state_result(
             native_dir, StateCheck(log_marker=row["log_marker"], expected=row["state"]["expected"])
         )
+        # Schema-one receipts kept the marker at the run level.
+        if "log_marker" not in row["state"]:
+            row["state"]["log_marker"] = row["log_marker"]
         if verdict != "passed" or json.dumps(observed, sort_keys=True) != json.dumps(
             row["state"], sort_keys=True
         ):

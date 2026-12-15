@@ -366,6 +366,7 @@ class PlayerOutcome:
     client_error: str | None = None
     diagnostics: dict[str, JsonValue] = field(default_factory=dict)
     soak_journal: SoakJournal | None = None
+    admitted_definition: PlayScenario | None = None
 
 
 def _read_bytes(path: Path, limit: int) -> bytes:
@@ -862,4 +863,6 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
         # natural owned process exit. Keep that evidence even at the launcher limit.
         if soak_summary is None or status != "timed_out" or return_code != 1 or report.report_error:
             client_error = client_error or "Player launcher deadline expired"
-    return PlayerOutcome(raw, directory, exit_code, client_error, diagnostics, soak_journal)
+    return PlayerOutcome(
+        raw, directory, exit_code, client_error, diagnostics, soak_journal, bundle.definition
+    )

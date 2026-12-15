@@ -100,8 +100,8 @@ def review(tmp_path, registered, monkeypatch):
             "bundle_manifest_sha256": bundle_pin,
             "payload_hash": registration["payload_hash"],
             "status": "timed_out" if index == 1 else "succeeded",
-            "checkpoint": "wind ready",
-            "action": "wait_state",
+            "checkpoint": "Player",
+            "action": "wait_object",
             "state": {"log_marker": "WIND ", "expected": {"speed": index}},
         }
         pair["definition_hash"] = frozen["definition_hash"]
@@ -189,7 +189,21 @@ def test_refuses_either_invalid_side_before_any_launch(review, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "fault", [None, "wrong-marker", "missing-marker", "duplicate-key", "missing-field", "forced"]
+    "fault",
+    [
+        None,
+        "wrong-marker",
+        "missing-marker",
+        "duplicate-key",
+        "missing-field",
+        "forced",
+        "short",
+        "reordered",
+        "skipped",
+        "extra",
+        "shifted",
+        "wrong-definition",
+    ],
 )
 def test_receipt_requires_two_fresh_native_results_and_matching_state(
     review, tmp_path, monkeypatch, fault
@@ -209,6 +223,12 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
         )
         ok = side == "candidate"
         code = 0 if ok else 1
+        from models.play_scenarios import PlayScenario
+
+        definition = json.loads((options.build_directory / "scenario-bundle.json").read_bytes())[
+            "definition"
+        ]
+        admitted = PlayScenario.model_validate(definition)
         raw = {
             "job_id": job,
             "status": row["status"],
@@ -216,13 +236,18 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             "execution_environment": "player",
             "finalization_state": "completed",
             "runner_resources_released": True,
+            "scenario": definition,
+            "repeat_count": 1,
             "steps": [
-                {
-                    "stage": "main",
-                    "name": row["checkpoint"],
-                    "action": row["action"],
-                    "status": "passed" if ok else "timed_out",
-                }
+                dict(
+                    stage="main",
+                    name=step["name"],
+                    action=step["action"],
+                    iteration=1,
+                    step_index=i,
+                    status="passed" if ok or i + 1 < len(definition["steps"]) else "timed_out",
+                )
+                for i, step in enumerate(definition["steps"])
             ],
             "reproduction": {
                 "definition_hash": pair["definition_hash"],
@@ -232,6 +257,20 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
                 "environment": {"platform": "WindowsPlayer", "scripting_backend": "mono"},
             },
         }
+        if ok:
+            if fault == "short":
+                raw["steps"] = raw["steps"][-1:]
+            elif fault == "reordered":
+                raw["steps"][:2] = reversed(raw["steps"][:2])
+            elif fault == "skipped":
+                raw["steps"][0]["status"] = "skipped"
+            elif fault == "extra":
+                raw["steps"].append(raw["steps"][-1])
+            elif fault == "shifted":
+                raw["steps"][0]["iteration"] = True
+            elif fault == "wrong-definition":
+                raw["scenario"]["steps"][0]["name"] = "Substituted"
+                raw["steps"][0]["name"] = "Substituted"
         write(directory / "run.json", raw)
         diagnostics = {
             "job_id": job,
@@ -265,6 +304,7 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             encoding="utf-8",
         )
         retained[side] = SimpleNamespace(
+            admitted_definition=admitted,
             report=raw,
             directory=directory,
             diagnostics=diagnostics,
@@ -283,6 +323,12 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             "missing-marker": 2,
             "missing-field": 2,
             "duplicate-key": 2,
+            "short": 2,
+            "reordered": 2,
+            "skipped": 2,
+            "extra": 2,
+            "shifted": 2,
+            "wrong-definition": 2,
             "forced": 2,
         }[fault]
     ), report
@@ -344,7 +390,12 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
         candidate["steps"].append(extra_step)
         candidate["files"]["run.json"] = write(native_file, native)
         write(second / "reproduction.json", again)
-        assert compare(first, second, pin)["status"] == "disagreement"
+        assert compare(first, second, pin)["status"] == "unavailable"
+        native["steps"].pop()
+        candidate["steps"].pop()
+        candidate["files"]["run.json"] = write(native_file, native)
+        write(second / "reproduction.json", again)
+        assert compare(first, second, pin)["status"] == "consistent"
         evidence = second / again["runs"]["baseline"]["artifacts"] / "player.log"
         evidence.write_bytes(b"modified after upload")
         assert "retained_replay_evidence_changed" in compare(first, second, pin)["reason"]

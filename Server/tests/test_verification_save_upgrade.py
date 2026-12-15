@@ -87,12 +87,23 @@ report = {
     'reproduction': {**identity, 'source_revision': request['source_revision'],
                       'unity_version': bundle['unity_version'],
                       'package_version': bundle['package_version'], 'payload_verification': 'launcher_admission'},
-    'steps': [{'stage': 'main', 'name': 'persisted', 'action': 'wait_state',
-               'status': 'failed' if failed else 'passed'}],
+    'steps': [dict(stage='main',name=step['name'],action=step['action'],iteration=1,
+                   step_index=i,status='passed') for i,step in enumerate(bundle['definition']['steps'])],
 }
+if failed:
+    report['steps'][-1]['status']='failed'
 if unrelated:
-    report['steps'][0]['status'] = 'skipped'
-    report['steps'].insert(0, {'stage': 'main', 'name': 'load scene', 'action': 'load_scene', 'status': 'failed'})
+    for i,step in enumerate(report['steps']):
+        step['status']='skipped' if i else 'failed'
+phase=request_path.parents[1].name
+if fault==phase+'-short':
+    report['steps']=report['steps'][-1:]
+elif fault==phase+'-reordered':
+    report['steps'][:2]=reversed(report['steps'][:2])
+elif fault==phase+'-extra':
+    report['steps'].append(report['steps'][-1])
+elif fault==phase+'-action':
+    report['steps'][0]['action']='wait_state'
 request_path.with_name('run.json').write_text(json.dumps(report))
 sys.exit(code)
 """
@@ -126,8 +137,8 @@ def _prepare_upgrade(review):
     for phase, count in (("baseline", 0), ("candidate", 1)):
         pair[phase].update(
             status="succeeded",
-            checkpoint="persisted",
-            action="wait_state",
+            checkpoint="Player",
+            action="wait_object",
             state={"log_marker": "SAVE ", "expected": {"credits": 47, "migration_count": count}},
         )
     pair["save_upgrade"] = {
@@ -158,6 +169,10 @@ def _prepare_upgrade(review):
         ("candidate-scene-failure", "unavailable", 2),
         ("restart-scene-failure", "unavailable", 2),
         ("checkpoint-only-failure", "unavailable", 2),
+        ("baseline-short", "unavailable", 2),
+        ("restart-reordered", "unavailable", 2),
+        ("candidate-extra", "unavailable", 2),
+        ("candidate-action", "unavailable", 2),
     ],
 )
 def test_save_upgrade_verdict_uses_fresh_processes_and_disk_state(
@@ -213,6 +228,10 @@ def test_save_upgrade_verdict_uses_fresh_processes_and_disk_state(
     if fault == "no-save":
         assert list(runs) == ["baseline"]
         assert runs["baseline"]["save"]["status"] == "missing"
+        return
+    if fault.split("-")[-1] in {"short", "reordered", "extra", "action"}:
+        assert report["reason"] == "reproduction_native_steps_unavailable"
+        assert runs[fault.split("-")[0]]["status"] == "incomplete"
         return
     assert len({run["job_id"] for run in runs.values()}) == 3
     assert runs["restart"]["build_id"] == runs["candidate"]["build_id"]
