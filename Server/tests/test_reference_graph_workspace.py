@@ -17,6 +17,30 @@ from services.reference_graph.store import (
 from services.reference_graph.workspace import GraphWorkspace
 
 
+@pytest.mark.parametrize(
+    "glob", ["Assets/Ignore/**", "Assets/a?b*/*.json", "**/Config", "Assets", "a/*/?", "?/x**/y"]
+)
+def test_glob_literal_shortcut_preserves_nfa(glob):
+    from services.reference_graph.external import _pattern
+
+    pattern = _pattern(glob)
+    for path in (
+        "Assets",
+        "Assets/Ignore",
+        "Assets/Ignore/",
+        "Assets/Ignore/first",
+        "Assets/axb2/f.json",
+        "Config",
+        "Path/Config",
+        "a/b/c",
+        "a/xx/y",
+        "a/x/y",
+        "a/x\\/y",
+        "a/x\ny",
+    ):
+        assert pattern.fullmatch(path) == (len(pattern.tokens) in pattern._states(path))
+
+
 @pytest.fixture
 def workspace(tmp_path):
     store = GraphStore.open(tmp_path, GraphScope("user", "editor", "project"))
@@ -619,3 +643,50 @@ def test_source_grant_cleanup_and_retirement_are_atomic(workspace):
             "worker", "external:settings", "owner", "a.json", "hash", "stamp", "key", "scan"
         )
     assert not workspace.external_inputs("external:settings")
+
+
+def test_policy_refresh_stages_only_exclusions_and_preserves_atomicity(workspace, monkeypatch):
+    import tracemalloc
+
+    w = workspace
+    with w.store._connect(write=True) as db:
+        db.executemany(
+            "INSERT INTO graph_asset_paths VALUES (?,?,?)",
+            ((f"{i:032x}", f"Assets/Public/{i}.asset", "1") for i in range(8192)),
+        )
+        db.execute(
+            "INSERT INTO nodes SELECT 'asset:'||guid,'Assets/Private/old','asset',1 FROM graph_asset_paths"
+        )
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        w.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+        if not tracing:
+            assert tracemalloc.get_traced_memory()[1] < 1024 * 1024
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    with w.store._connect() as db:
+        assert not db.execute("SELECT 1 FROM graph_excluded_nodes").fetchone()
+    admission = w._admission
+
+    def interrupted(conn, **kwargs):
+        test = admission(conn, **kwargs)
+
+        def check(path):
+            if path == "Assets/Public/7000.asset":
+                raise RuntimeError("interrupted")
+            return test(path)
+
+        return check
+
+    with monkeypatch.context() as mp:
+        mp.setattr(w, "_admission", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            w.set_policy({"exclude": ["Assets/Public/**"]}, expected_version=1)
+    assert w.policy()["exclude"] == ["Assets/Private/**"]
+    w.set_policy({"exclude": ["Assets/Other/**"]}, expected_version=1)
+    assert w.admitted("Assets/Public/7000.asset")
+    with w.store._connect() as db:
+        assert not db.execute("SELECT 1 FROM graph_excluded_nodes").fetchone()

@@ -500,6 +500,9 @@ class GraphWorkspace:
         key = (
             policy["version"],
             token[1] if with_token else self._state(connection, "ignore_key", bounded=bounded),
+            # A failed transaction can reuse the next version for different rules.
+            policy["respect_gitignore"],
+            tuple(policy["exclude"]),
         )
         cache = self._admission_cache
         if cache is None or cache[0] != key:
@@ -654,32 +657,53 @@ class GraphWorkspace:
 
     def _refresh_admission(self, connection, *, runtime: bool = False) -> None:
         admitted = self._admission(connection)
-        external = list(
-            connection.execute(
-                "SELECT id,path FROM graph_excluded_nodes WHERE id LIKE 'external:%'"
-            )
+        # Compute a single effective path per owner, preserving the precedence
+        # of inventory paths over nodes and nodes over historical exclusions.
+        # Stage just the denied rows, leaving the prior publication untouched
+        # until the new decision is complete.
+        connection.execute(
+            "CREATE TEMP TABLE admission_denied(id TEXT PRIMARY KEY,path TEXT NOT NULL) WITHOUT ROWID"
         )
-        paths = {
-            row[0]: row[1]
-            for row in connection.execute(
-                "SELECT id,path FROM graph_excluded_nodes x WHERE id NOT LIKE 'runtime:%' OR "
-                + reclamation.owner_in_use("x.id")
-            )
-        }
-        paths.update(
-            {
-                row[0]: row[1]
-                for row in connection.execute(
-                    "SELECT id,path FROM nodes n WHERE path<>'' AND (kind<>'runtime_observation' OR "
-                    + reclamation.owner_in_use("n.id")
-                    + ")"
+        connection.execute(
+            "INSERT INTO admission_denied SELECT id,path FROM graph_excluded_nodes WHERE id GLOB 'external:*'"
+        )
+        nodes = (
+            "n.path<>'' AND (n.kind<>'runtime_observation' OR "
+            + reclamation.owner_in_use("n.id")
+            + ")"
+        )
+        paths = connection.execute(
+            "WITH fallback(id,path) AS ("
+            "SELECT x.id,x.path FROM graph_excluded_nodes x WHERE x.id NOT GLOB 'external:*' "
+            "AND (x.id NOT GLOB 'runtime:*' OR " + reclamation.owner_in_use("x.id") + ") "
+            "AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.id=x.id AND " + nodes + ") "
+            "UNION ALL SELECT n.id,n.path FROM nodes n WHERE n.id NOT GLOB 'external:*' AND "
+            + nodes
+            + ") "
+            "SELECT id,path FROM fallback f WHERE (NOT ? OR id NOT GLOB 'runtime:*') "
+            "AND (id NOT GLOB 'asset:*' OR NOT EXISTS (SELECT 1 FROM graph_asset_paths WHERE guid=substr(f.id,7))) "
+            "UNION ALL SELECT 'asset:'||guid,path FROM graph_asset_paths",
+            (runtime,),
+        )
+
+        def stage(cursor, denied):
+            while page := cursor.fetchmany(256):
+                check_graph_work()
+                connection.executemany(
+                    "INSERT OR IGNORE INTO admission_denied VALUES (?,?)",
+                    ((owner, path) for owner, path in page if denied(path)),
                 )
-            }
-        )
-        paths.update(
-            ("asset:" + row[0], row[1])
-            for row in connection.execute("SELECT guid,path FROM graph_asset_paths")
-        )
+
+        stage(paths, lambda path: path and not admitted(path))
+        patterns = [
+            _pattern(pattern)
+            for pattern in self._state(connection, "policy", {"exclude": []})["exclude"]
+        ]
+        if patterns:
+            stage(
+                connection.execute("SELECT owner,path FROM graph_external_paths"),
+                lambda path: _excluded(path, patterns),
+            )
         # Keep the last published set until the runtime stage has compared it
         # against the new target, path and handle decisions for snapshot fencing.
         if runtime:
@@ -690,26 +714,8 @@ class GraphWorkspace:
             )
         else:
             connection.execute("DELETE FROM graph_excluded_nodes")
-        excluded = [
-            (owner, path)
-            for owner, path in paths.items()
-            if not owner.startswith("external:")
-            and not (runtime and owner.startswith("runtime:"))
-            and path
-            and not admitted(path)
-        ]
-        excluded.extend((row[0], row[1]) for row in external)
-        patterns = [
-            _pattern(pattern)
-            for pattern in self._state(connection, "policy", {"exclude": []})["exclude"]
-        ]
-        excluded_ids = {owner for owner, _ in excluded}
-        excluded.extend(
-            (owner, path)
-            for owner, path in connection.execute("SELECT owner,path FROM graph_external_paths")
-            if owner not in excluded_ids and _excluded(path, patterns)
-        )
-        connection.executemany("INSERT INTO graph_excluded_nodes VALUES (?,?)", excluded)
+        connection.execute("INSERT INTO graph_excluded_nodes SELECT id,path FROM admission_denied")
+        connection.execute("DROP TABLE admission_denied")
         if not runtime:
             connection.execute(
                 "INSERT OR IGNORE INTO graph_excluded_nodes SELECT e.owner,x.path FROM sources s CROSS JOIN edges e USING(provider) JOIN graph_excluded_nodes x ON x.id=e.target WHERE s.provider GLOB 'runtime:*' AND s.enabled=1"

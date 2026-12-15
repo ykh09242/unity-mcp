@@ -67,6 +67,8 @@ class _Pattern:
 
     def __init__(self, value: str):
         _relative(value, pattern=True)
+        # Most unrelated inventory paths diverge before the first wildcard.
+        self.prefix = value.partition("*")[0].partition("?")[0]
         self.tokens = []
         offset = 0
         while offset < len(value):
@@ -125,7 +127,7 @@ class _Pattern:
         return states
 
     def fullmatch(self, value: str) -> bool:
-        return len(self.tokens) in self._states(value)
+        return value.startswith(self.prefix) and len(self.tokens) in self._states(value)
 
     def could_descend(self, directory: str) -> bool:
         return bool(self._states(directory + "/"))
