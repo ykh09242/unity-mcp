@@ -835,3 +835,55 @@ async def test_resolved_capture_follows_target_into_exclusion_and_back(setup, up
     assert r.events(sid)["events"] == [ev, release]
     assert r.handles(sid)["handles"][0]["balance"] == 0
     assert all(store.query(owner + seq)["edges"] for seq in ("1", "2"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uppercase", [False, True])
+async def test_guid_only_capture_checks_deleted_private_targets_before_publishing(setup, uppercase):
+    from tests.test_reference_graph_runtime import event, page
+
+    store, w, editor, engine = setup
+    path = "Assets/Private.asset"
+    editor.ignore_files[".gitignore"] = b"Assets/Private.asset\n"
+    target = editor.add(42, "Assets/Public.asset")
+    assert await engine.reconcile()
+    guid = target[6:]
+    r = RuntimeObservations(w)
+    sid = r.begin()["id"]
+    ev = dict(
+        event(handle="first"),
+        scheme="guid",
+        key=guid.upper() if uppercase else guid,
+        target_path="",
+        target_guid="",
+    )
+    r.ingest(sid, 0, page([ev], 1))
+    asset = editor.assets[guid]
+    asset["path"] = path
+    editor.event(path)
+    assert await engine.reconcile()
+    editor.assets.pop(guid)
+    editor.event(path, deleted=True)
+    assert await engine.reconcile()
+    r.ingest(
+        sid,
+        1,
+        page(
+            [
+                dict(ev, handle="second", sequence=2),
+                dict(sequence=3, kind="release", handle="second"),
+                dict(sequence=4, kind="release", handle="first"),
+            ],
+            4,
+        ),
+    )
+    reopened = RuntimeObservations(GraphWorkspace(GraphStore(store.path, store.scope)))
+    for method in (reopened.handles, reopened.events):
+        with pytest.raises(RevisionConflict, match="excluded"):
+            method(sid)
+    for seq in range(1, 5):
+        assert not store.query(f"runtime:{sid}:{seq}")["edges"]
+    editor.add(42, "Assets/Public.asset")
+    assert await engine.reconcile()
+    assert [e["sequence"] for e in reopened.events(sid)["events"]] == [1, 4]
+    assert [h["balance"] for h in reopened.handles(sid)["handles"]] == [0]

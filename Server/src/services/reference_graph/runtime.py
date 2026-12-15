@@ -65,16 +65,20 @@ def initialize_guid_bindings(connection) -> bool:
 # exclusion still applies to historical evidence until actual readmission.
 BINDING_ROWS = (
     "SELECT b.*,x.id AS excluded_guid FROM graph_runtime_bindings b "
-    "LEFT JOIN graph_excluded_nodes x ON b.scheme='guid' AND x.id='asset:'||b.key "
+    "LEFT JOIN graph_excluded_nodes x ON b.scheme='guid' AND x.id='asset:'||lower(b.key) "
 )
 
 
+def target_guids(row):
+    if not isinstance(row, dict):
+        return
+    for key in (row.get("target_guid"), row.get("key") if row.get("scheme") == "guid" else None):
+        if isinstance(key, str) and re.fullmatch(r"[a-fA-F0-9]{32}", key):
+            yield key.lower()
+
+
 def excluded_targets(connection, rows):
-    guids = {
-        row.get("target_guid")
-        for row in rows
-        if isinstance(row, dict) and isinstance(row.get("target_guid"), str) and row["target_guid"]
-    }
+    guids = {guid for row in rows for guid in target_guids(row)}
     if not guids:
         return set()
     return {
@@ -296,7 +300,9 @@ class RuntimeObservations:
                     ).fetchone()
                 ):
                     continue
-                if row.get("target_guid") in hidden or not self.admitted(row, admission, catalog):
+                if not hidden.isdisjoint(target_guids(row)) or not self.admitted(
+                    row, admission, catalog
+                ):
                     if handle:
                         connection.execute(
                             "INSERT OR IGNORE INTO graph_runtime_blocked_handles VALUES (?,?)",
@@ -451,7 +457,7 @@ class RuntimeObservations:
             hidden = excluded_targets(connection, rows)
             for row in rows:
                 if (
-                    row.get("target_guid") in hidden
+                    not hidden.isdisjoint(target_guids(row))
                     or not self.admitted(row, admission, catalog)
                     or row.get("handle", "") in blocked
                 ):
