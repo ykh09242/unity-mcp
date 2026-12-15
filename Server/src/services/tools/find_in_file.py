@@ -17,9 +17,29 @@ from services.tools.manage_script import _split_uri, _validate_script_name
 from services.tools.utils import coerce_bool, coerce_int
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
-from utils.source_lines import source_line_locations
+from utils.source_lines import SourceLine, source_line_locations
 
 logger = logging.getLogger("mcp-for-unity-server")
+
+# Consume common space indentation in a literal run before other Unicode whitespace.
+_WHITESPACE = re.compile(r" *\s*")
+_EXCERPT_LIMIT = 2000
+_MATCH_LIMIT = 2000
+
+
+def _line_excerpt(contents: str, line: SourceLine) -> str:
+    """Match line.strip()[:2000] without slicing an unbounded source line."""
+    if line.end - line.start <= _EXCERPT_LIMIT:
+        return contents[line.start : line.end].strip()
+    start = _WHITESPACE.match(contents, line.start, line.end).end()
+    if start == line.end:
+        return ""
+    stop = min(start + _EXCERPT_LIMIT, line.end)
+    excerpt = contents[start:stop]
+    # Whitespace at the cap is interior if the rest still contains text.
+    if excerpt[-1].isspace() and _WHITESPACE.match(contents, stop, line.end).end() == line.end:
+        return excerpt.rstrip()
+    return excerpt
 
 
 def _search_page(pattern, contents, flags, offset, max_results, budget):
@@ -28,10 +48,7 @@ def _search_page(pattern, contents, flags, offset, max_results, budget):
     )
     locations = source_line_locations(contents, (m.start() for m in selected))
     budget.check()
-    excerpts = {
-        line.start: contents[line.start : line.end].strip()[:2000]
-        for line in set(locations.values())
-    }
+    excerpts = {line.start: _line_excerpt(contents, line) for line in set(locations.values())}
     results = []
     for match in selected:
         budget.check()
@@ -41,7 +58,9 @@ def _search_page(pattern, contents, flags, offset, max_results, budget):
             {
                 "line": line.number,
                 "content": excerpts[line.start],
-                "match": contents[start : min(end, start + 2000)],
+                "match": match.group(0)
+                if end - start <= _MATCH_LIMIT
+                else contents[start : start + _MATCH_LIMIT],
                 "start": start,
                 "end": end,
             }

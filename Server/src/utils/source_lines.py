@@ -21,28 +21,31 @@ def source_line_locations(contents: str, offsets: Iterable[int]) -> dict[int, So
     # Match the edit coordinates and ManageScript's read window: CR, LF and CRLF
     # (one boundary) end a line. Offsets still address the original source.
     delimiter = re.compile(r"[\r\n]")
-    previous = 0
     number = 1
     start = 0
     line = None
     locations = {}
     for offset in selected:
-        # Both bytes of CRLF still address the preceding line. Count only
-        # complete boundaries between successive offsets using native scans.
+        # Both characters of CRLF still address the preceding line.
         stop = offset - 1 if offset and contents.startswith("\r\n", offset - 1) else offset
         if line is None or stop > line.end:
-            number += (
-                contents.count("\r", previous, stop)
-                + contents.count("\n", previous, stop)
-                - contents.count("\r\n", previous, stop)
-            )
-            start = max(
-                start,
-                contents.rfind("\r", previous, stop) + 1,
-                contents.rfind("\n", previous, stop) + 1,
-            )
+            if line is not None:
+                # We already found this boundary when locating the previous hit.
+                start = line.end + (2 if contents.startswith("\r\n", line.end) else 1)
+                number += 1
+
+            # Count only skipped lines. A single-delimiter gap needs just one
+            # native count, and only mixed gaps require CRLF correction.
+            cr = contents.rfind("\r", start, stop)
+            lf = contents.rfind("\n", start, stop)
+            if cr >= 0:
+                number += contents.count("\r", start, cr + 1)
+            if lf >= 0:
+                number += contents.count("\n", start, lf + 1)
+            if cr >= 0 and lf >= 0:
+                number -= contents.count("\r\n", start, min(cr + 2, lf + 1))
+            start = max(start, cr + 1, lf + 1)
             boundary = delimiter.search(contents, stop)
             line = SourceLine(number, start, boundary.start() if boundary else len(contents))
-        previous = stop
         locations[offset] = line
     return locations

@@ -187,7 +187,28 @@ class ScanCountedText(str):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("separator", ["\n", ""])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "\u2003" * 100_000 + "needle" + " " * 100_000,
+        " " * 100_000,
+        "a" * 1999 + " " * 100_000 + "b",
+        "a" * 1999 + " " * 100_000,
+    ],
+)
+async def test_wide_line_excerpt_trims_before_limiting_without_copying_the_line(
+    search_module, line
+):
+    text = ScanCountedText("before\r\n" + line + "\rafter")
+    response = await search(search_module, text, "(?<=\\n)")
+    assert response["data"]["matches"] == [
+        {"line": 2, "content": line.strip()[:2000], "match": "", "start": 8, "end": 8}
+    ]
+    assert text.excerpt_chars <= 2000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separator", ["\n", "\r", "\r\n", ""])
 async def test_metadata_does_not_rescan_prefixes_or_copy_one_long_line_per_match(
     search_module, separator
 ):
@@ -199,8 +220,9 @@ async def test_metadata_does_not_rescan_prefixes_or_copy_one_long_line_per_match
 
 
 @pytest.mark.asyncio
-async def test_sparse_late_match_on_newline_dense_text(search_module):
-    text = ScanCountedText("\n" * 1_000_000 + "needle")
+@pytest.mark.parametrize("newline", ["\n", "\r"])
+async def test_sparse_late_match_on_newline_dense_text(search_module, newline):
+    text = ScanCountedText(newline * 1_000_000 + "needle")
     response = await search(search_module, text, "needle")
     assert response["data"]["matches"] == [
         {
