@@ -46,19 +46,18 @@ def initialize_retirement(connection) -> None:
         connection.execute("UPDATE graph_runtime_schema SET version=3")
 
 
-def initialize_guid_bindings(connection) -> bool:
+def initialize_guid_bindings(connection) -> None:
     """A resolved target remains bound to its handle across renames and releases."""
     if connection.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] >= 4:
-        return False
-    added = connection.execute(
+        return
+    connection.execute(
         "INSERT OR IGNORE INTO graph_runtime_bindings "
         "SELECT session,json_extract(payload,'$.handle'),'guid',json_extract(payload,'$.target_guid'),'','' "
         "FROM graph_runtime_events WHERE session IN (SELECT id FROM graph_runtime_sessions) AND json_extract(payload,'$.kind')='acquire' "
         "AND COALESCE(json_extract(payload,'$.handle'),'')<>'' "
         "AND length(json_extract(payload,'$.target_guid'))=32"
-    ).rowcount
+    )
     connection.execute("UPDATE graph_runtime_schema SET version=4")
-    return added > 0
 
 
 # A deleted, formerly ignored GUID has no path in the live catalog. Its

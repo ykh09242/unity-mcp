@@ -561,7 +561,13 @@ async def test_runtime_binding_pages_and_refresh_are_batched(setup, monkeypatch,
         workspace.finish_admission("refresh")
         assert counts == [True]
         assert sum("FROM graph_runtime_bindings " in query for query in queries) == 1
-        assert sum("SELECT e.owner,e.provider,e.payload" in query for query in queries) == 1
+        assert (
+            sum(
+                "SELECT e.owner,e.provider,coalesce(r.payload,e.payload)" in query
+                for query in queries
+            )
+            == 1
+        )
     finally:
         workspace.release("refresh")
 
@@ -857,7 +863,9 @@ async def test_guid_only_capture_checks_deleted_private_targets_before_publishin
         target_path="",
         target_guid="",
     )
-    r.ingest(sid, 0, page([ev], 1))
+    loaded = dict(ev, handle="", kind="load", sequence=2)
+    unresolved = dict(loaded, scheme="resources", key="Public", target_guid=guid, sequence=3)
+    r.ingest(sid, 0, page([ev, loaded, unresolved], 3))
     asset = editor.assets[guid]
     asset["path"] = path
     editor.event(path)
@@ -865,25 +873,43 @@ async def test_guid_only_capture_checks_deleted_private_targets_before_publishin
     editor.assets.pop(guid)
     editor.event(path, deleted=True)
     assert await engine.reconcile()
+    # A v3 store could retain visible owners after deletion even when no
+    # resolved acquisition is available for the v4 binding backfill.
+    owners = [f"runtime:{sid}:{seq}" for seq in range(1, 4)]
+    assert all(not store.query(owner)["edges"] for owner in owners)
+    with store._connect(write=True) as db:
+        db.execute("UPDATE graph_runtime_schema SET version=3")
+        db.executemany(
+            "DELETE FROM graph_excluded_nodes WHERE id=?", [(owner,) for owner in owners]
+        )
+        db.executemany(
+            "INSERT OR IGNORE INTO nodes VALUES (?,'','runtime_observation',1)",
+            [(owner,) for owner in owners],
+        )
+    assert all(store.query(owner)["edges"] for owner in owners)
+    migrated = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert all(not migrated.store.query(owner)["edges"] for owner in owners)
     r.ingest(
         sid,
-        1,
+        3,
         page(
             [
-                dict(ev, handle="second", sequence=2),
-                dict(sequence=3, kind="release", handle="second"),
-                dict(sequence=4, kind="release", handle="first"),
+                dict(ev, handle="second", sequence=4),
+                dict(sequence=5, kind="release", handle="second"),
+                dict(sequence=6, kind="release", handle="first"),
             ],
-            4,
+            6,
         ),
     )
     reopened = RuntimeObservations(GraphWorkspace(GraphStore(store.path, store.scope)))
     for method in (reopened.handles, reopened.events):
         with pytest.raises(RevisionConflict, match="excluded"):
             method(sid)
-    for seq in range(1, 5):
+    for seq in range(1, 7):
         assert not store.query(f"runtime:{sid}:{seq}")["edges"]
     editor.add(42, "Assets/Public.asset")
     assert await engine.reconcile()
-    assert [e["sequence"] for e in reopened.events(sid)["events"]] == [1, 4]
+    assert [e["sequence"] for e in reopened.events(sid)["events"]] == [1, 2, 3, 6]
+    for seq in (1, 2, 3, 6):
+        assert store.query(f"runtime:{sid}:{seq}")["edges"]
     assert [h["balance"] for h in reopened.handles(sid)["handles"]] == [0]

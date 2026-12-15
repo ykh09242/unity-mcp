@@ -189,9 +189,15 @@ class GraphWorkspace:
                     raise ValueError("Unsupported runtime observation schema")
                 initialize_bindings(connection)
                 initialize_retirement(connection)
-                if initialize_guid_bindings(connection) and previous_runtime >= 2:
+                initialize_guid_bindings(connection)
+                # Legacy key-only loads have no new bindings, but their materialized
+                # graph edges still need the same visibility check as events.
+                if previous_runtime in (2, 3) and self._has_runtime_evidence(connection):
                     gate.enter_context(self.requested_page_guard())
                     self._refresh_runtime_admission(connection, self._admission(connection))
+                    connection.execute(
+                        "UPDATE graph_admission SET revision=(SELECT revision+1 FROM graph_meta) WHERE id=1 AND EXISTS (SELECT 1 FROM graph_excluded_nodes WHERE id GLOB 'runtime:*')"
+                    )
                     self.store._bump(connection)
                 if previous_runtime < 2:
                     gate.enter_context(self.requested_page_guard())
@@ -699,6 +705,8 @@ class GraphWorkspace:
             return
         from services.reference_graph.runtime import (
             BINDING_ROWS,
+            excluded_targets,
+            target_guids,
             initialize_bindings,
             runtime_admitted,
         )
@@ -720,23 +728,41 @@ class GraphWorkspace:
         )
         try:
             cursor = connection.execute(
-                "SELECT e.owner,e.provider,e.payload,c.published,x.id AS excluded_target FROM edges e JOIN sources s USING(provider) LEFT JOIN evidence_context c ON c.owner=e.owner AND c.provider=e.provider LEFT JOIN graph_excluded_nodes x ON x.id=e.target WHERE e.provider LIKE 'runtime:%' AND s.enabled=1"
+                "SELECT e.owner,e.provider,coalesce(r.payload,e.payload) AS payload,c.published,x.id AS excluded_target,r.session "
+                "FROM edges e JOIN sources s USING(provider) "
+                "LEFT JOIN graph_runtime_events r ON r.session=substr(e.provider,9) "
+                "AND r.sequence=CAST(substr(e.owner,length(e.provider)+2) AS INTEGER) "
+                "LEFT JOIN evidence_context c ON r.session IS NULL AND c.owner=e.owner AND c.provider=e.provider "
+                "LEFT JOIN graph_excluded_nodes x ON x.id=e.target "
+                "WHERE e.provider LIKE 'runtime:%' AND s.enabled=1"
             )
             while batch := cursor.fetchmany(256):
                 excluded = []
+                observations = []
                 for row in batch:
-                    edge = json.loads(row["payload"])
-                    provenance = json.loads(row["published"] or "{}")
-                    evidence = json.loads(edge.get("evidence") or "{}")
-                    observation = {
-                        "owner_path": provenance.get("path", ""),
-                        "target_path": provenance.get("target_path", ""),
-                        "scheme": evidence.get("scheme", ""),
-                        "key": edge.get("key", ""),
-                    }
+                    if row["session"] is not None:
+                        # A Load has no acquisition binding. Its key and target GUID
+                        # can outlive both the current path and the asset itself.
+                        observations.append(json.loads(row["payload"]))
+                    else:
+                        edge = json.loads(row["payload"])
+                        provenance = json.loads(row["published"] or "{}")
+                        evidence = json.loads(edge.get("evidence") or "{}")
+                        observations.append(
+                            {
+                                "owner_path": provenance.get("path", ""),
+                                "target_path": provenance.get("target_path", ""),
+                                "scheme": evidence.get("scheme", ""),
+                                "key": edge.get("key", ""),
+                                "handle": evidence.get("handle", ""),
+                            }
+                        )
+                hidden = excluded_targets(connection, observations)
+                for row, observation in zip(batch, observations, strict=True):
                     if (
-                        not runtime_admitted(observation, admitted, catalog)
-                        or (row["provider"][8:], evidence.get("handle", "")) in blocked_handles
+                        not hidden.isdisjoint(target_guids(observation))
+                        or not runtime_admitted(observation, admitted, catalog)
+                        or (row["provider"][8:], observation.get("handle", "")) in blocked_handles
                         or row["excluded_target"] is not None
                     ):
                         excluded.append((row["owner"], ""))
