@@ -2502,7 +2502,9 @@ async def capture_stdio_resource(instance, original=None):
     try:
         async with asyncio.timeout_at(deadline):
             try:
-                selected, borrowed = await asyncio.to_thread(snapshot)
+                lookup = submit_owned_executor(asyncio.get_running_loop(), None, snapshot)
+                lookup.add_done_callback(_consume_async_exception, context=Context())
+                selected, borrowed = await asyncio.shield(lookup)
             except ConnectionError:
                 selected, borrowed = None, None
             if original is not None and (

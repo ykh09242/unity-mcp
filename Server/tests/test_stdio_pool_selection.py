@@ -1260,8 +1260,9 @@ async def test_eager_completed_selectors_leave_no_pending_owners_or_workers(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resource", [True, False])
 async def test_cancelled_selection_drops_only_request_context_before_worker_release(
-    selection_pool, monkeypatch
+    selection_pool, monkeypatch, resource
 ):
     import contextvars, gc, weakref
 
@@ -1287,7 +1288,11 @@ async def test_cancelled_selection_drops_only_request_context_before_worker_rele
             ref = weakref.ref(marker)
             token = key.set(marker)
             task = asyncio.create_task(
-                uc._shared_selection(pool, lambda *_: None, "Main@deadbeef", None, metadata=False)
+                uc.capture_stdio_resource("Main@deadbeef")
+                if resource
+                else uc._shared_selection(
+                    pool, lambda *_: None, "Main@deadbeef", None, metadata=False
+                )
             )
             key.reset(token)
             del marker, token
