@@ -23,12 +23,33 @@ DIRECT_ONLY_READS = frozenset(
 )
 
 
+def gameobject_input_error(action, target, name, removals) -> str | None:
+    if action == "create" and removals is not None:
+        return "components_to_remove requires modify."
+    if action == "delete":
+        selector = target if target is not None else name
+        if not (isinstance(selector, str) and selector.strip() or type(target) is int and target):
+            return "Action 'delete' requires parameter 'target' or its nonempty 'name' alias."
+    return None
+
+
 def refused_member_input(tool, params):
     if not isinstance(tool, str) or not isinstance(params, dict):
         return None
     tool = tool.lower()
     source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
     action = str(params.get("action", "")).strip().lower()
+    if source == "manage_gameobject":
+        removals = params.get("componentsToRemove")
+        if removals is None:
+            removals = params.get("components_to_remove")
+        if error := gameobject_input_error(
+            "create" if tool == "gameobject_create" else action,
+            params.get("target"),
+            params.get("name"),
+            removals,
+        ):
+            return error
     if (
         source == "manage_gameobject"
         and action != "placement"

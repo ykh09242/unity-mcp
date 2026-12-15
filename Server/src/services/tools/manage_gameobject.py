@@ -4,6 +4,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 from pydantic import StrictInt
 
+from services.batch_member_checks import gameobject_input_error
 from services.registry.capability_adapter import capability_command
 from services.registry.action_contracts import used_by_actions
 from services.registry import mcp_for_unity_tool
@@ -351,6 +352,8 @@ async def manage_gameobject(
         return {"success": False, "message": "preview and preview_token require placement."}
     if action == "create" and not name:
         return {"success": False, "message": "Action 'create' requires parameter 'name'."}
+    if problem := gameobject_input_error(action, target, name, components_to_remove):
+        return {"success": False, "message": problem}
     # Unity permits 'name' as a target alias only when target is omitted.
     if action not in {"create", "placement"} and not (target if target is not None else name):
         return {

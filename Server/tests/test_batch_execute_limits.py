@@ -714,3 +714,52 @@ async def test_preview_preserves_existing_authorization_and_unknown_delivery_env
     )
     assert result is reply
     assert sent == ["batch_validate"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool,params",
+    [
+        ("manage_gameobject", {"action": "delete", "target": None}),
+        ("manage_gameobject", {"action": "delete", "target": ""}),
+        ("gameobject_edit", {"action": "delete", "target": "  "}),
+        ("gameobject_edit", {"action": "delete"}),
+        (
+            "manage_gameobject",
+            {"action": "create", "name": "Box", "components_to_remove": ["BoxCollider"]},
+        ),
+        ("gameobject_create", {"name": "Box", "componentsToRemove": ["BoxCollider"]}),
+    ],
+)
+async def test_gameobject_batch_rejects_before_any_send(batch_module, monkeypatch, tool, params):
+    sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 500})
+    with pytest.raises(ValueError, match="target|components_to_remove"):
+        await batch_module.batch_execute(
+            Context("A@hash-a"), [{"tool": "read_console"}, {"tool": tool, "params": params}]
+        )
+    assert not sends
+
+
+@pytest.mark.parametrize(
+    "envelope", [None, "batch_execute", "batch_validate", "batch_apply_preview"]
+)
+@pytest.mark.parametrize(
+    "tool,params",
+    [
+        ("manage_gameobject", {"action": "delete", "target": ""}),
+        ("gameobject_edit", {"action": "delete", "target": None}),
+        ("gameobject_create", {"name": "Box", "componentsToRemove": ["BoxCollider"]}),
+    ],
+)
+def test_raw_gameobject_admission(envelope, tool, params):
+    from services.batch_member_checks import prepare_raw_command
+
+    def prepare(member):
+        return prepare_raw_command(
+            envelope or tool,
+            {"commands": [{"tool": tool, "params": member}]} if envelope else member,
+        )
+
+    with pytest.raises(ValueError, match="target|components_to_remove"):
+        prepare(params)
+    assert prepare({"action": "delete", "target": None, "name": "valid"})

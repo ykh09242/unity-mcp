@@ -44,6 +44,23 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 _ => ActionKind.Unknown,
             };
 
+        private static string InputError(JObject parameters, ActionKind action)
+        {
+            if (action == ActionKind.Create && parameters["componentsToRemove"] is JToken removal && removal.Type != JTokenType.Null)
+                return "components_to_remove requires modify.";
+            if (action != ActionKind.Delete)
+                return null;
+            var target = parameters["target"];
+            if (target == null || target.Type == JTokenType.Null)
+                target = parameters["name"]?.Type == JTokenType.String ? parameters["name"] : null;
+            if (
+                target?.Type == JTokenType.Integer && int.TryParse(target.ToString(), out int id) && id != 0
+                || target?.Type == JTokenType.String && !string.IsNullOrWhiteSpace(target.ToString())
+            )
+                return null;
+            return "Delete requires a nonempty target or name.";
+        }
+
         internal static BatchActionValidation ValidateBatchAction(JObject parameters)
         {
             string action = NormalizeAction(parameters?["action"]);
@@ -52,6 +69,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             ActionKind resolved = ResolveAction(action);
             if (resolved == ActionKind.Unknown)
                 return BatchActionValidation.Rejected("unsupported_action");
+            if (InputError(parameters, resolved) != null)
+                return BatchActionValidation.Rejected("invalid_gameobject_input");
             return BatchActionValidation.Valid;
         }
 
@@ -79,6 +98,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 return new ErrorResponse("Action parameter is required.");
             }
 
+            if (InputError(@params, ResolveAction(action)) is string errorMessage)
+                return new ErrorResponse(errorMessage);
             if (
                 action != "placement"
                 && action != "duplicate"

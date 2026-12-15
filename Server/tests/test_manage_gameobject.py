@@ -301,3 +301,17 @@ class TestManageGameObjectComponentsToAdd:
         assert mock_unity["params"]["componentsToAdd"] == [
             {"typeName": "BoxCollider", "properties": {"size": [2, 2, 2]}}
         ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"action": "delete", "target": "  "},
+        {"action": "delete", "name": "\t"},
+        {"action": "create", "name": "Test", "components_to_remove": ["BoxCollider"]},
+    ],
+)
+def test_refuses_unusable_selector_or_ignored_removal(mock_unity, params):
+    response = asyncio.run(manage_gameobject(SimpleNamespace(), **params))
+    assert response["success"] is False
+    assert not mock_unity

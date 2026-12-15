@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.GameObjects;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
@@ -448,5 +450,57 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         #endregion
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("  ")]
+        public void InvalidDeleteCannotSelectUnnamedObjects(string target)
+        {
+            var a = new GameObject(target ?? "");
+            var b = new GameObject(target ?? "");
+            try
+            {
+                var request = new JObject { ["action"] = "delete", ["target"] = target };
+                CommandRegistry.Initialize();
+                using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_gameobject");
+                var batch = new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_gameobject", ["params"] = request }) };
+                Assert.IsFalse(JObject.FromObject(BatchExecute.HandleCommand(batch).GetAwaiter().GetResult()).Value<bool>("success"));
+                Assert.IsTrue(a && b);
+                Assert.IsFalse(JObject.FromObject(ManageGameObject.HandleCommand(request)).Value<bool>("success"));
+                Assert.IsTrue(a && b);
+            }
+            finally
+            {
+                if (a)
+                    Object.DestroyImmediate(a);
+                if (b)
+                    Object.DestroyImmediate(b);
+            }
+        }
+
+        [Test]
+        public void CreateRefusesRemovalBeforeAddingPrimitive()
+        {
+            string name = Guid.NewGuid().ToString();
+            var request = new JObject
+            {
+                ["action"] = "create",
+                ["name"] = name,
+                ["primitiveType"] = "Cube",
+                ["components_to_remove"] = new JArray("BoxCollider"),
+            };
+            var response = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            var obj = GameObject.Find(name);
+            try
+            {
+                Assert.IsFalse((bool)response["success"]);
+                Assert.IsNull(obj);
+            }
+            finally
+            {
+                if (obj)
+                    Object.DestroyImmediate(obj);
+            }
+        }
     }
 }
