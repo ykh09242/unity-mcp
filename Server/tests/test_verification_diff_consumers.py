@@ -112,3 +112,73 @@ def test_dense_unrelated_branch_does_not_trigger_a_whole_scene_walk(consumer_db)
     summary = _graph(consumer_db, paths, paths, edges)
     shared_steps, steps = _compare_to_individual_searches(consumer_db, summary, range(1, 17))
     assert shared_steps <= steps * 1.2
+
+
+@pytest.mark.parametrize("leaves", [31, 32, 128])
+def test_unrelated_prefabs_do_not_force_one_walk_per_owner(consumer_db, leaves):
+    paths = {i: f"{i}.asset" for i in range(513)}
+    paths[0] = "Level.unity"
+    paths.update({-i: f"{i}.prefab" for i in range(1, leaves + 1)})
+    edges = [(i, i + 1) for i in range(512)] + [(0, -i) for i in range(1, leaves + 1)]
+    summary = _graph(consumer_db, paths, paths, edges)
+    shared, individual = _compare_to_individual_searches(consumer_db, summary, range(1, 513))
+    assert shared * 10 < individual
+
+
+@pytest.mark.parametrize("extra", [62, 63, 127])
+def test_relevant_prefabs_span_mask_blocks_without_repeating_chain(consumer_db, extra):
+    paths = {i: f"item{i}.asset" for i in range(513)}
+    paths[0] = "A.unity"
+    paths.update({-i: f"B{i}.prefab" for i in range(1, extra + 1)})
+    paths[513] = "leaf.asset"
+    edges = [(i, i + 1) for i in range(512)] + [(-i, 513) for i in range(1, extra + 1)]
+    summary = _graph(consumer_db, paths, paths, edges)
+    owners = sorted(range(1, 514), key=str)
+    _affected(consumer_db, owners)
+    actual = list(_consumers(consumer_db, "main", summary))
+    expected = []
+    for owner in owners:
+        _affected(consumer_db, [owner])
+        expected.extend(_consumers(consumer_db, "main", summary))
+    assert actual == expected
+
+
+@pytest.mark.parametrize("leaves", [0, 3, 4, 6])
+def test_prefab_probe_does_not_walk_long_unrelated_tail(consumer_db, leaves):
+    paths = {i: f"{i}.asset" for i in range(5000)}
+    paths[0] = "Root.unity"
+    paths.update({-i: f"{i}.prefab" for i in range(1, leaves + 1)})
+    edges = (
+        [(0, i) for i in range(1, 18)]
+        + [(0, -i) for i in range(1, leaves + 1)]
+        + [(i, i + 1) for i in range(17, 4999)]
+    )
+    summary = _graph(consumer_db, paths, paths, edges)
+    shared, individual = _compare_to_individual_searches(consumer_db, summary, range(1, 17))
+    assert shared < individual * 6
+
+
+def test_wide_fan_in_keeps_the_shared_tail_on_the_reverse_path(consumer_db):
+    n = 2000
+    paths = {i: f"{i}.asset" for i in range(n + 17)}
+    paths[0] = "Root.unity"
+    paths.update({-i: f"{i}.prefab" for i in range(1, 129)})
+    edges = (
+        [(0, -i) for i in range(1, 129)]
+        + [(-i, 1) for i in range(1, 129)]
+        + [(i, i + 1) for i in range(1, n)]
+        + [(0, i) for i in range(n + 1, n + 17)]
+    )
+    summary = _graph(consumer_db, paths, paths, edges)
+    costs = []
+    for count in (15, 16):
+        _affected(consumer_db, range(n, n + count))
+        cost = []
+        consumer_db.set_progress_handler(lambda: cost.append(None), 1000)
+        try:
+            rows = list(_consumers(consumer_db, "main", summary))
+        finally:
+            consumer_db.set_progress_handler(None, 0)
+        assert len(rows) == 128 + 2 * count
+        costs.append(len(cost))
+    assert costs[1] < costs[0] * 3

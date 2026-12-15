@@ -200,6 +200,11 @@ def _consumers(db, side, summary):
         # candidate budget in dense graphs using counts already read for the report.
         limit = min(32, owner_count // 4, owner_count * nodes // (nodes + edges))
     if limit:
+        if nodes > 32 * owner_count:
+            # A LIMIT on matches cannot bound the number of unrelated assets
+            # inspected before the first scene. Restrict sparse diffs up front.
+            yield from _shared_consumers(db, side, owner_count)
+            return
         # Probe at most one more candidate than we are willing to walk. For
         # small changes keep the indexed reverse searches without scanning assets.
         candidates = db.execute(
@@ -207,10 +212,16 @@ def _consumers(db, side, summary):
             "WHERE lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab' LIMIT ?",
             (limit + 1,),
         ).fetchall()
-        if len(candidates) <= limit:
+        if len(candidates) > limit:
+            yield from _shared_consumers(db, side, owner_count)
+        else:
             yield from _forward_consumers(db, side, candidates)
-            return
+        return
 
+    yield from _reverse_consumers(db, side)
+
+
+def _reverse_consumers(db, side):
     for (owner,) in db.execute("SELECT owner FROM affected WHERE side=? ORDER BY owner", (side,)):
         query = f"""
             WITH RECURSIVE upstream(node) AS (
@@ -223,6 +234,76 @@ def _consumers(db, side, summary):
         """
         for row in db.execute(query, (owner, owner, owner)):
             yield {"kind": "consumer", "side": side, "owner": owner, **dict(row)}
+
+
+def _shared_consumers(db, side, owner_count):
+    """Restrict traversal to ancestors of a change and spill sparse result masks.
+
+    The checkpoint connection uses file-backed temporary storage. Only one
+    recursive walk is active at once, independent of the number of consumers.
+    """
+    db.execute("CREATE TEMP TABLE ancestors(node TEXT PRIMARY KEY) WITHOUT ROWID")
+    db.execute(
+        "CREATE TEMP TABLE roots(block INTEGER,bit INTEGER,node TEXT,path TEXT,PRIMARY KEY(block,bit)) WITHOUT ROWID"
+    )
+    db.execute(
+        "CREATE TEMP TABLE coverage(owner TEXT,block INTEGER,mask INTEGER,PRIMARY KEY(owner,block)) WITHOUT ROWID"
+    )
+    try:
+        db.execute(
+            f"""WITH RECURSIVE upstream(node) AS (
+            SELECT owner FROM affected WHERE side=?
+            UNION SELECT e.owner FROM upstream u JOIN {side}.edges e ON e.target=u.node
+            JOIN {side}.reachable r ON r.node=e.owner)
+            INSERT INTO ancestors SELECT node FROM upstream""",
+            (side,),
+        )
+        # A wide fan-in can put thousands of prefabs above one shared
+        # dependency. Do not walk that tail once per prefab for a small diff.
+        upstream_count = db.execute(f"""SELECT count(*) FROM ancestors u CROSS JOIN {side}.assets a USING(node)
+            WHERE lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab'""").fetchone()[0]
+        if upstream_count > owner_count:
+            yield from _reverse_consumers(db, side)
+            return
+        candidates = db.execute(f"""SELECT a.node,a.path FROM ancestors u CROSS JOIN {side}.assets a USING(node)
+            WHERE lower(a.path) LIKE '%.unity' OR lower(a.path) LIKE '%.prefab' ORDER BY a.path,a.node""")
+        for i, (node, path) in enumerate(candidates):
+            block, index = divmod(i, 63)
+            bit = 1 << index
+            db.execute("INSERT INTO roots VALUES (?,?,?,?)", (block, bit, node, path))
+            db.execute(
+                f"""WITH RECURSIVE downstream(node) AS (
+                SELECT ? UNION SELECT e.target FROM downstream d
+                JOIN {side}.reachable r ON r.node=d.node JOIN {side}.edges e ON e.owner=r.node
+                JOIN ancestors a ON a.node=e.target)
+                INSERT INTO coverage SELECT o.owner,?,? FROM downstream d CROSS JOIN affected o
+                WHERE o.side=? AND o.owner=d.node
+                ON CONFLICT(owner,block) DO UPDATE SET mask=mask | excluded.mask""",
+                (node, block, bit, side),
+            )
+        for owner, owner_path in db.execute(
+            f"SELECT o.owner,a.path FROM affected o JOIN {side}.assets a ON a.node=o.owner WHERE o.side=? ORDER BY o.owner",
+            (side,),
+        ):
+            # Insert the owner's own locator into the sorted stream once.
+            pending = True
+            base = {"kind": "consumer", "side": side, "owner": owner, "owner_path": owner_path}
+            for node, path in db.execute(
+                "SELECT r.node,r.path FROM coverage c CROSS JOIN roots r "
+                "WHERE c.owner=? AND r.block=c.block AND c.mask & r.bit ORDER BY c.block,r.bit",
+                (owner,),
+            ):
+                if node == owner:
+                    continue
+                if pending and (owner_path, owner) < (path, node):
+                    yield {**base, "node": owner, "path": owner_path}
+                    pending = False
+                yield {**base, "node": node, "path": path}
+            if pending:
+                yield {**base, "node": owner, "path": owner_path}
+    finally:
+        for table in ("coverage", "roots", "ancestors"):
+            db.execute(f"DROP TABLE temp.{table}")
 
 
 def _forward_consumers(db, side, candidates):
