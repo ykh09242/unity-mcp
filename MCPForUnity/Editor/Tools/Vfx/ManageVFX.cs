@@ -135,6 +135,13 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
 
             var normalized = new JObject();
+            void Add(string key, JToken token)
+            {
+                var value = NormalizeToken(token);
+                if (normalized.TryGetValue(key, out var previous) && !JToken.DeepEquals(previous, value))
+                    throw new ArgumentException($"Conflicting VFX values for '{key}'.");
+                normalized[key] = value;
+            }
             var properties = ExtractProperties(source);
             if (properties != null)
             {
@@ -147,7 +154,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                         || string.Equals(key, "searchMethod", StringComparison.OrdinalIgnoreCase)
                     )
                         throw new ArgumentException($"'{prop.Name}' must be a top-level parameter, not inside properties.");
-                    normalized[key] = NormalizeToken(prop.Value);
+                    Add(key, prop.Value);
                 }
             }
 
@@ -157,7 +164,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 {
                     continue;
                 }
-                normalized[NormalizeKey(prop.Name, true)] = NormalizeToken(prop.Value);
+                Add(NormalizeKey(prop.Name, true), prop.Value);
             }
 
             return normalized;
@@ -233,7 +240,11 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 var normalized = new JObject();
                 foreach (var prop in obj.Properties())
                 {
-                    normalized[NormalizeKey(prop.Name, false)] = NormalizeToken(prop.Value);
+                    var key = NormalizeKey(prop.Name, false);
+                    var value = NormalizeToken(prop.Value);
+                    if (normalized.TryGetValue(key, out var previous) && !JToken.DeepEquals(previous, value))
+                        throw new ArgumentException($"Conflicting nested VFX values for '{key}'.");
+                    normalized[key] = value;
                 }
                 return normalized;
             }

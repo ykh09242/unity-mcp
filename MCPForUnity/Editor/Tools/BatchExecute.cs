@@ -709,7 +709,20 @@ namespace MCPForUnity.Editor.Tools
                 // These otherwise legacy handlers also have exact readers for selected fields.
                 bool exactKey =
                     preserveSpelling
-                    || toolName == "manage_build" && property.Name == "build_id"
+                    || sourceName == "manage_build"
+                        && property.Name
+                            is "build_id"
+                                or "page_size"
+                                or "page_number"
+                                or "history_revision"
+                                or "report_id"
+                                or "report_section"
+                                or "report_revision"
+                                or "baseline_report_id"
+                                or "candidate_report_id"
+                                or "baseline_revision"
+                                or "candidate_revision"
+                    || sourceName is "manage_sprite_atlas" or "manage_vfx"
                     || toolName == "run_tests" && property.Name is "clear_stuck" or "console_window_id" or "source_token"
                     || toolName
                         is "execute_menu_item"
@@ -733,6 +746,15 @@ namespace MCPForUnity.Editor.Tools
                                 or "warmup_frames"
                                 or "timeout_seconds"
                                 or "include_samples"
+                                or "include_objects"
+                                or "include_references"
+                                or "object_limit"
+                                or "window_id"
+                                or "snapshot_limit"
+                                or "page_size"
+                                or "object_path"
+                                or "enable_callstacks"
+                                or "log_file"
                     || toolName == "get_test_job" && property.Name == "page_size"
                     || string.Equals(toolName, "get_compile_job", StringComparison.OrdinalIgnoreCase)
                         && (property.Name == "compile_id" || property.Name == "observe_source")

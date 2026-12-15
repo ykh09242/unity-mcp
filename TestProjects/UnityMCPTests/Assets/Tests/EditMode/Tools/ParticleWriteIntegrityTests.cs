@@ -930,5 +930,43 @@ namespace MCPForUnityTests.Editor.Tools
                     color = gradient.colorKeys.Select(key => new { key.time, color = ColorSnapshot(key.color) }).ToArray(),
                     alpha = gradient.alphaKeys.Select(key => new { key.time, key.alpha }).ToArray(),
                 };
+
+        [TestCase("direct")]
+        [TestCase("batch")]
+        [TestCase("nested")]
+        public void SizeAliasReachesParticleModule(string style)
+        {
+            var req = new JObject
+            {
+                ["action"] = "particle_set_size_over_lifetime",
+                ["target"] = root.GetInstanceIDCompat(),
+                ["searchMethod"] = "by_id",
+            };
+            if (style == "nested")
+                req["properties"] = new JObject { ["size_over_lifetime"] = 2 };
+            else
+                req["size_over_lifetime"] = 2;
+            var r = JObject.FromObject(
+                ManageVFX.HandleCommand(style == "direct" ? req : MCPForUnity.Editor.Tools.BatchExecute.NormalizeParameterKeys(req, "manage_vfx"))
+            );
+            Assert.IsTrue((bool)r["success"], r.ToString());
+            Assert.AreEqual(2f, particles.sizeOverLifetime.size.constant);
+            req["size"] = 3;
+            var conflict = JObject.FromObject(ManageVFX.HandleCommand(req));
+            Assert.IsFalse((bool)conflict["success"]);
+            Assert.AreEqual(2f, particles.sizeOverLifetime.size.constant);
+        }
+
+        [Test]
+        public void NestedParticleAliasesCannotDisagree()
+        {
+            var p = JObject.Parse(
+                @"{'action':'particle_set_main','properties':{'start_color':{'mode':'two_colors','color_min':[1,0,0,1],'colorMin':[0,1,0,1],'color_max':[1,1,1,1]}}}"
+            );
+            p["target"] = root.GetInstanceIDCompat();
+            var response = JObject.FromObject(ManageVFX.HandleCommand(p));
+            Assert.IsFalse((bool)response["success"]);
+            StringAssert.Contains("Conflicting", response.ToString());
+        }
     }
 }

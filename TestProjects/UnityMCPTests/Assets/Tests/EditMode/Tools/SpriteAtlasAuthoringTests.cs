@@ -698,6 +698,30 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(atlas.IsIncludeInBuild(), "Current unsaved edit must remain present.");
             CollectionAssert.AreEqual(source, File.ReadAllBytes(Full(atlasPath)));
         }
+
+        [Test]
+        public void BatchPreservesPagingAndRevision()
+        {
+            Create();
+            var rev = Read()["revision"];
+            foreach (var offset in new[] { 0, 1 })
+            foreach (var batch in new[] { false, true })
+            {
+                var o = new JObject
+                {
+                    ["action"] = "read",
+                    ["path"] = atlasPath,
+                    ["page_size"] = 1,
+                    ["offset"] = offset,
+                    ["expected_revision"] = rev,
+                };
+                var r = JObject.FromObject(
+                    ManageSpriteAtlas.HandleCommand(batch ? MCPForUnity.Editor.Tools.BatchExecute.NormalizeParameterKeys(o, "manage_sprite_atlas") : o)
+                );
+                Assert.IsTrue((bool)r["success"], r.ToString());
+                Assert.AreEqual(1, ((JArray)r["data"]["packables"]).Count);
+            }
+        }
     }
 
     public class SpriteAtlasImporterCompatibilityTests
