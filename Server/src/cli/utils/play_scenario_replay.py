@@ -103,7 +103,9 @@ def _receipt(outcome, output):
     report = outcome.report
     reproduction = report["reproduction"]
     encoded = read_bytes(outcome.directory / "run.json", REPORT_LIMIT)
-    if json.loads(encoded) != report:
+    from unity_mcp_evidence.play_scenario_report_json import parse_report
+
+    if parse_report(encoded) != report:
         raise ValueError("Saved report differs from the launched replay")
     return {
         "status": report["status"],

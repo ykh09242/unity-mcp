@@ -5,6 +5,7 @@ from models.play_scenario_limits import MAX_REPEATS
 from collections import deque
 from hashlib import sha256
 import json
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 import os
 import stat
 from pathlib import Path
@@ -121,8 +122,7 @@ def _read_small(path: Path) -> dict[str, JsonValue]:
         encoded = stream.read(SUMMARY_LIMIT + 1)
     if len(encoded) > SUMMARY_LIMIT:
         raise PlayerLaunchError("Session child evidence exceeds its byte bound", path.parent)
-    value = json.loads(encoded)
-    return value if isinstance(value, dict) else {}
+    return parse_report(encoded)
 
 
 def _retained_entries(directory: Path) -> tuple[Path, ...]:
@@ -335,7 +335,7 @@ def _write_session_junit(summary: dict[str, JsonValue], directory: Path) -> None
             if len(encoded) > OUTCOME_LIMIT or not encoded.endswith(b"\n"):
                 raise PlayerLaunchError("Player session outcome journal is truncated or oversized")
             outcomes_hash.update(encoded)
-            entry = json.loads(encoded)
+            entry = parse_report(encoded)
             start, finish = entry.get("started_unix_ms"), entry.get("finished_unix_ms")
             duration = (
                 max(0, finish - start) / 1000

@@ -345,3 +345,11 @@ def test_removing_a_dependent_pair_can_preserve_failure_when_either_single_delet
         assert report["after"]["kept_indices"] == kept
         assert report["after"]["checkpoint"]["original_index"] == 3
     assert len(launches) == 10
+
+
+@pytest.mark.parametrize("prefix", ['"status":"failed",', '"extra":1e999,'])
+def test_replay_receipt_rechecks_ambiguous_saved_bytes(tmp_path, prefix):
+    report = {"status": "succeeded", "reproduction": {}}
+    (tmp_path / "run.json").write_text("{" + prefix + json.dumps(report)[1:])
+    with pytest.raises(ValueError, match="Duplicate|finite"):
+        replay._receipt(PlayerOutcome(report, tmp_path, 0), tmp_path)

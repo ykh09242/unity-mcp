@@ -6,6 +6,7 @@ from models.play_scenario_limits import MAX_REPEATS, MAX_SCENARIO_STEPS
 from collections import deque
 from dataclasses import dataclass
 import json
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 import os
 from pathlib import Path
 import stat
@@ -285,16 +286,6 @@ def _safe_path(path: Path) -> Path:
     return absolute
 
 
-def _json_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
-    """Reject ambiguous JSON objects before interpreting journal or header identities."""
-    result: dict[str, JsonValue] = {}
-    for key, value in pairs:
-        if key in result:
-            raise PlayerLaunchError("Recovery JSON contains duplicate object keys")
-        result[key] = value
-    return result
-
-
 def _header(source: Path) -> _Header:
     path = _safe_path(source / "session-start.json")
     immutable = path.exists()
@@ -307,9 +298,11 @@ def _header(source: Path) -> _Header:
             encoded = stream.read(SUMMARY_LIMIT + 1)
         if len(encoded) > SUMMARY_LIMIT:
             raise PlayerLaunchError("Recovery session header exceeds its byte bound")
-        header = _Header.model_validate(json.loads(encoded, object_pairs_hook=_json_object))
+        header = _Header.model_validate(parse_report(encoded))
     except (ValidationError, ValueError) as exc:
-        raise PlayerLaunchError("Recovery session header is invalid") from exc
+        raise PlayerLaunchError(
+            "Recovery session header is invalid or contains duplicate keys"
+        ) from exc
     if not immutable and header.schema_version != 1:
         raise PlayerLaunchError("Recovery schema-two session requires its immutable header")
     return header
@@ -335,9 +328,7 @@ def _journal(source: Path, name: str, model: type[Model]) -> _Journal[Model]:
                 issue = name + "_torn"
                 break
             try:
-                rows.append(
-                    model.model_validate(json.loads(encoded, object_pairs_hook=_json_object))
-                )
+                rows.append(model.model_validate(parse_report(encoded)))
             except (ValidationError, ValueError, PlayerLaunchError):
                 issue = name + "_invalid"
                 break

@@ -753,3 +753,20 @@ def test_recovery_junit_filters_xml_controls_without_rewriting_evidence(tmp_path
         )
     assert junit.find("testcase[@name='session_completion']/error") is not None
     assert {path.name: path.read_bytes() for path in source.iterdir()} == before
+
+
+@pytest.mark.parametrize("bad", ['{"x":1,"x":2}', '{"x":1e999}', '{"x":NaN}'])
+def test_session_and_recovery_reject_ambiguous_child_evidence(tmp_path, bad):
+    from cli.utils import (
+        play_scenario_player_session as session,
+        play_scenario_session_recovery as recovery,
+    )
+
+    path = tmp_path / "process.json"
+    path.write_text(bad)
+    with pytest.raises(ValueError):
+        session._read_small(path)
+    source = _session(tmp_path)
+    (source / "session-start.json").write_text(bad)
+    with pytest.raises(PlayerLaunchError, match="header is invalid"):
+        recovery.recover_player_session(source, tmp_path / "out")
