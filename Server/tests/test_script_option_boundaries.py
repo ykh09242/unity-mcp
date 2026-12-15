@@ -92,12 +92,18 @@ async def test_nonobject_options_rejected_before_routing(script_boundary, entryp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entrypoint", ["apply_text_edits", "script_apply_edits"])
-async def test_malformed_last_alias_rejected_even_with_valid_canonical_selector(
-    script_boundary, entrypoint
+@pytest.mark.parametrize("alias", [[], "sequential"])
+async def test_malformed_or_conflicting_alias_rejected_even_with_valid_canonical_selector(
+    script_boundary, entrypoint, alias
 ):
-    # Given valid selectors followed by a malformed snake-case alias.
+    # Given a valid selector followed by a malformed or conflicting alias.
     context, instance, reader, writer, verify = script_boundary
-    options = {"refresh": "none", "validate": "standard", "applyMode": "atomic", "apply_mode": []}
+    options = {
+        "refresh": "none",
+        "validate": "standard",
+        "applyMode": "atomic",
+        "apply_mode": alias,
+    }
     # When the complete options object is parsed.
     result = await invoke(entrypoint, context, options)
     # Then a valid first alias cannot hide the malformed final input.
@@ -146,11 +152,14 @@ async def test_selector_strings_nulls_aliases_and_extension_keys_are_preserved(
     context, _, _, writer, _ = script_boundary
     # When the public coroutine sends the valid edit.
     result = await invoke(entrypoint, context, options)
-    # Then every supplied option survives without enum filtering or alias rewriting.
+    # The wire uses one canonical mode. Other selectors and extensions retain their values.
     assert result["success"] is True
     sent = writer.await_args.args[3]["options"]
+    assert "apply_mode" not in sent
     for field, value in options.items():
-        assert sent[field] == value
+        assert sent["applyMode" if field == "apply_mode" else field] == value
+    if "applyMode" not in options and "apply_mode" not in options:
+        assert "applyMode" not in sent
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,5 @@
+import hashlib
+
 import pytest
 
 from .test_helpers import DummyContext, DummyMCP, setup_script_tools
@@ -9,10 +11,12 @@ async def test_normalizes_lsp_and_index_ranges(monkeypatch, source_line, expecte
     tools = setup_script_tools()
     apply = tools["apply_text_edits"]
     calls = []
+    contents = "\n" * 10 + source_line + "\n"
+    digest = hashlib.sha256(contents.encode("utf-8")).hexdigest()
 
     async def fake_send(cmd, params, **kwargs):
         if params.get("action") == "read":
-            return {"success": True, "data": {"contents": "\n" * 10 + source_line + "\n"}}
+            return {"success": True, "data": {"contents": contents}}
         calls.append(params)
         return {"success": True}
 
@@ -37,12 +41,13 @@ async def test_normalizes_lsp_and_index_ranges(monkeypatch, source_line, expecte
         DummyContext(),
         uri="mcpforunity://path/Assets/Scripts/F.cs",
         edits=edits,
-        precondition_sha256="x",
+        precondition_sha256=digest,
     )
     assert response["success"] is True
     p = calls[-1]
     e = p["edits"][0]
     assert p["action"] == "apply_text_edits"
+    assert p["precondition_sha256"] == digest
     assert e == {
         "startLine": 11,
         "startCol": expected_column,
@@ -54,28 +59,17 @@ async def test_normalizes_lsp_and_index_ranges(monkeypatch, source_line, expecte
     # Index pair
     calls.clear()
     edits = [{"range": [0, 0], "text": "// idx\n"}]
-    # fake read to provide contents length
-
-    async def fake_read(cmd, params, **kwargs):
-        if params.get("action") == "read":
-            return {"success": True, "data": {"contents": "hello\n"}}
-        calls.append(params)
-        return {"success": True}
-
-    # Override unity_connection for this read normalization case
-    monkeypatch.setattr(
-        transport.legacy.unity_connection,
-        "async_send_command_with_retry",
-        fake_read,
-    )
+    contents = "hello\n"
+    digest = hashlib.sha256(contents.encode("utf-8")).hexdigest()
     response = await apply(
         DummyContext(),
         uri="mcpforunity://path/Assets/Scripts/F.cs",
         edits=edits,
-        precondition_sha256="x",
+        precondition_sha256=digest,
     )
     assert response["success"] is True
     assert calls[-1]["action"] == "apply_text_edits"
+    assert calls[-1]["precondition_sha256"] == digest
     assert calls[-1]["edits"] == [
         {
             "startLine": 1,
