@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 def _load_offline_catalog(
-    *, include_resources: bool = True
+    *, include_resources: bool = True, request=None
 ) -> tuple[list[CatalogEntry], list[CatalogResource]]:
     from pathlib import Path
 
@@ -29,7 +29,7 @@ def _load_offline_catalog(
     from services.tools import declared_tool_catalog_entries
     from utils.module_discovery import discover_modules
 
-    entries = declared_tool_catalog_entries()
+    entries = declared_tool_catalog_entries(request=request)
     if include_resources:
         list(discover_modules(Path(resources_package.__file__).parent, resources_package.__name__))
     return entries, get_registered_resources() if include_resources else []
@@ -317,7 +317,9 @@ def catalog(
             limit=limit,
             intent=intent,
         )
-        entries, resources = _load_offline_catalog(include_resources=request.includes_resources)
+        entries, resources = _load_offline_catalog(
+            include_resources=request.includes_resources, request=request
+        )
         if request.tool is None and request.group in (None, "skills"):
             from transport.skills_extension import packaged_skill_catalog
 

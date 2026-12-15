@@ -1061,9 +1061,15 @@ async def manage_tools(
                         "success": False,
                         "error": "The current MCP tool inventory is unavailable.",
                     }
-                entries = _catalog_entries(entries, discovery, visible)
+                entries = _catalog_entries(entries, discovery, visible, only=request.tool)
             else:
-                entries, visible = await _catalog_inventory(ctx, entries, discovery)
+                entries, visible = await _catalog_inventory(
+                    ctx,
+                    entries,
+                    discovery,
+                    only=request.tool,
+                    resources_only=request.group in {"resources", "resource_templates"},
+                )
             resources = await _catalog_resources(ctx) if request.includes_resources else []
             page = browse_catalog(
                 request, list(entries.values()), visible_names=set(visible), resources=resources
@@ -1135,8 +1141,8 @@ async def manage_tools(
         if group is not None or not tool:
             return {"success": False, "error": "describe requires a tool name and no group."}
         visible = await _selection_inventory(ctx)
-        entries = _catalog_entries(entries, discovery, visible or {})
         name = tool.strip()
+        entries = _catalog_entries(entries, discovery, visible or {}, only=name)
         definition = visible.get(name) if visible is not None else None
         if definition is None and discovery is not None:
             definition = discovery.definitions.get(name)
@@ -1582,19 +1588,27 @@ def _observation_domains(resources):
     }
 
 
-async def _catalog_inventory(ctx, declarations, discovery):
+async def _catalog_inventory(ctx, declarations, discovery, *, only=None, resources_only=False):
     visible = {item.name: item for item in await _visible_tools(ctx)}
-    return _catalog_entries(declarations, discovery, visible), visible
+    if resources_only:
+        return {}, visible
+    return _catalog_entries(declarations, discovery, visible, only=only), visible
 
 
-def _catalog_entries(declarations, discovery, visible):
+def _catalog_entries(declarations, discovery, visible, *, only=None):
     """Retain selectable built-ins and add wire descriptors visible to this request only."""
     registered = discovery.definitions if discovery is not None else visible
-    entries = {entry["name"]: entry for entry in declarations if entry["name"] in registered}
+    entries = {
+        entry["name"]: entry
+        for entry in declarations
+        if entry["name"] in registered and (only is None or entry["name"] == only)
+    }
     for name in entries.keys() - visible.keys():
         descriptor = registered[name].to_mcp_tool()
         entries[name] = {**entries[name], "input_schema": descriptor.input_schema}
     for name, item in visible.items():
+        if only is not None and name != only:
+            continue
         original = discovery.definitions.get(name) if discovery is not None else None
         entries[name] = _advertised_catalog_entry(
             entries.get(name), item, original, item.to_mcp_tool()

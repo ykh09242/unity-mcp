@@ -71,11 +71,21 @@ def _build_tool_definition(tool_info: dict, function: Callable) -> Tool:
     return registered
 
 
-def declared_tool_catalog_entries() -> list[CatalogEntry]:
+def declared_tool_catalog_entries(*, request=None) -> list[CatalogEntry]:
     """Load built-in schemas for offline discovery without registering a server."""
     list(discover_modules(Path(__file__).parent, __package__))
     entries = []
     for tool_info in get_registered_tools():
+        if request is not None and (
+            request.includes_resources
+            or request.tool is not None
+            and tool_info["name"] != request.tool
+            or request.group is not None
+            and tool_info.get("group") != request.group
+        ):
+            # Metadata suffices for the group index and unrelated declarations.
+            entries.append(tool_info)
+            continue
         # FastMCP rewrites the callable signature for Context injection. Give the
         # offline descriptor its own callable, as live registration already does.
         declaration = tool_info["func"]
