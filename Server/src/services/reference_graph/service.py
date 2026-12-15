@@ -709,7 +709,9 @@ class ReferenceGraphService:
             # Do not retain an HTTP request, SDK session or execution receipt.
             entry.task = asyncio.create_task(self._watch(entry), context=contextvars.Context())
             self.tasks.add(entry.task)
-            entry.task.add_done_callback(lambda task: self._finished(entry, task))
+            entry.task.add_done_callback(
+                lambda task: self._finished(entry, task), context=contextvars.Context()
+            )
 
     def _finished(self, entry: Entry, task: asyncio.Task) -> None:
         self.tasks.discard(task)
@@ -868,7 +870,7 @@ class ReferenceGraphService:
                 request.cancel()
         entry.drain = asyncio.create_task(self._drain(entry), context=contextvars.Context())
         self.tasks.add(entry.drain)
-        entry.drain.add_done_callback(self._drained)
+        entry.drain.add_done_callback(self._drained, context=contextvars.Context())
         return entry.drain
 
     def _drained(self, task: asyncio.Task) -> None:
@@ -904,7 +906,7 @@ class ReferenceGraphService:
             self._close_task = asyncio.create_task(
                 self._close_owned(), context=contextvars.Context()
             )
-            self._close_task.add_done_callback(self._observe_close)
+            self._close_task.add_done_callback(self._observe_close, context=contextvars.Context())
         task = self._close_task
         # A completed owner may belong to a previous lifespan's closed loop.
         # Read its retained result without scheduling another callback there.

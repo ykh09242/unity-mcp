@@ -1373,17 +1373,31 @@ async def test_detached_worker_drops_request_context_pins_lease_and_drains_on_sh
     monkeypatch.setattr(config, "http_remote_hosted", True)
     authority = Authority()
     lease = CredentialLease(authority, object(), "alice", LEGACY_GRANTS)
-    token = REQUEST_MARKER.set("private request")
+    import weakref
+    import gc
+
+    class Request:
+        pass
+
+    marker = Request()
+    reference = weakref.ref(marker)
+    token = REQUEST_MARKER.set(marker)
     try:
         with bind_credential_lease(lease):
             await service.execute(ctx, "sync", {})
     finally:
         REQUEST_MARKER.reset(token)
+    del marker, token
     await await_signal(sender.complete, "sender.complete")
     assert authority.owners == 1
     background = [call for call in sender.calls if call[0]["action"] == "changes"]
     assert background[0][1] is None
     assert background[0][2] is lease
+    # Drop the recording peer's own references before measuring the watcher.
+    sender.calls.clear()
+    await asyncio.sleep(0)
+    gc.collect()
+    assert reference() is None
     await service.aclose()
     assert authority.owners == 0
     assert service.entries == {}
