@@ -679,6 +679,81 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.Throws<ArgumentException>(() => suites.SaveReport(report));
         }
 
+        [TestCase("parent")]
+        [TestCase("child")]
+        [TestCase("quit")]
+        [TestCase("clean")]
+        public void PublishedSuiteRetriesWhenTerminalReportIsLocked(string lockKind)
+        {
+            var suite = new PlayScenarioSuiteDefinition
+            {
+                Name = "suite",
+                Scenarios = new List<string> { "first" },
+            };
+            var harness = new Harness(suite, suiteId: Guid.NewGuid().ToString("N"));
+            harness.Runner.Tick(1001, true);
+            harness.Complete("succeeded", null);
+            harness.Runner.Tick(1002, true);
+            var original = harness.Runner.State.Report;
+            var child = original.Scenarios.Single();
+            if (lockKind is "child" or "quit")
+            {
+                var run = child.Report.ToObject<PlayScenarioRun>();
+                scenarios.SaveReport(run);
+                suites.RetainChild(original.SuiteId, child, JObject.FromObject(scenarios.GetReport(child.JobId)));
+                child.Report = null;
+            }
+            const string session = "MCPForUnity.PlayScenarioSuite.V1";
+            string[] keys = { session, session + ".definition.0", session + ".definition.1" };
+            var saved = keys.Select(key => SessionState.GetString(key, "")).ToArray();
+            Type service = typeof(PlayScenarioSuiteService);
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var storeRoot = service.GetField("_storeRoot", flags);
+            object previousRoot = storeRoot.GetValue(null);
+            WithCurrentSuite(harness.Runner, false, () =>
+            {
+                storeRoot.SetValue(null, root);
+                try
+                {
+                    service.GetMethod("Persist", flags).Invoke(null, null);
+                    if (lockKind != "quit")
+                        suites.SaveReport(original, deferCleanupError: true);
+                    var locked = lockKind == "parent" ? original.ReportPath : child.ReportRef;
+                    using (var held = lockKind == "clean" ? null : File.Open(Path.Combine(root, locked), FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        service.GetMethod("Restore", flags).Invoke(null, null);
+                        if (lockKind == "quit")
+                        {
+                            service.GetMethod("Quit", flags).Invoke(null, null);
+                            foreach (var key in keys)
+                                SessionState.EraseString(key);
+                            Assert.Throws<InvalidOperationException>(() => new PlayScenarioSuiteStore(root).FindReportForStart(original.SuiteId));
+                            Assert.AreEqual(1, harness.Starts);
+                            return;
+                        }
+                        service.GetField("_nextPoll", flags).SetValue(null, 0L);
+                        service.GetMethod("Tick", flags).Invoke(null, null);
+                    }
+                    service.GetField("_nextPoll", flags).SetValue(null, 0L);
+                    service.GetMethod("Tick", flags).Invoke(null, null);
+                    service.GetMethod("Restore", flags).Invoke(null, null);
+                    var fresh = new PlayScenarioSuiteStore(root).GetReport(original.SuiteId);
+                    var status = JObject.FromObject(
+                        ManagePlayScenario.HandleCommand(new JObject { ["action"] = "suite_status", ["suite_id"] = original.SuiteId })
+                    );
+                    Assert.AreEqual("succeeded", fresh.Status);
+                    Assert.AreEqual(fresh.Status, (string)status["data"]["status"]);
+                    Assert.AreEqual(fresh.ReportPath, (string)status["data"]["report_path"]);
+                }
+                finally
+                {
+                    storeRoot.SetValue(null, previousRoot);
+                    for (int i = 0; i < keys.Length; i++)
+                        SessionState.SetString(keys[i], saved[i]);
+                }
+            });
+        }
+
         [TestCase(
             "{'action':'suite_run','suite_id':'0123456789abcdef0123456789abcdef','source_revision':'fixture-build','name':'operations-suite','repeat_count':2,'timeout_seconds':120}"
         )]

@@ -270,7 +270,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             _nextPoll = Now + 100;
             try
             {
-                _runner.Tick(Now, EditorReady && !PlayScenarioService.IsBusy);
+                if (_runner.Running)
+                    _runner.Tick(Now, EditorReady && !PlayScenarioService.IsBusy);
                 if (!_runner.Running)
                     FinalizeReport();
             }
@@ -311,6 +312,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             try
             {
                 Store.SaveReport(report, deferCleanupError: true);
+            }
+            catch (PlayScenarioSuiteStore.EvidenceBusy)
+            {
+                _nextPoll = Now + 1000;
+                return;
             }
             catch (Exception exception)
             {
@@ -493,6 +499,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return;
             _runner.InterruptForShutdown(Now);
             FinalizeReport();
+            if (!_finalized && !Store.HasPublishedReport(_runner.State.Report.SuiteId))
+            {
+                string error = RememberUnpublishedSuite(_runner.State.Report);
+                if (error != null)
+                    Debug.LogWarning(error);
+            }
         }
 
         private static void Attach()

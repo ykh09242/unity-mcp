@@ -100,6 +100,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         public string SaveReport(PlayScenarioSuiteReport report) => SaveReport(report, deferCleanupError: false);
 
+        internal sealed class EvidenceBusy : IOException
+        {
+            internal EvidenceBusy(IOException inner)
+                : base("Suite publication evidence is busy.", inner) { }
+        }
+
         internal string SaveReport(PlayScenarioSuiteReport report, bool deferCleanupError)
         {
             ValidateId(report?.SuiteId);
@@ -110,10 +116,20 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             byte[] bytes = Encode(value, ReportLimit);
             lock (Gate)
             {
-                // Recheck spilled evidence at the commit point, including after a reload.
-                foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null))
-                    ReadChild(report, child.JobId);
-                if (!deferCleanupError || !history.AlreadyPublished(report.SuiteId, Checked(relative), bytes))
+                bool published;
+                try
+                {
+                    // Check identities before any trim or publication. A sharing
+                    // conflict is not evidence of a damaged or missing report.
+                    foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null))
+                        ReadChild(report, child.JobId);
+                    published = deferCleanupError && history.AlreadyPublished(report.SuiteId, Checked(relative), bytes);
+                }
+                catch (IOException error) when (deferCleanupError && (error.HResult & 0xffff) is 32 or 33)
+                {
+                    throw new EvidenceBusy(error);
+                }
+                if (!published)
                 {
                     history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), report.SuiteId, DeleteReport);
                     Write(Checked(relative), bytes);
@@ -328,6 +344,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     Directory.Delete(Checked(directory));
             }
             File.Delete(Checked(file));
+        }
+
+        internal bool HasPublishedReport(string id)
+        {
+            ValidateId(id);
+            return File.Exists(Checked(Reports + "/" + id + ".json"));
         }
 
         internal PlayScenarioSuiteReport FindReportForStart(string suiteId)
