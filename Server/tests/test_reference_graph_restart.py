@@ -541,6 +541,16 @@ def test_legacy_unowned_scope_never_silently_broadens_policy(tmp_path, old_first
     if old_first:
         assert not restored.restart_policy_pending
         assert not restored.admitted("Assets/Private/x.asset")
+        restored.set_policy({"exclude": []}, expected_version=1)
+        assert (
+            open_workspace(root, GraphScope("owner", "newer", "project")).policy()["exclude"] == []
+        )
+        open_workspace(root, original).set_policy(
+            {"exclude": ["Assets/Revised/**"]}, expected_version=1
+        )
+        assert open_workspace(root, GraphScope("owner", "last", "project")).policy()["exclude"] == [
+            "Assets/Revised/**"
+        ]
     else:
         assert restored.restart_policy_pending
         assert open_workspace(root, current).restart_policy_pending

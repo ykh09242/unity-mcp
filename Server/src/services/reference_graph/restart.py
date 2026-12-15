@@ -23,7 +23,10 @@ def _readonly(path: Path) -> str:
 def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str, int]]:
     scope = store.scope
     donor = None
-    exclusions: set[str] = set()
+    # A ledger reconstructed from files need not reflect publication order.
+    # Keep each pattern only once, attributed to its contributing scopes.
+    exclusions: dict[str, set[str]] = {}
+    unresolved: set[str] = set()
     retained_bytes = 0
     versions: dict[str, int] = {}
     covered: dict[str, int] = {}
@@ -82,7 +85,7 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
                 if not identified or not identity[1]:
                     if restricted:
                         versions[key] = version
-                        uncertain |= covered.get(key, -1) < version
+                        unresolved.add(key)
                     continue
                 previous = GraphScope(scope.user_id, identity[1], scope.project_id)
                 if previous.key != identity[0] or previous.key != key:
@@ -103,20 +106,22 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
                         elif seen >= 0 and ancestor not in acknowledged_missing:
                             covered[ancestor] = max(covered.get(ancestor, -1), seen)
                 if covered.get(key, -1) < version:
-                    uncertain |= pending
+                    if pending:
+                        unresolved.add(key)
                     if restricted and not uncertain:
                         try:
                             policy = GraphWorkspace._state(db, "policy", bounded=True)
                         except GraphResponseTooLarge:
-                            uncertain = True
+                            unresolved.add(key)
                         else:
                             for pattern in policy["exclude"]:
                                 if pattern not in exclusions:
-                                    exclusions.add(pattern)
+                                    exclusions[pattern] = set()
                                     retained_bytes += len(_json(pattern).encode("utf-8")) + 1
                                     if retained_bytes > PageBudget().capacity:
                                         uncertain = True
                                         break
+                                exclusions[pattern].add(key)
                 if donor is None and not pending:
                     earlier = GraphWorkspace._state(db, "restart_from")
                     if (
@@ -133,9 +138,16 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
             # damaged candidate as permission to collect. Preserve its bytes.
             versions[key] = -1
             missing.add(key)
+    active = {
+        key for key, version in versions.items() if version >= 0 and covered.get(key, -1) < version
+    }
     return (
         donor,
-        None if uncertain or missing - acknowledged_missing else sorted(exclusions),
+        None
+        if uncertain or unresolved & active or missing - acknowledged_missing
+        else sorted(
+            pattern for pattern, owners in exclusions.items() if not owners.isdisjoint(active)
+        ),
         versions,
     )
 
