@@ -437,7 +437,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 )
                     throw new InvalidDataException("Invalid restored suite stop status.");
                 ReplaceRunner(CreateRunner(state));
-                _finalized = !_runner.Running && state.Report.ReportPath != null;
+                // A previous publication attempt can have committed only the terminal
+                // retirement receipt. Its checkpoint stays authoritative on reload.
+                _finalized =
+                    !_runner.Running
+                    && (state.Report.ReportPath != null || (state.Report.ReportError != null && Store.KeepFailedCheckpoint(state.Report.SuiteId)));
                 if (!_finalized)
                     Attach();
             }

@@ -333,6 +333,21 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return history.FindForStart(suiteId, GetReport, "suite_id");
         }
 
+        internal bool KeepFailedCheckpoint(string suiteId)
+        {
+            lock (Gate)
+                try
+                {
+                    return history.ReadRetired().Contains(suiteId);
+                }
+                catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+                {
+                    // A locked retirement receipt cannot invalidate a valid terminal
+                    // checkpoint. The next start must still confirm retirement.
+                    return true;
+                }
+        }
+
         internal void RememberUnpublishedSuite(string suiteId)
         {
             lock (Gate)

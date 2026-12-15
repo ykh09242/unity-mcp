@@ -598,17 +598,32 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             string oldFile = Path.Combine(root, abandoned.child.ReportRef);
             string unrelated = Path.Combine(Path.GetDirectoryName(oldFile), "other.txt");
             File.WriteAllText(unrelated, "external");
+            var replacement = Enumerable.Repeat((byte)42, File.ReadAllBytes(oldFile).Length).ToArray();
             if (replace)
-                File.WriteAllText(oldFile, "unowned");
+                File.WriteAllBytes(oldFile, replacement);
             var published = Retain();
             Assert.AreEqual(replace, File.Exists(oldFile));
             if (replace)
-                Assert.AreEqual("unowned", File.ReadAllText(oldFile));
+                CollectionAssert.AreEqual(replacement, File.ReadAllBytes(oldFile));
             Assert.That(File.ReadAllText(unrelated), Is.EqualTo("external"));
             suites.SaveReport(published.report);
             var active = Retain();
             Assert.That(File.Exists(Path.Combine(root, published.child.ReportRef)), Is.True);
             Assert.That(File.Exists(Path.Combine(root, active.child.ReportRef)), Is.True);
+            // Legacy manifests remain listable but cannot authorize child deletion.
+            var oldParent = Path.Combine(root, published.report.ReportPath);
+            var legacy = JObject.Parse(File.ReadAllText(oldParent));
+            foreach (JObject row in legacy["scenarios"])
+            {
+                row.Remove("report_bytes");
+                row.Remove("report_sha256");
+            }
+            File.WriteAllText(oldParent, legacy.ToString(Formatting.None));
+            File.SetLastWriteTimeUtc(oldParent, DateTime.UtcNow.AddDays(-1));
+            for (int i = 0; i < 20; i++)
+                suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report);
+            Assert.IsFalse(File.Exists(oldParent));
+            Assert.IsTrue(File.Exists(Path.Combine(root, published.child.ReportRef)));
             File.Delete(Path.Combine(root, active.child.ReportRef));
             Assert.Throws<FileNotFoundException>(() => suites.SaveReport(active.report));
         }
@@ -946,6 +961,13 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             string blocked = Path.Combine(folder, original.SuiteId + ".json");
             string receipt = Path.Combine(folder, "retired.ids");
             Directory.CreateDirectory(blocked);
+            if (!receiptAlsoFails)
+                for (int i = 0; i < 20; i++)
+                {
+                    var completed = new Harness(Suite("stop")).Runner;
+                    completed.InterruptForShutdown(1001);
+                    suites.SaveReport(completed.State.Report);
+                }
             if (receiptAlsoFails)
                 Directory.CreateDirectory(receipt);
 
@@ -967,6 +989,14 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                     var originalRequest = PythonRunWire(original);
                     Assert.IsInstanceOf<SuccessResponse>(ManagePlayScenario.HandleCommand(originalRequest));
                     Directory.Delete(blocked);
+                    if (!receiptAlsoFails)
+                    {
+                        service.GetMethod("Restore", flags).Invoke(null, null);
+                        service.GetMethod("Tick", flags).Invoke(null, null);
+                        Assert.IsFalse(File.Exists(blocked));
+                        Assert.AreEqual(20, suites.ListReports().Count);
+                        Assert.IsFalse(PlayScenarioSuiteService.IsBusy);
+                    }
 
                     if (receiptAlsoFails)
                     {
@@ -989,6 +1019,11 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                     Assert.IsInstanceOf<SuccessResponse>(admitted, JObject.FromObject(admitted).ToString());
                     service.GetMethod("Quit", flags).Invoke(null, null);
                     Assert.AreEqual("cancelled", suites.GetReport(nextId).Status);
+                    if (!receiptAlsoFails)
+                    {
+                        Assert.IsFalse(File.Exists(blocked));
+                        Assert.AreEqual(20, suites.ListReports().Count);
+                    }
                     service.GetMethod("Restore", flags).Invoke(null, null);
                     var runnerField = service.GetField("_runner", flags);
                     var restored = (PlayScenarioSuiteRunner)runnerField.GetValue(null);

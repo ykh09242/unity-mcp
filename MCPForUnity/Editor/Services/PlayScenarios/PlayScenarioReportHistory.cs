@@ -27,7 +27,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private string Checked(string path) => SafePathUtility.ResolveWithinRoot(root, path);
 
-        private List<string> ReadRetired()
+        internal List<string> ReadRetired()
         {
             FileStream stream;
             try
@@ -104,10 +104,6 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
         }
 
-        // Called under the store gate, including across store instances. A crash after retirement
-        // can leave both records; the next save finishes the eviction and the full report wins on replay.
-        // Check the whole retirement set before removing any attachments. A
-        // locked manifest must not leave an otherwise readable report incomplete.
         internal static string Digest(byte[] bytes, int count)
         {
             using var hash = SHA256.Create();
@@ -128,6 +124,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return Hex(hash.ComputeHash(stream)) == expected;
         }
 
+        // Check the whole retirement set before removing any attachments.
+        // A locked manifest must leave its readable report intact.
         internal static void CheckRemoval(string path)
         {
             try
