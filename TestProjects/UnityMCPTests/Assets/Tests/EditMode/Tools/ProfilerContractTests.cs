@@ -222,6 +222,31 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [UnityTest]
+        public IEnumerator CancelPendingSampleThroughDispatcher()
+        {
+            MCPForUnity.Editor.Tools.CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("manage_profiler");
+            using var cancel = new System.Threading.CancellationTokenSource();
+            var input = new JObject
+            {
+                ["action"] = "get_counters",
+                ["category"] = "Memory",
+                ["counters"] = new JArray("GC Reserved Memory"),
+            };
+            var request = MCPForUnity.Editor.Tools.CommandRegistry.InvokeCommandAsync("manage_profiler", input, cancel.Token);
+            Assert.IsFalse(request.IsCompleted);
+            cancel.Cancel();
+            var end = DateTime.UtcNow.AddSeconds(10);
+            while (!request.IsCompleted && DateTime.UtcNow < end)
+                yield return null;
+            Assert.IsTrue(request.IsCanceled, request.Status.ToString());
+            var next = ManageProfiler.HandleCommand(input);
+            while (!next.IsCompleted && DateTime.UtcNow < end)
+                yield return null;
+            Assert.IsTrue(next.IsCompleted && JObject.FromObject(next.Result).Value<bool>("success"));
+        }
+
+        [UnityTest]
         public IEnumerator MalformedCounterSelector_RejectsBeforeWaitingForFrames()
         {
             // Given a malformed selector at the public tool boundary.

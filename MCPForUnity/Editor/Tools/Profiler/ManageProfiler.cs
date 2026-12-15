@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
@@ -8,8 +9,11 @@ namespace MCPForUnity.Editor.Tools.Profiler
     [McpForUnityTool("manage_profiler", AutoRegister = false, Group = "profiling")]
     public static class ManageProfiler
     {
-        public static async Task<object> HandleCommand(JObject @params)
+        public static Task<object> HandleCommand(JObject @params) => HandleCommand(@params, CancellationToken.None);
+
+        public static async Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (@params == null)
                 return new ErrorResponse("Parameters cannot be null.");
 
@@ -37,7 +41,7 @@ namespace MCPForUnity.Editor.Tools.Profiler
                     case "get_frame_timing":
                         return FrameTimingOps.GetFrameTiming(@params);
                     case "get_counters":
-                        return await CounterOps.GetCountersAsync(@params);
+                        return await CounterOps.GetCountersAsync(@params, cancellationToken);
                     case "get_object_memory":
                         return ObjectMemoryOps.GetObjectMemory(@params);
 
@@ -87,6 +91,10 @@ namespace MCPForUnity.Editor.Tools.Profiler
                                 + "ping."
                         );
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (ArgumentException ex)
             {

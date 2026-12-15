@@ -6,7 +6,6 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Threading.Tasks;
 using MCPForUnity.Editor.Tools.Profiler;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
@@ -120,10 +119,7 @@ namespace MCPForUnityTests.Editor.Tools
 
         private static JObject Call(JObject options)
         {
-            MethodInfo method = typeof(ManageProfiler).GetMethod("HandleCommand", BindingFlags.Public | BindingFlags.Static);
-            Assert.IsNotNull(method);
-            var task = (Task<object>)method.Invoke(null, new object[] { options });
-            return JObject.FromObject(task.GetAwaiter().GetResult());
+            return JObject.FromObject(ManageProfiler.HandleCommand(options).GetAwaiter().GetResult());
         }
 
         private static void Success(JObject response) => Assert.IsTrue(response.Value<bool>("success"), response.ToString());

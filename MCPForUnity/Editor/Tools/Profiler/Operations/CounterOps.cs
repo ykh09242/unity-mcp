@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
@@ -20,7 +21,7 @@ namespace MCPForUnity.Editor.Tools.Profiler
             typeof(ProfilerCategory).GetProperty("Physics2D", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null)
             as ProfilerCategory?;
 
-        internal static async Task<object> GetCountersAsync(JObject @params)
+        internal static async Task<object> GetCountersAsync(JObject @params, CancellationToken cancellationToken = default)
         {
             var p = new ToolParams(@params);
             var categoryResult = p.GetRequired("category");
@@ -60,13 +61,46 @@ namespace MCPForUnity.Editor.Tools.Profiler
             // Start recorders
             var recorders = new List<ProfilerRecorder>();
             var data = new Dictionary<string, object>();
+            var sampled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int remaining = 2;
+            void Tick()
+            {
+                if (--remaining == 0)
+                    sampled.TrySetResult(true);
+            }
+            void DisposeRecorders()
+            {
+                EditorApplication.update -= Tick;
+                AssemblyReloadEvents.beforeAssemblyReload -= Abort;
+                EditorApplication.quitting -= Abort;
+                foreach (var recorder in recorders)
+                    recorder.Dispose();
+                recorders.Clear();
+            }
+            void Abort()
+            {
+                DisposeRecorders();
+                sampled.TrySetCanceled();
+            }
+            using var stop = cancellationToken.Register(() => sampled.TrySetCanceled());
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                AssemblyReloadEvents.beforeAssemblyReload += Abort;
+                EditorApplication.quitting += Abort;
                 foreach (string name in counterNames)
                     recorders.Add(ProfilerRecorder.StartNew(category, name));
 
-                // Wait 1 frame for recorders to accumulate data
-                await WaitOneFrameAsync();
+                EditorApplication.update += Tick;
+                try
+                {
+                    EditorApplication.QueuePlayerLoopUpdate();
+                }
+                catch { /* throttled editor */ }
+                await sampled.Task;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (recorders.Count == 0)
+                    throw new OperationCanceledException();
 
                 // Read values — use GetSample(0) for last completed frame data;
                 // CurrentValue is always 0 for per-frame render counters.
@@ -87,8 +121,7 @@ namespace MCPForUnity.Editor.Tools.Profiler
             }
             finally
             {
-                foreach (var recorder in recorders)
-                    recorder.Dispose();
+                DisposeRecorders();
             }
 
             return new SuccessResponse($"Captured {counterNames.Count} counter(s) from '{categoryName}'.", new { category = categoryName, counters = data });
@@ -122,28 +155,6 @@ namespace MCPForUnity.Editor.Tools.Profiler
                     return name + "_unit";
             }
             return null;
-        }
-
-        private static Task WaitOneFrameAsync()
-        {
-            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int remaining = 2;
-
-            void Tick()
-            {
-                if (--remaining > 0)
-                    return;
-                EditorApplication.update -= Tick;
-                tcs.TrySetResult(true);
-            }
-
-            EditorApplication.update += Tick;
-            try
-            {
-                EditorApplication.QueuePlayerLoopUpdate();
-            }
-            catch { /* throttled editor */ }
-            return tcs.Task;
         }
 
         private static readonly string[] ValidCategories = new[]
