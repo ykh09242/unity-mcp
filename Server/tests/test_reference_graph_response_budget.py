@@ -804,8 +804,16 @@ def test_legacy_configuration_offline_quarantine_preserves_bytes_and_checks_rece
     assert receipt["id_bytes"] == len(key)
     with pytest.raises(RevisionConflict):
         oversized_configuration(workspace, kind, quarantine={**receipt, "version": 5})
+    revision = store.rules_revision()
+    with pytest.raises(RevisionConflict):
+        oversized_configuration(
+            workspace,
+            kind,
+            quarantine={**receipt, "scope": GraphScope("other", "editor", "project").key},
+        )
     assert receipt == oversized_configuration(workspace, kind, quarantine=receipt)
     reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert reopened.store.rules_revision() == revision
     assert not export_config(reopened, kind=kind)["items"]
     with reopened.store._connect() as db:
         assert tuple(
@@ -813,4 +821,51 @@ def test_legacy_configuration_offline_quarantine_preserves_bytes_and_checks_rece
                 "SELECT identity,version,payload FROM graph_configuration_archive"
             ).fetchone()
         ) == (key, 4, payload)
+    monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 1024 * 1024)
+    recreated = (
+        reopened.set_source(key, {}, enabled=False, expected_version=0)
+        if source
+        else reopened.store.put_rule(key, {"enabled": False}, expected_version=0)
+    )
+    assert recreated == 5
+    with pytest.raises(RevisionConflict):
+        if source:
+            reopened.set_source(key, {}, enabled=False, expected_version=1)
+        else:
+            reopened.store.put_rule(key, {"enabled": False}, expected_version=1)
     assert oversized_configuration(reopened, kind) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("imported", [False, True])
+async def test_disabled_source_rejects_wide_json_and_archives_legacy_grants(setup, imported):
+    from services.reference_graph.operations import oversized_configuration
+    from services.reference_graph.store import RevisionConflict
+    from tests.test_reference_graph_queries import snapshot
+
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        w = entry.workspace
+        config = {"include": ["x"] * 250000}
+        data = dict(id="wide", enabled=False, config=config, expected_version=0)
+        if imported:
+            data.update(kind="source", reauthorize=True)
+        with pytest.raises(GraphResponseTooLarge):
+            await service.execute(ctx, "import_config" if imported else "set_source", data)
+        assert w.set_source("external:wide", {}, expected_version=0) == 1
+        old = snapshot(w.queries(), "initial")
+        with w.store._connect(write=True) as db:
+            db.execute(
+                "UPDATE sources SET version=2,config=?,enabled=0 WHERE provider='external:wide'",
+                (json.dumps(config),),
+            )
+        receipt = oversized_configuration(w, "source")
+        assert receipt["version"] == 2
+        oversized_configuration(w, "source", quarantine=receipt)
+        assert w.set_source("external:wide", {}, expected_version=0) == 3
+        with pytest.raises(RevisionConflict):
+            w.queries().diff(old, snapshot(w.queries(), "new"))
+    finally:
+        await service.aclose()

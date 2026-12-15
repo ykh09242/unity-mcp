@@ -1046,6 +1046,21 @@ class GraphStore:
             )
             return {"revision": revision, "edges": edges, "next_cursor": next_cursor}
 
+    @staticmethod
+    def _configuration_version(connection, kind, identity, expected):
+        if (
+            expected
+            or not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='graph_configuration_archive'"
+            ).fetchone()
+        ):
+            return expected + 1
+        # Archived grants cannot lend their versions to a later root or rule.
+        return connection.execute(
+            "SELECT COALESCE(max(version),0)+1 FROM graph_configuration_archive WHERE kind=? AND identity=?",
+            (kind, identity),
+        ).fetchone()[0]
+
     def set_source(
         self, provider: str, config: dict, *, expected_version: int, enabled: bool = True
     ) -> int:
@@ -1068,13 +1083,15 @@ class GraphStore:
         if old and old[1] == int(enabled) and old[2] is not None:
             if _effective_source_config(json.loads(old[2])) == effective:
                 return expected_version
-        version = expected_version + 1
+        version = self._configuration_version(connection, "source", provider, expected_version)
         values = (provider, version, int(enabled), _json(config))
         PageBudget().require(
             bounded_rows(
                 connection, "SELECT ? AS provider,? AS version,? AS enabled,? AS config", values
             ).fetchone()
         )
+        if not response_budget.configuration_fits(values[-1]):
+            raise GraphResponseTooLarge()
         connection.execute(
             "INSERT INTO sources VALUES (?,?,?,?) ON CONFLICT(provider) DO UPDATE SET version=excluded.version,enabled=excluded.enabled,config=excluded.config",
             values,
@@ -1267,13 +1284,15 @@ class GraphStore:
                     rule = json.loads(row[0])
                     if rule.get("enabled", True) and rule.get("call") == call:
                         raise InvalidGraphRequest("Duplicate enabled wrapper rule call")
-            version = expected_version + 1
+            version = self._configuration_version(connection, "rule", identity, expected_version)
             values = (identity, version, _json(payload))
             PageBudget().require(
                 bounded_rows(
                     connection, "SELECT ? AS id,? AS version,? AS payload", values
                 ).fetchone()
             )
+            if not response_budget.configuration_fits(values[-1]):
+                raise GraphResponseTooLarge()
             connection.execute(
                 "INSERT INTO rules VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload",
                 values,

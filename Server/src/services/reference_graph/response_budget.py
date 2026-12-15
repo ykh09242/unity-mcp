@@ -8,6 +8,7 @@ from models.response_limits import (
     MAX_RESPONSE_NODES,
     MAX_RESPONSE_RETAINED_BYTES,
     response_size,
+    bounded_json_text,
 )
 
 
@@ -40,6 +41,19 @@ def require_response(value: object) -> None:
         is None
     ):
         raise GraphResponseTooLarge()
+
+
+def configuration_fits(raw: str) -> bool:
+    # Leave nodes and depth for the response envelope, progress and source status.
+    return (
+        bounded_json_text(
+            raw,
+            max_bytes=MAX_PAGE_BYTES,
+            max_depth=MAX_RESPONSE_DEPTH - 16,
+            max_nodes=MAX_RESPONSE_NODES // 8,
+        )
+        is not None
+    )
 
 
 def row_cost_sql(columns) -> str:

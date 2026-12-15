@@ -18,7 +18,12 @@ from services.reference_graph.configuration import (
     require_fields,
 )
 from services.reference_graph.storage_budget import file_sizes
-from services.reference_graph.response_budget import PageBudget, bounded_rows, row_cost_sql
+from services.reference_graph.response_budget import (
+    PageBudget,
+    bounded_rows,
+    row_cost_sql,
+    configuration_fits,
+)
 
 
 def configuration(kind, value):
@@ -82,8 +87,9 @@ def oversized_configuration(workspace, kind: str, *, quarantine=None):
     store = workspace.store
     with store._connect(write=write, public_edit=write) as db:
         where = "provider GLOB 'external:*' AND " if source else ""
+        db.create_function("configuration_fits", 1, configuration_fits)
         row = db.execute(
-            f"SELECT rowid,version,{enabled},length(cast({key} AS BLOB)),length(cast({payload} AS BLOB)) FROM {table} WHERE {where}({row_cost_sql(columns)})>? ORDER BY rowid LIMIT 1",
+            f"SELECT rowid,version,{enabled},length(cast({key} AS BLOB)),length(cast({payload} AS BLOB)) FROM {table} WHERE {where}CASE WHEN ({row_cost_sql(columns)})>? THEN 1 ELSE NOT configuration_fits({payload}) END ORDER BY rowid LIMIT 1",
             (PageBudget().capacity,),
         ).fetchone()
         if row is None:
@@ -92,7 +98,12 @@ def oversized_configuration(workspace, kind: str, *, quarantine=None):
             return None
         rowid, version, active, key_size, value_size = row
         receipt = dict(
-            kind=kind, version=version, enabled=active, id_bytes=key_size, config_bytes=value_size
+            scope=store.scope.key,
+            kind=kind,
+            version=version,
+            enabled=active,
+            id_bytes=key_size,
+            config_bytes=value_size,
         )
         for column, field in ((key, "id_sha256"), (payload, "config_sha256")):
             digest = hashlib.sha256()
@@ -118,7 +129,10 @@ def oversized_configuration(workspace, kind: str, *, quarantine=None):
             )
             workspace.retire_source(db, rowid, by_rowid=True)
             store._bump(db)
-        else:
+        elif db.execute(
+            "SELECT COALESCE(json_extract(payload,'$.enabled'),1) FROM rules WHERE rowid=?",
+            (rowid,),
+        ).fetchone()[0]:
             store._invalidate_wrapper_analysis(db)
         db.execute(f"DELETE FROM {table} WHERE rowid=?", (rowid,))
         return receipt
