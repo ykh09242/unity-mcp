@@ -895,6 +895,16 @@ def test_full_receipt_ledger_keeps_scope_and_other_scopes_available(
             assert len(list(root.glob(".archive-restore-*.partial"))) == 1
             assert (root / maintenance.ARCHIVE_PENDING).exists()
             assert not source.exists()
+        scratch = next(root.glob(".archive-restore-*.partial"))
+        owned = scratch.read_bytes()
+        scratch.write_bytes(b"outside recovery data")
+        with pytest.raises(ValueError, match="partial"):
+            maintenance.archive_scope(
+                root, scope.key, destination, all_servers_stopped=True, apply=True
+            )
+        assert scratch.read_bytes() == b"outside recovery data"
+        assert (root / maintenance.ARCHIVE_PENDING).exists() and not source.exists()
+        scratch.write_bytes(owned)
     with pytest.raises(ValueError, match="available ledger space"):
         maintenance.archive_scope(
             root, scope.key, destination, all_servers_stopped=True, apply=True

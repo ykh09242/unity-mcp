@@ -547,6 +547,19 @@ def _verify_resume_destination(
                 _verify_partial(root / record["name"], partial)
 
 
+def _verified_scratch(root, destination, manifest, note):
+    path = _scratch(root, note)
+    if not _exact_file(path):
+        return False
+    # Recovery copies the missing originals in manifest order. Even when
+    # the ledger is writable again, never discard an unidentified partial.
+    for record in manifest["files"]:
+        if not _exact_file(root / record["name"]):
+            _verify_partial(destination / record["name"], path)
+            return True
+    raise ValueError("Unknown recovery partial; preserve the directory")
+
+
 def _restore_after_full(
     root: Path, destination: Path, manifest: dict, recovery: Path, note: dict | None
 ) -> None:
@@ -576,7 +589,7 @@ def _restore_after_full(
                 destination / record["name"], root / record["name"], record, temporary=temporary
             )
     finally:
-        if _exact_file(temporary):
+        if _verified_scratch(root, destination, manifest, note):
             temporary.unlink()
 
 
@@ -660,6 +673,8 @@ def archive_scope(
             raise ValueError("Archive recovery note conflicts with the pending archive")
         if destination.exists():
             _verify_resume_destination(root, destination, manifest, note, pending=pending.exists())
+        if resuming:
+            _verified_scratch(root, destination, manifest, note)
         if not apply:
             return {
                 **manifest["report"],
