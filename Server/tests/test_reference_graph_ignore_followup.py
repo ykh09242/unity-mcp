@@ -568,6 +568,14 @@ async def test_runtime_binding_pages_and_refresh_are_batched(setup, monkeypatch,
             )
             == 1
         )
+        query = next(
+            sql
+            for sql in queries
+            if "SELECT e.owner,e.provider,coalesce(r.payload,e.payload)" in sql
+        )
+        with connect() as db:
+            plan = [row[-1] for row in db.execute("EXPLAIN QUERY PLAN " + query)]
+        assert any(line.startswith("SEARCH e ") and "provider" in line for line in plan), plan
     finally:
         workspace.release("refresh")
 

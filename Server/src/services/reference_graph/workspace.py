@@ -700,7 +700,7 @@ class GraphWorkspace:
         connection.executemany("INSERT INTO graph_excluded_nodes VALUES (?,?)", excluded)
         if not runtime:
             connection.execute(
-                "INSERT OR IGNORE INTO graph_excluded_nodes SELECT e.owner,x.path FROM edges e JOIN sources s USING(provider) JOIN graph_excluded_nodes x ON x.id=e.target WHERE e.provider LIKE 'runtime:%' AND s.enabled=1"
+                "INSERT OR IGNORE INTO graph_excluded_nodes SELECT e.owner,x.path FROM sources s CROSS JOIN edges e USING(provider) JOIN graph_excluded_nodes x ON x.id=e.target WHERE s.provider GLOB 'runtime:*' AND s.enabled=1"
             )
         connection.execute("DELETE FROM nodes WHERE id IN (SELECT id FROM graph_excluded_nodes)")
         connection.execute(
@@ -740,12 +740,12 @@ class GraphWorkspace:
         try:
             cursor = connection.execute(
                 "SELECT e.owner,e.provider,coalesce(r.payload,e.payload) AS payload,c.published,x.id AS excluded_target,r.session "
-                "FROM edges e JOIN sources s USING(provider) "
+                "FROM sources s CROSS JOIN edges e USING(provider) "
                 "LEFT JOIN graph_runtime_events r ON r.session=substr(e.provider,9) "
                 "AND r.sequence=CAST(substr(e.owner,length(e.provider)+2) AS INTEGER) "
                 "LEFT JOIN evidence_context c ON r.session IS NULL AND c.owner=e.owner AND c.provider=e.provider "
                 "LEFT JOIN graph_excluded_nodes x ON x.id=e.target "
-                "WHERE e.provider LIKE 'runtime:%' AND s.enabled=1"
+                "WHERE s.provider GLOB 'runtime:*' AND s.enabled=1"
             )
             while batch := cursor.fetchmany(256):
                 excluded = []
@@ -780,7 +780,7 @@ class GraphWorkspace:
                 connection.executemany(
                     "INSERT OR IGNORE INTO runtime_admission_stage VALUES (?,?)", excluded
                 )
-            active = "SELECT o.owner FROM observations o JOIN sources s USING(provider) WHERE o.provider LIKE 'runtime:%' AND s.enabled=1"
+            active = "SELECT o.owner FROM sources s CROSS JOIN observations o USING(provider) WHERE s.provider GLOB 'runtime:*' AND s.enabled=1"
             old = "SELECT x.id FROM graph_excluded_nodes x WHERE x.id IN (" + active + ")"
             changed = (
                 connection.execute(
@@ -802,7 +802,7 @@ class GraphWorkspace:
                 "DELETE FROM nodes WHERE id IN (SELECT id FROM runtime_admission_stage)"
             )
             connection.execute(
-                "INSERT OR IGNORE INTO nodes SELECT o.owner,COALESCE(json_extract(c.published,'$.path'),''),'runtime_observation',1 FROM observations o JOIN sources s USING(provider) LEFT JOIN evidence_context c USING(owner,provider) WHERE o.provider LIKE 'runtime:%' AND s.enabled=1 AND NOT EXISTS (SELECT 1 FROM graph_excluded_nodes x WHERE x.id=o.owner)"
+                "INSERT OR IGNORE INTO nodes SELECT o.owner,COALESCE(json_extract(c.published,'$.path'),''),'runtime_observation',1 FROM sources s CROSS JOIN observations o USING(provider) LEFT JOIN evidence_context c USING(owner,provider) WHERE s.provider GLOB 'runtime:*' AND s.enabled=1 AND NOT EXISTS (SELECT 1 FROM graph_excluded_nodes x WHERE x.id=o.owner)"
             )
             # Old snapshots may predate the policy fence. Only enabled captures in
             # this pass can still expose their evidence, even before reclamation.
