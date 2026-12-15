@@ -18,6 +18,9 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
     internal static class SceneStructurePlans
     {
         private const int MaxNodes = 10000;
+
+        // Keep both public arrays under the response envelope even for repeated subtree moves.
+        private const int MaxAffectedIds = 131072;
         private const double Lifetime = 600;
         private static readonly Dictionary<string, Plan> Previews = new Dictionary<string, Plan>(StringComparer.Ordinal);
 
@@ -27,6 +30,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
             internal Scene Scene;
             internal string Hash;
             internal JArray Operations;
+            internal List<string[]> Affected;
             internal Dictionary<string, string> Parents;
             internal string UndoName;
             internal double ExpiresAt;
@@ -45,6 +49,9 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                 .ToDictionary(node => Key(node.gameObject), node => node.parent == null ? null : Key(node.parent.gameObject), StringComparer.Ordinal);
             string rootKey = Key(root);
             var prepared = new JArray();
+            var affected = new List<string[]>();
+            var latest = new Dictionary<string, string[]>(StringComparer.Ordinal);
+            int remaining = MaxAffectedIds;
             var allocated = new HashSet<string>(StringComparer.Ordinal);
             foreach (JToken entry in operations)
             {
@@ -52,6 +59,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                     throw new ArgumentException("Every structural operation must be an object.");
                 string op = Text(operation, "op");
                 var item = (JObject)operation.DeepClone();
+                string[] ids;
                 string target;
                 switch (op)
                 {
@@ -67,7 +75,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                         if (parents.Count >= MaxNodes)
                             throw new ArgumentException($"Structural scope may contain at most {MaxNodes} objects.");
                         parents.Add(target, createParent);
-                        item["affected_ids"] = new JArray(target);
+                        ids = new[] { target };
                         break;
                     case "delete":
                         Keys(operation, "op", "target");
@@ -75,7 +83,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                         if (target == rootKey)
                             throw new ArgumentException("The structural scope root cannot be deleted.");
                         string[] removed = parents.Keys.Where(key => DescendsFrom(key, target, parents)).ToArray();
-                        item["affected_ids"] = new JArray(removed);
+                        ids = removed;
                         foreach (string key in removed)
                             parents.Remove(key);
                         break;
@@ -85,17 +93,24 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                         string parent = Reference(operation, "parent", parents);
                         if (target == rootKey || DescendsFrom(parent, target, parents))
                             throw new ArgumentException("Cannot reparent the scope root or create a hierarchy cycle.");
-                        item["affected_ids"] = new JArray(parents.Keys.Where(key => DescendsFrom(key, target, parents)));
+                        ids = parents.Keys.Where(key => DescendsFrom(key, target, parents)).Take(remaining + 1).ToArray();
+                        if (latest.TryGetValue(target, out var previous) && previous.SequenceEqual(ids))
+                            ids = previous;
+                        else
+                            latest[target] = ids;
                         parents[target] = parent;
                         break;
                     default:
                         throw new ArgumentException("Structural operations support create, delete and reparent only.");
                 }
+                if (ids.Length > remaining)
+                    throw new ArgumentException($"Structural preview exceeds {MaxAffectedIds} affected IDs. Split the operations.");
+                remaining -= ids.Length;
+                affected.Add(ids);
                 item["index"] = prepared.Count;
                 prepared.Add(item);
             }
-            foreach (string expired in Previews.Where(pair => pair.Value.ExpiresAt <= EditorApplication.timeSinceStartup).Select(pair => pair.Key).ToArray())
-                Previews.Remove(expired);
+            Prune(EditorApplication.timeSinceStartup);
             if (Previews.Count >= 32)
                 throw new ArgumentException("Structural preview capacity reached; wait for expiry.");
             // An apply that names no Undo group keeps the one chosen at preview, so check it now.
@@ -103,6 +118,8 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
             if (previewUndoName?.Length > 80)
                 throw new ArgumentException("undo_name must contain 1-80 characters.");
             string token = Guid.NewGuid().ToString("N");
+            var preview = Describe(prepared, affected);
+            ManageSceneEdits.WatchPreviews();
             Previews.Add(
                 token,
                 new Plan
@@ -111,6 +128,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                     Scene = root.scene,
                     Hash = hash,
                     Operations = prepared,
+                    Affected = affected,
                     Parents = parents,
                     UndoName = previewUndoName,
                     ExpiresAt = EditorApplication.timeSinceStartup + Lifetime,
@@ -124,12 +142,32 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                     expires_in_seconds = Lifetime,
                     hierarchy_hash = hash,
                     scope_id = root.GetInstanceIDCompat(),
-                    operations = prepared,
-                    impact = prepared.DeepClone(),
+                    operations = preview,
+                    impact = preview,
                     atomicity = "recorded_plain_scene_hierarchy",
                     reparent_transform = "preserve_local",
                 }
             );
+        }
+
+        private static JArray Describe(JArray operations, List<string[]> affected)
+        {
+            var rows = (JArray)operations.DeepClone();
+            for (int i = 0; i < rows.Count; i++)
+                rows[i]["affected_ids"] = new JArray(affected[i]);
+            return rows;
+        }
+
+        internal static bool Prune(double now, Scene? closed = null)
+        {
+            foreach (
+                var key in Previews
+                    .Where(p => p.Value.ExpiresAt <= now || p.Value.Root == null || (closed.HasValue && p.Value.Scene == closed.Value))
+                    .Select(p => p.Key)
+                    .ToArray()
+            )
+                Previews.Remove(key);
+            return Previews.Count > 0;
         }
 
         internal static object Apply(JObject request)
@@ -199,7 +237,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                     {
                         undo_name = undoName,
                         undo_group = group,
-                        operations = plan.Operations,
+                        operations = Describe(plan.Operations, plan.Affected),
                         temporary_ids = temporary,
                         atomicity = "recorded_plain_scene_hierarchy",
                     }

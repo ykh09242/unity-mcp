@@ -154,15 +154,49 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static object Preview(Plan plan)
+        private static double nextSweep;
+
+        internal static void WatchPreviews()
+        {
+            EditorApplication.update -= SweepPreviews;
+            EditorApplication.update += SweepPreviews;
+            EditorSceneManager.sceneClosed -= OnSceneClosed;
+            EditorSceneManager.sceneClosed += OnSceneClosed;
+        }
+
+        private static void OnSceneClosed(Scene scene) => PrunePreviews(EditorApplication.timeSinceStartup, scene);
+
+        private static void SweepPreviews()
+        {
+            double now = EditorApplication.timeSinceStartup;
+            if (now < nextSweep)
+                return;
+            nextSweep = now + 2;
+            PrunePreviews(now, null);
+        }
+
+        private static void PrunePreviews(double now, Scene? closed)
         {
             foreach (
-                string expired in Previews.Where(entry => entry.Value.ExpiresAt <= EditorApplication.timeSinceStartup).Select(entry => entry.Key).ToArray()
+                var key in Previews
+                    .Where(p => p.Value.ExpiresAt <= now || (closed.HasValue && p.Value.Edits.Any(e => e.Scene == closed.Value)))
+                    .Select(p => p.Key)
+                    .ToArray()
             )
-                Previews.Remove(expired);
+                Previews.Remove(key);
+            if (SceneStructurePlans.Prune(now, closed) || Previews.Count != 0)
+                return;
+            EditorApplication.update -= SweepPreviews;
+            EditorSceneManager.sceneClosed -= OnSceneClosed;
+        }
+
+        private static object Preview(Plan plan)
+        {
+            PrunePreviews(EditorApplication.timeSinceStartup, null);
             if (Previews.Count >= MaxPreviews)
                 throw new ArgumentException("Preview capacity reached. Apply a preview or wait for expiry.");
             string token = Guid.NewGuid().ToString("N");
+            WatchPreviews();
             Previews.Add(token, plan);
             return new SuccessResponse(
                 "Preview prepared; no scene values were changed.",

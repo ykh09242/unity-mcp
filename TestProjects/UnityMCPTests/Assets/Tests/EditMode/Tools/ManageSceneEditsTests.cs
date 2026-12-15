@@ -356,6 +356,123 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual(Vector3.zero, go.transform.localPosition);
         }
 
+        [TestCase(128, 1)]
+        [TestCase(128, 64)]
+        [TestCase(1024, 128)]
+        [TestCase(1024, 64)]
+        public void RepeatedMovesRetainCompactInstructions(int leaves, int changes)
+        {
+            GameObject root = Create("parent");
+            GameObject parent = Create("parentB");
+            parent.transform.SetParent(root.transform, false);
+            GameObject group = Create("group");
+            group.transform.SetParent(root.transform, false);
+            for (int i = 0; i < leaves; i++)
+                Create("leaf" + i).transform.SetParent(group.transform, false);
+            var ops = new JArray();
+            for (int i = 0; i < changes; i++)
+                ops.Add(
+                    new JObject
+                    {
+                        ["op"] = "reparent",
+                        ["target"] = group.GetInstanceIDCompat(),
+                        ["parent"] = (i % 2 == 0 ? parent : root).GetInstanceIDCompat(),
+                    }
+                );
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var res = Send(
+                new JObject
+                {
+                    ["action"] = "preview_structure",
+                    ["target"] = root.GetInstanceIDCompat(),
+                    ["operations"] = ops,
+                }
+            );
+            var time = watch.ElapsedMilliseconds;
+            if ((leaves + 1) * changes > 131072)
+            {
+                Assert.IsFalse((bool)res["success"]);
+                StringAssert.Contains("131072", res.ToString());
+                Assert.AreSame(root.transform, group.transform.parent);
+                return;
+            }
+            var token = Token(res);
+            var cache = (IDictionary)
+                typeof(ManageSceneEdits)
+                    .Assembly.GetType("MCPForUnity.Editor.Tools.SceneEdits.SceneStructurePlans")
+                    .GetField("Previews", BindingFlags.Static | BindingFlags.NonPublic)
+                    .GetValue(null);
+            var plan = cache[token];
+            var stored = (JArray)plan.GetType().GetField("Operations", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(plan);
+            var affected = (List<string[]>)plan.GetType().GetField("Affected", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(plan);
+            Assert.AreEqual(changes, affected.Count);
+            foreach (var ids in affected)
+                Assert.AreSame(affected[0], ids);
+            Assert.IsNull(stored[0]["affected_ids"]);
+            Assert.IsTrue(JToken.DeepEquals(res["data"]["operations"], res["data"]["impact"]));
+            Assert.AreEqual(leaves + 1, ((JArray)res["data"]["operations"][0]["affected_ids"]).Count);
+            TestContext.Out.WriteLine("preview_ms=" + time + " retained_command_chars=" + stored.ToString(Newtonsoft.Json.Formatting.None).Length);
+            Assert.IsTrue((bool)Send(new JObject { ["action"] = "apply_structure", ["preview_id"] = token })["success"]);
+        }
+
+        [Test]
+        public void SceneCloseRetiresBothPreviewKindsAndFreesCapacity()
+        {
+            var active = SceneManager.GetActiveScene();
+            var folder = "McpPreview_" + Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets", folder);
+            prefabFolder = "Assets/" + folder;
+            Assert.IsTrue(EditorSceneManager.SaveScene(active, prefabFolder + "/" + active.name + ".unity"));
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            string edit = null;
+            var cache = (IDictionary)
+                typeof(ManageSceneEdits)
+                    .Assembly.GetType("MCPForUnity.Editor.Tools.SceneEdits.SceneStructurePlans")
+                    .GetField("Previews", BindingFlags.Static | BindingFlags.NonPublic)
+                    .GetValue(null);
+            try
+            {
+                SceneManager.SetActiveScene(scene);
+                var root = new GameObject("temporary");
+                edit = Token(Preview(Edit(root, "localScale", new JArray(3, 3, 3))));
+                var request = new JObject
+                {
+                    ["action"] = "preview_structure",
+                    ["target"] = root.GetInstanceIDCompat(),
+                    ["operations"] = new JArray(
+                        new JObject
+                        {
+                            ["op"] = "create",
+                            ["parent"] = root.GetInstanceIDCompat(),
+                            ["temp_id"] = "$copy",
+                            ["name"] = "copy",
+                        }
+                    ),
+                };
+                for (int i = 0; i < 32; i++)
+                    Assert.IsNotEmpty(Token(Send(request)));
+                Assert.AreEqual(32, cache.Count);
+                StringAssert.Contains("capacity", Send(request).ToString());
+            }
+            finally
+            {
+                SceneManager.SetActiveScene(active);
+                EditorSceneManager.CloseScene(scene, true);
+            }
+            Assert.IsFalse(Cache().Contains(edit));
+            Assert.AreEqual(0, cache.Count);
+        }
+
+        [Test]
+        public void ExpiredIdlePreviewIsReclaimedWithoutAnotherCommand()
+        {
+            string token = Token(Preview(Edit(Create("expiry"), "localScale", new JArray(2, 2, 2))));
+            typeof(ManageSceneEdits)
+                .GetMethod("PrunePreviews", BindingFlags.Static | BindingFlags.NonPublic)
+                .Invoke(null, new object[] { double.MaxValue, null });
+            Assert.IsFalse(Cache().Contains(token));
+        }
+
         [Test]
         public void StructuralPlanSupportsLargeScopeAndHundredsOfOperations()
         {
