@@ -22,6 +22,33 @@ from utils.source_lines import source_line_locations
 logger = logging.getLogger("mcp-for-unity-server")
 
 
+def _search_page(pattern, contents, flags, offset, max_results, budget):
+    selected, total = bounded_regex.find_matches(
+        pattern, contents, flags, budget=budget, window=(offset, max_results)
+    )
+    locations = source_line_locations(contents, (m.start() for m in selected))
+    budget.check()
+    excerpts = {
+        line.start: contents[line.start : line.end].strip()[:2000]
+        for line in set(locations.values())
+    }
+    results = []
+    for match in selected:
+        budget.check()
+        start, end = match.span()
+        line = locations[start]
+        results.append(
+            {
+                "line": line.number,
+                "content": excerpts[line.start],
+                "match": contents[start : min(end, start + 2000)],
+                "start": start,
+                "end": end,
+            }
+        )
+    return results, total
+
+
 def _cursor_position(cursor: str | None) -> tuple[str | None, int]:
     """Parse only bounded match ordinals; positions are not character offsets."""
     if cursor is None:
@@ -153,54 +180,35 @@ async def find_in_file(
                 "code": "stale_search_cursor",
                 "message": "Source or search options changed; restart the search.",
             }
-        found = await bounded_regex.run_work(
+        results, total = await bounded_regex.run_work(
             budget,
             partial(
                 copy_context().run,
-                bounded_regex.find_matches,
+                _search_page,
                 pattern,
                 contents,
                 flags,
-                budget=budget,
+                offset,
+                max_results,
+                budget,
             ),
         )
     except (ValueError, TimeoutError, bounded_regex.regex.error) as e:
         return {"success": False, "message": f"Regex search rejected: {e}"}
 
-    if cursor is not None and offset >= len(found):
+    if cursor is not None and offset >= total:
         return {
             "success": False,
             "code": "stale_search_cursor",
             "message": "Search cursor is outside the result set; restart the search.",
         }
-    selected = found[offset : offset + max_results]
-    locations = source_line_locations(contents, (match.start() for match in selected))
-    excerpts = {
-        line.start: contents[line.start : line.end].strip()[:2000]
-        for line in set(locations.values())
-    }
-
-    results = []
-    for m in selected:
-        start_idx = m.start()
-        line = locations[start_idx]
-        results.append(
-            {
-                "line": line.number,
-                "content": excerpts[line.start],
-                "match": m.group(0)[:2000],
-                "start": start_idx,
-                "end": m.end(),
-            }
-        )
-
     page = {
         "matches": results,
         "count": len(results),
-        "total_matches": len(found),
+        "total_matches": total,
         "sha256": data.get("sha256"),
         "bytes_sha256": data.get("bytes_sha256"),
     }
-    if offset + len(results) < len(found):
+    if offset + len(results) < total:
         page["next_cursor"] = f"fif1:{fingerprint}:{offset + len(results)}"
     return {"success": True, "data": page}

@@ -550,3 +550,50 @@ async def test_already_completed_worker_preserves_result_and_releases_once(monke
         with pytest.raises(expected):
             await selection._run_regex_work(budget, work)
     assert await selection._run_regex_work(bounded_regex.WorkBudget(), lambda: "reused") == "reused"
+
+
+@pytest.mark.asyncio
+async def test_search_keeps_only_the_requested_window_and_formats_it_on_the_worker(
+    routing, monkeypatch
+):
+    import threading
+
+    main = threading.get_ident()
+    original = search.source_line_locations
+    calls = []
+
+    def inspect(contents, offsets):
+        offsets = list(offsets)
+        calls.append((threading.get_ident(), offsets))
+        return original(contents, offsets)
+
+    monkeypatch.setattr(search, "source_line_locations", inspect)
+    routing.source = "x\r\n" * 9000
+    first = await search.find_in_file(None, "Assets/Test.cs", "x", max_results=1)
+    second = await search.find_in_file(
+        None, "Assets/Test.cs", "x", max_results=1, cursor=first["data"]["next_cursor"]
+    )
+    assert second["data"]["matches"][0]["line"] == 2
+    assert second["data"]["total_matches"] == 9000
+    assert [pos for thread, pos in calls if thread != main] == [[0], [3]]
+    matches, total = bounded_regex.find_matches("x", routing.source, window=(8999, 1))
+    assert len(matches) == 1 and total == 9000 and matches[0].start() == 3 * 8999
+
+
+def test_source_line_locations_match_every_mixed_newline_boundary():
+    import re
+
+    source = "\r\n\rx\n\nα\r\nxyz\r"
+    for step in (1, 2, 3, 7):
+        selected = range(len(source), -1, -step)
+        result = search.source_line_locations(source, selected)
+        for offset in selected:
+            start, number, end = 0, 1, len(source)
+            for m in re.finditer(r"\r\n|[\r\n]", source):
+                if m.end() > offset:
+                    end = m.start()
+                    break
+                number += 1
+                start = m.end()
+            line = result[offset]
+            assert (line.start, line.end, line.number) == (start, end, number)

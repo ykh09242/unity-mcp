@@ -164,16 +164,29 @@ def find_matches(
     *,
     budget: WorkBudget | None = None,
     truncate: bool = False,
+    window: tuple[int, int] | None = None,
 ):
-    """Collect bounded matches; truncation returns at most limit plus one sentinel."""
+    """Return bounded matches or a selected window and the exact full count."""
     budget = budget or WorkBudget()
     budget.consume(len(text) + len(pattern))
     compiled = _compile(pattern, text, flags)
-    matches = list(islice(compiled.finditer(text, timeout=budget.timeout()), limit + 1))
-    budget.consume(len(matches))
-    if len(matches) > limit and not truncate:
+    iterator = islice(compiled.finditer(text, timeout=budget.timeout()), limit + 1)
+    if window is None:
+        matches = list(iterator)
+        total = len(matches)
+    else:
+        start, size = window
+        total = 0
+        matches = []
+        for total, match in enumerate(iterator, 1):
+            if start < total <= start + size:
+                matches.append(match)
+            if total % 1024 == 0:
+                budget.check()
+    budget.consume(total)
+    if total > limit and not truncate:
         raise ValueError(f"Regex exceeds the {limit} match limit; use a narrower pattern")
-    return matches
+    return matches if window is None else (matches, total)
 
 
 def search(pattern: str, text: str, flags: int = 0, *, budget: WorkBudget | None = None):
