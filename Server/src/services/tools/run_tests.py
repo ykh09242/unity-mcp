@@ -656,7 +656,11 @@ async def run_tests(
         deadline=admission_deadline,
         refresh_policy="if_needed" if refresh_if_dirty else "never",
     )
-    legacy_optional = not require_source_freshness and freshness.reason == "unsupported"
+    legacy_optional = (
+        not require_source_freshness
+        and freshness.status == "unavailable"
+        and freshness.reason == "unsupported"
+    )
     if freshness.status != "observed_current" and not legacy_optional:
         return MCPResponse(
             success=False,

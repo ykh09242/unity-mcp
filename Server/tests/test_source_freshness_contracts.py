@@ -31,6 +31,13 @@ def current():
     }
 
 
+def test_success_requires_a_positive_native_compilation_generation():
+    assert (
+        parse_freshness({**current(), "reason": "", "compile_generation": 0}).reason
+        == "invalid_evidence"
+    )
+
+
 def test_complete_evidence_is_preserved():
     evidence = current()
     evidence["coverage"]["input_bytes"] = SOURCE_BYTE_LIMIT

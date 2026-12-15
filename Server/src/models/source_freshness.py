@@ -77,7 +77,8 @@ class SourceFreshness(BaseModel):
     @model_validator(mode="after")
     def consistent_current(self):
         if self.status == "observed_current" and (
-            not all(
+            self.reason not in ("", "compile_and_load_observed")
+            or not all(
                 (
                     self.project_id,
                     self.session_id,
@@ -88,6 +89,7 @@ class SourceFreshness(BaseModel):
                 )
             )
             or self.compile_generation is None
+            or self.compile_generation < 1
             or self.observed_at_unix_ms is None
             or not self.coverage.complete
             or self.coverage.reasons

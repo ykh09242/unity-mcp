@@ -205,6 +205,16 @@ async def test_unrecognized_legacy_evidence_cannot_grant_optional_start(
         {"status": "error", "result": {"success": True, "data": {}}},
         {"status": "success", "result": {"error": "probe refused", "data": {}}},
         {"status": "success", "result": {"success": False, "status": "success", "data": {}}},
+        {
+            "status": "success",
+            "source_freshness": {"status": "compile_failed"},
+            "result": {"success": True, "data": {}},
+        },
+        {
+            "success": True,
+            "data": {},
+            "result": {"success": True, "source_freshness": {"status": "compile_failed"}},
+        },
     ],
 )
 async def test_optional_mcp_start_checks_both_wire_envelopes(monkeypatch, probe):
@@ -319,3 +329,58 @@ async def test_pre_dispatch_refusal_does_not_claim_a_compile_id(transport, monke
     assert result.compile_id is None and result.requested_compile_id is None
     assert refusal.call_count == int(not denied)
     assert transport.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,reason",
+    [
+        ("compile_failed", None),
+        ("compile_failed", "unsupported"),
+        ("unavailable", None),
+        ("unavailable", "unsupported"),
+        ("observed_current", "compiler_errors"),
+        ("observed_current", "unsupported"),
+        (None, None),
+    ],
+)
+async def test_optional_start_only_accepts_absent_legacy_evidence(
+    transport, monkeypatch, status, reason
+):
+    from services.tools import run_tests as starts
+
+    evidence = current()
+    evidence["status"] = status
+    if reason is None:
+        evidence.pop("reason", None)
+    else:
+        evidence["reason"] = reason
+    transport.return_value = {
+        "success": True,
+        "data": {},
+        "source_freshness": evidence if status else None,
+    }
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
+    result = await starts.run_tests(
+        object(), refresh_if_dirty=False, require_source_freshness=False
+    )
+    assert [call.args[2] for call in transport.await_args_list] == ["get_compile_job"]
+    assert result.error == "source_freshness_required"
+
+
+@pytest.mark.asyncio
+async def test_editor_empty_success_reason_dispatches_the_proven_source(transport, monkeypatch):
+    from services.tools import run_tests as starts
+
+    evidence = {**current(), "reason": ""}
+    transport.side_effect = [
+        {"success": True, "source_freshness": evidence},
+        {"success": True, "data": {"job_id": "fresh", "status": "running"}},
+    ]
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
+    result = await starts.run_tests(object(), refresh_if_dirty=False)
+    assert result.success
+    assert [call.args[2] for call in transport.await_args_list] == ["get_compile_job", "run_tests"]
+    assert transport.await_args_list[-1].args[3]["source_token"] == evidence["source_token"]

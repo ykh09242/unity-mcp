@@ -121,13 +121,22 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
             # A disconnected observer does not authorize another compilation.
             return unavailable("observation_unavailable")
         reply = normalize_capability_probe(reply)
-        if (
-            reply.get("success") is not True
-            or reply.get("source_freshness") is None
-            and not legacy_test_capability(reply.get("data"), compile_id)
-        ):
+        if reply.get("success") is not True:
             return unavailable("observation_unavailable")
-        evidence = parse_freshness(reply.get("source_freshness"))
+        if "source_freshness" not in reply:
+            if not legacy_test_capability(reply.get("data"), compile_id):
+                return unavailable("observation_unavailable")
+            evidence = parse_freshness(None)
+        else:
+            raw = reply["source_freshness"]
+            # Only a missing capability on a recognized old peer may opt out.
+            # A model default or a current peer cannot assert that exemption.
+            if raw is None or (
+                isinstance(raw, dict)
+                and ("reason" not in raw or raw.get("reason") == "unsupported")
+            ):
+                return unavailable("invalid_evidence")
+            evidence = parse_freshness(raw)
         if compiled:
             evidence = evidence.model_copy(update={"requested_compile_id": compile_id})
         pair = (evidence.project_id, evidence.session_id)

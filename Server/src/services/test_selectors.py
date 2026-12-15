@@ -114,7 +114,20 @@ def _normalize_completed_probe(reply, error):
 
 
 def normalize_capability_probe(reply):
-    return _normalize_completed_probe(reply, "invalid_test_capability_response")
+    error = "invalid_test_capability_response"
+    normalized = _normalize_completed_probe(reply, error)
+    if normalized.get("success") is True:
+        for envelope in (reply, reply.get("result")):
+            if (
+                isinstance(envelope, dict)
+                and "source_freshness" in envelope
+                and (
+                    "source_freshness" not in normalized
+                    or envelope["source_freshness"] != normalized["source_freshness"]
+                )
+            ):
+                return {"success": False, "error": error}
+    return normalized
 
 
 def normalize_job_probe(reply):
@@ -164,7 +177,9 @@ async def bind_supported_test_start(params, dispatch):
         raise TestCapabilityUnavailable()
     evidence = metadata.get("source_freshness")
     if evidence is None:
-        if legacy_test_capability(metadata.get("data"), compile_id):
+        if "source_freshness" not in metadata and legacy_test_capability(
+            metadata.get("data"), compile_id
+        ):
             return params
         raise TestCapabilityUnavailable()
     if not isinstance(evidence, dict) or evidence.get("status") not in (
