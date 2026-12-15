@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -152,11 +153,28 @@ async def _update_job_nudge(
     data: dict[str, Any],
     *,
     wait: bool,
+    deadline: float | None = None,
     observation_order: int | None = None,
 ) -> None:
     """Share a bounded, monotonic no-progress budget across every poll of a job."""
     global _active_nudge_task
     if config.http_remote_hosted or not unity_instance:
+        return
+    if type(job_id) is not str or len(job_id) > 1024 or not isinstance(data, dict):
+        return
+    progress = data.get("progress")
+    if progress is None:
+        progress = {}
+    if not isinstance(progress, dict) or any(
+        progress.get(key) is not None and type(progress[key]) is not bool
+        for key in ("editor_is_focused", "run_in_background")
+    ):
+        return
+    try:
+        TestJobProgress.model_validate(progress)
+    except ValueError:
+        # The public response validator reports the malformed payload.
+        # It cannot reserve a nudge or establish a terminal tombstone.
         return
     if observation_order is None:
         observation_order = next(_poll_observation_order)
@@ -184,7 +202,6 @@ async def _update_job_nudge(
         return
     if native_test_settlement(data).requires_inspection:
         return
-    progress = data.setdefault("progress", {}) or {}
     data["progress"] = progress
     if key in _terminal_nudge_jobs:
         progress["focus_nudge_status"] = "terminal_already_observed"
@@ -206,7 +223,7 @@ async def _update_job_nudge(
         ("test_started", progress.get("current_test_started_unix_ms")),
         ("test_finished", progress.get("last_finished_unix_ms")),
     ):
-        if isinstance(value, int) and not isinstance(value, bool) and value > getattr(state, attr):
+        if type(value) is int and getattr(state, attr) < value <= 2**63 - 1:
             setattr(state, attr, value)
             advanced = True
     if advanced:
@@ -217,7 +234,7 @@ async def _update_job_nudge(
     if observation_order > state.latest_observation:
         state.latest_observation = observation_order
         state.run_in_background = progress.get("run_in_background") is True
-        state.editor_is_focused = progress.get("editor_is_focused", True)
+        state.editor_is_focused = progress.get("editor_is_focused") is not False
     progress["focus_nudge_attempts"] = state.attempts
     progress["focus_nudge_limit"] = _MAX_JOB_NUDGES
     if focus_nudge._is_disabled():
@@ -286,7 +303,11 @@ async def _update_job_nudge(
     receipt = execution_owner.get()
     receipt_pin = receipt.acquire_worker() if receipt is not None else None
     try:
-        task = asyncio.create_task(perform_nudge())
+        background = contextvars.Context()
+        if deadline is not None:
+            remaining = deadline - asyncio.get_running_loop().time()
+            background.run(focus_nudge.wait_deadline.set, time.monotonic() + remaining)
+        task = asyncio.create_task(perform_nudge(), context=background)
     except BaseException:
         if receipt_pin is not None:
             receipt_pin.close()
@@ -307,12 +328,20 @@ async def _update_job_nudge(
         if not done.cancelled() and done.exception() is not None:
             logger.warning("Test job focus nudge failed: %s", done.exception())
 
-    task.add_done_callback(finish)
+    task.add_done_callback(finish, context=contextvars.Context())
     if wait:
-        # Another poll may cancel the child after observing terminal status.
-        # Child cancellation must not cancel this request; caller cancellation
-        # still propagates through gather and cancels the nudge for focus restore.
-        await asyncio.gather(task, return_exceptions=True)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # A terminal observation can cancel only the helper. A timeout or
+            # request cancellation retires it without waiting beyond the poll
+            # deadline for a running desktop process and its guarded restore.
+            if asyncio.current_task().cancelling():
+                task.cancel()
+                raise
+        except Exception:
+            # finish() observes and reports failures.
+            pass
 
 
 class RunTestsSummary(BaseModel):

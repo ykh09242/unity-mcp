@@ -777,3 +777,81 @@ async def test_pending_cleanup_returns_results_and_guidance_at_budget(job_transp
     assert "get_test_job" in response.message
     assert response.data.result_page["items"][0]["message"] == "original failure"
     assert job_transport.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [0, 1])
+async def test_invalid_focus_progress_cannot_pollute_nudge_cache(job_transport, monkeypatch, wait):
+    monkeypatch.setattr(jobs.focus_nudge, "_is_disabled", lambda: True)
+    job_transport.return_value["data"]["progress"]["editor_is_focused"] = TrackedPayload(
+        blob="x" * 100000
+    )
+    with pytest.raises(ValueError):
+        await jobs.get_test_job(AsyncMock(), "job", wait_timeout=wait)
+    assert not jobs._nudge_states
+
+
+@pytest.mark.asyncio
+async def test_focus_processes_do_not_block_timers_or_wait_deadline(job_transport, monkeypatch):
+    import time
+    import json
+
+    focus = jobs.focus_nudge
+    monkeypatch.setattr(jobs, "should_nudge", lambda **kw: True)
+    monkeypatch.setattr(jobs, "_get_unity_project_path", AsyncMock(return_value=r"C:\Project"))
+    monkeypatch.setattr(focus, "_is_available", lambda: True)
+    monkeypatch.setattr(focus, "platform", SimpleNamespace(system=lambda: "Windows"))
+    calls = []
+    loop_thread = threading.get_ident()
+
+    def run(*args, **kwargs):
+        calls.append((threading.get_ident(), kwargs["timeout"]))
+        time.sleep(0.4)
+        out = [
+            {"name": "Original", "window_handle": 123},
+            [{"ProcessId": 42, "Arguments": ["Unity.exe", "-projectPath", r"C:\Project"]}],
+            {},
+            {},
+        ]
+        return SimpleNamespace(
+            stdout=json.dumps(out[min(len(calls), 4) - 1]), returncode=0, stderr=""
+        )
+
+    monkeypatch.setattr(focus, "subprocess", SimpleNamespace(run=run))
+    start = time.monotonic()
+
+    async def tick():
+        await asyncio.sleep(0.05)
+        return time.monotonic() - start
+
+    timer = asyncio.create_task(tick())
+    try:
+        result = await jobs.get_test_job(AsyncMock(), "job", wait_timeout=1)
+        elapsed = time.monotonic() - start
+        assert result.success and calls
+        assert all(owner != loop_thread for owner, _ in calls)
+        assert calls[0][1] <= 1.01
+        assert await timer < 0.5
+        assert elapsed < 1.5
+    finally:
+        await asyncio.gather(*jobs._background_tasks, timer, return_exceptions=True)
+    assert not focus._nudge_in_flight
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["running", "succeeded"])
+async def test_invalid_completion_count_cannot_reserve_or_retire_focus(
+    job_transport, monkeypatch, status
+):
+    monkeypatch.setattr(jobs, "should_nudge", lambda **_: True)
+    project = AsyncMock(return_value="Project")
+    monkeypatch.setattr(jobs, "_get_unity_project_path", project)
+    await jobs._update_job_nudge(
+        "Project@a",
+        None,
+        "job",
+        {"status": status, "progress": {"completed": {}, "editor_is_focused": False}},
+        wait=False,
+    )
+    assert not jobs._nudge_states and not jobs._terminal_nudge_jobs
+    project.assert_not_awaited()

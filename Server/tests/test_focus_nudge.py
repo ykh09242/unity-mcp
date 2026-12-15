@@ -707,3 +707,93 @@ class TestWindowsFocusRestore:
 
         assert focus.call_args_list[-1].args == ("Original title", None, 123456)
         assert focus.call_count == 2
+
+
+def test_desktop_attempt_guards_both_foreground_transitions(monkeypatch):
+    from threading import Event
+
+    attempt = focus_nudge._Attempt(
+        Event(), focus_nudge._FrontmostAppInfo(name="Browser", window_handle=123)
+    )
+    token = focus_nudge._attempt.set(attempt)
+    try:
+        monkeypatch.setattr(focus_nudge, "_find_unity_pid_by_project_path_windows", lambda _: 456)
+        with patch(
+            "utils.focus_nudge.subprocess.run", return_value=subprocess.CompletedProcess([], 0)
+        ) as run:
+            assert focus_nudge._focus_app_windows("Unity", r"C:\Project")
+            assert "GetForegroundWindow() -ne [IntPtr]123" in run.call_args.args[0][-1]
+            attempt.restoring = True
+            assert focus_nudge._focus_app_windows("Browser", window_handle=123)
+            guard = run.call_args.args[0][-1]
+            assert "Get-Process -Id 456" in guard and "GetForegroundWindow() -ne $owned" in guard
+    finally:
+        focus_nudge._attempt.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_user_activated_another_linux_window_is_preserved(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout="42" if args[1] == "search" else "88")
+
+    monkeypatch.setattr(focus_nudge, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setattr(focus_nudge, "platform", SimpleNamespace(system=lambda: "Linux"))
+    monkeypatch.setattr(focus_nudge, "_is_available", lambda: True)
+    monkeypatch.setattr(focus_nudge, "_is_disabled", lambda: False)
+    with patch("utils.focus_nudge.asyncio.sleep", new_callable=AsyncMock):
+        assert await nudge_unity_focus(force=True)
+    assert [cmd[-1] for cmd in calls if cmd[1] == "windowactivate"] == ["42"]
+
+
+def test_refused_activation_cannot_restore_over_user_selected_editor(monkeypatch):
+    from threading import Event
+
+    attempt = focus_nudge._Attempt(
+        Event(), focus_nudge._FrontmostAppInfo(name="Original", window_handle=123)
+    )
+    token = focus_nudge._attempt.set(attempt)
+    try:
+        monkeypatch.setattr(focus_nudge, "_find_unity_pid_by_project_path_windows", lambda _: 456)
+        with patch(
+            "utils.focus_nudge.subprocess.run", return_value=subprocess.CompletedProcess([], 3)
+        ) as run:
+            assert not focus_nudge._focus_app_windows("Unity", r"C:\Project")
+            assert "exit 3" in run.call_args.args[0][-1]
+            attempt.restoring = True
+            assert not focus_nudge._focus_app_windows("Original", window_handle=123)
+            assert run.call_count == 1
+    finally:
+        focus_nudge._attempt.reset(token)
+
+
+def test_mac_switch_and_restore_target_specific_pids(monkeypatch):
+    from threading import Event
+
+    attempt = focus_nudge._Attempt(
+        Event(), focus_nudge._FrontmostAppInfo(name="Original", process_id=555)
+    )
+    token = focus_nudge._attempt.set(attempt)
+    try:
+        monkeypatch.setattr(focus_nudge, "_find_unity_pid_by_project_path", lambda _: 777)
+        with (
+            patch("utils.focus_nudge.platform.system", return_value="Darwin"),
+            patch(
+                "utils.focus_nudge.subprocess.run",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, "activated"),
+                    subprocess.CompletedProcess([], 0, "skipped"),
+                ],
+            ) as run,
+        ):
+            assert focus_nudge._focus_app("Unity", "/Project")
+            assert "is not 555" in run.call_args.args[0][-1]
+            attempt.restoring = True
+            assert not focus_nudge._focus_app(attempt.original)
+            assert "is not 777" in run.call_args.args[0][-1]
+    finally:
+        focus_nudge._attempt.reset(token)

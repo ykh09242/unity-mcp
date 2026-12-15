@@ -9,6 +9,8 @@ Unity to focus, allows it to process, then returns focus to the original app.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
+from threading import Event
 import json
 import logging
 import ntpath
@@ -64,10 +66,59 @@ class _FrontmostAppInfo:
 
     name: str
     bundle_id: str | None = None  # macOS only: bundle identifier for precise activation
+    process_id: int | None = None
     window_handle: int | None = None  # Windows only: stable identity for focus restore
 
     def __str__(self) -> str:
         return self.name
+
+
+# The desktop lease belongs to the nudge, not to the waiting MCP request.
+wait_deadline: ContextVar[float | None] = ContextVar("focus_wait_deadline", default=None)
+
+
+@dataclass
+class _Attempt:
+    stop: Event
+    original: _FrontmostAppInfo | None = None
+    unity_pid: int | None = None
+    target_window: str | None = None
+    restoring: bool = False
+
+
+_attempt: ContextVar[_Attempt | None] = ContextVar("focus_attempt", default=None)
+
+
+def _run_process(*args, **options):
+    attempt = _attempt.get()
+    if attempt is not None and not attempt.restoring:
+        deadline = wait_deadline.get()
+        if attempt.stop.is_set() or (deadline is not None and deadline <= time.monotonic()):
+            attempt.unity_pid = None
+            raise TimeoutError("Focus attempt retired")
+        if deadline is not None:
+            options["timeout"] = min(options["timeout"], max(0.001, deadline - time.monotonic()))
+    return subprocess.run(*args, **options)
+
+
+async def _desktop_call(function, *args):
+    # A cancelled asyncio waiter cannot stop an active subprocess. Retain
+    # exclusive desktop ownership until the real call settles before restore.
+    worker = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        _attempt.get().stop.set()
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not worker.cancelled():
+            worker.exception()
+        raise
 
 
 def _is_disabled() -> bool:
@@ -156,7 +207,7 @@ def _get_frontmost_app_macos() -> _FrontmostAppInfo | None:
     launches a standalone Electron instance instead of returning to VS Code.
     """
     try:
-        result = subprocess.run(
+        result = _run_process(
             [
                 "osascript",
                 "-e",
@@ -168,7 +219,7 @@ def _get_frontmost_app_macos() -> _FrontmostAppInfo | None:
                 "        set bID to bundle identifier of frontProc\n"
                 "        if bID is not missing value then set bundleID to bID\n"
                 "    end try\n"
-                '    return procName & "|" & bundleID\n'
+                '    return (unix id of frontProc as text) & "|" & procName & "|" & bundleID\\n'
                 "end tell",
             ],
             capture_output=True,
@@ -177,7 +228,10 @@ def _get_frontmost_app_macos() -> _FrontmostAppInfo | None:
         )
         if result.returncode == 0:
             output = result.stdout.strip()
-            parts = output.split("|", 1)
+            pid, separator, descriptor = output.partition("|")
+            if not separator or not pid.isascii() or not pid.isdigit() or int(pid) < 1:
+                return None
+            parts = descriptor.split("|", 1)
             name = parts[0]
             bundle_id: str | None = None
             if len(parts) > 1:
@@ -185,7 +239,7 @@ def _get_frontmost_app_macos() -> _FrontmostAppInfo | None:
                 # Some processes report "missing value" as bundle ID; treat as absent
                 if raw_bundle_id and raw_bundle_id.lower() != "missing value":
                     bundle_id = raw_bundle_id
-            return _FrontmostAppInfo(name=name, bundle_id=bundle_id)
+            return _FrontmostAppInfo(name=name, bundle_id=bundle_id, process_id=int(pid))
     except Exception as e:
         logger.debug(f"Failed to get frontmost app: {e}")
     return None
@@ -204,7 +258,7 @@ def _find_unity_pid_by_project_path(project_path: str) -> int | None:
     """
     try:
         # Use ps to find Unity processes with -projectpath argument
-        result = subprocess.run(
+        result = _run_process(
             ["ps", "aux"],
             capture_output=True,
             text=True,
@@ -306,7 +360,7 @@ end tell
 -- Activate using bundle identifier (ensures Unity wakes up and starts processing)
 tell application id bundleID to activate
 """
-                result = subprocess.run(
+                result = _run_process(
                     ["osascript", "-e", script],
                     capture_output=True,
                     text=True,
@@ -328,7 +382,7 @@ tell application id bundleID to activate
             # can launch a standalone Electron instance instead of returning to VS Code.
             if bundle_id:
                 escaped_bundle_id = bundle_id.replace('"', '""')
-                result = subprocess.run(
+                result = _run_process(
                     ["osascript", "-e", f'tell application id "{escaped_bundle_id}" to activate'],
                     capture_output=True,
                     text=True,
@@ -344,7 +398,7 @@ tell application id bundleID to activate
 
             # Fallback to name-based activation
             escaped_app_name = app_name.replace('"', '""')
-            result = subprocess.run(
+            result = _run_process(
                 ["osascript", "-e", f'tell application "{escaped_app_name}" to activate'],
                 capture_output=True,
                 text=True,
@@ -365,7 +419,7 @@ tell application "System Events"
     set frontmost of unityProc to true
 end tell
 """
-        result = subprocess.run(
+        result = _run_process(
             ["osascript", "-e", script],
             capture_output=True,
             text=True,
@@ -405,7 +459,7 @@ $sb = New-Object System.Text.StringBuilder $length
 [void][Win32]::GetWindowTextW($hwnd, $sb, $length)
 @{ name = $sb.ToString(); window_handle = $hwnd.ToInt64() } | ConvertTo-Json -Compress
 """
-        result = subprocess.run(
+        result = _run_process(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
@@ -467,7 +521,7 @@ $processes = @(Get-CimInstance Win32_Process -Filter "Name = 'Unity.exe'" | ForE
 })
 ConvertTo-Json -InputObject $processes -Depth 3 -Compress
 """
-        result = subprocess.run(
+        result = _run_process(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
@@ -520,6 +574,8 @@ def _focus_app_windows(
 ) -> bool:
     """Activate a saved HWND or the editor uniquely matching a project path."""
     try:
+        attempt = _attempt.get()
+        guard = ""
         if window_handle is not None:
             if (
                 not isinstance(window_handle, int)
@@ -528,6 +584,14 @@ def _focus_app_windows(
             ):
                 return False
             target_script = f"$targetHwnd = [IntPtr]{window_handle}"
+            if attempt is not None:
+                if not attempt.unity_pid:
+                    return False
+                # Do not undo a user's subsequent switch to a third window.
+                guard = f"""
+$owned = (Get-Process -Id {attempt.unity_pid} -ErrorAction Stop).MainWindowHandle
+if ($owned -eq [IntPtr]::Zero -or [Win32]::GetForegroundWindow() -ne $owned) {{ exit 1 }}
+"""
         elif window_title == "Unity" and unity_project_path:
             pid = _find_unity_pid_by_project_path_windows(unity_project_path)
             if pid is None:
@@ -535,6 +599,14 @@ def _focus_app_windows(
                     "Skipping focus nudge: no unique Unity process for %s", unity_project_path
                 )
                 return False
+            if attempt is not None:
+                attempt.unity_pid = pid
+                original = attempt.original.window_handle
+                if not original:
+                    return False
+                guard = f"""
+if ([Win32]::GetForegroundWindow() -ne [IntPtr]{original} -or $targetHwnd -eq [IntPtr]{original}) {{ exit 3 }}
+"""
             target_script = (
                 f"$targetHwnd = (Get-Process -Id {pid} -ErrorAction Stop).MainWindowHandle"
             )
@@ -561,6 +633,7 @@ public class Win32 {
 "@
 """
             + target_script
+            + guard
             + """
 if (-not [Win32]::IsWindow($targetHwnd)) { exit 1 }
 if ([Win32]::IsIconic($targetHwnd)) {
@@ -571,13 +644,16 @@ if ([Win32]::GetForegroundWindow() -ne $targetHwnd) { exit 1 }
 exit 0
 """
         )
-        result = subprocess.run(
+        result = _run_process(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=5,
         )
+        if attempt is not None and not attempt.restoring and result.returncode == 3:
+            # The user moved focus before activation. We own no switch.
+            attempt.unity_pid = None
         return result.returncode == 0
     except Exception as e:
         logger.debug(f"Failed to focus window {window_title}: {e}")
@@ -587,7 +663,7 @@ exit 0
 def _get_frontmost_app_linux() -> _FrontmostAppInfo | None:
     """Get the window ID of the frontmost window on Linux."""
     try:
-        result = subprocess.run(
+        result = _run_process(
             ["xdotool", "getactivewindow"],
             capture_output=True,
             text=True,
@@ -605,7 +681,7 @@ def _focus_app_linux(window_id: str) -> bool:
     try:
         if window_id == "Unity":
             # Find Unity window by name pattern
-            result = subprocess.run(
+            result = _run_process(
                 ["xdotool", "search", "--name", "Unity"],
                 capture_output=True,
                 text=True,
@@ -616,7 +692,15 @@ def _focus_app_linux(window_id: str) -> bool:
             else:
                 return False
 
-        result = subprocess.run(
+        attempt = _attempt.get()
+        if attempt is not None:
+            active = _get_frontmost_app_linux()
+            expected = attempt.target_window if attempt.restoring else attempt.original.name
+            if active is None or active.name != expected:
+                return False
+            if not attempt.restoring:
+                attempt.target_window = window_id
+        result = _run_process(
             ["xdotool", "windowactivate", window_id],
             capture_output=True,
             text=True,
@@ -656,6 +740,38 @@ def _focus_app(
 
     system = platform.system()
     if system == "Darwin":
+        attempt = _attempt.get()
+        if attempt is not None:
+            original = attempt.original.process_id
+            if not original:
+                return False
+            if attempt.restoring:
+                source, target = attempt.unity_pid, original
+            else:
+                if not unity_project_path:
+                    return False
+                source, target = original, _find_unity_pid_by_project_path(unity_project_path)
+            if not target or not source or source == target:
+                return False
+            # Validate the exact process just before acting, including when
+            # another Editor with the same display name is now foreground.
+            script = (
+                f'tell application "System Events"\\n'
+                f'if (unix id of first process whose frontmost is true) is not {source} then return "skipped"\\n'
+                f"set frontmost of first process whose unix id is {target} to true\\n"
+                'return "activated"\\nend tell'
+            )
+            try:
+                result = _run_process(
+                    ["osascript", "-e", script], capture_output=True, text=True, timeout=5
+                )
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if result.returncode != 0 or result.stdout.strip() != "activated":
+                return False
+            if not attempt.restoring:
+                attempt.unity_pid = target
+            return True
         return _focus_app_macos(app_info.name, unity_project_path, app_info.bundle_id)
     elif system == "Windows":
         return _focus_app_windows(app_info.name, unity_project_path, app_info.window_handle)
@@ -720,8 +836,11 @@ async def nudge_unity_focus(
     _nudge_in_flight = True
     original_app = None
     activation_attempted = False
+    attempt = _Attempt(Event())
+    token = _attempt.set(attempt)
     try:
-        original_app = _get_frontmost_app()
+        original_app = await _desktop_call(_get_frontmost_app)
+        attempt.original = original_app
         if original_app is None:
             logger.debug("Could not determine frontmost app")
             return False
@@ -738,14 +857,14 @@ async def nudge_unity_focus(
         # ShowWindow can change focus even if the later activation check fails.
         # Restore after every attempt, including a subprocess failure or timeout.
         activation_attempted = True
-        if not _focus_app("Unity", unity_project_path):
+        if not await _desktop_call(_focus_app, "Unity", unity_project_path):
             logger.warning(f"Failed to focus Unity{project_info}")
             return False
 
         # macOS activation is asynchronous; Windows verifies the target HWND itself.
         await asyncio.sleep(0.5)
         if platform.system() != "Windows":
-            current_app = _get_frontmost_app()
+            current_app = await _desktop_call(_get_frontmost_app)
             if current_app and "Unity" not in current_app.name:
                 logger.warning(f"Unity activation didn't complete - current app is {current_app}")
 
@@ -755,11 +874,13 @@ async def nudge_unity_focus(
     finally:
         try:
             if activation_attempted and original_app is not None:
-                if _focus_app(original_app):
+                attempt.restoring = True
+                if await _desktop_call(_focus_app, original_app):
                     logger.info(f"Returned focus to {original_app}")
                 else:
                     logger.warning(f"Failed to return focus to {original_app}")
         finally:
+            _attempt.reset(token)
             _nudge_in_flight = False
 
     return True

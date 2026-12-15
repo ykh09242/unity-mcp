@@ -299,6 +299,7 @@ async def wait_for_test_job(
                         job_id,
                         data,
                         wait=True,
+                        deadline=deadline,
                         observation_order=observation_order,
                     ),
                     timeout=max(0.0, deadline - asyncio.get_event_loop().time()),
