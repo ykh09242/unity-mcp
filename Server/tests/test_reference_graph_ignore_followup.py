@@ -15,6 +15,61 @@ from tests.test_reference_graph_reconcile import allowed, setup
 
 
 @pytest.mark.asyncio
+async def test_canonical_manual_endpoints_survive_exclusion_and_reopen(setup):
+    from tests.test_reference_graph_queries import snapshot
+
+    store, w, ed, engine = setup
+    ed.ignore_files[".gitignore"] = b"Assets/Private/\n"
+    owner = ed.add(0xADD, "Assets/Owner.asset")
+    target = ed.add(0xABC, "Assets/Private/Item.asset")
+    assert await engine.reconcile()
+    upper = lambda value: "asset:" + value[6:].upper()
+    q = w.queries()
+
+    def declare(version):
+        store.put_declaration(
+            "proof",
+            upper(owner),
+            Edge(upper(target), "declared", evidence=str(version)),
+            expected_version=version,
+        )
+        return snapshot(q, str(version))
+
+    first = declare(0)
+    current = declare(1)
+    reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+    for mode in ("logical", "evidence"):
+        assert not reopened.queries().diff(first, current, comparison=mode)["changes"]
+    assert not reopened.store.query(owner)["edges"]
+    assert not reopened.store.query(upper(target), direction="incoming")["edges"]
+    assert reopened.diagnostics(upper(target))["excluded"]
+    # Recreate the previous on-disk representation and upgrade before reading.
+    with reopened.store._connect(write=True) as db:
+        db.execute("DROP TABLE graph_manual_identity")
+        db.execute(
+            "UPDATE declarations SET owner=?,payload=json_set(payload,'$.target',?) WHERE id='proof'",
+            (upper(owner), upper(target)),
+        )
+        db.execute(
+            "UPDATE edges SET owner=?,target=?,payload=json_set(payload,'$.target',?) WHERE id='declared:proof'",
+            (upper(owner), upper(target), upper(target)),
+        )
+    reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+    with pytest.raises(RevisionConflict):
+        reopened.queries().diff(first, current, comparison="logical")
+    assert not reopened.store.query(upper(owner))["edges"]
+    ed.assets[target[6:]]["path"] = "Assets/Item.asset"
+    ed.event("Assets/Private/Item.asset", deleted=True)
+    ed.event("Assets/Item.asset")
+    assert await engine.reconcile()
+    assert reopened.store.query(upper(owner))["edges"][0]["target"] == target
+    assert reopened.store.query(upper(target), direction="incoming")["edges"][0]["owner"] == owner
+    reopened.store.put_declaration("opaque", "Opaque", Edge("Case", "declared"), expected_version=0)
+    assert reopened.store.query("Opaque")["edges"][0]["target"] == "Case"
+    assert not reopened.store.query("opaque")["edges"]
+
+
+@pytest.mark.asyncio
 async def test_identical_ignore_restoration_advances_revision_only_when_reopening_admission(setup):
     store, workspace, editor, engine = setup
     assert await engine.reconcile()

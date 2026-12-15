@@ -19,6 +19,7 @@ from services.reference_graph.ignore import GitIgnoreRules
 from services.reference_graph.response_budget import PageBudget, bounded_rows
 from services.reference_graph.storage_budget import file_lock
 from services.reference_graph.store import (
+    canonical_asset,
     Edge,
     GraphStore,
     Observation,
@@ -1998,6 +1999,8 @@ class GraphWorkspace:
         cursor: str | None = None,
     ) -> dict:
         from services.reference_graph.queries import decode_cursor, encode_cursor
+
+        owner = canonical_asset(owner)
 
         if (
             type(offset) is not int

@@ -14,6 +14,7 @@ import uuid
 
 from models.response_limits import response_size
 from services.reference_graph.store import (
+    canonical_asset,
     GraphStore,
     InvalidGraphRequest,
     RevisionConflict,
@@ -409,6 +410,7 @@ class GraphQueries:
             raise InvalidGraphRequest(
                 "max_depth must be positive or omitted for all reachable nodes"
             )
+        node, target = canonical_asset(node), canonical_asset(target)
         with self.store._connect(write=True) as connection:
             # A continuation must prove its scope and revision in _job even if a node
             # has since moved under an excluded path. Excluded roots never create jobs.
@@ -992,6 +994,15 @@ class GraphQueries:
                     if row["current"]
                     else None
                 )
+                if any(
+                    canonical_asset(endpoint) != endpoint
+                    for edge in (previous, current)
+                    if edge and edge["provider"] == "manual"
+                    for endpoint in (edge["owner"], edge["target"])
+                ):
+                    raise RevisionConflict(
+                        "Historical declaration identity changed; capture a new snapshot"
+                    )
                 # An unchanged comparison is evidence too. Authorize all page
                 # candidates before delivering even an empty changes array.
                 access.update(

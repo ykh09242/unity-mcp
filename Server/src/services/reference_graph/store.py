@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -58,6 +59,15 @@ def guard_graph_work(check: Callable[[], None]):
         raise
     finally:
         _graph_work_check.reset(token)
+
+
+def canonical_asset(node):
+    """Only Unity asset GUIDs are case insensitive. Opaque nodes retain spelling."""
+    return (
+        node.lower()
+        if isinstance(node, str) and re.fullmatch(r"asset:[a-fA-F0-9]{32}", node)
+        else node
+    )
 
 
 def visible_node(alias: str) -> str:
@@ -552,6 +562,9 @@ class GraphStore:
         with self._connect() as connection:
             current = (
                 self._validate_identity(connection)
+                and connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_manual_identity'"
+                ).fetchone()
                 and summary_clocks.installed(connection)
                 and self._rule_guards_installed(connection)
                 and self._configuration_guards_installed(connection)
@@ -616,6 +629,37 @@ class GraphStore:
                 "CREATE TABLE IF NOT EXISTS graph_cursor_state(id INTEGER PRIMARY KEY CHECK(id=1),reclamation INTEGER NOT NULL)"
             )
             connection.execute("INSERT OR IGNORE INTO graph_cursor_state VALUES (1,0)")
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_manual_identity'"
+            ).fetchone():
+                # Migrate one declaration at a time without rewriting an unbounded
+                # snapshot. A changed identity invalidates older history and cursors.
+                changed = False
+                for row in connection.execute("SELECT id,owner,payload,deleted FROM declarations"):
+                    edge = json.loads(row["payload"])
+                    target = canonical_asset(edge["target"])
+                    owner = canonical_asset(row["owner"])
+                    if owner == row["owner"] and target == edge["target"]:
+                        continue
+                    edge["target"] = target
+                    payload = _json(edge)
+                    connection.execute(
+                        "UPDATE declarations SET owner=?,payload=? WHERE id=?",
+                        (owner, payload, row["id"]),
+                    )
+                    if not row["deleted"]:
+                        connection.execute(
+                            "UPDATE edges SET owner=?,target=?,payload=? WHERE id=? AND provider='manual'",
+                            (owner, target, payload, "declared:" + row["id"]),
+                        )
+                    changed = True
+                if changed:
+                    self._bump(connection)
+                    connection.execute(
+                        "UPDATE graph_admission SET revision=(SELECT revision FROM graph_meta) WHERE id=1"
+                    )
+                connection.execute("CREATE TABLE graph_manual_identity(version INTEGER NOT NULL)")
+                connection.execute("INSERT INTO graph_manual_identity VALUES (1)")
             summary_clocks.initialize_store(connection)
             if not self._rule_guards_installed(connection):
                 self._upgrade_rule_enablement(connection)
@@ -920,6 +964,7 @@ class GraphStore:
     ) -> dict:
         if direction not in ("outgoing", "incoming") or not 1 <= limit <= 10000:
             raise InvalidGraphRequest("Use incoming/outgoing and a page size from 1 to 10000")
+        node = canonical_asset(node)
         query_hash = _hash(
             (self.scope.key, node, direction, "partial_static")
             if partial_static
@@ -1144,7 +1189,8 @@ class GraphStore:
     ) -> int:
         if not identity or not owner:
             raise InvalidGraphRequest("Declaration identity and owner are required")
-        edge = replace(edge, confidence="declared")
+        owner = canonical_asset(owner)
+        edge = replace(edge, confidence="declared", target=canonical_asset(edge.target))
         with self._connect(write=True, public_edit=True) as connection:
             old = connection.execute(
                 "SELECT version FROM declarations WHERE id=?", (identity,)
