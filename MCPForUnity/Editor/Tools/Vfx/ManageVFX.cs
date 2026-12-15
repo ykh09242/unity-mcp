@@ -141,7 +141,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             return false;
         }
 
-        private static JObject NormalizeParams(JObject source)
+        internal static JObject NormalizeParams(JObject source)
         {
             if (source == null)
             {

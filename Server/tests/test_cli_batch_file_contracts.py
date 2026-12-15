@@ -88,6 +88,36 @@ def test_instance_is_selected_only_on_the_outer_batch(
     assert result.exit_code and "unity_instance" in result.output
 
 
+def test_duplicate_script_edits_are_rejected_across_sources(batch_transport, tmp_path):
+    cli, requests, _ = batch_transport
+    raw = '[{"startLine":1,"startCol":3,"endLine":1,"endCol":4,"newText":"X","newText":""}]'
+    file = tmp_path / "edit.json"
+    file.write_text(raw)
+    for source in (raw, "@" + str(file), "-"):
+        result = CliRunner().invoke(
+            cli,
+            ["script", "edit", "Assets/Foo.cs", "--edits", source, "--expected-sha", "a" * 64],
+            input=raw,
+        )
+        assert result.exit_code != 0
+    assert not requests
+
+
+@pytest.mark.parametrize(
+    "tool,params",
+    [
+        ("manage_audio", {"searchMethod": "by_id", "search_method": "by_name"}),
+        ("manage_vfx", {"componentIndex": 0, "properties": {"component_index": 99}}),
+        ("manage_vfx", {"component_index": 0, "properties": '{"componentIndex":99}'}),
+    ],
+)
+def test_batch_rejects_conflicting_selectors_before_send(batch_transport, tool, params):
+    cli, requests, _ = batch_transport
+    commands = json.dumps([{"tool": tool, "params": params}])
+    result = CliRunner().invoke(cli, ["batch", "inline", commands])
+    assert result.exit_code != 0 and not requests
+
+
 def test_vfx_refuses_duplicate_selector_containers_before_dispatch(batch_transport):
     cli, requests, _ = batch_transport
     params = '{"properties":{"componentIndex":99},"properties":{},"duration":4}'

@@ -22,6 +22,34 @@ JSON_HEADERS = {"content-type": "application/json"}
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 @pytest.mark.parametrize(
+    "tool", ["manage_script", "manage_vfx", "batch_execute", "duplicate_target"]
+)
+async def test_repeated_command_fields_are_not_dispatched(environment, route, tool):
+    _, _, a, b, client = environment
+    params = {"action": "apply_text_edits", "edits": [{"newText": ""}]}
+    if tool == "batch_execute":
+        params = {"commands": [{"tool": "manage_script", "params": params}]}
+    body = payload(a.root, command=tool, params=params)
+    if route == "/api/command":
+        body.pop("expected_project")
+    raw = json.dumps(body)
+    if tool == "duplicate_target":
+        raw = (
+            '{"unity_instance":"other","unity_instance":"selected",'
+            + raw.replace("duplicate_target", "manage_vfx")[1:]
+        )
+    elif tool == "manage_vfx":
+        raw = raw.replace('"params":', '"params":{"componentIndex":99},"params":')
+    else:
+        raw = raw.replace('"newText": ""', '"newText":"x","newText":""')
+    response = await client.post(route, content=raw, headers=JSON_HEADERS)
+    assert response.status_code == 400
+    assert not a.executes and not b.executes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize(
     "selectors,receipt",
     [
         ({"testNames": []}, False),

@@ -24,6 +24,24 @@ def conflicting_clip_file_ids(*sources: Mapping[str, JsonValue]) -> bool:
     return len(ids) > 1 and any(str(value) != str(ids[0]) for value in ids[1:])
 
 
+def unique_input_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate JSON input field.")
+    return value
+
+
+GUARDED_COMMANDS = {
+    "manage_animation",
+    "manage_vfx",
+    "manage_script",
+    "apply_text_edits",
+    "script_apply_edits",
+    "manage_audio",
+    "manage_material",
+}
+
+
 def unique_animation_fields(pairs):
     result = {}
     for key, value in pairs:
@@ -200,10 +218,7 @@ def _guarded_member(member):
         if isinstance(member, _RepeatedBatchObject)
         else [member.get("tool")]
     )
-    return any(
-        isinstance(tool, str) and tool.lower() in {"manage_animation", "manage_vfx"}
-        for tool in tools
-    )
+    return any(isinstance(tool, str) and tool.lower() in GUARDED_COMMANDS for tool in tools)
 
 
 def _batch_json_object(pairs):
@@ -215,6 +230,11 @@ def validate_batch_animation_json(commands):
     if not isinstance(commands, list):
         return
     for member in commands:
+        if isinstance(member, _RepeatedBatchObject) and any(
+            len(member.candidates(key)) > 1
+            for key in ("tool", "params", "unity_instance", "unityInstance")
+        ):
+            raise ValueError("Duplicate batch member field.")
         if not _guarded_member(member):
             continue
         _validate_member_keys(member)
@@ -225,7 +245,9 @@ def _validate_member_keys(member):
     while pending:
         obj = pending.pop()
         if isinstance(obj, _RepeatedBatchObject):
-            kind = "VFX" if str(member.get("tool")).lower() == "manage_vfx" else "animation"
+            kind = {"manage_vfx": "VFX", "manage_animation": "animation"}.get(
+                str(member.get("tool")).lower(), "command"
+            )
             raise ValueError(f"Duplicate {kind} property in a batch member.")
         if isinstance(obj, dict):
             pending.extend(obj.values())
@@ -236,7 +258,7 @@ def _validate_member_keys(member):
 def validate_animation_envelope(command, value):
     if not isinstance(value, dict):
         return
-    if command.lower() in {"manage_animation", "manage_vfx"}:
+    if command.lower() in GUARDED_COMMANDS:
         validate_batch_animation_json([{"tool": command, "params": value}])
     elif command.lower() in {"batch_execute", "batch_validate", "batch_apply_preview"}:
         lists = (

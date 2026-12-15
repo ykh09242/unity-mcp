@@ -505,7 +505,7 @@ async def test_mixed_structured_preflight_rejection_prevents_first_write(monkeyp
 
     assert response["success"] is False
     writer.assert_not_awaited()
-    if "mode" in structured:
+    if "mode" in structured or structured.get("methodName") == 123:
         assert response["code"] == "invalid_range"
         assert not calls
         return

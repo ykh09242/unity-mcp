@@ -616,8 +616,19 @@ namespace MCPForUnity.Editor.Tools
             string name = tool.ToLowerInvariant();
             string source = Capabilities.ToolCapabilityCatalog.GetSource(name) ?? name;
             string action = parameters["action"]?.ToString().Trim().ToLowerInvariant();
-            if (source == "manage_vfx" && Vfx.ManageVFX.HasDuplicateContainers(parameters))
-                return "Only one VFX properties container is allowed.";
+            if (source == "manage_audio" && ManageAudio.HasConflictingSearch(parameters))
+                return "Provide one unambiguous search_method.";
+            if (source == "manage_vfx")
+            {
+                try
+                {
+                    Vfx.ManageVFX.NormalizeParams(NormalizeParameterKeys(parameters, name));
+                }
+                catch (Exception ex) when (ex is ArgumentException || ex is Newtonsoft.Json.JsonException)
+                {
+                    return ex.Message;
+                }
+            }
             if (source == "manage_build")
                 return ManageBuild.GuardError(parameters, action);
             if (source == "manage_packages" && action == "status")

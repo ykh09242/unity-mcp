@@ -8,6 +8,7 @@ from typing import Any, BinaryIO, Final, NoReturn
 import click
 
 from services.animator_actions import (
+    GUARDED_COMMANDS,
     _batch_json_object,
     validate_batch_animation_json,
     validate_animation_envelope,
@@ -257,7 +258,11 @@ def native_json_params(command, source):
 
     if command.lower() == "manage_animation":
         return load_finite_json(source, object_pairs_hook=unique_animation_fields)
-    if command.lower() in {"manage_vfx", "batch_execute", "batch_validate", "batch_apply_preview"}:
+    if command.lower() in GUARDED_COMMANDS | {
+        "batch_execute",
+        "batch_validate",
+        "batch_apply_preview",
+    }:
         value = load_finite_json(source, object_pairs_hook=_batch_json_object)
         if isinstance(value, dict):
             try:

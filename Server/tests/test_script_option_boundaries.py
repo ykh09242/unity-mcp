@@ -32,6 +32,17 @@ def script_boundary(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_duplicate_edit_fields_never_reach_unity(script_boundary):
+    context, instance, reader, writer, _ = script_boundary
+    result = await structured.script_apply_edits(
+        context, "Foo", "Assets", '[{"op":"append","text":"x","text":""}]'
+    )
+    assert not result["success"]
+    for call in (instance, reader, writer):
+        call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind", ["method", "absolute", "index", "alias", "text", "wrapper", "insert"]
 )
@@ -73,6 +84,64 @@ async def test_null_range_text_never_becomes_a_deletion(script_boundary, field):
         assert not result["success"]
     reader.assert_not_awaited()
     writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "op", ["replace_range", "regex_replace", "append", "prepend", "anchor_replace"]
+)
+@pytest.mark.parametrize(
+    "key",
+    [
+        "new_content",
+        "newMethod",
+        "new_method",
+        "content",
+        "insert",
+        "replacement",
+        "replacementBase64",
+    ],
+)
+async def test_explicit_null_alias_is_never_a_deletion(script_boundary, op, key):
+    ctx, _, read, write, _ = script_boundary
+    edit = {"op": op, key: None}
+    if op == "replace_range":
+        edit.update(startLine=1, startCol=3, endLine=1, endCol=4)
+    if op in ("regex_replace", "anchor_replace"):
+        edit["pattern"] = "A"
+    result = await structured.script_apply_edits(
+        ctx, "Foo", "Assets", [edit], {"verification": "off"}
+    )
+    assert not result["success"]
+    read.assert_not_awaited()
+    write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"methodName": "A", "method_name": "B"},
+        {"method": "A", "target": "B"},
+        {"afterMethodName": "A", "after_method": "B"},
+        {"before": "A", "beforeMethodName": "B"},
+        {"afterMethodName": "A", "anchor_method": "B"},
+    ],
+)
+async def test_method_aliases_checked_before_dispatch(script_boundary, fields):
+    ctx, _, read, write, _ = script_boundary
+    edit = dict(
+        op="delete_method",
+        className="Foo",
+        methodName="A",
+        **{k: v for k, v in fields.items() if k != "methodName"},
+    )
+    result = await structured.script_apply_edits(
+        ctx, "Foo", "Assets", [edit], {"verification": "off"}
+    )
+    assert not result["success"]
+    read.assert_not_awaited()
+    write.assert_not_awaited()
 
 
 @pytest.mark.asyncio

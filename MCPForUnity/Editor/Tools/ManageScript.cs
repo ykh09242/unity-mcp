@@ -854,7 +854,10 @@ namespace MCPForUnity.Editor.Tools
                     if (
                         edit.Property("range") != null
                         || HasConflictingOperation(edit, true)
-                        || new[] { "text", "insert", "content" }.Any(field => edit.Property(field) != null && !JToken.DeepEquals(edit[field], edit["newText"]))
+                        || new[] { "text", "insert", "content", "new_content", "newMethod", "new_method" }.Any(field =>
+                            edit.Property(field) != null && !JToken.DeepEquals(edit[field], edit["newText"])
+                        )
+                        || edit["replacement"]?.Type == JTokenType.Null
                     )
                         return new ErrorResponse("invalid_edit", "Conflicting edit operation, coordinates or replacement text.");
                     int sl = e.ReadScalar<int>("startLine");
@@ -2392,6 +2395,11 @@ namespace MCPForUnity.Editor.Tools
             return false;
         }
 
+        private static bool ConflictsWith(JObject edit, JToken value, params string[] aliases)
+        {
+            return aliases.Any(alias => edit.Property(alias) != null && (edit[alias].Type == JTokenType.Null || !JToken.DeepEquals(edit[alias], value)));
+        }
+
         private static ErrorResponse ValidateStructuredEdits(JArray edits, string path, AnchorSearch anchors = null)
         {
             if (edits == null || edits.Count == 0)
@@ -2406,10 +2414,31 @@ namespace MCPForUnity.Editor.Tools
                     || new[] { "startLine", "startCol", "endLine", "endCol", "range" }.Any(key => edit.Property(key) != null)
                 )
                     return new ErrorResponse("invalid_edit", "Structured edits cannot include text coordinates or conflicting operations.");
+                var anchorName = string.Equals((edit["position"] as JValue)?.Value as string, "before", StringComparison.OrdinalIgnoreCase)
+                    ? "beforeMethodName"
+                    : "afterMethodName";
                 if (
-                    edit["text"]?.Type == JTokenType.Null
-                    || edit["newText"]?.Type == JTokenType.Null
-                    || (edit.Property("newText") != null && !JToken.DeepEquals(edit["newText"], edit["text"]))
+                    ConflictsWith(edit, edit["methodName"], "method_name", "method", "target")
+                    || ConflictsWith(edit, edit["className"], "class_name", "class")
+                    || ConflictsWith(edit, edit["beforeMethodName"], "before_method", "before")
+                    || ConflictsWith(edit, edit["afterMethodName"], "after_method", "after")
+                    || ConflictsWith(edit, edit[anchorName], "anchor_method")
+                )
+                    return new ErrorResponse("invalid_edit", "Use a single, unambiguous method or class selector.");
+                if (edit["replacementBase64"]?.Type == JTokenType.Null && edit["text"] == null && edit["replacement"] == null)
+                    return new ErrorResponse("invalid_edit", "A null replacementBase64 is not a deletion.");
+                if (
+                    ConflictsWith(
+                        edit,
+                        edit["text"] ?? edit["replacement"],
+                        "text",
+                        "replacement",
+                        "insert",
+                        "content",
+                        "new_content",
+                        "newMethod",
+                        "new_method"
+                    ) || ConflictsWith(edit, edit["text"], "newText")
                 )
                     return new ErrorResponse("invalid_edit", "Use a single string text value for structured edits.");
                 foreach (

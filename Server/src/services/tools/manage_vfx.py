@@ -6,6 +6,8 @@ from pydantic import Field
 
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
+from services.animator_actions import unique_input_fields
+from services.batch_member_checks import selector_conflict
 from services.tools.utils import normalize_properties
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
@@ -166,7 +168,9 @@ async def manage_vfx(
                 ),
             }
 
-    properties, properties_error = normalize_properties(properties)
+    properties, properties_error = normalize_properties(
+        properties, object_pairs_hook=unique_input_fields
+    )
     if properties_error:
         return {"success": False, "message": properties_error}
 
@@ -200,7 +204,6 @@ async def manage_vfx(
                 minimum, maximum = bounds[key]
                 if type(value) is not int or not minimum <= value <= maximum:
                     return {"success": False, "message": f"{key} is outside its integer bounds."}
-    unity_instance = await get_unity_instance_from_context(ctx)
 
     params_dict: dict[str, Any] = {"action": action_normalized}
     if properties is not None:
@@ -214,6 +217,9 @@ async def manage_vfx(
 
     params_dict = {k: v for k, v in params_dict.items() if v is not None}
 
+    if reason := selector_conflict("manage_vfx", params_dict):
+        return {"success": False, "message": reason}
+    unity_instance = await get_unity_instance_from_context(ctx)
     # Send to Unity
     result = await send_with_unity_instance(
         async_send_command_with_retry,

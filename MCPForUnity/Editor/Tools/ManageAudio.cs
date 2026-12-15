@@ -15,10 +15,15 @@ namespace MCPForUnity.Editor.Tools
     )]
     public static class ManageAudio
     {
+        internal static bool HasConflictingSearch(JObject input) =>
+            input["searchMethod"] != null && input["search_method"] != null && !JToken.DeepEquals(input["searchMethod"], input["search_method"]);
+
         public static object HandleCommand(JObject parameters)
         {
             if (parameters == null)
                 return new ErrorResponse("Parameters cannot be null.");
+            if (HasConflictingSearch(parameters))
+                return new ErrorResponse("Provide one unambiguous search_method.");
 
             JToken actionToken = parameters["action"];
             if (actionToken?.Type != JTokenType.String)

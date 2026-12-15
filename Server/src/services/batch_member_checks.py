@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from services.animator_actions import unique_input_fields
 import re
 from typing import Any
 
@@ -35,6 +37,41 @@ def gameobject_input_error(action, target, name, removals) -> str | None:
     return None
 
 
+def selector_conflict(source, params):
+    if source not in {"manage_vfx", "manage_audio", "manage_material"}:
+        return None
+    if (
+        "searchMethod" in params
+        and "search_method" in params
+        and params["searchMethod"] != params["search_method"]
+    ):
+        return "Conflicting search methods."
+    if source != "manage_vfx":
+        return None
+    properties = next(
+        (v for k, v in params.items() if isinstance(k, str) and k.lower() == "properties"), None
+    )
+    if isinstance(properties, str):
+        try:
+            properties = json.loads(properties, object_pairs_hook=unique_input_fields)
+        except (ValueError, RecursionError):
+            return "VFX properties must contain valid JSON with unique fields."
+    if isinstance(properties, dict) and any(
+        k in properties for k in ("target", "searchMethod", "search_method")
+    ):
+        return "VFX target and search method must be top-level parameters."
+    indices = [
+        obj[k]
+        for obj in (params, properties)
+        if isinstance(obj, dict)
+        for k in ("componentIndex", "component_index")
+        if k in obj
+    ]
+    if any(type(i) is not type(indices[0]) or i != indices[0] for i in indices):
+        return "Conflicting componentIndex values."
+    return None
+
+
 def refused_member_input(tool, params):
     if not isinstance(tool, str) or not isinstance(params, dict):
         return None
@@ -46,6 +83,8 @@ def refused_member_input(tool, params):
         and sum(isinstance(k, str) and k.lower() == "properties" for k in params) > 1
     ):
         return "Only one VFX properties container is allowed."
+    if reason := selector_conflict(source, params):
+        return reason
     from models.unity_response import job_request_error
 
     if reason := job_request_error(source, action, params):

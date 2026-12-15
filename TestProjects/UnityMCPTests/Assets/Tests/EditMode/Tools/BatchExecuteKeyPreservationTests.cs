@@ -17,6 +17,93 @@ namespace MCPForUnityTests.Editor.Tools
     /// </summary>
     public class BatchExecuteKeyPreservationTests
     {
+        [TestCase(0)]
+        [TestCase(99)]
+        [TestCase(-1)]
+        public async System.Threading.Tasks.Task ConflictingVfxComponentPreventsEarlierWrites(int index)
+        {
+            CommandRegistry.Initialize();
+            var go = new GameObject("Audit8Fire");
+            var first = new GameObject("FirstAudit8");
+            var disc = MCPServiceLocator.ToolDiscovery;
+            var enabled = disc.IsToolEnabled("manage_vfx");
+            disc.SetToolEnabled("manage_vfx", true);
+            try
+            {
+                var ps = go.AddComponent<ParticleSystem>();
+                ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                var vfx = new JObject
+                {
+                    ["tool"] = "manage_vfx",
+                    ["params"] = new JObject
+                    {
+                        ["action"] = "particle_set_main",
+                        ["target"] = go.name,
+                        ["componentIndex"] = 0,
+                        ["properties"] = new JObject { ["componentIndex"] = index },
+                        ["duration"] = 4,
+                    },
+                };
+                if (index == -1)
+                {
+                    ((JObject)vfx["params"]).Remove("properties");
+                    ((JObject)vfx["params"]).Remove("componentIndex");
+                }
+                var begin = new JObject
+                {
+                    ["tool"] = "manage_gameobject",
+                    ["params"] = new JObject
+                    {
+                        ["action"] = "modify",
+                        ["target"] = first.name,
+                        ["position"] = new JArray(5, 0, 0),
+                    },
+                };
+                var result = JObject.FromObject(await BatchExecute.HandleCommand(new JObject { ["commands"] = new JArray(begin, vfx) }));
+                Assert.AreEqual(index != 99, result.Value<bool>("success"));
+                Assert.AreEqual(index == 99 ? 5f : 4f, ps.main.duration);
+                Assert.AreEqual(index == 99 ? 0 : 5, first.transform.position.x);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(first);
+                disc.SetToolEnabled("manage_vfx", enabled);
+            }
+        }
+
+        [Test]
+        public void ConflictingAudioLookupDoesNotPickAnObject()
+        {
+            var b = new GameObject("OtherAudio8");
+            var a = new GameObject(b.GetInstanceIDCompat().ToString());
+            try
+            {
+                b.AddComponent<AudioSource>();
+                a.AddComponent<AudioSource>();
+                var req = new JObject { ["action"] = "diagnose", ["target"] = a.name };
+
+                foreach (var t in new[] { 1, 2, 3 })
+                {
+                    req.Remove("search_method");
+                    req.Remove("searchMethod");
+                    if (t != 1)
+                        req["search_method"] = "by_id";
+                    if (t != 2)
+                        req["searchMethod"] = "by_name";
+                    var ret = JObject.FromObject(ManageAudio.HandleCommand(req));
+                    Assert.AreEqual(t != 3, ret.Value<bool>("success"));
+                    if (t != 3)
+                        Assert.AreEqual(t == 1 ? a.GetInstanceIDCompat() : b.GetInstanceIDCompat(), ret.SelectToken("data.source.instance_id").Value<int>());
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(a);
+                Object.DestroyImmediate(b);
+            }
+        }
+
         [TestCase("unity_instance", false)]
         [TestCase("unityInstance", false)]
         [TestCase("unity_instance", true)]

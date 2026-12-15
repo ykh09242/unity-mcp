@@ -11,6 +11,7 @@ from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors, UnityCommandError
 from cli.utils.parsers import parse_json_list_or_exit
+from services.animator_actions import unique_input_fields
 from cli.utils.confirmation import confirm_destructive_action
 from cli.utils.script_read import echo_script_read
 from utils.script_paths import script_directory_parameter, split_script_path
@@ -186,7 +187,7 @@ def edit(path: str, edits: str, expected_sha: str | None):
 
     config = get_config()
 
-    edits_list = parse_json_list_or_exit(edits, "edits")
+    edits_list = parse_json_list_or_exit(edits, "edits", object_pairs_hook=unique_input_fields)
     name, directory = _split_script_path(path)
 
     # When omitted, retain the legacy just-in-time lookup for existing callers.

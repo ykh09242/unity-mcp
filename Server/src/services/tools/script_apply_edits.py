@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import math
 import re
@@ -32,7 +33,7 @@ from services.tools.manage_script import (
     _validate_script_name,
 )
 from services.tools.refresh_unity import prepare_edit_recovery, send_mutation, verify_edit_by_sha
-from services.tools.utils import parse_json_payload
+from services.animator_actions import unique_input_fields
 from services.verification.edits import complete_edit
 from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.plugin_hub import capture_http_request_budget
@@ -1385,7 +1386,11 @@ async def _apply_script_edits(
     logger.info("Processing script_apply_edits")
 
     # Parse edits if they came as a stringified JSON
-    edits = parse_json_payload(edits)
+    if isinstance(edits, str):
+        try:
+            edits = json.loads(edits, object_pairs_hook=unique_input_fields)
+        except (ValueError, RecursionError):
+            return _err("invalid_edit", "Edits require valid JSON with unique fields.")
     if not isinstance(edits, list):
         return {
             "success": False,
@@ -1397,6 +1402,11 @@ async def _apply_script_edits(
         return _err("missing_field", "Each edit must be an object")
     if len(edits) > 256:
         return {"success": False, "message": "At most 256 edits are permitted per request"}
+    if ordered and any(
+        isinstance(edit.get("replacement"), str) and len(edit["replacement"]) > 2048 * 1024
+        for edit in edits
+    ):
+        return _err("payload_too_large", "Ordered replacement exceeds 2 MiB")
 
     # Normalize locator first so downstream calls target the correct script file.
     try:

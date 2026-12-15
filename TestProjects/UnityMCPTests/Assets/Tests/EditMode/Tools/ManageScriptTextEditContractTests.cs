@@ -910,6 +910,33 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(" " + Original, File.ReadAllText(_path));
         }
 
+        [TestCase("method_name")]
+        [TestCase("method")]
+        [TestCase("target")]
+        [TestCase("replacementBase64")]
+        [TestCase("replacement")]
+        [TestCase("new_method")]
+        public void StructuredAliasesCannotSilentlyChangeOrDeleteCode(string key)
+        {
+            var edit = key is "replacement" or "new_method" or "replacementBase64"
+                ? new JObject
+                {
+                    ["op"] = "anchor_replace",
+                    ["anchor"] = "void A",
+                    [key] = JValue.CreateNull(),
+                }
+                : new JObject
+                {
+                    ["op"] = "delete_method",
+                    ["className"] = "ContractEditProbe",
+                    ["methodName"] = "A",
+                    [key] = "B",
+                };
+            foreach (var action in new[] { "validate_edit", "edit" })
+                Assert.IsFalse(Apply(new JArray(edit), action).Value<bool>("success"));
+            Assert.AreEqual(Original, File.ReadAllText(_path));
+        }
+
         [TestCase("range")]
         [TestCase("text")]
         [TestCase("op")]

@@ -103,13 +103,23 @@ def normalize_script_edits(
                     "Provide one nonblank className or omit it to use the script name."
                 )
             e["className"] = names[0]
-        if "method_name" in e and "methodName" not in e:
-            e["methodName"] = e.pop("method_name")
-        # Some clients use a generic 'target' for method name
-        if "target" in e and "methodName" not in e:
-            e["methodName"] = e.pop("target")
-        if "method" in e and "methodName" not in e:
-            e["methodName"] = e.pop("method")
+
+        def merge_name(canonical, *aliases):
+            supplied = [e.pop(key) for key in (canonical, *aliases) if key in e]
+            if supplied:
+                if any(
+                    not isinstance(value, str) or not value.strip() or value != supplied[0]
+                    for value in supplied
+                ):
+                    raise ValueError(f"Provide one nonblank {canonical}.")
+                e[canonical] = supplied[0]
+
+        merge_name("methodName", "method_name", "target", "method")
+        before = (e.get("position") or "after").strip().lower() == "before"
+        merge_name("afterMethodName", "after", "after_method")
+        merge_name("beforeMethodName", "before", "before_method")
+        if "anchor_method" in e:
+            merge_name("beforeMethodName" if before else "afterMethodName", "anchor_method")
         if "new_content" in e and "replacement" not in e:
             e["replacement"] = e.pop("new_content")
         if "newMethod" in e and "replacement" not in e:
@@ -118,22 +128,6 @@ def normalize_script_edits(
             e["replacement"] = e.pop("new_method")
         if "content" in e and "replacement" not in e:
             e["replacement"] = e.pop("content")
-        if "after" in e and "afterMethodName" not in e:
-            e["afterMethodName"] = e.pop("after")
-        if "after_method" in e and "afterMethodName" not in e:
-            e["afterMethodName"] = e.pop("after_method")
-        if "before" in e and "beforeMethodName" not in e:
-            e["beforeMethodName"] = e.pop("before")
-        if "before_method" in e and "beforeMethodName" not in e:
-            e["beforeMethodName"] = e.pop("before_method")
-        # anchor_method → before/after based on position (default after)
-        if "anchor_method" in e:
-            anchor = e.pop("anchor_method")
-            pos = (e.get("position") or "after").strip().lower()
-            if pos == "before" and "beforeMethodName" not in e:
-                e["beforeMethodName"] = anchor
-            elif "afterMethodName" not in e:
-                e["afterMethodName"] = anchor
         if "anchorText" in e and "anchor" not in e:
             e["anchor"] = e.pop("anchorText")
         if "pattern" in e and "anchor" not in e and e.get("op") and e["op"].startswith("anchor_"):

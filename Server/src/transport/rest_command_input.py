@@ -113,15 +113,9 @@ def _decode_envelope(text: str, guarded: bool) -> RestEnvelope | InputFailure:
         ):
             return InputFailure.INVALID
         if isinstance(body, _RepeatedBatchObject):
-            names = body.candidates("type")
-            parameters = body.candidates("params")
-            if any(
-                isinstance(candidate, str)
-                and candidate.lower()
-                in {"manage_animation", "batch_execute", "batch_validate", "batch_apply_preview"}
-                for candidate in names
-            ) and (len(names) > 1 or len(parameters) > 1):
-                return InputFailure.INVALID
+            # Envelope fields select an operation, project and recipient. Only
+            # tool-owned data below params may have a different merge policy.
+            return InputFailure.INVALID
         validate_animation_envelope(name, params)
         if name == "execute_custom_tool":
             tool_name = params.get("tool_name") or params.get("name")
