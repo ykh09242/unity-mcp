@@ -247,10 +247,9 @@ def _prefer_reverse(db, side, owner_count):
         SELECT ? UNION SELECT e.owner FROM seen s JOIN {side}.edges e ON e.target=s.node
         JOIN {side}.reachable r ON r.node=e.owner)
         SELECT count(*) FROM seen"""
-    forward = f"""WITH RECURSIVE seen(node) AS (
-        SELECT ? UNION SELECT e.target FROM seen s JOIN {side}.edges e ON e.owner=s.node
-        JOIN {side}.reachable r ON r.node=s.node JOIN ancestors a ON a.node=e.target)
-        SELECT count(*) FROM seen"""
+    forward = """WITH RECURSIVE seen(node) AS (
+ SELECT ? UNION SELECT e.target FROM seen s CROSS JOIN branches e ON e.owner=s.node)
+ SELECT count(*) FROM seen"""
     # Avoid a potentially expensive root walk until shared work is established.
     threshold = 2 * db.execute("SELECT count(*) FROM ancestors").fetchone()[0] + owner_count
     up = down = 0
@@ -277,6 +276,7 @@ def _shared_consumers(db, side, owner_count):
     try:
         for table, columns in (
             ("ancestors", "node TEXT PRIMARY KEY"),
+            ("branches", "owner TEXT,target TEXT,PRIMARY KEY(owner,target)"),
             ("roots", "block INTEGER,bit INTEGER,node TEXT,path TEXT,PRIMARY KEY(block,bit)"),
             ("coverage", "owner TEXT,block INTEGER,mask INTEGER,PRIMARY KEY(owner,block)"),
         ):
@@ -290,6 +290,13 @@ def _shared_consumers(db, side, owner_count):
             INSERT INTO ancestors SELECT node FROM upstream""",
             (side,),
         )
+        # Build the induced subgraph through the incoming index. A shared
+        # root may have thousands of unrelated children. Neither the cost
+        # probe nor the walks should visit that fan-out for each consumer.
+        db.execute(f"""INSERT OR IGNORE INTO branches
+            SELECT e.owner,e.target FROM ancestors a
+            CROSS JOIN {side}.edges e ON e.target=a.node
+            CROSS JOIN {side}.reachable r ON r.node=e.owner""")
         if _prefer_reverse(db, side, owner_count):
             yield from _reverse_consumers(db, side)
             return
@@ -300,10 +307,9 @@ def _shared_consumers(db, side, owner_count):
             bit = 1 << index
             db.execute("INSERT INTO roots VALUES (?,?,?,?)", (block, bit, node, path))
             db.execute(
-                f"""WITH RECURSIVE downstream(node) AS (
-                SELECT ? UNION SELECT e.target FROM downstream d
-                JOIN {side}.reachable r ON r.node=d.node JOIN {side}.edges e ON e.owner=r.node
-                JOIN ancestors a ON a.node=e.target)
+                """WITH RECURSIVE downstream(node) AS (
+ SELECT ? UNION SELECT e.target FROM downstream d
+ CROSS JOIN branches e ON e.owner=d.node)
                 INSERT INTO coverage SELECT o.owner,?,? FROM downstream d CROSS JOIN affected o
                 WHERE o.side=? AND o.owner=d.node
                 ON CONFLICT(owner,block) DO UPDATE SET mask=mask | excluded.mask""",

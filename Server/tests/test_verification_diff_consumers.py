@@ -95,6 +95,41 @@ def _compare_to_individual_searches(db, summary, owners):
     return shared_steps, steps
 
 
+@pytest.mark.parametrize("owners,prefabs", [(16, 0), (17, 0), (64, 32)])
+def test_unrelated_high_fanout_does_not_scale_with_root_count(consumer_db, owners, prefabs):
+    from services.verification.dependency_diff import _reverse_consumers
+
+    db = consumer_db
+    paths = {i: f"{i}.asset" for i in range(3 + owners + 5000)}
+    paths[0] = "Root.unity"
+    paths.update({-i: f"{i}.prefab" for i in range(1, prefabs + 1)})
+    edges = (
+        [(0, -i) for i in range(1, prefabs + 1)] + [(-i, 2) for i in range(1, prefabs + 1)]
+        if prefabs
+        else [(0, 1), (1, 2)]
+    )
+    edges.extend((2, i) for i in range(3, 3 + owners))
+    summary = _graph(db, paths, paths, edges)
+    _affected(db, range(3, 3 + owners))
+    expected = list(_reverse_consumers(db, "main"))
+
+    def measured():
+        steps = []
+        db.set_progress_handler(lambda: steps.append(None), 100)
+        try:
+            assert list(_consumers(db, "main", summary)) == expected
+        finally:
+            db.set_progress_handler(None, 0)
+        return len(steps)
+
+    baseline = measured()
+    db.executemany(
+        "INSERT INTO edges VALUES (?,?,?)",
+        ((f"extra{i}", "2", str(i)) for i in range(3 + owners, len(paths) - prefabs)),
+    )
+    assert measured() < baseline * 2
+
+
 def test_many_changes_share_a_scene_walk_while_one_change_uses_reverse_search(consumer_db):
     paths = {i: f"{i}.asset" for i in range(512)}
     paths[0] = "Level.unity"
