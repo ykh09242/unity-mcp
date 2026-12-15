@@ -50,16 +50,18 @@ namespace MCPForUnity.Editor.Services
         internal string ExportPath(string id, JObject descriptor, string format) =>
             Checked(Path.Combine(DirectoryFor(id, (string)descriptor["generation"]), "export." + format));
 
+        internal const int HashBytes = 64;
+
         internal long RemainingExportBudget(string id, JObject descriptor)
         {
             string directory = DirectoryFor(id, (string)descriptor["generation"]);
             if (!OwnedFiles(directory, out var files, out _))
                 throw new InvalidDataException("corrupt");
             long bytes = files.Sum(file => new FileInfo(Checked(file)).Length);
-            if (bytes > JobLimit)
+            if (bytes + HashBytes > JobLimit)
                 throw new InvalidDataException("quota_exceeded");
             Cleanup(id, bytes, (string)descriptor["generation"]);
-            return JobLimit - bytes;
+            return JobLimit - bytes - HashBytes;
         }
 
         internal void ValidateExportBudget(string id, JObject descriptor, long incoming)
@@ -67,7 +69,8 @@ namespace MCPForUnity.Editor.Services
             string directory = DirectoryFor(id, (string)descriptor["generation"]);
             if (!OwnedFiles(directory, out var files, out _))
                 throw new InvalidDataException("corrupt");
-            long bytes = files.Sum(file => new FileInfo(Checked(file)).Length);
+            // OwnedFiles already includes the staged export. Reserve its receipt once.
+            long bytes = files.Sum(file => new FileInfo(Checked(file)).Length) + HashBytes;
             if (bytes > JobLimit || incoming > JobLimit)
                 throw new InvalidDataException("quota_exceeded");
             Cleanup(id, bytes, (string)descriptor["generation"]);
@@ -311,10 +314,16 @@ namespace MCPForUnity.Editor.Services
                         ["shards"] = shards,
                     };
                     byte[] encoded = Utf8.GetBytes(manifest.ToString(Formatting.None));
-                    if (encoded.Length > 32768 || bytes + encoded.Length > JobLimit)
+                    const int receiptBytes = HashBytes;
+                    if (encoded.Length > 32768 || bytes + encoded.Length + receiptBytes > JobLimit)
                         throw new InvalidDataException("quota_exceeded");
-                    Cleanup(jobId, bytes + encoded.Length, generation);
-                    WriteNew(Checked(Path.Combine(directory, "manifest.json")), encoded);
+                    Cleanup(jobId, bytes + encoded.Length + receiptBytes, generation);
+                    PublishWithReceipt(
+                        Checked(Path.Combine(directory, "manifest.json")),
+                        Checked(Path.Combine(directory, ".manifest.sha")),
+                        Hash(encoded),
+                        () => WriteNew(Checked(Path.Combine(directory, "manifest.json")), encoded)
+                    );
                     return new JObject
                     {
                         ["session"] = session,
@@ -331,13 +340,33 @@ namespace MCPForUnity.Editor.Services
                 catch
                 {
                     if (Directory.Exists(Checked(directory)))
-                        DeleteOwned(directory);
+                        RollBackUnpublished(directory, ownerBytes, shards);
                     throw;
                 }
                 finally
                 {
                     buffer.Dispose();
                 }
+            }
+        }
+
+        internal void PublishWithReceipt(string path, string receipt, string hash, Action publish)
+        {
+            var digest = Utf8.GetBytes(hash);
+            WriteNew(Checked(receipt), digest);
+            try
+            {
+                publish();
+            }
+            catch
+            {
+                try
+                {
+                    if (!File.Exists(Checked(path)) && ReadBytes(Checked(receipt), HashBytes).SequenceEqual(digest))
+                        File.Delete(Checked(receipt));
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) { }
+                throw;
             }
         }
 
@@ -622,9 +651,47 @@ namespace MCPForUnity.Editor.Services
             return value;
         }
 
+        // Before commit, only remove the exact files written by this SaveCapture.
+        // A later process has no such evidence for a manifest-less directory.
+        private void RollBackUnpublished(string directory, byte[] owner, JArray shards)
+        {
+            try
+            {
+                if (File.Exists(Checked(Path.Combine(directory, "manifest.json"))) || File.Exists(Checked(Path.Combine(directory, ".manifest.sha"))))
+                    return;
+                var files = new List<string>();
+                string marker = Checked(Path.Combine(directory, ".owner.json"));
+                if (!ReadBytes(marker, 512).SequenceEqual(owner))
+                    return;
+                foreach (JObject shard in shards)
+                {
+                    var path = Checked(Path.Combine(directory, (string)shard["name"]));
+                    if (Hash(ReadBytes(path, ShardLimit)) != (string)shard["sha256"])
+                        return;
+                    files.Add(path);
+                }
+                if (Directory.EnumerateFileSystemEntries(Checked(directory)).Count() != files.Count + 1)
+                    return;
+                foreach (string path in files)
+                    File.Delete(Checked(path));
+                File.Delete(Checked(marker));
+                Directory.Delete(Checked(directory));
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) { }
+        }
+
+        private bool VerifiedExport(string path)
+        {
+            using var source = OpenRead(path);
+            if (source.Length > JobLimit)
+                return false;
+            using var hash = SHA256.Create();
+            return string.Concat(hash.ComputeHash(source).Select(x => x.ToString("x2"))) == Utf8.GetString(ReadBytes(path + ".sha", 64));
+        }
+
         // A whole generation is preflighted before mutation. Unknown/unmarked/link-bearing
         // directories are never adopted merely because their names resemble our identifiers.
-        private bool OwnedFiles(string directory, out List<string> files, out long completed)
+        private bool OwnedFiles(string directory, out List<string> files, out long completed, bool verifyContents = false)
         {
             files = new List<string>();
             completed = 0;
@@ -636,6 +703,7 @@ namespace MCPForUnity.Editor.Services
                 {
                     ".owner.json",
                     "manifest.json",
+                    ".manifest.sha",
                     "export.json",
                     "export.junit",
                     "export.v2.json",
@@ -643,9 +711,12 @@ namespace MCPForUnity.Editor.Services
                     "export.v3.junit",
                 };
                 string manifestPath = Checked(Path.Combine(directory, "manifest.json"));
-                if (File.Exists(manifestPath))
+                if (!File.Exists(manifestPath))
+                    return false;
                 {
                     byte[] bytes = ReadBytes(manifestPath, 32768);
+                    if (verifyContents && Hash(bytes) != Utf8.GetString(ReadBytes(Checked(Path.Combine(directory, ".manifest.sha")), 64)))
+                        return false;
                     JObject manifest = Parse(Utf8.GetString(bytes));
                     var descriptor = new JObject
                     {
@@ -666,20 +737,35 @@ namespace MCPForUnity.Editor.Services
                         string name = (index++).ToString("D4") + ".jsonl";
                         if ((string)shard["name"] != name)
                             return false;
+                        // Verify only the eviction candidate, before deleting any member of the generation.
+                        if (verifyContents)
+                        {
+                            var content = ReadBytes(Checked(Path.Combine(directory, name)), ShardLimit);
+                            if (content.Length != (int)shard["bytes"] || Hash(content) != (string)shard["sha256"])
+                                return false;
+                        }
                         allowed.Add(name);
                     }
                     completed = (long)manifest["completed_unix_ms"];
                 }
                 foreach (string entry in Directory.EnumerateFileSystemEntries(Checked(directory)))
                 {
-                    if (files.Count >= 105)
+                    if (files.Count >= 114)
                         return false;
                     string safe = Checked(entry);
                     if ((File.GetAttributes(safe) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                         return false;
                     string name = Path.GetFileName(safe);
-                    bool stagingShard = !File.Exists(manifestPath) && Regex.IsMatch(name, "\\A[0-9]{4}\\.jsonl\\z");
-                    if (!allowed.Contains(name) && !stagingShard && !Regex.IsMatch(name, "\\A\\.[a-f0-9]{32}\\.tmp\\z"))
+                    if (name.StartsWith("export.", StringComparison.Ordinal))
+                    {
+                        bool receipt = name.EndsWith(".sha", StringComparison.Ordinal);
+                        string export = receipt ? name.Substring(0, name.Length - 4) : name;
+                        if (!allowed.Contains(export))
+                            return false;
+                        if (verifyContents && (receipt ? !File.Exists(Checked(Path.Combine(directory, export))) : !VerifiedExport(safe)))
+                            return false;
+                    }
+                    else if (!allowed.Contains(name) && (verifyContents || !Regex.IsMatch(name, @"\A\.[a-f0-9]{32}\.tmp\z")))
                         return false;
                     files.Add(safe);
                 }
@@ -687,6 +773,7 @@ namespace MCPForUnity.Editor.Services
             }
             catch (Exception error)
                 when (error is IOException
+                    || error is InvalidDataException
                     || error is JsonException
                     || error is ArgumentException
                     || error is UnauthorizedAccessException
@@ -698,13 +785,14 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private void DeleteOwned(string directory)
+        private bool DeleteOwned(string directory)
         {
-            if (!OwnedFiles(directory, out var files, out _))
-                return;
+            if (!OwnedFiles(directory, out var files, out _, verifyContents: true))
+                return false;
             foreach (string file in files)
                 File.Delete(Checked(file));
             Directory.Delete(Checked(directory));
+            return true;
         }
 
         private void Cleanup(string protectedId, long incoming, string protectedGeneration)
@@ -730,9 +818,16 @@ namespace MCPForUnity.Editor.Services
             {
                 if (Clock() - entry.Time <= 86400000 && total <= StoreLimit && count <= 10)
                     continue;
-                DeleteOwned(entry.Path);
-                total -= entry.Bytes;
                 count--;
+                if (!DeleteOwned(entry.Path))
+                {
+                    // Do not evict a younger, still-visible job to compensate for this conflict.
+                    UnityEngine.Debug.LogWarning("Preserved a test result generation whose contents could not be verified.");
+                    if (total > StoreLimit)
+                        throw new InvalidDataException("quota_exceeded");
+                    continue;
+                }
+                total -= entry.Bytes;
             }
             if (total > StoreLimit)
                 throw new InvalidDataException("quota_exceeded");

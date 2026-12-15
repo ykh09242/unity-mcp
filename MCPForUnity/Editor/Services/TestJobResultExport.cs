@@ -103,6 +103,9 @@ namespace MCPForUnity.Editor.Services
                             if (old.Length != (long)evidence["total_bytes"] || BuildIndex(store, old, identity).Sha256 != (string)evidence["sha256"])
                                 throw new InvalidDataException("Cached export integrity mismatch.");
                         File.Delete(store.CheckPath(legacy));
+                        string receipt = store.CheckPath(legacy + ".sha");
+                        if (File.Exists(receipt) && Encoding.UTF8.GetString(store.ReadBytes(receipt, 64)) == (string)evidence["sha256"])
+                            File.Delete(receipt);
                     }
                     evidence = null;
                 }
@@ -345,8 +348,9 @@ namespace MCPForUnity.Editor.Services
                     index = BuildIndex(store, file, indexIdentity);
                 }
                 store.ValidateExportBudget(jobId, descriptor, new FileInfo(store.CheckPath(temporary)).Length);
-                store.CheckPath(path);
-                File.Move(store.CheckPath(temporary), path);
+                store.PublishWithReceipt(store.CheckPath(path), store.CheckPath(path + ".sha"), index.Sha256, () =>
+                    File.Move(store.CheckPath(temporary), store.CheckPath(path))
+                );
                 return index;
             }
             finally

@@ -320,6 +320,56 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [TestCase("shard")]
+        [TestCase("manifest")]
+        [TestCase("missing")]
+        [TestCase("json")]
+        [TestCase("junit")]
+        public void ReplacedEvidenceSurvivesEvictionWithoutDisplacingLiveJobs(string kind)
+        {
+            store = NewStore(root);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var id = 1.ToString("x32");
+            var result = Result(10);
+            var first = (JObject)Call(store, "Save", id, "EditMode", result, now - 100);
+            var manifest = Directory.GetFiles(root, "manifest.json", SearchOption.AllDirectories).Single();
+            string path = manifest;
+            if (kind == "shard")
+                path = Directory.GetFiles(root, "*.jsonl", SearchOption.AllDirectories).Single();
+            if (kind == "json" || kind == "junit")
+            {
+                var exporter = typeof(TestJobManager).Assembly.GetType("MCPForUnity.Editor.Services.TestJobResultExport");
+                exporter.GetMethod("Read").Invoke(null, new object[] { store, id, first, result.Summary, kind, null });
+                path = Directory.GetFiles(root, "export." + kind, SearchOption.AllDirectories).Single();
+            }
+            var original = File.ReadAllBytes(path);
+            var changed = (byte[])original.Clone();
+            if (kind == "missing")
+                File.Delete(path);
+            else
+            {
+                int idx = kind == "manifest" ? System.Text.Encoding.UTF8.GetString(original).IndexOf("EditMode", StringComparison.Ordinal) : 0;
+                changed[idx] = (byte)'B';
+                File.WriteAllBytes(path, changed);
+            }
+            if (kind == "shard" || kind == "manifest")
+                Assert.Throws<InvalidDataException>(() => Call(store, "ReadPage", id, first, 10, null, false));
+            store = NewStore(root);
+            JObject second = null;
+            for (int i = 2; i <= 11; i++)
+            {
+                var saved = (JObject)Call(store, "Save", i.ToString("x32"), "EditMode", Result(10), now - 100 + i);
+                if (i == 2)
+                    second = saved;
+            }
+            Assert.DoesNotThrow(() => Call(store, "ReadPage", 2.ToString("x32"), second, 10, null, false));
+            if (kind != "missing")
+                CollectionAssert.AreEqual(changed, File.ReadAllBytes(path));
+            File.WriteAllBytes(path, original);
+            store = NewStore(root);
+            Assert.IsFalse(File.Exists(manifest));
+        }
+
         [Test]
         public void EleventhCompletionEvictsOldestArtifact()
         {
