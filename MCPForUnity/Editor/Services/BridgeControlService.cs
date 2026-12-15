@@ -78,6 +78,7 @@ namespace MCPForUnity.Editor.Services
         public async Task<bool> StartAsync()
         {
             StdioBridgeReloadHandler.CancelPendingResume();
+            HttpBridgeReloadHandler.CancelPendingResume();
             var mode = ResolvePreferredMode();
             var manager = MCPServiceLocator.TransportManager;
             long generation = ++_transitionGeneration;
@@ -144,6 +145,8 @@ namespace MCPForUnity.Editor.Services
         {
             ++_transitionGeneration;
             StdioBridgeReloadHandler.CancelPendingResume();
+            HttpBridgeReloadHandler.CancelPendingResume();
+            HttpAutoStartHandler.CancelPendingReconnect();
             try
             {
                 var mode = ResolvePreferredMode();

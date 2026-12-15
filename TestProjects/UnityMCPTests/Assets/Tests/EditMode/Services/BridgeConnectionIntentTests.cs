@@ -316,6 +316,18 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void ExplicitStopCancelsScheduledHttpResume()
+        {
+            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, true);
+            new BridgeControlService().StopAsync().GetAwaiter().GetResult();
+            Assert.IsFalse(HttpBridgeReloadHandler.IsResumePending);
+            Assert.IsFalse(SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false));
+            HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero }, () => false).GetAwaiter().GetResult();
+            Assert.Zero(_http.StartCalls);
+        }
+
+        [Test]
         public void FailedStart_ManualVerificationAndReloadStatusPreserveReasonAfterCleanup()
         {
             _http.StartFailure = "Registration acknowledgement timed out";
