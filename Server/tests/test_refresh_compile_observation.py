@@ -259,7 +259,7 @@ def summary_peer(monkeypatch):
                     "refresh_triggered": peer.native_success,
                     "compile_requested": peer.compile_id is not None,
                     "compilation_trigger": "request",
-                    "compilation_goal_satisfied": False,
+                    "compilation_goal_satisfied": getattr(peer, "native_goal", False),
                     "compile_started": True,
                     "native_coordination": coordination("started"),
                     "resulting_state": "compiling",
@@ -579,3 +579,17 @@ async def test_mcp_result_loss_keeps_job_and_delivery_classification(
     )
     send.assert_awaited_once()
     summary_peer.state_reader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True])
+async def test_unrelated_job_cannot_confirm_peer_goal(summary_peer, wait):
+    summary_peer.native_goal = True
+    summary_peer.change_job = lambda job: native_job("a" * 32, "success")
+    summary_peer.outcomes = ["success"] * 10
+    data = (
+        await refresh.refresh_unity(None, compile="request", wait_for_ready=wait, timeout_seconds=5)
+    ).data
+    assert data["compilation"]["reason"] == "job_identity_mismatch"
+    assert data["compilation_goal_satisfied"] is False
+    assert data["source_revision_confirmed"] is False

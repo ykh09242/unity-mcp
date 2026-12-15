@@ -526,6 +526,9 @@ async def refresh_unity(
     def with_compilation(value):
         payload = value.model_dump() if isinstance(value, MCPResponse) else dict(value)
         data = dict(payload["data"]) if isinstance(payload.get("data"), dict) else {}
+        # Derive the goal from the identity-checked cycle before interpreting no-op status.
+        if compile_id is not None:
+            data["compilation_goal_satisfied"] = observed_compile_cycle(compilation)
         if (
             payload.get("success") is True
             and data.get("refresh_triggered") is False
@@ -567,10 +570,6 @@ async def refresh_unity(
                 else None,
             )
             data["source_revision_confirmed"] = False
-            # The goal is an observed request-associated pipeline cycle, not a
-            # successful compiler outcome or proof of the loaded source revision.
-            if observed_compile_cycle(compilation):
-                data["compilation_goal_satisfied"] = True
             if native_coordination is None and compilation["native_coordination"] is not None:
                 data["native_coordination"] = compilation["native_coordination"]
             data["compilation_observation_age_seconds"] = (
