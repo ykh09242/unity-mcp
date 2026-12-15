@@ -173,6 +173,7 @@ class ScriptQualityService:
         if starting:
             oldest = None
             if len(self.jobs) >= 512:
+                self.results.expire()
                 oldest = next(
                     (
                         key

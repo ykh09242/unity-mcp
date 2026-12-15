@@ -799,3 +799,22 @@ async def test_failed_reservation_keeps_completed_analysis_queryable(quality):
     assert len(service.jobs) == 512
     assert service.results.record(first, target.scope.key)
     assert (await status())["success"]
+
+
+@pytest.mark.asyncio
+async def test_full_history_expires_before_admission(quality):
+    from services.script_quality.service import QualityJob
+
+    service, target, send = quality
+    service.results.clock = lambda: 0
+    first = (await service.execute(None, "analyze", {"paths": ["Assets/A.cs"]}))["data"]["job_id"]
+    send.return_value = native_completion(first)
+    assert (await service.execute(None, "status", {"job_id": first}))["success"]
+    for index in range(511):
+        key = str(index)
+        service.jobs[key] = QualityJob(target.scope.key, None, "analyze", None, 0, terminal=True)
+        service.results.records[key] = service.results.records[first]
+    service.results.clock = lambda: 3600
+    send.return_value = {"success": True, "data": {"state": "queued"}}
+    assert (await service.execute(None, "analyze", {"paths": ["Assets/B.cs"]}))["success"]
+    assert not service.results.records and len(service.jobs) == 512

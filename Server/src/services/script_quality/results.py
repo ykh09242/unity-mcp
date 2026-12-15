@@ -80,7 +80,7 @@ class QualityResults:
         self.active: dict[str, tuple[str, str]] = {}
         self.records: OrderedDict[str, ResultRecord] = OrderedDict()
 
-    def _expire(self):
+    def expire(self):
         now = self.clock()
         for identity, record in list(self.records.items()):
             if record.expires <= now:
@@ -111,7 +111,7 @@ class QualityResults:
         del self.records[identity]
 
     def reserve(self, identity, owner):
-        self._expire()
+        self.expire()
         if identity in self.active:
             if self.active[identity] != owner:
                 raise RetentionRefused("analysis_identity_conflict")
@@ -184,7 +184,7 @@ class QualityResults:
         )
         if record.retained_bytes() > self.reservation_bytes:
             raise RetentionRefused("analysis_result_limit")
-        self._expire()
+        self.expire()
         while sum(record.owner == owner for record in self.records.values()) >= self.max_records:
             self._evict(owner)
         while len(self.records) >= 512:
@@ -193,7 +193,7 @@ class QualityResults:
         self.settle(identity, owner)
 
     def record(self, identity, owner, *, baseline=False):
-        self._expire()
+        self.expire()
         record = self.records.get(identity)
         if record is None or record.owner != owner or baseline and not record.baseline:
             return None
