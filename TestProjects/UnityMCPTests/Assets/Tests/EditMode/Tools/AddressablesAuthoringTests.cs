@@ -815,6 +815,74 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.DoesNotThrow(() => state.RequireRegistrationCapacity(assetGuid, path));
         }
 
+        [Test, Explicit("Fills a native settings snapshot to exactly 64 MiB with escaped addresses in a disposable Editor.")]
+        public void LastByteOfSnapshotIsReservedForGroupMoveBeforeUndo()
+        {
+            const long limit = 64L * 1024 * 1024;
+            var inspect = new JObject { ["settings_path"] = settingsPath, ["action"] = "inspect" };
+            var bytes = typeof(AddressablesState).GetField("snapshotBytes", BindingFlags.Instance | BindingFlags.NonPublic);
+            AddressablesState Capture() => AddressablesState.Capture(inspect);
+            long Size(AddressablesState snapshot) => (long)bytes.GetValue(snapshot);
+            string Owner() => (string)Get(Get(Invoke(settings, "FindAssetEntry", assetGuid), "parentGroup"), "Guid");
+            string source = (string)Get(first, "Guid");
+            string destination = (string)Get(second, "Guid");
+            JObject Move(string revision) =>
+                Call(
+                    "move_entry",
+                    new JObject
+                    {
+                        ["entry_guid"] = assetGuid,
+                        ["group_guid"] = destination,
+                        ["expected_revision"] = revision,
+                    }
+                );
+
+            // Moving the only remaining entry to a nonempty group adds one comma.
+            Invoke(settings, "CreateOrMoveEntry", (string)Get(other, "guid"), second, false, false);
+            var padding = Invoke(settings, "CreateGroup", "Padding", false, false, false, null, Array.Empty<Type>());
+            var entries = new object[22200];
+            for (int i = 0; i < entries.Length; i++)
+            {
+                entries[i] = Invoke(settings, "CreateOrMoveEntry", Guid.NewGuid().ToString("N"), padding, false, false);
+                Invoke(entries[i], "SetAddress", "S" + i.ToString("D5"), false);
+            }
+            // One escaped line separator costs six bytes. Reserve the final ASCII address for trimming one byte.
+            long remaining = limit - Size(Capture());
+            for (int i = 0; i < entries.Length - 1 && remaining > 0; i++)
+            {
+                int escaped = (int)Math.Min(remaining / 6, 500);
+                int plain = (int)(remaining % 6);
+                Invoke(entries[i], "SetAddress", "S" + i.ToString("D5") + new string('\u2028', escaped) + new string('x', plain), false);
+                remaining -= escaped * 6 + plain;
+            }
+            Assert.AreEqual(0, remaining);
+            var full = Capture();
+            Assert.AreEqual(limit, Size(full));
+            int[] DirtyCounts() => new[] { first, second, settings }.Select(item => EditorUtility.GetDirtyCount((UnityEngine.Object)item)).ToArray();
+            int[] before = DirtyCounts();
+            int undo = Undo.GetCurrentGroup();
+            var refused = Move(full.Revision);
+            Assert.IsFalse((bool)refused["success"]);
+            StringAssert.Contains("addressables_budget_exceeded", refused.ToString());
+            Assert.AreEqual(undo, Undo.GetCurrentGroup(), "Refusal must precede Undo registration.");
+            Assert.AreEqual(source, Owner());
+            CollectionAssert.AreEqual(before, DirtyCounts());
+            Assert.AreEqual(full.Revision, Capture().Revision);
+
+            Invoke(entries[entries.Length - 1], "SetAddress", "short", false);
+            var prior = Capture();
+            Assert.AreEqual(limit - 1, Size(prior));
+            var moved = Move(prior.Revision);
+            Assert.IsTrue((bool)moved["success"], moved.ToString());
+            var after = Capture();
+            Assert.AreEqual(limit, Size(after));
+            Assert.AreEqual(after.Revision, (string)moved["data"]["revision"]);
+            Assert.AreEqual(destination, Owner());
+            Undo.PerformUndo();
+            Assert.AreEqual(source, Owner());
+            Assert.AreEqual(prior.Revision, Capture().Revision);
+        }
+
         [Test]
         public void PreflightCountsEntriesAcrossGroupsWithoutLimitingInspection()
         {
