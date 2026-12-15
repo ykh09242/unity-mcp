@@ -522,8 +522,10 @@ async def _text_edit_spans(
                 for field in ("text", "insert", "content", "replacement")
                 if edit.get(field) is not None
             ),
-            "",
+            None if op in ("replace_range", "regex_replace") else "",
         )
+        if payload is None:
+            raise _TextEditError("missing_field", "Replacement text must be explicit")
         if op == "replace_range":
             fields = ("startLine", "startCol", "endLine", "endCol")
             if not all(field in edit for field in fields):
@@ -1465,8 +1467,6 @@ async def _apply_script_edits(
                         value = edit.get("replacement")
                     if op == "anchor_insert":
                         value = value or ""
-                    elif value is None:
-                        value = ""
                 elif op in STRUCT:
                     value = (
                         ""
@@ -1480,7 +1480,7 @@ async def _apply_script_edits(
                             for field in ("text", "insert", "content", "replacement")
                             if edit.get(field) is not None
                         ),
-                        "",
+                        None if op in ("replace_range", "regex_replace") else "",
                     )
                 if not isinstance(value, str):
                     raise TypeError("Replacement payload must be a string")

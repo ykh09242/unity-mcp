@@ -2527,7 +2527,11 @@ namespace MCPForUnity.Editor.Tools
                     case "anchor_insert":
                     case "anchor_replace":
                     case "anchor_delete":
-                        string anchor = edit.Value<string>("anchor");
+                        JToken selector = edit["anchor"] ?? edit["anchorText"] ?? edit["pattern"];
+                        if (selector?.Type != JTokenType.String || ConflictsWith(edit, selector, "anchor", "anchorText", "pattern"))
+                            return new ErrorResponse("invalid_edit", "Provide one unambiguous anchor.");
+                        string anchor = selector.Value<string>();
+                        edit["anchor"] = anchor;
                         if (string.IsNullOrWhiteSpace(anchor))
                             return new ErrorResponse("invalid_edit", $"{mode} requires 'anchor' (regex).");
                         try
@@ -2542,6 +2546,8 @@ namespace MCPForUnity.Editor.Tools
                         {
                             return new ErrorResponse("invalid_edit", $"{mode} has an invalid anchor regex: {ex.Message}");
                         }
+                        if (mode == "anchor_replace" && AnchorReplacement(edit) == null)
+                            return new ErrorResponse("invalid_edit", "anchor_replace requires an explicit replacement, including an empty string to delete.");
                         if (mode == "anchor_insert" && (edit.Value<string>("text") ?? ExtractReplacement(edit)) == null)
                             return new ErrorResponse("invalid_edit", "anchor_insert requires 'text' or valid replacement text.");
                         break;
@@ -2961,7 +2967,9 @@ namespace MCPForUnity.Editor.Tools
                         case "anchor_replace":
                         {
                             string anchor = op.Value<string>("anchor");
-                            string replacement = op.Value<string>("text") ?? op.Value<string>("replacement") ?? ExtractReplacement(op) ?? string.Empty;
+                            string replacement = AnchorReplacement(op);
+                            if (replacement == null)
+                                return new ErrorResponse("invalid_edit", "anchor_replace requires an explicit replacement.");
                             if (string.IsNullOrWhiteSpace(anchor))
                                 return new ErrorResponse("anchor_replace requires 'anchor' (regex).");
                             try
@@ -3176,6 +3184,11 @@ namespace MCPForUnity.Editor.Tools
             }
             return false;
         }
+
+        private static string AnchorReplacement(JObject op) =>
+            op.Value<string>("text")
+            ?? op.Value<string>("replacement")
+            ?? (op.Value<string>("replacementBase64") == string.Empty ? string.Empty : ExtractReplacement(op));
 
         private static string ExtractReplacement(JObject op)
         {

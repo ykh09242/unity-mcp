@@ -128,10 +128,10 @@ def normalize_script_edits(
             e["replacement"] = e.pop("new_method")
         if "content" in e and "replacement" not in e:
             e["replacement"] = e.pop("content")
-        if "anchorText" in e and "anchor" not in e:
+        if op.startswith("anchor_"):
+            merge_name("anchor", "anchorText", "pattern")
+        elif "anchorText" in e and "anchor" not in e:
             e["anchor"] = e.pop("anchorText")
-        if "pattern" in e and "anchor" not in e and e.get("op") and e["op"].startswith("anchor_"):
-            e["anchor"] = e.pop("pattern")
         if "newText" in e and "text" not in e:
             e["text"] = e.pop("newText")
 
@@ -253,7 +253,7 @@ def validate_script_edits(
                     for field in ("text", "insert", "content", "replacement")
                     if e.get(field) is not None
                 ),
-                "",
+                None if op in ("replace_range", "regex_replace") else "",
             )
             if not isinstance(payload, str):
                 return _err("missing_field", "Text edit payload must be a string")
@@ -342,8 +342,7 @@ def validate_script_edits(
                 op in ("anchor_insert", "anchor_replace")
                 and not (e.get("text") or e.get("replacement"))
                 and not (
-                    ordered
-                    and op == "anchor_replace"
+                    op == "anchor_replace"
                     and any(e.get(field) is not None for field in ("text", "replacement"))
                 )
             ):

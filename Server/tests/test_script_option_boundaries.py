@@ -349,3 +349,64 @@ async def test_preview_flag_still_routes_to_read_only_preparation(
     assert reader.await_args.args[3]["action"] in ("preview_edit", "preview_text_edits")
     assert reader.await_args.args[3]["options"]["preview"] is True
     writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"op": "replace_range", "startLine": 1, "startCol": 3, "endLine": 1, "endCol": 4},
+        {"op": "regex_replace", "pattern": "A"},
+        *[
+            {"op": op, "anchor": "A", key: "B", **({} if op == "anchor_delete" else {"text": "X"})}
+            for op in ("anchor_delete", "anchor_insert", "anchor_replace")
+            for key in ("pattern", "anchorText")
+        ],
+    ],
+)
+async def test_ambiguous_selector_or_missing_payload_cannot_delete(script_boundary, edit):
+    ctx, _, reader, writer, _ = script_boundary
+    result = await structured.script_apply_edits(ctx, "Foo", "Assets", [edit])
+    assert not result["success"]
+    reader.assert_not_awaited()
+    writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_anchor_alias_agreement_and_explicit_deletion(script_boundary):
+    ctx, _, _, writer, _ = script_boundary
+    for edit in [
+        {"op": "anchor_delete", "anchorText": "B"},
+        {"op": "anchor_delete", "anchor": "B", "anchorText": "B", "pattern": "B"},
+    ]:
+        assert (await structured.script_apply_edits(ctx, "Foo", "Assets", [edit]))["success"]
+        assert writer.call_args.args[3]["edits"] == [{"op": "anchor_delete", "anchor": "B"}]
+    result = await structured.script_apply_edits(
+        ctx,
+        "Foo",
+        "Assets",
+        [
+            {
+                "op": "replace_range",
+                "startLine": 1,
+                "startCol": 3,
+                "endLine": 1,
+                "endCol": 4,
+                "newText": "",
+            }
+        ],
+    )
+    assert result["success"]
+    assert writer.call_args.args[3]["edits"][0]["newText"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["replacement", "text", "replacementBase64"])
+async def test_explicit_empty_anchor_deletion_survives_normalization(script_boundary, key):
+    ctx, _, _, writer, _ = script_boundary
+    result = await structured.script_apply_edits(
+        ctx, "Foo", "Assets", [{"op": "anchor_replace", "anchor": "A", key: ""}]
+    )
+    assert result["success"], result
+    edit = writer.call_args.args[3]["edits"][0]
+    assert edit["anchor"] == "A" and edit.get("text", edit.get("replacement")) == ""

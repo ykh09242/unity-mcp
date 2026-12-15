@@ -40,6 +40,60 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("replacement")]
+        [TestCase("text")]
+        [TestCase("replacementBase64")]
+        public void ExplicitEmptyAnchorTextRemovesOnlySelectedText(string key)
+        {
+            var result = Apply(
+                new JArray(
+                    new JObject
+                    {
+                        ["op"] = "anchor_replace",
+                        ["anchor"] = "    public void A.*",
+                        ["anchorText"] = "    public void A.*",
+                        [key] = "",
+                    }
+                ),
+                "edit"
+            );
+            Assert.IsTrue((bool)result["success"], result.ToString());
+            Assert.AreEqual(Original.Replace("    public void A() { }", ""), File.ReadAllText(_path));
+        }
+
+        [TestCase("missing")]
+        [TestCase("anchorText")]
+        [TestCase("pattern")]
+        public void AmbiguousAnchorsAndOmittedReplacementsNeverWrite(string invalid)
+        {
+            foreach (string action in new[] { "validate_edit", "edit" })
+            {
+                var edit = new JObject { ["op"] = "anchor_replace", ["anchor"] = "public void A" };
+                if (invalid != "missing")
+                {
+                    edit[invalid] = "public void B";
+                    edit["replacement"] = "public void C";
+                }
+                Assert.IsFalse(Apply(new JArray(edit), action).Value<bool>("success"));
+                Assert.AreEqual(Original, File.ReadAllText(_path));
+            }
+        }
+
+        [TestCase("anchorText")]
+        [TestCase("pattern")]
+        public void UnambiguousAliasSelectsOneAnchor(string selector)
+        {
+            var edit = new JObject
+            {
+                ["op"] = "anchor_replace",
+                [selector] = "public void A",
+                ["replacement"] = "public void C",
+            };
+            var result = Apply(new JArray(edit), "edit");
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(Original.Replace("void A", "void C"), File.ReadAllText(_path));
+        }
+
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(false, true)]
