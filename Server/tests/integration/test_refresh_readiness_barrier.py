@@ -138,6 +138,7 @@ async def test_refresh_waits_for_canonical_asset_refresh(
             assert dispatched_compile_id is None
         else:
             compilation = data.pop("compilation")
+            assert data.pop("compilation_goal_satisfied") is False
             assert data.pop("compilation_observation_age_seconds") is None
             assert data.pop("source_revision_confirmed") is False
             assert data.pop("last_successful_compilation") is None

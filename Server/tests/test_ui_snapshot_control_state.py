@@ -611,6 +611,31 @@ def test_legacy_fail_fast_prefix_and_native_capture_budget():
         assert row["result"]["success"] is valid
 
 
+@pytest.mark.parametrize("refresh_first", [False, True])
+@pytest.mark.parametrize("requested, valid", [("200", True), ("100", False)])
+def test_raw_capture_budget_is_independent_of_refresh_order(refresh_first, requested, valid):
+    from services.batch_member_checks import check_raw_batch
+
+    commands = [
+        {"tool": "capture_ui_snapshot", "params": {"framework": "ugui", "max_nodes": requested}},
+        {"tool": "refresh_unity", "params": {"compile_id": "a" * 32}},
+    ]
+    snapshot = {"success": True, "data": snapshot_v2()}
+    refresh = {"success": True, "data": {"compilation_goal_satisfied": True}}
+    rows = [
+        {"tool": command["tool"], "callSucceeded": True, "result": result}
+        for command, result in zip(commands, [snapshot, refresh], strict=True)
+    ]
+    capture_row = rows[0]
+    if refresh_first:
+        commands.reverse()
+        rows.reverse()
+    reply = {"status": "success", "result": {"success": True, "data": {"results": rows}}}
+    check_raw_batch(reply, {"commands": commands})
+    assert capture_row["result"]["success"] is valid
+    assert refresh["data"]["compilation_goal_satisfied"] is False
+
+
 def test_legacy_fail_fast_exception_retains_previous_capture_and_counts():
     from services.batch_member_checks import check_batch_members
 

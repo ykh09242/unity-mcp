@@ -202,7 +202,6 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         # Validation-failure envelopes list only failing members, so a row is
         # used only when its tool and outcome index match this command.
         if isinstance(item, dict) and item.get("tool") == "refresh_unity":
-            import re
             from services.tools.get_compile_job import parse_compile_job, observed_compile_cycle
 
             result = item.get("result")
