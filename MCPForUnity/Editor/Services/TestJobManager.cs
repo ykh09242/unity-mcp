@@ -653,6 +653,14 @@ namespace MCPForUnity.Editor.Services
                 WriteHistory(SessionKeyJobs, encoded);
                 if (SessionState.GetString(SessionKeyJobs, "") != encoded || SessionState.GetString(SessionKeyCurrentJobId, "") != current)
                     return false;
+                try
+                {
+                    (ResultStoreOverride ?? _resultStore)?.ConfirmPublished(snapshot.jobs.Where(j => j.artifact != null).Select(j => j.artifact));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    McpLog.Warn("[TestJobManager] Preserved older test evidence after cleanup failed.");
+                }
                 lock (LockObj)
                     foreach (string id in expiredIds)
                     {

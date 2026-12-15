@@ -43,6 +43,41 @@ namespace MCPForUnity.Editor.Services
             Cleanup(null, 0, null);
         }
 
+        private string latestGeneration;
+
+        // A partial, callback and merged capture can all belong to one job.
+        // Release the older copies only after the new descriptor is durable.
+        internal void ConfirmPublished(IEnumerable<JObject> published)
+        {
+            lock (gate)
+            {
+                if (latestGeneration == null)
+                    return;
+                var current = published.FirstOrDefault(x => (string)x?["generation"] == latestGeneration && (string)x["session"] == session);
+                if (current == null)
+                    return;
+                string id = (string)current["job_id"];
+                string keep = latestGeneration;
+                latestGeneration = null;
+                if (!ValidDescriptor(current, id))
+                    return;
+                string path = DirectoryFor(id, keep);
+                if (
+                    !OwnedFiles(path, out _, out _, verifyContents: true)
+                    || Hash(ReadBytes(Checked(Path.Combine(path, "manifest.json")), 32768)) != (string)current["sha256"]
+                )
+                    return;
+                foreach (var dir in Directory.EnumerateDirectories(Checked("Library/MCPForUnity/TestJobResults")).Take(512))
+                {
+                    if (Path.GetFileName(dir) == keep || !OwnedFiles(dir, out _, out _))
+                        continue;
+                    var owner = Owner(dir);
+                    if ((string)owner["session"] == session && (string)owner["job_id"] == id)
+                        DeleteOwned(dir);
+                }
+            }
+        }
+
         internal object Gate => gate;
 
         internal string CheckPath(string path) => Checked(path);
@@ -324,6 +359,7 @@ namespace MCPForUnity.Editor.Services
                         Hash(encoded),
                         () => WriteNew(Checked(Path.Combine(directory, "manifest.json")), encoded)
                     );
+                    latestGeneration = generation;
                     return new JObject
                     {
                         ["session"] = session,
@@ -800,7 +836,7 @@ namespace MCPForUnity.Editor.Services
             string basePath = Checked("Library/MCPForUnity/TestJobResults");
             if (!Directory.Exists(basePath))
                 return;
-            var entries = new List<(string Path, long Time, long Bytes)>();
+            var entries = new List<(string Path, long Time, long Bytes, string Job)>();
             int visited = 0;
             foreach (string generation in Directory.EnumerateDirectories(Checked(basePath)))
             {
@@ -810,15 +846,23 @@ namespace MCPForUnity.Editor.Services
                     continue;
                 if (!OwnedFiles(generation, out var files, out long completed))
                     continue;
-                entries.Add((generation, completed, files.Sum(file => new FileInfo(Checked(file)).Length)));
+                var owner = Owner(generation);
+                entries.Add(
+                    (generation, completed, files.Sum(file => new FileInfo(Checked(file)).Length), (string)owner["session"] + "/" + (string)owner["job_id"])
+                );
             }
             long total = entries.Sum(e => e.Bytes) + incoming;
-            int count = entries.Count + (protectedGeneration == null ? 0 : 1);
+            var protectedJob = protectedGeneration == null ? null : session + "/" + protectedId;
+            var jobs = entries.GroupBy(e => e.Job).ToDictionary(g => g.Key, g => g.Max(e => e.Time));
+            if (protectedJob != null)
+                jobs[protectedJob] = long.MaxValue;
+            var evict = jobs.OrderByDescending(e => e.Value).ThenByDescending(e => e.Key, StringComparer.Ordinal).Skip(10).Select(e => e.Key).ToHashSet();
             foreach (var entry in entries.OrderBy(e => e.Time).ThenBy(e => e.Path, StringComparer.Ordinal))
             {
-                if (Clock() - entry.Time <= 86400000 && total <= StoreLimit && count <= 10)
+                if (Clock() - entry.Time <= 86400000 && total <= StoreLimit && !evict.Contains(entry.Job))
                     continue;
-                count--;
+                if (entry.Job == protectedJob && Clock() - entry.Time <= 86400000)
+                    continue;
                 if (!DeleteOwned(entry.Path))
                 {
                     // Do not evict a younger, still-visible job to compensate for this conflict.

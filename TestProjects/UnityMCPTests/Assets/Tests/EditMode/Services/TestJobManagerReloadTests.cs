@@ -150,6 +150,50 @@ namespace MCPForUnityTests.Editor.Services
             return ServiceField.GetValue(null) as TestRunnerService;
         }
 
+        [Test]
+        public void IntermediateGenerationsDoNotDisplaceTenPublishedJobs()
+        {
+            var first = "";
+            for (int i = 1; i <= 10; i++)
+            {
+                var job = AddJob(Guid.NewGuid().ToString("N"));
+                if (i == 1)
+                    first = job.JobId;
+                job.TotalTests = 1;
+                var service = RestoreCallbacks();
+                var leaf = new ResultStub("Fixture.Pass" + i, "Passed");
+                service.TestFinished(leaf);
+                service.RunFinished(ResultStub.Suite(leaf));
+                var resp = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(
+                        new JObject
+                        {
+                            ["job_id"] = first,
+                            ["page_size"] = 2,
+                            ["includeDetails"] = true,
+                        }
+                    )
+                );
+                var ex = JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = first, ["format"] = "json" }));
+                Assert.IsTrue((bool)resp["success"] && (bool)ex["success"], "At job " + i);
+                System.Threading.Thread.Sleep(12);
+            }
+            _jobs.Clear();
+            ManagerField("ResultStoreOverride").SetValue(null, TestJobResultStoreTests.NewStore(_resultRoot));
+            InvokeManager("TryRestoreFromSessionState");
+            var reload = JObject.FromObject(
+                MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(
+                    new JObject
+                    {
+                        ["job_id"] = first,
+                        ["page_size"] = 2,
+                        ["includeDetails"] = true,
+                    }
+                )
+            );
+            Assert.IsTrue((bool)reload["success"], reload.ToString());
+        }
+
         [TestCase(false, false)]
         [TestCase(false, true)]
         [TestCase(true, false)]
