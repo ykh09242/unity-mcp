@@ -336,6 +336,18 @@ namespace MCPForUnity.Editor.Services.Transport
         internal static Task<T> RunOnMainThreadAsync<T>(Func<T> func, CancellationToken cancellationToken) =>
             RunOnMainThreadCore(func, cancellationToken, null);
 
+        // Neither queue can retract the other queue's callback. Drop its payload on the first claim.
+        private sealed class PendingInvocation
+        {
+            private Action _callback;
+
+            internal PendingInvocation(Action callback) => _callback = callback;
+
+            internal void Invoke() => Interlocked.Exchange(ref _callback, null)?.Invoke();
+
+            internal void Clear() => Interlocked.Exchange(ref _callback, null);
+        }
+
         private static Task<T> RunOnMainThreadCore<T>(Func<T> func, CancellationToken cancellationToken, Action<T> releaseAbandoned)
         {
             if (func is null)
@@ -346,6 +358,7 @@ namespace MCPForUnity.Editor.Services.Transport
             var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             LinkedListNode<Action> queuedCallback = null;
             CancellationTokenRegistration registration = default;
+            var invocation = new PendingInvocation(Invoke);
             registration = cancellationToken.CanBeCanceled
                 ? cancellationToken.Register(() =>
                 {
@@ -354,6 +367,7 @@ namespace MCPForUnity.Editor.Services.Transport
                         if (queuedCallback?.List != null)
                             MainThreadCallbacks.Remove(queuedCallback);
                         // A posted context callback cannot be removed; release its captured work now.
+                        invocation.Clear();
                         Interlocked.Exchange(ref func, null);
                         tcs.TrySetCanceled(cancellationToken);
                     }
@@ -403,17 +417,17 @@ namespace MCPForUnity.Editor.Services.Transport
                 lock (PendingLock)
                 {
                     if (!tcs.Task.IsCompleted)
-                        queuedCallback = MainThreadCallbacks.AddLast(Invoke);
+                        queuedCallback = MainThreadCallbacks.AddLast(invocation.Invoke);
                 }
                 // Both routes claim the same callback once. Native ticks do not depend on
                 // UnitySynchronizationContext being drained by an Inspector/player update.
-                _mainThreadContext?.Post(_ => Invoke(), null);
+                _mainThreadContext?.Post(state => ((PendingInvocation)state).Invoke(), invocation);
                 if (tcs.Task.IsCompleted)
                     registration.Dispose();
                 EditorMainThreadWakeup.Request();
                 return tcs.Task;
             }
-            Invoke();
+            invocation.Invoke();
             return tcs.Task;
         }
 

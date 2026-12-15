@@ -197,6 +197,31 @@ namespace MCPForUnityTests.Editor.Services
             Assert.That(calls, Is.EqualTo(1));
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static WeakReference CompleteLargeResult()
+        {
+            var task = Post(() => new byte[4 * 1024 * 1024], CancellationToken.None);
+            typeof(EditorMainThreadWakeup).GetMethod("NativeTick", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
+            Assert.IsTrue(task.IsCompletedSuccessfully);
+            return new WeakReference(task.Result);
+        }
+
+        [Test]
+        public void PostedLosersDoNotRetainCompletedResults()
+        {
+            var values = new List<WeakReference>();
+            for (int i = 0; i < 8; i++)
+                values.Add(CompleteLargeResult());
+            Assert.AreEqual(8, _context.Count);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            // Conservative Editor GC can retain the most recent stack slots.
+            Assert.LessOrEqual(values.FindAll(x => x.IsAlive).Count, 3);
+            _context.Drain();
+            PumpMethod.Invoke(null, null);
+        }
+
         private static Task<T> Post<T>(Func<T> callback, CancellationToken token)
         {
             Task<T> task = null;
