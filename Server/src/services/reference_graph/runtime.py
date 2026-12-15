@@ -61,11 +61,36 @@ def initialize_guid_bindings(connection) -> bool:
     return added > 0
 
 
+# A deleted, formerly ignored GUID has no path in the live catalog. Its
+# exclusion still applies to historical evidence until actual readmission.
+BINDING_ROWS = (
+    "SELECT b.*,x.id AS excluded_guid FROM graph_runtime_bindings b "
+    "LEFT JOIN graph_excluded_nodes x ON b.scheme='guid' AND x.id='asset:'||b.key "
+)
+
+
+def excluded_targets(connection, rows):
+    guids = {
+        row.get("target_guid")
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("target_guid"), str) and row["target_guid"]
+    }
+    if not guids:
+        return set()
+    return {
+        row[0]
+        for row in connection.execute(
+            "SELECT j.value FROM json_each(?) j JOIN graph_excluded_nodes x ON x.id='asset:'||j.value",
+            (_json(list(guids)),),
+        )
+    }
+
+
 def blocked_bindings(connection, identity, handles, admission, catalog):
     """Stream one indexed page lookup; retain only blocked handle IDs, not whole histories."""
     result = set()
     for row in connection.execute(
-        "SELECT b.* FROM graph_runtime_bindings b WHERE b.session=? AND b.handle IN (SELECT value FROM json_each(?))",
+        BINDING_ROWS + "WHERE b.session=? AND b.handle IN (SELECT value FROM json_each(?))",
         (identity, _json(list(set(handles)))),
     ):
         if row["handle"] not in result and not runtime_admitted(dict(row), admission, catalog):
@@ -75,6 +100,8 @@ def blocked_bindings(connection, identity, handles, admission, catalog):
 
 def runtime_admitted(row, admission, catalog) -> bool:
     """One current policy predicate for events, graph evidence and acquisition bindings."""
+    if row.get("excluded_guid"):
+        return False
     for name in ("owner_path", "target_path"):
         path = row.get(name, "")
         if path and (
@@ -226,6 +253,7 @@ class RuntimeObservations:
             accepted, sequence = session["accepted"], session["sequence"]
             admission = self.workspace._admission(connection)
             catalog = self.workspace.key_admission(connection) if events else None
+            hidden = excluded_targets(connection, events)
             blocked = blocked_bindings(
                 connection,
                 identity,
@@ -268,7 +296,7 @@ class RuntimeObservations:
                     ).fetchone()
                 ):
                     continue
-                if not self.admitted(row, admission, catalog):
+                if row.get("target_guid") in hidden or not self.admitted(row, admission, catalog):
                     if handle:
                         connection.execute(
                             "INSERT OR IGNORE INTO graph_runtime_blocked_handles VALUES (?,?)",
@@ -420,11 +448,16 @@ class RuntimeObservations:
             blocked = blocked_bindings(
                 connection, identity, (row.get("handle", "") for row in rows), admission, catalog
             )
-        for row in rows:
-            if not self.admitted(row, admission, catalog) or row.get("handle", "") in blocked:
-                raise RevisionConflict(
-                    "Runtime observation is excluded by the current collection policy"
-                )
+            hidden = excluded_targets(connection, rows)
+            for row in rows:
+                if (
+                    row.get("target_guid") in hidden
+                    or not self.admitted(row, admission, catalog)
+                    or row.get("handle", "") in blocked
+                ):
+                    raise RevisionConflict(
+                        "Runtime observation is excluded by the current collection policy"
+                    )
         return {
             "events": rows,
             "next_after": rows[-1]["sequence"] if more else None,

@@ -560,7 +560,7 @@ async def test_runtime_binding_pages_and_refresh_are_batched(setup, monkeypatch,
         # When publishing the changed admission, then history uses one transaction and one scan each.
         workspace.finish_admission("refresh")
         assert counts == [True]
-        assert sum("SELECT * FROM graph_runtime_bindings" in query for query in queries) == 1
+        assert sum("FROM graph_runtime_bindings " in query for query in queries) == 1
         assert sum("SELECT e.owner,e.provider,e.payload" in query for query in queries) == 1
     finally:
         workspace.release("refresh")
@@ -783,7 +783,9 @@ async def test_large_ignored_import_page_batches_private_metadata_once(setup, mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("upgrade", [False, True])
-async def test_resolved_capture_follows_target_into_exclusion_and_back(setup, upgrade):
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_resolved_capture_follows_target_into_exclusion_and_back(setup, upgrade, deleted):
+    from tests.test_reference_graph_queries import snapshot
     from tests.test_reference_graph_runtime import event, page
 
     store, w, editor, engine = setup
@@ -804,7 +806,19 @@ async def test_resolved_capture_follows_target_into_exclusion_and_back(setup, up
         editor.event(changed)
         assert await engine.reconcile()
 
+    queries = w.queries()
+    before = snapshot(queries, "before")
     await move("Private")
+    after = snapshot(queries, "after")
+    with pytest.raises(RevisionConflict, match="policy changed"):
+        queries.diff(before, after)
+    if deleted:
+        prior = editor.assets.pop(target[6:])
+        editor.event(prior["path"], deleted=True)
+        assert await engine.reconcile()
+        with pytest.raises(RevisionConflict, match="excluded"):
+            r.handles(sid)
+        editor.assets[target[6:]] = prior
     release = dict(sequence=2, kind="release", handle="h")
     if upgrade:
         with store._connect(write=True) as db:

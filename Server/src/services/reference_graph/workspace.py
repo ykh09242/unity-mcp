@@ -651,11 +651,23 @@ class GraphWorkspace:
             ("asset:" + row[0], row[1])
             for row in connection.execute("SELECT guid,path FROM graph_asset_paths")
         )
-        connection.execute("DELETE FROM graph_excluded_nodes")
+        # Keep the last published set until the runtime stage has compared it
+        # against the new target, path and handle decisions for snapshot fencing.
+        if runtime:
+            connection.execute(
+                "DELETE FROM graph_excluded_nodes WHERE id NOT GLOB 'runtime:*' OR NOT ("
+                + reclamation.owner_in_use("graph_excluded_nodes.id")
+                + ")"
+            )
+        else:
+            connection.execute("DELETE FROM graph_excluded_nodes")
         excluded = [
             (owner, path)
             for owner, path in paths.items()
-            if not owner.startswith("external:") and path and not admitted(path)
+            if not owner.startswith("external:")
+            and not (runtime and owner.startswith("runtime:"))
+            and path
+            and not admitted(path)
         ]
         excluded.extend((row[0], row[1]) for row in external)
         patterns = [
@@ -669,9 +681,10 @@ class GraphWorkspace:
             if owner not in excluded_ids and _excluded(path, patterns)
         )
         connection.executemany("INSERT INTO graph_excluded_nodes VALUES (?,?)", excluded)
-        connection.execute(
-            "INSERT OR IGNORE INTO graph_excluded_nodes SELECT e.owner,x.path FROM edges e JOIN sources s USING(provider) JOIN graph_excluded_nodes x ON x.id=e.target WHERE e.provider LIKE 'runtime:%' AND s.enabled=1"
-        )
+        if not runtime:
+            connection.execute(
+                "INSERT OR IGNORE INTO graph_excluded_nodes SELECT e.owner,x.path FROM edges e JOIN sources s USING(provider) JOIN graph_excluded_nodes x ON x.id=e.target WHERE e.provider LIKE 'runtime:%' AND s.enabled=1"
+            )
         connection.execute("DELETE FROM nodes WHERE id IN (SELECT id FROM graph_excluded_nodes)")
         connection.execute(
             "DELETE FROM edges WHERE provider<>'manual' AND provider NOT LIKE 'runtime:%' AND (owner IN (SELECT id FROM graph_excluded_nodes) OR target IN (SELECT id FROM graph_excluded_nodes))"
@@ -684,7 +697,11 @@ class GraphWorkspace:
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_runtime_schema'"
         ).fetchone():
             return
-        from services.reference_graph.runtime import initialize_bindings, runtime_admitted
+        from services.reference_graph.runtime import (
+            BINDING_ROWS,
+            initialize_bindings,
+            runtime_admitted,
+        )
 
         initialize_bindings(connection)
         if not self._has_runtime_evidence(connection):
@@ -693,7 +710,8 @@ class GraphWorkspace:
         blocked_handles = {
             (row["session"], row["handle"])
             for row in connection.execute(
-                "SELECT * FROM graph_runtime_bindings WHERE EXISTS (SELECT 1 FROM graph_runtime_sessions s WHERE s.id=graph_runtime_bindings.session)"
+                BINDING_ROWS
+                + "WHERE EXISTS (SELECT 1 FROM graph_runtime_sessions s WHERE s.id=b.session)"
             )
             if not runtime_admitted(dict(row), admitted, catalog)
         }
