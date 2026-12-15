@@ -405,3 +405,90 @@ def test_each_optional_job_wait_has_an_identity_contract():
     for name, keys in calls.items():
         if "complete_job" in keys:
             assert test_guards.get(name, "checked_job_receipt") in keys, name
+
+
+@pytest.mark.parametrize("group", ["build", "packages"])
+@pytest.mark.parametrize("value", ["", " "])
+def test_explicit_blank_status_id_never_queries_latest(group, value, monkeypatch):
+    import importlib
+    from click.testing import CliRunner
+    from cli.utils.config import CLIConfig
+
+    module = importlib.import_module("cli.commands." + group)
+    monkeypatch.setattr(module, "get_config", lambda: CLIConfig(format="json"))
+    calls = []
+    monkeypatch.setattr(module, "run_command", lambda *args: calls.append(args))
+    result = CliRunner().invoke(getattr(module, group), ["status", value])
+    assert result.exit_code and not calls and "cannot be blank" in result.output
+
+
+@pytest.mark.parametrize(
+    "command,action,key",
+    [
+        *(
+            ("manage_editor", action, "job_id")
+            for action in ("get_play_mode_job", "cancel_play_mode_job")
+        ),
+        *(
+            ("manage_scenario_recording", action, "recording_id")
+            for action in ("status", "stop", "cancel", "checkpoint")
+        ),
+    ],
+)
+def test_independent_receipt_checks_also_apply_to_batches(command, action, key):
+    from models.unity_response import checked_job_receipt
+    from services.batch_member_checks import check_batch_members
+
+    params = {"action": action, key: "A"}
+    for returned in ("A", "B", None):
+        reply = {"success": True, "data": {key: returned} if returned else {}}
+        assert checked_job_receipt(command, params, reply)["success"] is (returned == "A")
+        batch = {
+            "success": True,
+            "data": {"results": [{"tool": command, "callSucceeded": True, "result": reply}]},
+        }
+        result = check_batch_members(batch, [{"tool": command, "params": params}])
+        assert result["success"] is (returned == "A")
+
+
+@pytest.mark.parametrize("tool", ["manage_build", "manage_packages"])
+def test_status_preflight_distinguishes_missing_and_ambiguous_ids(tool, monkeypatch):
+    import asyncio, importlib
+    from unittest.mock import AsyncMock
+    from services.batch_member_checks import prepare_raw_command
+
+    module = importlib.import_module("services.tools." + tool)
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(module, "_send_" + tool.removeprefix("manage_") + "_command", send)
+    for ids in [
+        {"job_id": ""},
+        {"jobId": " "},
+        {"job_id": None, "jobId": "A"},
+        {"job_id": "B", "jobId": "A"},
+    ]:
+        params = {"action": "status", **ids}
+        with pytest.raises(ValueError):
+            prepare_raw_command(tool, params)
+        with pytest.raises(ValueError):
+            prepare_raw_command("batch_execute", {"commands": [{"tool": tool, "params": params}]})
+    result = asyncio.run(getattr(module, tool)(None, action="status", job_id=" "))
+    assert result["success"] is False and send.await_count == 0
+    asyncio.run(getattr(module, tool)(None, action="status"))
+    assert send.await_count == 1
+
+
+def test_readiness_and_build_starts_do_not_lose_identity():
+    from services.batch_member_checks import prepare_raw_command
+    from models.unity_response import checked_job_receipt
+
+    for tool, params in [
+        ("manage_editor", {"action": "play", "jobId": "A", "wait_until": "scene_loaded"}),
+        ("manage_editor", {"action": "get_play_mode_job"}),
+        ("manage_build", {"action": "build", "buildId": "A"}),
+    ]:
+        with pytest.raises(ValueError):
+            prepare_raw_command(tool, params)
+    p = {"action": "play", "wait_until": "scene_loaded", "job_id": "A"}
+    for actual in ("A", "B"):
+        receipt = {"success": True, "data": {"job_id": actual}}
+        assert checked_job_receipt("manage_editor", p, receipt)["success"] is (actual == "A")

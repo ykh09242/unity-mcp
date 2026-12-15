@@ -110,13 +110,17 @@ async def manage_scenario_recording(
             )
         return result
     unity_instance = await get_unity_instance_from_context(ctx)
+    from models.unity_response import checked_job_receipt
+
+    params = command.wire_parameters()
     response = await send_with_unity_instance(
         async_send_command_with_retry,
         unity_instance,
         "manage_scenario_recording",
-        command.wire_parameters(),
+        params,
         retry_on_reload=False,
     )
+    response = checked_job_receipt("manage_scenario_recording", params, response)
     if isinstance(response, MCPResponse):
         response = response.model_dump(exclude_none=True)
     return attach_summary(response, "recording")

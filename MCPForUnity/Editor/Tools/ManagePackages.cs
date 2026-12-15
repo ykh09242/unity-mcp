@@ -153,6 +153,8 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse(actionResult.ErrorMessage);
 
             string action = actionResult.Value.ToLowerInvariant();
+            if (action == "status" && ToolParams.StatusJobIdError(@params) is string invalid)
+                return new ErrorResponse(invalid);
 
             try
             {

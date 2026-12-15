@@ -140,6 +140,8 @@ def parse_resource_response(response: Any, typed_cls: Type[MCPResponse]) -> MCPR
 
 JOB_COMMANDS = frozenset(
     {
+        "manage_editor",
+        "manage_scenario_recording",
         "manage_build",
         "manage_packages",
         "manage_project_auditor",
@@ -148,6 +150,29 @@ JOB_COMMANDS = frozenset(
         "manage_navigation",
     }
 )
+
+
+def job_request_error(command, action, params):
+    if command == "manage_build" and action in {"build", "batch", "build_from_plan"}:
+        if "buildId" in params:
+            return "Use build_id for a build start."
+    if command == "manage_editor" and action in {
+        "play",
+        "get_play_mode_job",
+        "cancel_play_mode_job",
+    }:
+        if "jobId" in params or "waitUntil" in params:
+            return "Use job_id and wait_until for Editor readiness."
+        if action != "play" and "job_id" not in params:
+            return "job_id is required for readiness jobs."
+    elif command not in {"manage_packages", "manage_build"} or action != "status":
+        return None
+    if "job_id" in params and "jobId" in params and params["job_id"] != params["jobId"]:
+        return "Conflicting aliases for job_id."
+    for key in ("job_id", "jobId"):
+        if key in params and (not isinstance(params[key], str) or not params[key].strip()):
+            return "job_id must be a nonblank string when supplied."
+    return None
 
 
 def checked_job_receipt(command, params, response):
@@ -161,7 +186,18 @@ def checked_job_receipt(command, params, response):
     command = command.lower()
     action = str(params.get("action", "")).strip().lower()
     field = "job_id"
-    if command == "manage_project_auditor":
+    if command == "manage_editor":
+        if action not in {"get_play_mode_job", "cancel_play_mode_job"} and not (
+            action == "play" and params.get("wait_until") is not None
+        ):
+            return response
+        expected = params.get(field, params.get("jobId"))
+    elif command == "manage_scenario_recording":
+        if action not in {"status", "cancel", "stop", "checkpoint"}:
+            return response
+        field = "recording_id"
+        expected = params.get(field, params.get("recordingId"))
+    elif command == "manage_project_auditor":
         field = "audit_id"
         expected = params.get(field)
     elif command == "manage_navigation":
@@ -184,7 +220,7 @@ def checked_job_receipt(command, params, response):
     ):
         expected = params.get(field, params.get("jobId"))
     elif command == "manage_build" and action in {"build", "batch", "build_from_plan"}:
-        expected = params.get("build_id")
+        expected = params.get("build_id", params.get("buildId"))
     elif command == "manage_packages" and action in {
         "list_packages",
         "search_packages",
@@ -200,7 +236,8 @@ def checked_job_receipt(command, params, response):
         )
     else:
         return response
-    if expected is None:
+    invalid = job_request_error(command, action, params)
+    if expected is None and not invalid:
         return response  # Latest lookup, synchronous command or Editor-assigned start.
     value = response.model_dump() if isinstance(response, MCPResponse) else response
     if isinstance(value, dict) and value.get("status") == "success" and "success" not in value:
@@ -215,7 +252,8 @@ def checked_job_receipt(command, params, response):
             value = None
     data = value.get("data") if isinstance(value, dict) else None
     if (
-        isinstance(expected, str)
+        not invalid
+        and isinstance(expected, str)
         and expected.strip()
         and isinstance(data, dict)
         and data.get(field) == expected

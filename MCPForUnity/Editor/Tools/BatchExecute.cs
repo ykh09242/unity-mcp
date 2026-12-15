@@ -604,6 +604,10 @@ namespace MCPForUnity.Editor.Tools
             string name = tool.ToLowerInvariant();
             string source = Capabilities.ToolCapabilityCatalog.GetSource(name) ?? name;
             string action = parameters["action"]?.ToString().Trim().ToLowerInvariant();
+            if (source == "manage_build")
+                return ManageBuild.GuardError(parameters, action);
+            if (source == "manage_packages" && action == "status")
+                return ToolParams.StatusJobIdError(parameters);
             bool token = parameters["preview_token"] != null || parameters["previewToken"] != null;
             if (source == "manage_gameobject" && action != "placement" && (token || parameters["preview"] != null))
                 return "preview and preview_token require placement.";
@@ -712,6 +716,8 @@ namespace MCPForUnity.Editor.Tools
                     || sourceName == "manage_build"
                         && property.Name
                             is "build_id"
+                                or "dry_run"
+                                or "expected_plan_sha256"
                                 or "page_size"
                                 or "page_number"
                                 or "history_revision"

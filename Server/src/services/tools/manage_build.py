@@ -385,6 +385,10 @@ async def manage_build(
         if val is not None:
             params_dict[key] = val
 
+    from models.unity_response import job_request_error
+
+    if problem := job_request_error("manage_build", action_lower, params_dict):
+        return {"success": False, "message": problem}
     is_start = action_lower in {"build", "build_from_plan", "batch"}
     if is_start:
         params_dict["build_id"] = new_build_id(action_lower)

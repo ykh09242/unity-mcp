@@ -366,7 +366,7 @@ async def test_preview_old_or_malformed_peer_never_falls_back_to_execution(
 
     monkeypatch.setattr(batch_module, "_get_max_commands_from_editor_state", limit)
     monkeypatch.setattr(batch_module, "send_with_unity_instance", send)
-    commands = [{"tool": "manage_gameobject", "params": {"action": "create"}}]
+    commands = [{"tool": "manage_gameobject", "params": {"action": "create", "name": "Preview"}}]
     result = await batch_module.batch_execute(Context("A@hash-a"), commands, validate_only=True)
     assert result["success"] is False
     assert result["data"]["reason"] == "batch_validation_unavailable"
@@ -415,7 +415,7 @@ async def test_preview_preserves_only_exact_native_envelope_rejections(
     batch_module, monkeypatch, scope, peer_scope, change
 ):
     commands = [
-        {"tool": "manage_gameobject", "params": {"action": "create"}},
+        {"tool": "manage_gameobject", "params": {"action": "create", "name": "Preview"}},
         {"tool": "manage_addressables", "params": {"action": "preview_prefab"}},
         {"tool": "MANAGE_ADDRESSABLES", "params": {"action": "CREATE_PREFAB"}},
     ]
@@ -729,11 +729,12 @@ async def test_preview_preserves_existing_authorization_and_unknown_delivery_env
             {"action": "create", "name": "Box", "components_to_remove": ["BoxCollider"]},
         ),
         ("gameobject_create", {"name": "Box", "componentsToRemove": ["BoxCollider"]}),
+        ("gameobject_create", {"name": " "}),
     ],
 )
 async def test_gameobject_batch_rejects_before_any_send(batch_module, monkeypatch, tool, params):
     sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 500})
-    with pytest.raises(ValueError, match="target|components_to_remove"):
+    with pytest.raises(ValueError, match="target|components_to_remove|name"):
         await batch_module.batch_execute(
             Context("A@hash-a"), [{"tool": "read_console"}, {"tool": tool, "params": params}]
         )
@@ -749,6 +750,7 @@ async def test_gameobject_batch_rejects_before_any_send(batch_module, monkeypatc
         ("manage_gameobject", {"action": "delete", "target": ""}),
         ("gameobject_edit", {"action": "delete", "target": None}),
         ("gameobject_create", {"name": "Box", "componentsToRemove": ["BoxCollider"]}),
+        ("gameobject_create", {"name": " "}),
     ],
 )
 def test_raw_gameobject_admission(envelope, tool, params):
@@ -760,7 +762,7 @@ def test_raw_gameobject_admission(envelope, tool, params):
             {"commands": [{"tool": tool, "params": member}]} if envelope else member,
         )
 
-    with pytest.raises(ValueError, match="target|components_to_remove"):
+    with pytest.raises(ValueError, match="target|components_to_remove|name"):
         prepare(params)
     assert prepare({"action": "delete", "target": None, "name": "valid"})
 

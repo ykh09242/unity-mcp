@@ -24,6 +24,8 @@ DIRECT_ONLY_READS = frozenset(
 
 
 def gameobject_input_error(action, target, name, removals) -> str | None:
+    if action == "create" and (not isinstance(name, str) or not name.strip()):
+        return "Action 'create' requires parameter 'name'."
     if action == "create" and removals is not None and removals != []:
         return "components_to_remove requires modify."
     if action == "delete":
@@ -39,6 +41,25 @@ def refused_member_input(tool, params):
     tool = tool.lower()
     source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
     action = str(params.get("action", "")).strip().lower()
+    from models.unity_response import job_request_error
+
+    if reason := job_request_error(source, action, params):
+        return reason
+    if source == "manage_build":
+        for field, alias, allowed in (
+            ("dry_run", "dryRun", "clean_output"),
+            ("expected_plan_sha256", "expectedPlanSha256", "build_from_plan"),
+        ):
+            if (
+                field in params
+                and alias in params
+                and (
+                    type(params[field]) is not type(params[alias]) or params[field] != params[alias]
+                )
+            ):
+                return f"Conflicting aliases for {field}."
+            if params.get(field, params.get(alias)) is not None and action != allowed:
+                return f"{field} is supported only for {allowed}."
     if (
         source == "manage_gameobject"
         and action != "placement"

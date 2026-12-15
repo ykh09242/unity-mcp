@@ -13,6 +13,20 @@ namespace MCPForUnity.Editor.Helpers
     {
         private readonly JObject _params;
 
+        internal static string StatusJobIdError(JObject request)
+        {
+            var first = request["job_id"];
+            var second = request["jobId"];
+            if (first != null && second != null && !JToken.DeepEquals(first, second))
+                return "Conflicting aliases for job_id.";
+            var value = first ?? second;
+            if (value == null)
+                return null;
+            return value.Type == JTokenType.String && !string.IsNullOrWhiteSpace(value.Value<string>())
+                ? null
+                : "job_id must be a nonblank string when supplied.";
+        }
+
         public ToolParams(JObject @params)
         {
             _params = @params ?? throw new ArgumentNullException(nameof(@params));

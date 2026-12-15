@@ -261,3 +261,18 @@ def test_large_play_budget_is_available_to_cli():
         )
     assert result.exit_code == 0, result.output
     assert len(calls) == 1 and calls[0]["timeout_seconds"] == 900
+
+
+@pytest.mark.parametrize("action", ["get_play_mode_job", "cancel_play_mode_job"])
+def test_independent_readiness_ignores_foreign_success(context, monkeypatch, action):
+    monkeypatch.setattr(
+        "services.tools.manage_editor.send_with_unity_instance",
+        AsyncMock(
+            return_value={"success": True, "data": {"job_id": "b" * 32, "status": "cancelled"}}
+        ),
+    )
+
+    async def invoke():
+        return await manage_editor(context, action=action, job_id="a" * 32)
+
+    assert anyio.run(invoke)["code"] == "job_identity_unconfirmed"

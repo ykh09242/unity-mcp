@@ -38,6 +38,31 @@ namespace MCPForUnity.Editor.Tools
             "compare_reports",
         };
 
+        internal static string GuardError(JObject request, string action)
+        {
+            if ((action is "build" or "batch" or "build_from_plan") && request["buildId"] != null)
+                return "Use build_id for a build start.";
+            if (action == "status" && ToolParams.StatusJobIdError(request) is string invalid)
+                return invalid;
+            foreach (
+                var (field, alias, allowed) in new[]
+                {
+                    ("dry_run", "dryRun", "clean_output"),
+                    ("expected_plan_sha256", "expectedPlanSha256", "build_from_plan"),
+                }
+            )
+            {
+                var first = request[field];
+                var second = request[alias];
+                if (first != null && second != null && !JToken.DeepEquals(first, second))
+                    return $"Conflicting aliases for {field}.";
+                var value = first ?? second;
+                if (value != null && value.Type != JTokenType.Null && action != allowed)
+                    return $"{field} is supported only for {allowed}.";
+            }
+            return null;
+        }
+
         public static object HandleCommand(JObject @params)
         {
             if (@params == null)
@@ -52,6 +77,15 @@ namespace MCPForUnity.Editor.Tools
 
             if (!ValidActions.Contains(action))
                 return new ErrorResponse($"Unknown action '{action}'. Valid actions: {string.Join(", ", ValidActions)}");
+            if (GuardError(@params, action) is string error)
+                return new ErrorResponse(error);
+            if (@params.Property("dryRun") != null || @params.Property("expectedPlanSha256") != null)
+            {
+                @params = (JObject)@params.DeepClone();
+                GameObjects.ManageGameObject.ResolveParameterAlias(@params, "dry_run", "dryRun");
+                GameObjects.ManageGameObject.ResolveParameterAlias(@params, "expected_plan_sha256", "expectedPlanSha256");
+                p = new ToolParams(@params);
+            }
 
             if (BuildReportStore.IsAction(action))
                 return BuildReportStore.Handle(@params);

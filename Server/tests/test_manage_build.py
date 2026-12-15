@@ -494,3 +494,25 @@ def test_lost_reply_identifies_original_build_among_concurrent_starts(action, mo
         }
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "action,key,value",
+    [
+        ("settings", "dry_run", True),
+        ("settings", "dryRun", False),
+        ("build", "expectedPlanSha256", "a" * 64),
+        ("build", "expected_plan_sha256", "a" * 64),
+    ],
+)
+def test_no_build_guard_is_silently_ignored(action, key, value):
+    from services.batch_member_checks import prepare_raw_command
+
+    p = {"action": action, key: value}
+    with pytest.raises(ValueError, match="supported only"):
+        prepare_raw_command("manage_build", p)
+    for batch in ("batch_execute", "batch_apply_preview", "batch_validate"):
+        with pytest.raises(ValueError, match="supported only"):
+            prepare_raw_command(batch, {"commands": [{"tool": "manage_build", "params": p}]})
+    allowed = "clean_output" if action == "settings" else "build_from_plan"
+    assert prepare_raw_command("manage_build", {**p, "action": allowed})[key] == value

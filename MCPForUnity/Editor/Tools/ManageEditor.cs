@@ -59,6 +59,8 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse(actionResult.ErrorMessage);
             }
             string action = actionResult.Value.ToLowerInvariant();
+            if ((action is "play" or "get_play_mode_job" or "cancel_play_mode_job") && (@params["jobId"] != null || @params["waitUntil"] != null))
+                return new ErrorResponse("Use job_id and wait_until for Editor readiness.");
 
             string nameKey =
                 action == "add_tag" || action == "remove_tag" ? "tagName"

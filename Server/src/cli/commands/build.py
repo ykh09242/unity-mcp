@@ -233,7 +233,9 @@ def status(job_id: Optional[str]):
     """
     config = get_config()
     params = {"action": "status"}
-    if job_id:
+    if job_id is not None:
+        if not job_id.strip():
+            raise click.BadParameter("An explicit job ID cannot be blank.", param_hint="job_id")
         params["job_id"] = job_id
     result = run_command("manage_build", params, config)
     click.echo(format_output(result, config.format))

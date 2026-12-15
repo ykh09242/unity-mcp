@@ -292,3 +292,12 @@ def test_cli_routes_once(monkeypatch, arguments, expected):
     assert result.exit_code == 0, result.output
     assert calls == [("manage_scenario_recording", expected, config)]
     assert json.loads(result.output)["data"]["requires_review"] is True
+
+
+@pytest.mark.asyncio
+async def test_recording_stop_does_not_confirm_a_different_draft(route):
+    route.send.return_value["data"]["recording_id"] = "f" * 32
+    result = await manage_scenario_recording(
+        SimpleNamespace(), action="stop", recording_id=RECORDING_ID
+    )
+    assert result["code"] == "job_identity_unconfirmed"

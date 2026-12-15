@@ -158,6 +158,10 @@ async def manage_packages(
         if val is not None:
             params_dict[key] = val
 
+    from models.unity_response import job_request_error
+
+    if problem := job_request_error("manage_packages", action_lower, params_dict):
+        return {"success": False, "message": problem}
     owned_id = attach_package_job_id(params_dict)
     response = await _send_packages_command(ctx, params_dict)
     if owned_id and response.get("success") is False:

@@ -130,6 +130,10 @@ async def manage_editor(
             "restore_token": restore_token,
         }
         params = {k: v for k, v in params.items() if v is not None}
+        from models.unity_response import job_request_error
+
+        if problem := job_request_error("manage_editor", action, params):
+            return {"success": False, "message": problem}
 
         if action == "play" and wait_until is not None:
             if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 86400:
@@ -242,6 +246,9 @@ async def manage_editor(
         response = await send_with_unity_instance(
             async_send_command_with_retry, unity_instance, "manage_editor", params
         )
+        from models.unity_response import checked_job_receipt
+
+        response = checked_job_receipt("manage_editor", params, response)
 
         # Preserve structured failure data; unwrap success into a friendlier shape
         if isinstance(response, dict) and response.get("success"):

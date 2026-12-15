@@ -12,6 +12,76 @@ namespace MCPForUnityTests.EditMode.Tools
 {
     public class BuildCommandContractTests
     {
+        [TestCase("manage_build")]
+        [TestCase("manage_packages")]
+        public void AmbiguousJobStatusCannotSelectTheActiveJob(string tool)
+        {
+            foreach (
+                var request in new[]
+                {
+                    new JObject { ["action"] = "status", ["jobId"] = " " },
+                    new JObject
+                    {
+                        ["action"] = "status",
+                        ["job_id"] = null,
+                        ["jobId"] = "A",
+                    },
+                    new JObject
+                    {
+                        ["action"] = "status",
+                        ["job_id"] = "A",
+                        ["jobId"] = "B",
+                    },
+                }
+            )
+            {
+                object response = tool == "manage_build" ? ManageBuild.HandleCommand(request) : ManagePackages.HandleCommand(request);
+                var value = JObject.FromObject(response);
+                Assert.IsFalse(value.Value<bool>("success"));
+                StringAssert.Contains("job_id", value.ToString());
+            }
+        }
+
+        [TestCase("dry_run")]
+        [TestCase("dryRun")]
+        public void DryRunCannotChangeSettingsThroughBatchOrDirectCalls(string key)
+        {
+            string original = PlayerSettings.productName;
+            CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_build");
+            try
+            {
+                var p = new JObject
+                {
+                    ["action"] = "settings",
+                    ["property"] = "product_name",
+                    ["value"] = "Simulation",
+                    [key] = true,
+                };
+                Assert.IsFalse(JObject.FromObject(ManageBuild.HandleCommand(p)).Value<bool>("success"));
+                var batch = BatchExecute
+                    .HandleCommand(new JObject { ["commands"] = new JArray(new JObject { ["tool"] = "manage_build", ["params"] = p }) })
+                    .GetAwaiter()
+                    .GetResult();
+                Assert.IsFalse(JObject.FromObject(batch).Value<bool>("success"));
+                Assert.AreEqual(original, PlayerSettings.productName);
+            }
+            finally
+            {
+                if (PlayerSettings.productName != original)
+                    PlayerSettings.productName = original;
+            }
+        }
+
+        [TestCase("expected_plan_sha256")]
+        [TestCase("expectedPlanSha256")]
+        public void HashCannotBeSilentlyDropped(string key)
+        {
+            var request = new JObject { ["action"] = "build", [key] = new string('a', 64) };
+            StringAssert.Contains("build_from_plan", ManageBuild.GuardError(request, "build"));
+            Assert.IsNull(ManageBuild.GuardError(request, "build_from_plan"));
+        }
+
         [Test]
         public void MobileServerIsRefusedBeforeAnyPlatformOrPlayerSettingChanges()
         {

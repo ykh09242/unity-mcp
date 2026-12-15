@@ -232,7 +232,9 @@ def status(job_id: Optional[str]):
     """
     config = get_config()
     params: dict[str, Any] = {"action": "status"}
-    if job_id:
+    if job_id is not None:
+        if not job_id.strip():
+            raise click.BadParameter("An explicit job ID cannot be blank.", param_hint="job_id")
         params["job_id"] = job_id
     result = run_command("manage_packages", params, config)
     click.echo(_format_package_result(result, config, show_success_message=True))
