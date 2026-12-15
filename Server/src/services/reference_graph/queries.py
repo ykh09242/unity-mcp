@@ -536,6 +536,9 @@ class GraphQueries:
                     )
                     continue
                 column = "owner" if direction == "outgoing" else "target"
+                # The parent ID is repeated on every delivered edge even when
+                # the underlying child IDs are tiny. Charge it before moving the queue.
+                via_bytes = len(_json(queued["via"]).encode("utf8")) + 32 if target is None else 0
                 count = min(limit - examined, max(1, budget), 256)
                 if objects:
                     asset = queued["node"].partition("/")[0]
@@ -570,7 +573,7 @@ class GraphQueries:
                                 full = True
                                 break
                             commit_assets.update(endpoints)
-                        if not page_budget.admit(row):
+                        if not page_budget.admit(row, extra_bytes=via_bytes):
                             full = True
                             break
                     else:
@@ -862,6 +865,15 @@ class GraphQueries:
                 raise InvalidGraphRequest("Invalid legacy comparison cursor anchor")
         with self.store._connect() as connection:
             old, new = self._snapshot(connection, before), self._snapshot(connection, after)
+            # Diff repeats both headers. Keep IDs and versions when large
+            # display labels would compete with the comparison page.
+            if (
+                sum(len(_json(item["name"]).encode("utf-8")) for item in (old, new))
+                > PageBudget().capacity // 4
+            ):
+                for item in (old, new):
+                    if item["name"]:
+                        item.update(name=None, name_omitted=True)
             if old.get("include_local_references") != new.get("include_local_references"):
                 raise InvalidGraphRequest(
                     "Capture both snapshots with the same include_local_references setting"

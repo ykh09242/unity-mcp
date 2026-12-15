@@ -872,6 +872,43 @@ async def test_disabled_source_rejects_wide_json_and_archives_legacy_grants(setu
 
 
 @pytest.mark.asyncio
+async def test_diff_and_impact_charge_repeated_metadata(setup, monkeypatch):
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        queries = entry.workspace.queries()
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+
+        def capture(name):
+            return queries.snapshot(name=name, limit=30)["snapshot"]["id"]
+
+        a = capture("\x01" * 400)
+        store.put_declaration("a" * 800, "root", Edge("mid", "manual"), expected_version=0)
+        b = capture("\x01" * 400)
+        for mode in ("evidence", "logical"):
+            change = queries.diff(a, b, comparison=mode)
+            assert len(change["changes"]) == 1
+            assert all(change[side]["name_omitted"] for side in ("before", "after"))
+        for i in range(12):
+            store.put_declaration(f"x{i:02}", "mid", Edge("leaf", "manual"), expected_version=0)
+        options = dict(node="root", direction="outgoing", limit=12)
+        edges = []
+        for _ in range(15):
+            page = (await service.execute(ctx, "impact", options))["data"]
+            edges.extend(page["edges"])
+            if not page["next_cursor"]:
+                break
+            options["cursor"] = page["next_cursor"]
+        assert not page["next_cursor"]
+        assert len(edges) == len({e["id"] for e in edges}) == 13
+        assert all(e["via"] == edges[0]["id"] for e in edges[1:])
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, monkeypatch):
     from services.reference_graph.operations import oversized_configuration
     from services.reference_graph.store import GraphStore

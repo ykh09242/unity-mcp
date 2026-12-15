@@ -114,8 +114,8 @@ class PageBudget:
         self.used = 0
         self.capacity = MAX_PAGE_BYTES if max_bytes is None else max_bytes
 
-    def admit(self, row: sqlite3.Row) -> bool:
-        size = row["_response_bytes"]
+    def admit(self, row: sqlite3.Row, *, extra_bytes: int = 0) -> bool:
+        size = row["_response_bytes"] + extra_bytes
         if self.used + size > self.capacity:
             if not self.used:
                 raise GraphResponseTooLarge()
