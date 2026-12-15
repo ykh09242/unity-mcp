@@ -691,6 +691,8 @@ print(json.dumps(result))
                 Path.Combine(Path.GetDirectoryName(assetPath) ?? "Assets", $"{name}_Controller.controller").Replace('\\', '/')
             );
             cancellationToken.ThrowIfCancellationRequested();
+            if (AssetPathUtility.IsAssetDestinationOccupied(controllerPath))
+                throw new InvalidOperationException($"Controller path '{controllerPath}' is occupied.");
             var controller = UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
             cancellationToken.ThrowIfCancellationRequested();
             var stateMachine = controller.layers[0].stateMachine;

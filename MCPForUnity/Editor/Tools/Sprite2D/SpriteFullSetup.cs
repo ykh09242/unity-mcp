@@ -319,18 +319,13 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     }
                 }
             }
-            if (!overwrite && AssetExists(controllerPath))
+            if (SpriteControllerBuilder.DestinationOccupied(controllerPath, overwrite))
             {
                 diagnostics.AddError("CONTROLLER_EXISTS", $"An asset already exists at '{controllerPath}'.", "Set overwrite=true to replace it.");
                 return "setup_controller";
             }
             return null;
         }
-
-        private static bool AssetExists(string path) =>
-            File.Exists(AssetPathUtility.GetFullAssetPath(path))
-            || AssetDatabase.LoadMainAssetAtPath(path) != null
-            || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets));
 
         private static object Stop(string step, SpriteDiagnosticBuilder diagnostics) =>
             new

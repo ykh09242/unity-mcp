@@ -28,7 +28,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             controllerPath = AssetPathUtility.GetContainedAssetPath(controllerPath);
 
             if (
-                AssetDatabase.LoadMainAssetAtPath(controllerPath) != null
+                AssetPathUtility.IsAssetDestinationOccupied(controllerPath)
                 || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(controllerPath, AssetPathToGUIDOptions.OnlyExistingAssets))
             )
                 return new { success = false, message = $"An asset already exists at '{controllerPath}'. Delete it first or use a different path." };
@@ -36,7 +36,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             using var folders = new AssetFolderScope();
             folders.EnsureParentDirectory(controllerPath);
 
-            AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (AssetPathUtility.IsAssetDestinationOccupied(controllerPath))
+                return new { success = false, message = $"Destination '{controllerPath}' became occupied." };
             var controller = AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
             if (controller == null)
                 return new { success = false, message = $"Failed to create AnimatorController at '{controllerPath}'." };

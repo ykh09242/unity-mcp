@@ -318,6 +318,30 @@ namespace MCPForUnityTests.EditMode.Tools
                 ["shader"] = _shader.name,
             };
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void PanelCreationRespectsUnimportedSidecars(bool orphan)
+        {
+            string path = _root + "/Panel.asset",
+                file = AssetPathUtility.GetFullAssetPath(path),
+                id = Guid.NewGuid().ToString("N");
+            AssetDatabase.DisallowAutoRefresh();
+            try
+            {
+                if (orphan)
+                    File.WriteAllText(file + ".meta", "fileFormatVersion: 2\nguid: " + id + "\n");
+                var reply = JObject.FromObject(ManageUI.HandleCommand(new JObject { ["action"] = "create_panel_settings", ["path"] = path }));
+                Assert.AreEqual(!orphan, (bool)reply["success"], reply.ToString());
+                Assert.AreEqual(!orphan, File.Exists(file));
+                if (orphan)
+                    StringAssert.Contains(id, File.ReadAllText(file + ".meta"));
+            }
+            finally
+            {
+                AssetDatabase.AllowAutoRefresh();
+            }
+        }
+
         [Test]
         public void OrphanSidecarProtectsEveryMaterialCreationPath()
         {

@@ -637,6 +637,68 @@ namespace MCPForUnityTests.EditMode.Tools
             return pixels;
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CancellingPathCapturePreservesAdoptedPanel(bool attach)
+        {
+            var suffix = "PanelCaptureOwner_" + Guid.NewGuid().ToString("N");
+            string folder = "Assets/" + suffix;
+            AssetDatabase.CreateFolder("Assets", suffix);
+            string panelPath = folder + "/Control.asset",
+                uxmlPath = folder + "/Source.uxml";
+            File.WriteAllText(uxmlPath, "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Review\" /></ui:UXML>");
+            AssetDatabase.ImportAsset(uxmlPath);
+            var root = ScriptableObject.CreateInstance<PanelSettings>();
+            AssetDatabase.CreateAsset(root, panelPath);
+            AssetDatabase.SaveAssetIfDirty(root);
+            var guid = AssetDatabase.AssetPathToGUID(panelPath);
+            JObject cancel = null;
+            try
+            {
+                var first = Send(
+                    new JObject
+                    {
+                        ["action"] = "render_ui",
+                        ["path"] = uxmlPath,
+                        ["component_type"] = "ui_document",
+                        ["width"] = 32,
+                        ["height"] = 32,
+                        ["warmup_updates"] = 2,
+                        ["file_name"] = "path.png",
+                        ["output_folder"] = "Temp/" + suffix,
+                    }
+                );
+                Assert.IsTrue((bool)first["success"], first.ToString());
+                cancel = Poll(first);
+                cancel["cancel_capture"] = true;
+                var doc = Array.Find(Resources.FindObjectsOfTypeAll<UIDocument>(), x => x != null && x.name == "__MCP_UI_Render_Temp__");
+                Assert.NotNull(doc);
+                var owned = doc.panelSettings;
+                if (attach)
+                {
+                    owned.hideFlags = HideFlags.None;
+                    AssetDatabase.AddObjectToAsset(owned, root);
+                    AssetDatabase.SaveAssetIfDirty(root);
+                    Assert.IsTrue(AssetDatabase.IsSubAsset(owned));
+                    Assert.AreEqual(panelPath, AssetDatabase.GetAssetPath(owned));
+                }
+                Assert.IsTrue(File.Exists(panelPath) && AssetDatabase.AssetPathToGUID(panelPath) == guid);
+                var result = Send(cancel);
+                cancel = null;
+                Assert.IsTrue((bool)result["success"], result.ToString());
+                Assert.IsTrue(File.Exists(panelPath) && File.Exists(panelPath + ".meta"));
+                AssetDatabase.ImportAsset(panelPath, ImportAssetOptions.ForceSynchronousImport);
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(panelPath));
+                Assert.AreEqual(attach ? 2 : 1, AssetDatabase.LoadAllAssetsAtPath(panelPath).Length);
+            }
+            finally
+            {
+                if (cancel != null)
+                    Send(cancel);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         [UnityTest]
         public IEnumerator ImmediateRenderRestoresProjectPanelTargetAndCleanState()
         {

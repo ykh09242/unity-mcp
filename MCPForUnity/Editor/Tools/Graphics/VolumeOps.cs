@@ -58,7 +58,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                         return ownershipError;
                     profile = existing;
                 }
-                else if (System.IO.File.Exists(AssetPathUtility.GetFullAssetPath(profilePath)))
+                else if (AssetPathUtility.IsAssetDestinationOccupied(profilePath))
                     return new ErrorResponse($"A file already exists at '{profilePath}' and could not be loaded as a VolumeProfile.");
             }
 
@@ -103,7 +103,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     if (!string.IsNullOrEmpty(profilePath))
                     {
                         folders.EnsureParentDirectory(profilePath);
-                        AssetPathUtility.GetFullAssetPath(profilePath);
+                        if (AssetPathUtility.IsAssetDestinationOccupied(profilePath))
+                            return new ErrorResponse($"VolumeProfile path '{profilePath}' is occupied.");
                         AssetDatabase.CreateAsset(allocatedProfile, profilePath);
                         if (!AssetDatabase.Contains(allocatedProfile) || AssetDatabase.GetAssetPath(allocatedProfile) != profilePath)
                             return new ErrorResponse($"Failed to create VolumeProfile asset at '{profilePath}'.");
@@ -567,7 +568,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 return new ErrorResponse($"Invalid path: {ex.Message}");
             }
 
-            if (System.IO.File.Exists(AssetPathUtility.GetFullAssetPath(path)) || AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path) != null)
+            if (AssetPathUtility.IsAssetDestinationOccupied(path))
                 return new ErrorResponse($"An asset or file already exists at '{path}'.");
 
             using var folders = new AssetFolderScope();
@@ -578,6 +579,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 if (profile == null)
                     return new ErrorResponse("Could not create VolumeProfile.");
                 folders.EnsureParentDirectory(path);
+                if (AssetPathUtility.IsAssetDestinationOccupied(path))
+                    return new ErrorResponse($"VolumeProfile path '{path}' is occupied.");
                 AssetDatabase.CreateAsset(profile, path);
                 if (!AssetDatabase.Contains(profile) || AssetDatabase.GetAssetPath(profile) != path)
                     return new ErrorResponse($"Failed to create VolumeProfile asset at '{path}'.");

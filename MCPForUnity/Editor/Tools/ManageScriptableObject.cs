@@ -311,7 +311,8 @@ namespace MCPForUnity.Editor.Tools
                 {
                     // Ensure the new instance has the correct name before creating asset to avoid warnings
                     instance.name = Path.GetFileNameWithoutExtension(finalPath);
-                    AssetPathUtility.GetFullAssetPath(finalPath);
+                    if (AssetPathUtility.IsAssetDestinationOccupied(finalPath))
+                        throw new IOException($"The destination '{finalPath}' is already occupied.");
                     AssetDatabase.CreateAsset(instance, finalPath);
                     if (
                         !EditorUtility.IsPersistent(instance)
@@ -459,6 +460,7 @@ namespace MCPForUnity.Editor.Tools
                 EnsureReplacementDestinationEmpty(stagePath);
                 stageCreationAttempted = true;
                 BeforeReplacementOperation?.Invoke("create_partial");
+                EnsureReplacementDestinationEmpty(stagePath);
                 AssetDatabase.CreateAsset(replacement, stagePath);
                 replacementGuid = AssetDatabase.AssetPathToGUID(stagePath, AssetPathToGUIDOptions.OnlyExistingAssets);
                 if (!EditorUtility.IsPersistent(replacement) || AssetDatabase.GetAssetPath(replacement) != stagePath || string.IsNullOrEmpty(replacementGuid))
@@ -733,6 +735,7 @@ namespace MCPForUnity.Editor.Tools
                 File.Exists(fullPath)
                 || Directory.Exists(fullPath)
                 || File.Exists(fullPath + ".meta")
+                || Directory.Exists(fullPath + ".meta")
                 || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets))
             )
                 throw new IOException($"The replacement destination '{path}' is already occupied.");

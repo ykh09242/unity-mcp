@@ -635,7 +635,7 @@ namespace MCPForUnity.Editor.Tools
                 path += ".asset";
             }
 
-            if (File.Exists(AssetPathUtility.GetFullAssetPath(path)) || AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path) != null)
+            if (AssetPathUtility.IsAssetDestinationOccupied(path))
             {
                 return new ErrorResponse($"Asset already exists at {path}");
             }
@@ -761,7 +761,7 @@ namespace MCPForUnity.Editor.Tools
         private static PanelSettings CreateDefaultPanelSettings(string path, AssetFolderScope folders, Action<PanelSettings> configure = null)
         {
             // This helper returns only a newly owned asset, never a borrowed one.
-            if (File.Exists(AssetPathUtility.GetFullAssetPath(path)) || AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path) != null)
+            if (AssetPathUtility.IsAssetDestinationOccupied(path))
                 return null;
 
             var ps = ScriptableObject.CreateInstance<PanelSettings>();
@@ -769,7 +769,8 @@ namespace MCPForUnity.Editor.Tools
             {
                 configure?.Invoke(ps);
                 folders.EnsureParentDirectory(path);
-                AssetPathUtility.GetFullAssetPath(path);
+                if (AssetPathUtility.IsAssetDestinationOccupied(path))
+                    return null;
                 AssetDatabase.CreateAsset(ps, path);
                 if (
                     !AssetDatabase.Contains(ps)
@@ -1524,6 +1525,13 @@ namespace MCPForUnity.Editor.Tools
                 path == null ? null : AssetPathUtility.GetContainedAssetPath(path) ?? throw new ArgumentException("Invalid UXML path.");
         }
 
+        private static void ReleaseTemporarySettings(PanelSettings settings)
+        {
+            // A capture creates an in-memory panel. Another owner may persist it during a callback.
+            if (settings != null && !EditorUtility.IsPersistent(settings) && string.IsNullOrEmpty(AssetDatabase.GetAssetPath(settings)))
+                UnityEngine.Object.DestroyImmediate(settings);
+        }
+
         // Owns only this capture's panel binding and temporary objects. Editor updates are
         // opportunities to render, not proof that UI Toolkit completed a layout/repaint.
         private sealed class PendingPanelCapture : IDisposable
@@ -1549,14 +1557,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         if (TemporaryObject != null)
                             UnityEngine.Object.DestroyImmediate(TemporaryObject);
-                        if (TemporarySettings != null)
-                        {
-                            string path = AssetDatabase.GetAssetPath(TemporarySettings);
-                            if (!string.IsNullOrEmpty(path))
-                                AssetDatabase.DeleteAsset(path);
-                            else
-                                UnityEngine.Object.DestroyImmediate(TemporarySettings, true);
-                        }
+                        ReleaseTemporarySettings(TemporarySettings);
                     }
                     finally
                     {
@@ -2276,14 +2277,7 @@ namespace MCPForUnity.Editor.Tools
                             UnityEngine.Object.DestroyImmediate(tex);
                         if (tempGo != null)
                             UnityEngine.Object.DestroyImmediate(tempGo);
-                        if (tempPs != null)
-                        {
-                            string tempPsPath = AssetDatabase.GetAssetPath(tempPs);
-                            if (!string.IsNullOrEmpty(tempPsPath))
-                                AssetDatabase.DeleteAsset(tempPsPath);
-                            else
-                                UnityEngine.Object.DestroyImmediate(tempPs, true);
-                        }
+                        ReleaseTemporarySettings(tempPs);
                     }
                 }
                 finally

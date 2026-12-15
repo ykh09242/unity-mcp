@@ -240,11 +240,8 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
             string parent = System.IO.Path.GetDirectoryName(path)?.Replace('\\', '/');
             if (!AssetDatabase.IsValidFolder(parent))
                 throw new ArgumentException("The atlas parent Assets folder must already exist; folders are not created implicitly.");
-            string full = AssetPathUtility.GetFullAssetPath(path);
             if (
-                File.Exists(full)
-                || Directory.Exists(full)
-                || File.Exists(full + ".meta")
+                AssetPathUtility.IsAssetDestinationOccupied(path)
                 || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets))
             )
                 throw new ArgumentException("Atlas creation refuses an existing asset or metadata; overwrite is unsupported.");
@@ -256,7 +253,7 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
             void RecheckDestination()
             {
                 ValidateMasterRevision(properties, master);
-                if (File.Exists(full) || Directory.Exists(full) || File.Exists(full + ".meta"))
+                if (AssetPathUtility.IsAssetDestinationOccupied(path))
                     throw new ArgumentException("Another writer created the atlas destination; creation was refused.");
             }
             if (v2)

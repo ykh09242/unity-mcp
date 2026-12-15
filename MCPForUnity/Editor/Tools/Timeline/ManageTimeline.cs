@@ -92,13 +92,10 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
             JObject values = request["properties"] as JObject ?? new JObject();
             Keys(values, "name");
             string name = values["name"] == null ? System.IO.Path.GetFileNameWithoutExtension(path) : TimelineAccess.Text(values, "name");
-            string parent = System.IO.Path.GetDirectoryName(path)?.Replace('\\', '/'),
-                full = AssetPathUtility.GetFullAssetPath(path);
+            string parent = System.IO.Path.GetDirectoryName(path)?.Replace('\\', '/');
             if (
                 !AssetDatabase.IsValidFolder(parent)
-                || File.Exists(full)
-                || File.Exists(full + ".meta")
-                || Directory.Exists(full)
+                || AssetPathUtility.IsAssetDestinationOccupied(path)
                 || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets))
             )
                 throw new ArgumentException("Create requires an existing Assets parent folder and an absent asset/metadata destination; no overwrite.");
@@ -107,6 +104,8 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
             try
             {
                 token.ThrowIfCancellationRequested();
+                if (AssetPathUtility.IsAssetDestinationOccupied(path))
+                    throw new ArgumentException("Timeline destination became occupied.");
                 AssetDatabase.CreateAsset(asset, path);
             }
             catch

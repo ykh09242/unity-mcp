@@ -2953,6 +2953,51 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(expectExit, exitsToIdle);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void FullSetupRejectsOrphanControllerMetadataBeforeImporterChanges(bool overwrite)
+        {
+            string path = CreateSheet("orphanController", 4, 1);
+            string controllerPath = $"{TempRoot}/Orphan.controller";
+            string outputDir = $"{TempRoot}/OrphanClips";
+            var importer = AssetImporter.GetAtPath(path);
+            string importerBefore = EditorJsonUtility.ToJson(importer);
+            bool importerDirty = EditorUtility.IsDirty(importer);
+            string meta = AssetPathUtility.GetFullAssetPath(controllerPath) + ".meta";
+            string contents = "fileFormatVersion: 2\nguid: " + System.Guid.NewGuid().ToString("N") + "\n";
+            AssetDatabase.DisallowAutoRefresh();
+            try
+            {
+                File.WriteAllText(meta, contents);
+                var result = Run(
+                    new JObject
+                    {
+                        ["action"] = "full_setup",
+                        ["path"] = path,
+                        ["overwrite"] = overwrite,
+                        ["cols"] = 4,
+                        ["animation_name"] = "walk",
+                        ["output_dir"] = outputDir,
+                        ["controller_path"] = controllerPath,
+                    }
+                );
+
+                Assert.IsFalse(result.Value<bool>("success"));
+                Assert.AreEqual("setup_controller", result.Value<string>("step"));
+                Assert.That(result["diagnostics"].ToString(), Does.Contain("CONTROLLER_EXISTS"));
+                Assert.IsFalse(AssetDatabase.IsValidFolder(outputDir));
+                Assert.IsNull(AssetDatabase.LoadAssetAtPath<AnimationClip>($"{outputDir}/walk.anim"));
+                Assert.AreEqual(importerBefore, EditorJsonUtility.ToJson(importer));
+                Assert.AreEqual(importerDirty, EditorUtility.IsDirty(importer));
+
+                Assert.AreEqual(contents, File.ReadAllText(meta));
+            }
+            finally
+            {
+                AssetDatabase.AllowAutoRefresh();
+            }
+        }
+
         [Test]
         public void FullSetup_ControllerRefusal_PreservesImporterAndDoesNotWriteClips()
         {

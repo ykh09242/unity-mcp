@@ -269,7 +269,8 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             try
             {
-                AssetPathUtility.GetFullAssetPath(assetPath);
+                if (AssetPathUtility.IsAssetDestinationOccupied(assetPath))
+                    return new ErrorResponse($"Destination '{assetPath}' became occupied.");
                 AssetDatabase.CreateAsset(mat, assetPath);
                 if (!EditorUtility.IsPersistent(mat))
                     return new ErrorResponse($"Failed to create physics material at '{assetPath}'.");
@@ -329,7 +330,8 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             try
             {
-                AssetPathUtility.GetFullAssetPath(assetPath);
+                if (AssetPathUtility.IsAssetDestinationOccupied(assetPath))
+                    return new ErrorResponse($"Destination '{assetPath}' became occupied.");
                 AssetDatabase.CreateAsset(mat, assetPath);
                 if (!EditorUtility.IsPersistent(mat))
                     return new ErrorResponse($"Failed to create 2D physics material at '{assetPath}'.");

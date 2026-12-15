@@ -11,6 +11,18 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
 {
     internal static class SpriteControllerBuilder
     {
+        internal static bool DestinationOccupied(string controllerPath, bool overwrite)
+        {
+            string full = AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (Directory.Exists(full) || Directory.Exists(full + ".meta") || (!File.Exists(full) && File.Exists(full + ".meta")))
+                return true;
+            return !overwrite
+                && (
+                    AssetPathUtility.IsAssetDestinationOccupied(controllerPath)
+                    || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(controllerPath, AssetPathToGUIDOptions.OnlyExistingAssets))
+                );
+        }
+
         /// <summary>
         /// params:
         ///   clips            - [{name, path}] where path is an .anim asset path
@@ -139,14 +151,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
 
             // Not deleted here: CreateAnimatorControllerAtPath replaces the asset itself, and
             // deleting first left a failed rebuild with no controller at all.
-            if (
-                !overwrite
-                && (
-                    File.Exists(AssetPathUtility.GetFullAssetPath(controllerPath))
-                    || AssetDatabase.LoadMainAssetAtPath(controllerPath) != null
-                    || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(controllerPath, AssetPathToGUIDOptions.OnlyExistingAssets))
-                )
-            )
+            if (DestinationOccupied(controllerPath, overwrite))
             {
                 diagnostics.AddError("CONTROLLER_EXISTS", $"An asset already exists at '{controllerPath}'.", "Set overwrite=true to replace it.");
                 return default;
@@ -155,7 +160,11 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             using var folders = new AssetFolderScope();
             folders.EnsureParentDirectory(controllerPath);
 
-            AssetPathUtility.GetFullAssetPath(controllerPath);
+            if (DestinationOccupied(controllerPath, overwrite))
+            {
+                diagnostics.AddError("CONTROLLER_EXISTS", $"Destination '{controllerPath}' became occupied.");
+                return default;
+            }
             var controller = AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
             // Reference equality, not a null check: a replacement that failed leaves the old
             // asset loadable at the same path.

@@ -41,9 +41,18 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
         internal static bool IsWritable(string name, string path, bool overwrite, SpriteDiagnosticBuilder diagnostics)
         {
             string fullPath = AssetPathUtility.GetFullAssetPath(path);
-            if (Directory.Exists(fullPath))
+            if (Directory.Exists(fullPath) || Directory.Exists(fullPath + ".meta"))
             {
                 diagnostics.AddWarning("CLIP_BAD_PATH", $"Clip '{name}': '{path}' is a folder - skipped.", "Choose a different clip name or output_dir.");
+                return false;
+            }
+            if (!File.Exists(fullPath) && File.Exists(fullPath + ".meta"))
+            {
+                diagnostics.AddWarning(
+                    "CLIP_BAD_PATH",
+                    $"Clip '{name}': '{path}' has orphaned metadata - skipped.",
+                    "Recover the source asset or choose a different path."
+                );
                 return false;
             }
             if (
