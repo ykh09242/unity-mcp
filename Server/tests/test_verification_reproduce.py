@@ -181,7 +181,9 @@ def test_refuses_either_invalid_side_before_any_launch(review, tmp_path, monkeyp
         assert "new_player_build_required" in report["reason"]
 
 
-@pytest.mark.parametrize("fault", [None, "wrong-marker", "missing-marker", "forced"])
+@pytest.mark.parametrize(
+    "fault", [None, "wrong-marker", "missing-marker", "duplicate-key", "missing-field", "forced"]
+)
 def test_receipt_requires_two_fresh_native_results_and_matching_state(
     review, tmp_path, monkeypatch, fault
 ):
@@ -246,7 +248,13 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
         )
         speed = 3 if ok and fault == "wrong-marker" else (2 if ok else 1)
         (directory / "player.log").write_text(
-            "" if ok and fault == "missing-marker" else "WIND " + json.dumps({"speed": speed}),
+            ""
+            if ok and fault == "missing-marker"
+            else 'WIND {"speed":42,"speed":2}'
+            if ok and fault == "duplicate-key"
+            else "WIND {}"
+            if ok and fault == "missing-field"
+            else "WIND " + json.dumps({"speed": speed}),
             encoding="utf-8",
         )
         retained[side] = SimpleNamespace(
@@ -260,7 +268,17 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
 
     monkeypatch.setattr(reproduce, "run_player", launcher)
     code, report = run(review, tmp_path)
-    assert code == {None: 0, "wrong-marker": 1, "missing-marker": 2, "forced": 2}[fault], report
+    assert (
+        code
+        == {
+            None: 0,
+            "wrong-marker": 1,
+            "missing-marker": 2,
+            "missing-field": 2,
+            "duplicate-key": 2,
+            "forced": 2,
+        }[fault]
+    ), report
     # Replay the same schema-v1 native records independently of Git and the launcher.
     expected_pair = reproduce.PlayerPair.model_validate(pair)
     replay = {}

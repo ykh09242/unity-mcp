@@ -59,7 +59,7 @@ else:
     state = json.loads(save.read_bytes()) if save.exists() else {}
     old = state.get('migration_count') == 0
     failed = unrelated or not state or (fault == 'migration-failure' and old)
-    if fault == 'lost' and old:
+    if fault in ('lost','lost-no-fields') and old:
         save.unlink()
         failed = True
     elif not failed and (old or fault == 'duplicate'):
@@ -69,7 +69,14 @@ else:
     if fault == 'checkpoint-only-failure':
         failed = True
 if previous or (fault != 'no-state' and not unrelated):
-    print('SAVE ' + json.dumps(state), flush=True)
+    raw=json.dumps(state)
+    if not previous and fault=='lost':
+        raw=json.dumps({'credits':0,'migration_count':0})
+    if not previous and fault=="missing-field":
+        raw=json.dumps({k:v for k,v in state.items() if k!="credits"})
+    if not previous and fault=="repeated-key":
+        raw=raw.replace('"credits": 47','"credits": 0, "credits": 47')
+    print('SAVE ' + raw, flush=True)
 code = int(failed)
 report = {
     'job_id': request['job_id'], 'scenario': bundle['definition'],
@@ -142,9 +149,12 @@ def _prepare_upgrade(review):
         ("migration-failure", "migration_failed", 1),
         ("duplicate", "migration_failed", 1),
         ("lost", "migration_failed", 1),
+        ("lost-no-fields", "unavailable", 2),
         ("no-heartbeat", "unavailable", 2),
         ("no-save", "unavailable", 2),
         ("no-state", "unavailable", 2),
+        ("missing-field", "unavailable", 2),
+        ("repeated-key", "unavailable", 2),
         ("candidate-scene-failure", "unavailable", 2),
         ("restart-scene-failure", "unavailable", 2),
         ("checkpoint-only-failure", "unavailable", 2),
@@ -214,7 +224,7 @@ def test_save_upgrade_verdict_uses_fresh_processes_and_disk_state(
         assert runs["restart"]["state"]["observed"]["migration_count"] == 2
     elif fault == "lost":
         assert runs["restart"]["save"]["status"] == "missing"
-    elif fault == "no-state":
+    elif fault in ("no-state", "missing-field", "repeated-key", "lost-no-fields"):
         assert runs["restart"]["state_status"] == "incomplete"
     elif fault.endswith("-scene-failure"):
         phase = fault.split("-", 1)[0]

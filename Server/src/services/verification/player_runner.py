@@ -15,6 +15,7 @@ from cli.utils.play_scenario_player import (
     run_player,
 )
 from services.reference_graph.change_evidence import explain_asset_references
+from services.verification.input_chunks import decode_object
 from services.verification.loader_observations import import_player_loader_capture
 from services.verification.player_candidate import prepare_candidate
 from services.verification.reports import final_verdict
@@ -90,18 +91,27 @@ def _state_result(directory, check):
     content = read_bytes(directory / "player.log", PROCESS_LOG_LIMIT)
     if len(content) == PROCESS_LOG_LIMIT:
         return "incomplete", {"expected": check.expected, "reason": "state_log_retention_limit"}
-    log = content.decode("utf-8", errors="replace")
+    marker = check.log_marker.encode("utf-8")
     values = []
-    for line in log.split("\n"):
-        if not line.startswith(check.log_marker):
+    for line in content.split(b"\n"):
+        if not line.startswith(marker):
             continue
-        raw = line[len(check.log_marker) :]
+        raw = line[len(marker) :]
         if len(raw) > 8192:
             raise ValueError("state_observation_over_limit")
-        value = json.loads(raw)
-        if not isinstance(value, dict):
-            raise ValueError("invalid_state_observation")
-        selected = {key: value[key] for key in check.expected if key in value}
+        try:
+            value = decode_object(raw)
+            if not check.expected.keys() <= value.keys():
+                raise ValueError("missing field")
+            selected = {key: value[key] for key in check.expected}
+            # Reject non-JSON numeric constants and duplicate keys before a
+            # comparison can turn incomplete evidence into a pass or failure.
+            json.dumps(selected, allow_nan=False)
+        except (ValueError, RecursionError):
+            return "incomplete", {
+                "expected": check.expected,
+                "reason": "state_observation_missing_or_ambiguous",
+            }
         values.append(selected)
     if not values or any(
         json.dumps(row, sort_keys=True) != json.dumps(values[0], sort_keys=True)

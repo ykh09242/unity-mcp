@@ -187,6 +187,10 @@ async def test_edit_during_standalone_run_supersedes_success(
         (['STATE {"visible":false}'], "failed"),
         (['STATE {"visible":1}'], "failed"),
         (['STATE {"visible":true}', 'STATE {"visible":false}'], "incomplete"),
+        (['STATE {"visible":false,"visible":true}'], "incomplete"),
+        (['STATE {"visible":true,"other":{"x":0,"x":1}}'], "incomplete"),
+        (['STATE {"other":0}'], "incomplete"),
+        (['STATE {"visible":true}', "STATE {}"], "incomplete"),
         (["no witness"], "incomplete"),
     ],
 )
