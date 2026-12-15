@@ -272,7 +272,13 @@ def test_runtime_reclamation_indexes_migrate_without_losing_legacy_events(worksp
     seed(runtime, identity, 2)
     with store._connect(write=True) as db:
         db.execute("UPDATE graph_runtime_schema SET version=2")
-        for index in ("edges_provider", "observations_provider", "evidence_context_provider"):
+        for index in (
+            "edges_provider",
+            "observations_provider",
+            "evidence_context_provider",
+            "rules_enabled",
+            "external_edges_provider",
+        ):
             db.execute(f"DROP INDEX {index}")
     initialize = runtime_module.initialize_retirement
 
@@ -292,6 +298,12 @@ def test_runtime_reclamation_indexes_migrate_without_losing_legacy_events(worksp
     assert len(runtime.events(identity)["events"]) == 2
     with store._connect() as db:
         assert db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] == 3
+        assert (
+            db.execute(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('rules_enabled','external_edges_provider')"
+            ).fetchone()[0]
+            == 2
+        )
     assert runtime.release(identity)
     for _ in range(20):
         if not cleanup(reopened, before=0, limit=1)["more"]:

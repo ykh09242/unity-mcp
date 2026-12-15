@@ -203,7 +203,7 @@ class RuntimeObservations:
             provider = "runtime:" + identity
             accepted, sequence = session["accepted"], session["sequence"]
             admission = self.workspace._admission(connection)
-            catalog = self.workspace.key_admission()
+            catalog = self.workspace.key_admission() if events else None
             blocked = blocked_bindings(
                 connection,
                 identity,
@@ -416,6 +416,8 @@ class RuntimeObservations:
                     (identity, after, limit + 1),
                 )
             ]
+            more = len(rows) > limit
+            rows = rows[:limit]
             blocked = blocked_bindings(
                 connection, identity, (row["handle"] for row in rows), admission, catalog
             )
@@ -427,8 +429,8 @@ class RuntimeObservations:
             row.pop("owner_path")
             row.pop("target_path")
         return {
-            "handles": rows[:limit],
-            "next_after": rows[limit - 1]["handle"] if len(rows) > limit else None,
+            "handles": rows,
+            "next_after": rows[-1]["handle"] if more else None,
             "not_a_leak_proof": True,
         }
 

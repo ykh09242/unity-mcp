@@ -428,3 +428,51 @@ async def test_cancelled_poll_keeps_durable_cursor_for_retry(tmp_path, monkeypat
         assert resumed["data"]["capture"]["events"] == 1
     finally:
         await service.aclose()
+
+
+def test_lookahead_does_not_authorize_or_block_a_returned_handle(capture):
+    workspace, runtime, identity = capture
+    runtime.ingest(
+        identity,
+        0,
+        page([event(1, handle="a"), {**event(2, handle="b"), "owner_path": "Assets/Hidden.cs"}]),
+    )
+    workspace.set_policy({"exclude": ["Assets/Hidden.cs"]}, expected_version=0)
+    first = runtime.handles(identity, limit=1)
+    assert [r["handle"] for r in first["handles"]] == ["a"]
+    assert first["next_after"] == "a"
+    with pytest.raises(RevisionConflict):
+        runtime.handles(identity, after=first["next_after"], limit=1)
+
+
+def test_empty_runtime_does_not_rebuild_the_key_catalog(capture, monkeypatch):
+    workspace, runtime, identity = capture
+    assert workspace.acquire("worker")
+    workspace.finish_admission("worker")
+    original = workspace._catalog_rows
+    seen = []
+
+    def rows(connection):
+        seen.append(True)
+        yield from original(connection)
+
+    monkeypatch.setattr(GraphWorkspace, "_catalog_rows", staticmethod(rows))
+    runtime.ingest(identity, 0, page([], offset=0))
+    asset = dict(
+        guid="a" * 32,
+        path="Assets/Renamed.prefab",
+        keys=[dict(scheme="resources", value="renamed")],
+    )
+    workspace.record_page("worker", [asset], {}, "scan")
+    workspace.finish_admission("worker")
+    assert not seen
+    runtime.ingest(identity, 0, page([event()]))
+    workspace.set_ignore_rules("worker", [], {})
+    workspace.finish_admission("worker")
+    seen.clear()
+    workspace.record_page("worker", [{**asset, "path": "Assets/Moved.prefab"}], {}, "scan")
+    assert not workspace.set_ignore_rules("worker", [], {})
+    with workspace.store._connect() as db:
+        assert not db.execute("SELECT ready FROM graph_admission").fetchone()[0]
+    workspace.finish_admission("worker")
+    assert seen

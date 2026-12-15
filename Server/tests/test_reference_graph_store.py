@@ -446,3 +446,57 @@ def test_symlink_store_path_cannot_write_outside_owned_directory(tmp_path):
     with pytest.raises(ValueError, match="link"):
         GraphStore(link / "graph.sqlite", SCOPE)
     assert list(actual.iterdir()) == []
+
+
+def test_optional_lookup_indexes_retry_after_capacity_recovers(tmp_path, monkeypatch):
+    from services.reference_graph.workspace import GraphWorkspace
+    from services.reference_graph.storage_budget import StorageBudgetError
+    from contextlib import contextmanager
+
+    scope = GraphScope("user", "editor", "project")
+    store = GraphStore.open(tmp_path, scope)
+    GraphWorkspace(store)
+    store.put_declaration("saved", "owner", Edge("target", "declared"), expected_version=0)
+    expected = {
+        "rules_enabled",
+        "external_edges_provider",
+        "observations_provider",
+        "graph_analysis_provider",
+        "graph_issues_provider",
+    }
+    with store._connect(write=True) as db:
+        for name in expected:
+            db.execute("DROP INDEX " + name)
+    original = GraphStore._connect
+
+    @contextmanager
+    def constrained(self, *args, **kwargs):
+        with original(self, *args, **kwargs) as db:
+            yield db
+            if (
+                kwargs.get("write")
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name IN ('rules_enabled','graph_analysis_provider')"
+                ).fetchone()
+            ):
+                raise StorageBudgetError("fixture index capacity")
+
+    with monkeypatch.context() as limited:
+        limited.setattr(GraphStore, "_connect", constrained)
+        reopened = GraphStore.open(tmp_path, scope)
+        GraphWorkspace(reopened)
+        assert reopened.query("owner")["edges"][0]["target"] == "target"
+        with reopened._connect() as db:
+            assert not expected.intersection(
+                r[0] for r in db.execute("SELECT name FROM sqlite_master")
+            )
+    recovered = GraphStore.open(tmp_path, scope)
+    GraphWorkspace(recovered)
+    with recovered._connect() as db:
+        assert expected.issubset(r[0] for r in db.execute("SELECT name FROM sqlite_master"))
+        assert (
+            "rules_enabled"
+            in db.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM rules WHERE COALESCE(json_extract(payload,'$.enabled'),1) ORDER BY id"
+            ).fetchone()[3]
+        )

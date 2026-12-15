@@ -1510,11 +1510,7 @@ class Reconciler:
 
     async def _external(self, *, force: bool, external_mode: str = "full") -> None:
         self.progress["external_errors"] = {}
-        sources = [
-            source
-            for source in await drained_thread(self.store.sources)
-            if source["provider"].startswith("external:") and source["enabled"]
-        ]
+        sources = await drained_thread(self.store.sources, enabled_external_only=True)
         active = {source["provider"] for source in sources} if external_mode == "tracked" else set()
         self.external_changes.retain_status({source["provider"] for source in sources})
         for provider in self.external_changes.registrations.keys() - active:

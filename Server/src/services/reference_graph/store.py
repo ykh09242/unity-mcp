@@ -315,6 +315,47 @@ class GraphStore:
                 else:
                     os.close(descriptor)
         self._initialize()
+        self._lookup_indexes(
+            {
+                "rules_enabled": "rules(id) WHERE COALESCE(json_extract(payload,'$.enabled'),1)",
+                "external_edges_provider": "edges(provider) WHERE provider GLOB 'external:*'",
+                "observations_provider": "observations(provider,owner)",
+            }
+        )
+
+    def _lookup_indexes(self, definitions):
+        """Retry optional migrations on writable opens without gating saved evidence."""
+        from services.reference_graph.storage_budget import StorageBudgetError
+
+        with self._connect() as db:
+            existing = {
+                r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")
+            }
+            if definitions.keys() <= existing:
+                return
+            # Legacy runtime upgrades install all provider indexes in one transaction.
+            if (
+                "observations_provider" in definitions
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='graph_runtime_schema'"
+                ).fetchone()
+                and db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] < 3
+            ):
+                definitions = {k: v for k, v in definitions.items() if k != "observations_provider"}
+        try:
+            with self._connect(write=True, preallocate=False) as db:
+                for name, spec in definitions.items():
+                    db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
+                # Preserve headroom for mandatory schema additions, including
+                # snapshot tables on a previously query-free store.
+                if (
+                    db.execute("PRAGMA page_count").fetchone()[0] + 64
+                    > db.execute("PRAGMA max_page_count").fetchone()[0]
+                ):
+                    raise StorageBudgetError("Insufficient room for optional lookup indexes")
+        except StorageBudgetError:
+            # An older store at capacity can still serve reads using the old plans.
+            return
 
     def _validate_identity(self, connection: sqlite3.Connection) -> bool:
         application = connection.execute("PRAGMA application_id").fetchone()[0]
@@ -1002,7 +1043,9 @@ class GraphStore:
         )
         # A changed grant may narrow paths. Do not expose the previous grant's
         # cached data, even as stale evidence, while reconciliation runs.
-        connection.execute("DELETE FROM edges WHERE provider=?", (provider,))
+        connection.execute(
+            "DELETE FROM edges WHERE provider=? AND provider GLOB 'external:*'", (provider,)
+        )
         connection.execute(
             "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE provider=? AND state<>'deleted'",
             (provider,),
@@ -1010,9 +1053,12 @@ class GraphStore:
         self._bump(connection)
         return version
 
-    def sources(self, *, bounded: bool = False) -> list[dict]:
+    def sources(self, *, bounded: bool = False, enabled_external_only: bool = False) -> list[dict]:
         with self._connect() as connection:
-            statement = "SELECT * FROM sources ORDER BY provider"
+            statement = "SELECT * FROM sources"
+            if enabled_external_only:
+                statement += " WHERE provider GLOB 'external:*' AND enabled=1"
+            statement += " ORDER BY provider"
             rows = bounded_rows(connection, statement) if bounded else connection.execute(statement)
             budget, sources = PageBudget(), []
             for row in rows:
@@ -1262,7 +1308,9 @@ class GraphStore:
                 connection.execute(
                     "UPDATE sources SET enabled=0,version=version+1 WHERE provider=?", (provider,)
                 )
-                connection.execute("DELETE FROM edges WHERE provider=?", (provider,))
+                connection.execute(
+                    "DELETE FROM edges WHERE provider=? AND provider GLOB 'external:*'", (provider,)
+                )
                 GraphWorkspace.retire_source(connection, provider)
                 self._bump(connection)
         for kind, table, field in (("rule", "rules", "payload"), ("source", "sources", "config")):

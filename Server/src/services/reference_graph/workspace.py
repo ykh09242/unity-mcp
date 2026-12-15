@@ -191,6 +191,12 @@ class GraphWorkspace:
                     gate.enter_context(self.requested_page_guard())
                     connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
                     self.store._bump(connection)
+        store._lookup_indexes(
+            {
+                f"{table}_provider": f"{table}(provider) WHERE provider GLOB 'external:*'"
+                for table in ("graph_analysis", "graph_issues")
+            }
+        )
 
     def mutations(self):
         """Receipt state belongs to the same user/Editor database as evidence."""
@@ -664,6 +670,8 @@ class GraphWorkspace:
         from services.reference_graph.runtime import initialize_bindings, runtime_admitted
 
         initialize_bindings(connection)
+        if not self._has_runtime_evidence(connection):
+            return
         catalog = Catalog(self._catalog_rows(connection))
         blocked_handles = {
             (row["session"], row["handle"])
@@ -748,9 +756,12 @@ class GraphWorkspace:
                 connection.execute(
                     "UPDATE graph_admission SET revision=(SELECT revision FROM graph_meta),ready=0 WHERE id=1"
                 )
-            elif connection.execute(
-                "UPDATE graph_admission SET ready=1 WHERE id=1 AND ready=0 AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='folder_scan')"
-            ).rowcount:
+            elif (
+                not self._has_runtime_evidence(connection)
+                and connection.execute(
+                    "UPDATE graph_admission SET ready=1 WHERE id=1 AND ready=0 AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='folder_scan')"
+                ).rowcount
+            ):
                 # Restored visibility must not reuse a revision captured while
                 # admission was blocked, even when the rules themselves match.
                 self.store._bump(connection)
@@ -898,7 +909,10 @@ class GraphWorkspace:
             if connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
             ).fetchone():
-                connection.execute("DELETE FROM " + table + " WHERE provider=?", (provider,))
+                connection.execute(
+                    "DELETE FROM " + table + " WHERE provider=? AND provider GLOB 'external:*'",
+                    (provider,),
+                )
         connection.execute("DELETE FROM graph_state WHERE key=?", ("external_scan:" + provider,))
         progress = GraphWorkspace._state(connection, "progress", {})
         progress["phase"] = "changes_pending"
@@ -969,10 +983,28 @@ class GraphWorkspace:
             ],
         }
 
-    def _catalog_changed(self, connection, lookups: Iterable[str], guids: Iterable[str]) -> None:
-        connection.execute(
-            "UPDATE graph_admission SET ready=0 WHERE id=1 AND EXISTS (SELECT 1 FROM sources WHERE provider LIKE 'runtime:%')"
+    @staticmethod
+    def _has_runtime_evidence(connection):
+        if not connection.execute(
+            "SELECT 1 FROM sources WHERE provider GLOB 'runtime:*' AND enabled=1 LIMIT 1"
+        ).fetchone():
+            return False
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_runtime_sessions'"
+        ).fetchone():
+            return True
+        # The accepted count and the observation/binding writes commit together.
+        # Never base this on capture state alone. Stopped sessions retain evidence.
+        return (
+            connection.execute(
+                "SELECT 1 FROM graph_runtime_sessions WHERE accepted>0 LIMIT 1"
+            ).fetchone()
+            is not None
         )
+
+    def _catalog_changed(self, connection, lookups: Iterable[str], guids: Iterable[str]) -> None:
+        if self._has_runtime_evidence(connection):
+            connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
         self._set(
             connection, "catalog_revision", self._state(connection, "catalog_revision", 0) + 1
         )
