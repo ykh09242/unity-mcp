@@ -27,7 +27,9 @@ async def test_preview_requires_an_action_that_will_consume_it(monkeypatch, prev
         )
     for name in ("manage_gameobject", "gameobject_edit", "manage_ui"):
         assert refused_member_input(name, {"action": "delete", "preview": preview})
-        assert not refused_member_input(name, {"action": "delete"})
+        assert not refused_member_input(name, {"action": "delete", "target": "Body"})
+        if name != "manage_ui":
+            assert "target" in refused_member_input(name, {"action": "delete"})
     assert direct_only_member(
         "manage_camera", {"action": "screenshot", "captureSource": "scene_view"}
     )

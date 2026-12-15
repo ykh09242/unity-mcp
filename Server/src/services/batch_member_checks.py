@@ -39,6 +39,12 @@ def refused_member_input(tool, params):
     tool = tool.lower()
     source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
     action = str(params.get("action", "")).strip().lower()
+    if (
+        source == "manage_gameobject"
+        and action != "placement"
+        and {"preview", "previewToken", "preview_token"}.intersection(params)
+    ):
+        return "preview and preview_token require placement."
     if source == "manage_gameobject":
         removals = params.get("componentsToRemove")
         if removals is None:
@@ -50,12 +56,6 @@ def refused_member_input(tool, params):
             removals,
         ):
             return error
-    if (
-        source == "manage_gameobject"
-        and action != "placement"
-        and {"preview", "previewToken", "preview_token"}.intersection(params)
-    ):
-        return "preview and preview_token require placement."
     if source == "manage_ui" and (
         ("preview" in params and action != "patch_source")
         or {"previewToken", "preview_token"}.intersection(params)
