@@ -649,6 +649,48 @@ namespace MCPForUnityTests.EditMode.Tools
                 Assert.IsEmpty(AssetDatabase.FindAssets($"RT_MCP_UI_Render_{panel.GetInstanceIDCompat()}"), "No render target asset outlives the call.");
                 Assert.AreEqual(hadUIFolder, AssetDatabase.IsValidFolder("Assets/UI"), "A folder made only for the render target is removed with it.");
                 Assert.IsFalse(EditorUtility.IsDirty(panel), "Render-only retargeting leaves no unsaved change.");
+                // Callbacks can save the panel during capture, before the render cleanup.
+                float originalOrder = panel.sortingOrder;
+                void EditDuringRender()
+                {
+                    Assert.IsNull(panel.targetTexture);
+                    EditorUtility.SetDirty(panel);
+                    AssetDatabase.SaveAssetIfDirty(panel);
+                    panel.sortingOrder = originalOrder + 7;
+                    EditorUtility.SetDirty(panel);
+                }
+                Canvas.willRenderCanvases += EditDuringRender;
+                try
+                {
+                    var result = Send(
+                        new JObject
+                        {
+                            ["action"] = "render_ui",
+                            ["target"] = go.GetInstanceIDCompat().ToString(),
+                            ["component_type"] = "ui_document",
+                            ["width"] = 32,
+                            ["height"] = 32,
+                            ["file_name"] = "callback.png",
+                            ["output_folder"] = output,
+                        }
+                    );
+                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                }
+                finally
+                {
+                    Canvas.willRenderCanvases -= EditDuringRender;
+                }
+                Assert.IsNull(panel.targetTexture);
+                Assert.IsTrue(EditorUtility.IsDirty(panel));
+                AssetDatabase.SaveAssetIfDirty(panel);
+                string copy = folder + "/Reloaded.asset";
+                File.Copy(panelPath, copy);
+                AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+                Assert.AreEqual(originalOrder + 7, AssetDatabase.LoadAssetAtPath<PanelSettings>(copy).sortingOrder);
+                panel.sortingOrder = originalOrder;
+                EditorUtility.SetDirty(panel);
+                AssetDatabase.SaveAssetIfDirty(panel);
+
                 var deferred = new JObject
                 {
                     ["action"] = "render_ui",

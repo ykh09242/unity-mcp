@@ -1314,9 +1314,6 @@ namespace MCPForUnity.Editor.Tools
         private static readonly Dictionary<int, (RenderTexture target, string path, string guid, long localId)> s_panelRTAssets = new();
         private static readonly Dictionary<int, (PanelSettings panel, RenderTexture previousTarget)> s_panelBindings = new();
 
-        // Panels that were clean before a render retarget them; restoring the target clears that render-only dirt.
-        private static readonly HashSet<int> s_panelsCleanBeforeRender = new();
-
         private static void PruneUICache()
         {
             List<int> stalePanels = null;
@@ -1360,10 +1357,7 @@ namespace MCPForUnity.Editor.Tools
                     if (ReferenceEquals(currentTarget, ownedTarget) || (ownedTarget != null && currentTarget == ownedTarget))
                     {
                         panel.targetTexture = binding.previousTarget;
-                        if (s_panelsCleanBeforeRender.Remove(panelId))
-                            EditorUtility.ClearDirty(panel);
-                        else
-                            EditorUtility.SetDirty(panel);
+                        EditorUtility.SetDirty(panel);
                     }
                 }
             }
@@ -2069,7 +2063,7 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse($"{ui.DisplayName} has no PanelSettings assigned.");
 
                 var panelSettings = ui.PanelSettings;
-                if (warmupUpdates > 0 && typeof(PanelSettings).GetProperty("renderMode")?.GetValue(panelSettings)?.ToString() == "WorldSpace")
+                if (typeof(PanelSettings).GetProperty("renderMode")?.GetValue(panelSettings)?.ToString() == "WorldSpace")
                     return new ErrorResponse("World-space panels require a camera capture.");
                 renderPanel = panelSettings;
                 int psId = panelSettings.GetInstanceIDCompat();
@@ -2079,16 +2073,11 @@ namespace MCPForUnity.Editor.Tools
                 if (s_panelRTs.TryGetValue(psId, out var staleTarget))
                     FinishPanelRender(psId, panelSettings, staleTarget);
                 var previousTarget = panelSettings.targetTexture;
-                if (EditorUtility.IsDirty(panelSettings))
-                    s_panelsCleanBeforeRender.Remove(psId);
-                else
-                    s_panelsCleanBeforeRender.Add(psId);
 
                 RenderTexture rt = null;
 
-                // A project PanelSettings serializes its target, so that target is an owned asset;
-                // the unsaved render-only PanelSettings of the UXML path form uses an unsaved target.
-                bool persistTarget = warmupUpdates == 0 && ReferenceEquals(tempPs, null);
+                // Both warm and immediate captures retarget the runtime panel only.
+                // A save callback must never serialize a temporary target on PanelSettings.
                 bool adopted = false;
                 try
                 {
@@ -2096,33 +2085,12 @@ namespace MCPForUnity.Editor.Tools
                     rt.name = $"MCP_UI_Render_{psId}";
                     rt.Create();
 
-                    if (persistTarget)
-                    {
-                        string rtFolder = "Assets/UI";
-                        renderAssetFolders.EnsureFolder(rtFolder);
-                        string rtAssetPath = AssetPathUtility.GetContainedAssetPath(
-                            AssetDatabase.GenerateUniqueAssetPath($"{rtFolder}/RT_MCP_UI_Render_{psId}.renderTexture")
-                        );
-                        if (rtAssetPath == null)
-                            throw new InvalidOperationException("Could not create a contained UI render target path.");
-                        // Record the exact creation intent before native persistence can succeed or throw.
-                        // Rollback before GUID identification still requires this same main-asset object and path.
-                        s_panelRTAssets[psId] = (rt, rtAssetPath, null, 0);
-                        AssetDatabase.CreateAsset(rt, rtAssetPath);
-                        if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(rt, out string rtGuid, out long rtLocalId))
-                            throw new InvalidOperationException("Could not identify the owned UI render target asset.");
-                        s_panelRTAssets[psId] = (rt, rtAssetPath, rtGuid, rtLocalId);
-                        AssetDatabase.SaveAssetIfDirty(rt);
-                    }
-                    else
-                        rt.hideFlags = HideFlags.HideAndDontSave;
+                    rt.hideFlags = HideFlags.HideAndDontSave;
 
                     s_panelRTs[psId] = rt;
                     renderTarget = rt;
                     s_panelBindings[psId] = (panelSettings, previousTarget);
                     adopted = true;
-                    if (warmupUpdates == 0)
-                        panelSettings.targetTexture = rt;
                 }
                 finally
                 {
@@ -2136,8 +2104,6 @@ namespace MCPForUnity.Editor.Tools
                 }
                 // Mark dirty and force editor repaint so the panel renders into the RT
                 ui.Root?.MarkDirtyRepaint();
-                if (warmupUpdates == 0)
-                    EditorUtility.SetDirty(panelSettings);
                 UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
 
                 // Force a synchronous layout + repaint pass
@@ -2145,8 +2111,6 @@ namespace MCPForUnity.Editor.Tools
 
                 if (warmupUpdates > 0)
                 {
-                    // Warmup never changes the serialized panel or assigns a project RT.
-                    s_panelsCleanBeforeRender.Remove(renderPanelId);
                     var request = new PendingUICapture(@params, ui, renderComponentType, resolvedFolderSpec);
                     int generation = BeginPendingCapture();
                     s_pendingCaptureRequest = request;
@@ -2180,7 +2144,7 @@ namespace MCPForUnity.Editor.Tools
                     return PendingCaptureResponse(request);
                 }
 
-                tex = ReadPanelTexture(rt);
+                tex = RenderLivePanel(ui, rt);
                 var evidence = UIRenderEvidence.Describe(tex, "panel_render_texture", "target_just_assigned", 0, 0);
                 bool hasContent = (bool)evidence["hasContent"];
 
