@@ -153,10 +153,11 @@ namespace MCPForUnityTests.Editor.Services
             Assert.That(File.ReadAllText(OwnedRelative(target, "Runtime/marker.txt")), Is.EqualTo("old"));
         }
 
-        [Test]
-        public void DeploymentAndRestoreKeepMetadataAndBothCodeTreesTogether()
+        [TestCase("Source")]
+        [TestCase("Project/Library/MCPForUnityDeployBackups/earlier")]
+        public void DeploymentAndRestoreKeepMetadataAndBothCodeTreesTogether(string sourcePath)
         {
-            string source = MakePackage("Source", "new");
+            string source = MakePackage(sourcePath, "new");
             string target = MakePackage("Target", "old");
             string oldMetadata = File.ReadAllText(OwnedRelative(target, "package.json"));
             string newMetadata =
@@ -281,6 +282,19 @@ namespace MCPForUnityTests.Editor.Services
                 Is.True,
                 "All native fixture filesystem effects must stay under the unique owned root."
             );
+        }
+
+        [Test]
+        public void DescendantBackupIsRejectedBeforeCreatingDirectories()
+        {
+            var source = Owned("Target");
+            WriteMarker(source, "original");
+            var backup = Owned("Target/Sample/Library/Backups");
+            Assert.Throws<IOException>(() => GuardedFileSystem.CopyDirectory(source, source));
+            Assert.Throws<IOException>(() => GuardedFileSystem.CopyDirectory(source, backup));
+            var error = Assert.Throws<TargetInvocationException>(() => Backup(source, backup));
+            Assert.IsInstanceOf<IOException>(error.InnerException);
+            Assert.IsFalse(Directory.Exists(Owned("Target/Sample")));
         }
     }
 }

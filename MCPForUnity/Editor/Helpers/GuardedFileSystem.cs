@@ -31,17 +31,34 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
+        internal static bool PathsOverlap(string a, string b) => ContainsPath(a, b) || ContainsPath(b, a);
+
+        internal static bool ContainsPath(string parent, string candidate)
+        {
+            static string WithSeparator(string path) =>
+                Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return WithSeparator(candidate).StartsWith(WithSeparator(parent), StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static void CopyDirectory(string source, string destination)
         {
+            source = CheckPath(source);
+            destination = CheckPath(destination);
+            if (PathsOverlap(source, destination))
+                throw new IOException("Copy source and destination must be disjoint.");
             CheckTree(source);
-            CheckPath(destination);
+            CopyTree(source, destination);
+        }
+
+        private static void CopyTree(string source, string destination)
+        {
             Directory.CreateDirectory(destination);
             foreach (string entry in Directory.EnumerateFileSystemEntries(source))
             {
                 string from = CheckPath(entry);
                 string to = CheckPath(Path.Combine(destination, Path.GetFileName(entry)));
                 if ((File.GetAttributes(from) & FileAttributes.Directory) != 0)
-                    CopyDirectory(from, to);
+                    CopyTree(from, to);
                 else
                     File.Copy(from, to, false);
             }

@@ -164,6 +164,8 @@ namespace MCPForUnity.Editor.Services
             {
                 EditorUtility.DisplayProgressBar("Deploy MCP for Unity", "Creating backup...", 0.25f);
                 string backupRoot = Path.Combine(projectRoot, "Library", BackupRootFolderName);
+                if (GuardedFileSystem.ContainsPath(sourcePath, backupRoot))
+                    throw new IOException("The backup folder overlaps the deployment source.");
                 string backupPath = CreateBackup(targetPath, backupRoot);
 
                 // Publish the completed backup before any destructive replacement, so a failed copy can be recovered.
@@ -271,7 +273,8 @@ namespace MCPForUnity.Editor.Services
         private string CreateBackup(string targetPath, string backupRoot)
         {
             GuardedFileSystem.CheckTree(targetPath);
-            GuardedFileSystem.CheckPath(backupRoot);
+            if (GuardedFileSystem.ContainsPath(targetPath, GuardedFileSystem.CheckPath(backupRoot)))
+                throw new IOException("The backup folder overlaps the installed package.");
             Directory.CreateDirectory(backupRoot);
 
             string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
@@ -366,14 +369,7 @@ namespace MCPForUnity.Editor.Services
             return Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
         }
 
-        private static bool PathsOverlap(string a, string b)
-        {
-            string normA = Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string normB = Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            return string.Equals(normA, normB, StringComparison.OrdinalIgnoreCase)
-                || normA.StartsWith(normB + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                || normB.StartsWith(normA + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-        }
+        private static bool PathsOverlap(string a, string b) => GuardedFileSystem.PathsOverlap(a, b);
 
         private static PackageDeploymentResult Success(string message, string source, string target, string backup)
         {
