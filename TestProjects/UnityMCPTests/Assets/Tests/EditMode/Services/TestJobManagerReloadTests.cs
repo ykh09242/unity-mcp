@@ -154,11 +154,14 @@ namespace MCPForUnityTests.Editor.Services
         public void IntermediateGenerationsDoNotDisplaceTenPublishedJobs()
         {
             var first = "";
+            string second = null;
             for (int i = 1; i <= 10; i++)
             {
                 var job = AddJob(Guid.NewGuid().ToString("N"));
                 if (i == 1)
                     first = job.JobId;
+                if (i == 2)
+                    second = job.JobId;
                 job.TotalTests = 1;
                 var service = RestoreCallbacks();
                 var leaf = new ResultStub("Fixture.Pass" + i, "Passed");
@@ -192,6 +195,28 @@ namespace MCPForUnityTests.Editor.Services
                 )
             );
             Assert.IsTrue((bool)reload["success"], reload.ToString());
+            var eleventh = AddJob(Guid.NewGuid().ToString("N"));
+            eleventh.TotalTests = 1;
+            var callbacks = RestoreCallbacks();
+            var last = new ResultStub("Fixture.Eleventh", "Passed");
+            callbacks.TestFinished(last);
+            callbacks.RunFinished(ResultStub.Suite(last));
+            foreach (var id in new[] { first, second, eleventh.JobId })
+            {
+                var page = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(
+                        new JObject
+                        {
+                            ["job_id"] = id,
+                            ["includeDetails"] = true,
+                            ["page_size"] = 2,
+                        }
+                    )
+                );
+                var export = JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = id, ["format"] = "json" }));
+                Assert.AreEqual(id != first, (bool)page["success"], page.ToString());
+                Assert.AreEqual(id != first, (bool)export["success"], export.ToString());
+            }
         }
 
         [TestCase(false, false)]

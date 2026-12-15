@@ -621,10 +621,13 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
-        [TestCase("surround")]
-        [TestCase("orbit")]
-        [TestCase("positioned")]
-        public void TemporaryCameraIsNeverSerialized(string mode)
+        [TestCase("surround", false)]
+        [TestCase("orbit", false)]
+        [TestCase("positioned", false)]
+        [TestCase("surround", true)]
+        [TestCase("orbit", true)]
+        [TestCase("positioned", true)]
+        public void TemporaryCameraIsNeverSerialized(string mode, bool cancel)
         {
             bool cam = mode == "surround";
             using var c = new CancellationTokenSource();
@@ -633,6 +636,7 @@ namespace MCPForUnityTests.Editor.Tools
                 : mode == "orbit" ? "__MCP_OrbitCapture_Temp_Camera__"
                 : "__MCP_PositionedCapture_Temp__";
             string file = "Assets/CaptureCopy-" + Guid.NewGuid().ToString("N") + ".unity";
+            string folder = "Assets/Capture-" + Guid.NewGuid().ToString("N");
             bool done = false;
             string error = null;
             void Save(Camera ca)
@@ -647,7 +651,8 @@ namespace MCPForUnityTests.Editor.Tools
                 {
                     error = ex.Message;
                 }
-                c.Cancel();
+                if (cancel)
+                    c.Cancel();
             }
             var sub = new CameraRenderSubscription(CameraRenderSubscription.Stage.AfterRendering, Save);
             try
@@ -662,16 +667,17 @@ namespace MCPForUnityTests.Editor.Tools
                 if (mode == "positioned")
                 {
                     cmd.Remove("batch");
+                    cmd["outputFolder"] = folder;
                     cmd["viewPosition"] = new JArray(0, 1, -10);
                 }
-                try
+                object Execute() => (cam ? ManageCamera.HandleCommand(cmd, c.Token) : ManageScene.HandleCommand(cmd, c.Token)).GetAwaiter().GetResult();
+                if (cancel)
+                    Assert.Throws<OperationCanceledException>(() => Execute());
+                else
                 {
-                    if (cam)
-                        ManageCamera.HandleCommand(cmd, c.Token);
-                    else
-                        ManageScene.HandleCommand(cmd, c.Token);
+                    var response = JObject.FromObject(Execute());
+                    Assert.IsTrue(response.Value<bool>("success"), response.ToString());
                 }
-                catch (OperationCanceledException) { }
                 Assert.IsTrue(done, error);
                 Assert.IsNull(GameObject.Find(temp));
                 StringAssert.DoesNotContain(temp, File.ReadAllText(file));
@@ -679,6 +685,8 @@ namespace MCPForUnityTests.Editor.Tools
             finally
             {
                 sub.Dispose();
+                if (Directory.Exists(folder))
+                    UnityEditor.AssetDatabase.DeleteAsset(folder);
                 if (File.Exists(file))
                     UnityEditor.AssetDatabase.DeleteAsset(file);
             }
