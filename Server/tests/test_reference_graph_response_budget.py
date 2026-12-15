@@ -933,6 +933,37 @@ async def test_large_parent_and_child_can_share_a_single_impact_row(setup, monke
 
 
 @pytest.mark.asyncio
+async def test_provider_node_budget_preserves_authoritative_rule_receipt(
+    setup, tmp_path, monkeypatch
+):
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        w = entry.workspace
+        root = tmp_path / "external"
+        root.mkdir()
+        monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_LOCAL_ROOTS", json.dumps([str(root)]))
+        with w.store._connect(write=True) as db:
+            db.executemany(
+                "INSERT INTO sources VALUES (?,1,1,?)",
+                (
+                    (f"external:{i:05}", json.dumps({"root": str(root), "include": ["*.json"]}))
+                    for i in range(100)
+                ),
+            )
+        monkeypatch.setattr(response_budget, "MAX_RESPONSE_NODES", 6000)
+        reply = await service.execute(
+            ctx, "set_rule", dict(id="test", config={"enabled": False}, expected_version=0)
+        )
+        assert reply["success"] and reply["data"]["version"] == 1
+        assert reply["data"]["graph_status"]["providers"]["external_summary"]["details_omitted"]
+        assert w.store.rules()[0]["version"] == 1
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, monkeypatch):
     from services.reference_graph.operations import oversized_configuration
     from services.reference_graph.store import GraphStore
@@ -979,6 +1010,13 @@ async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, mon
         assert (await service.execute(ctx, "export_config", dict(kind="source", limit=1)))["data"][
             "items"
         ][0]["id"] == accepted
+        with w.store._connect(write=True) as db:
+            progress = w.progress()
+            failures = {"external:" + str(i) + accepted: "error" for i in range(15)}
+            w._set(db, "progress", {**progress, "external_errors": failures})
+        reduced = (await service.execute(ctx, "status", {}))["data"]["graph_status"]["progress"]
+        assert reduced["external_errors_omitted"] and reduced["external_error_count"] == 15
+        assert w.progress()["external_errors"] == failures
         result = await service.execute(
             ctx, "set_rule", dict(id="proof", config={"enabled": False}, expected_version=0)
         )
@@ -991,5 +1029,9 @@ async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, mon
         )
         assert response["success"]
         assert "external_summary" not in reopened.provider_status(bounded=True)
+        with w.store._connect(write=True) as db:
+            w._set(db, "progress", progress)
+        assert await entry.engine.reconcile()
+        service._validate_checked_sources(w, w.provider_status(bounded=True), w.store.revision())
     finally:
         await service.aclose()

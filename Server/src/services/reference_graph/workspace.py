@@ -266,6 +266,17 @@ class GraphWorkspace:
             row = bounded_rows(
                 connection, "SELECT value AS payload FROM graph_state WHERE key=?", (key,)
             ).fetchone()
+            if key == "progress" and row is not None and row[0] is None:
+                # Old and current scans may record every external error by
+                # provider ID. Keep the checkpoint intact for the worker.
+                row = bounded_rows(
+                    connection,
+                    "SELECT json_set(json_remove(value,'$.external_errors'),"
+                    "'$.external_errors_omitted',json('true'),'$.external_error_count',"
+                    "(SELECT count(*) FROM json_each(graph_state.value,'$.external_errors'))) AS payload "
+                    "FROM graph_state WHERE key=?",
+                    (key,),
+                ).fetchone()
             if row is not None:
                 PageBudget().require(row)
         else:
@@ -1001,6 +1012,12 @@ class GraphWorkspace:
             f"DELETE FROM graph_state WHERE key='external_scan:'||{target}", (provider,)
         )
         progress = GraphWorkspace._state(connection, "progress", {})
+        if isinstance(progress.get("external_errors"), dict):
+            if by_rowid:
+                # Offline quarantine may operate on arbitrarily long IDs.
+                progress.pop("external_errors", None)
+            else:
+                progress["external_errors"].pop(provider, None)
         progress["phase"] = "changes_pending"
         GraphWorkspace._set(connection, "progress", progress)
 

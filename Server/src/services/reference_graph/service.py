@@ -36,7 +36,7 @@ from services.reference_graph.reconcile import (
     cancellable_thread,
     drained_thread,
 )
-from services.reference_graph.response_budget import require_response
+from services.reference_graph.response_budget import GraphResponseTooLarge, require_response
 from services.reference_graph.store import (
     Edge,
     GraphScope,
@@ -232,6 +232,7 @@ def _collection_hint(graph: dict, matches_editor: bool) -> str | None:
         or graph["errors"]
         or graph["failed_assets"]
         or progress.get("external_errors")
+        or progress.get("external_error_count")
         or graph["providers"]["addressables"]["errors"]
     ):
         return "Collection reported an error. References may be missing. Check graph status before retrying."
@@ -1080,11 +1081,7 @@ class ReferenceGraphService:
     ) -> None:
         # A checked absence is evidence too: authorize every participating root,
         # including providers that supplied no rows to this particular page.
-        sources = [
-            source
-            for source in workspace.store.sources(bounded=True)
-            if source["enabled"] and source["provider"].startswith("external:")
-        ]
+        sources = workspace.store.sources(bounded=True, enabled_external_only=True)
         versions = {source["provider"]: source["version"] for source in sources}
         expected_versions = {
             provider: state.get("source_version")
@@ -1264,7 +1261,25 @@ class ReferenceGraphService:
         created_queries = []
         try:
             result = await self._execute_owned(entry, editor, action, options, created_queries)
-            await drained_thread(require_response, result)
+            try:
+                await drained_thread(require_response, result)
+            except GraphResponseTooLarge:
+                # Watch details and node counts are known only after assembly.
+                # Preserve the operation result and fail closed on checked reads.
+                status = result.get("data", {}).get("graph_status", {})
+                providers = status.get("providers", {})
+                if status.get("consistency") == "checked_snapshot" or not any(
+                    k.startswith("external:") for k in providers
+                ):
+                    raise
+                status.update(
+                    current=False,
+                    providers={
+                        "addressables": providers["addressables"],
+                        "external_summary": {"details_omitted": True, "current": False},
+                    },
+                )
+                await drained_thread(require_response, result)
             return result
         except BaseException:
             # A failed first delivery leaves no ID with which the client can
