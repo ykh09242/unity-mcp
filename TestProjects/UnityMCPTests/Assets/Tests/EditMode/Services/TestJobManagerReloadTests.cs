@@ -233,9 +233,11 @@ namespace MCPForUnityTests.Editor.Services
                     second = job.JobId;
                 job.TotalTests = 1;
                 var service = RestoreCallbacks();
-                var leaf = new ResultStub("Fixture.Pass" + i, "Passed");
+                var leaf = new ResultStub("Fixture.Pass" + i, "Passed", new string('t', 12000));
                 service.TestFinished(leaf);
                 service.RunFinished(ResultStub.Suite(leaf));
+                Assert.AreEqual("StoredResults", job.Result.Results.GetType().Name);
+                Assert.AreEqual(12000, job.Result.Results[0].Message.Length);
                 var resp = JObject.FromObject(
                     MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(
                         new JObject
