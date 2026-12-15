@@ -933,6 +933,32 @@ async def test_large_parent_and_child_can_share_a_single_impact_row(setup, monke
 
 
 @pytest.mark.asyncio
+async def test_diff_can_resume_past_unchanged_large_declaration_id(setup, monkeypatch):
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        queries = entry.workspace.queries()
+        store.put_declaration("a" * 1200, "root", Edge("mid", "manual"), expected_version=0)
+        store.put_declaration("z", "root", Edge("tail", "manual"), expected_version=0)
+        before = queries.snapshot(name="before")["snapshot"]["id"]
+        store.put_declaration("z", "root", Edge("other", "manual"), expected_version=1)
+        after = queries.snapshot(name="after")["snapshot"]["id"]
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+        for comparison in ("logical", "evidence"):
+            options = dict(before=before, after=after, comparison=comparison, limit=1)
+            page = (await service.execute(ctx, "diff", options))["data"]
+            assert page["changes"] == [] and page["next_cursor"]
+            tail = (await service.execute(ctx, "diff", dict(options, cursor=page["next_cursor"])))[
+                "data"
+            ]
+            assert tail["changes"] and not tail["next_cursor"]
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_provider_node_budget_preserves_authoritative_rule_receipt(
     setup, tmp_path, monkeypatch
 ):

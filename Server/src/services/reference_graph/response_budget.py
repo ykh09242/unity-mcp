@@ -62,11 +62,15 @@ def configuration_fits(raw: str) -> bool:
     )
 
 
-def row_cost_sql(columns) -> str:
+def row_cost_sql(columns, *, encoded_strings=()) -> str:
     """Use the reader's exact charge for writes and offline recovery too."""
     quoted = {name: '"' + name.replace('"', '""') + '"' for name in columns}
     return "512+" + "+".join(
-        f"{1 if name in _JSON_COLUMNS else 6}*coalesce(length(cast({column} AS BLOB)),0)"
+        (
+            f"coalesce(length(CAST(json_quote({column}) AS BLOB)),0)"
+            if name in encoded_strings
+            else f"{1 if name in _JSON_COLUMNS else 6}*coalesce(length(cast({column} AS BLOB)),0)"
+        )
         for name, column in quoted.items()
     )
 
@@ -77,6 +81,7 @@ def bounded_rows(
     parameters: tuple = (),
     *,
     max_bytes: int | None = None,
+    encoded_strings: tuple[str, ...] = (),
 ):
     """Project an oversize row to nulls in SQLite, before crossing into Python.
 
@@ -89,7 +94,7 @@ def bounded_rows(
     columns = [item[0] for item in metadata.description]
     metadata.close()
     quoted = {name: '"' + name.replace('"', '""') + '"' for name in columns}
-    cost = row_cost_sql(columns)
+    cost = row_cost_sql(columns, encoded_strings=encoded_strings)
     score_column = "_response_bytes"
     names = {name.lower() for name in columns}
     while score_column in names:

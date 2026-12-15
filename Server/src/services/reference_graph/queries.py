@@ -965,6 +965,10 @@ class GraphQueries:
  LEFT JOIN graph_snapshot_edges b ON b.snapshot=? AND b.id=ids.id
  ORDER BY ids.id""",
                 (old_backing, last, new_backing, last, limit + 1, old_backing, new_backing),
+                # Diff payloads already include the identity. The separate
+                # output ID needs its actual escaped charge, not a second
+                # worst-case estimate which can block an unchanged anchor.
+                encoded_strings=("id",),
             )
             more, compared, anchor, page_budget = False, 0, None, PageBudget()
             changes, access, manual_nodes = [], set(), set()
