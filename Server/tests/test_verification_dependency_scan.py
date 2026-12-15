@@ -159,6 +159,78 @@ def _material(index):
     ).encode()
 
 
+def test_selection_gap_is_unknown_in_both_directions_without_hiding_a_real_change(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    paths = [
+        "Assets/Room.unity",
+        "Assets/Sub.prefab",
+        "Assets/Leaf.png",
+        "Assets/Material.mat",
+        "Assets/Removed.png",
+    ]
+    project = tmp_path / "project"
+    _assets(project, paths)
+    before = _commit(project)
+    renamed = paths.copy()
+    renamed[1] = "Assets/Sub.psd"
+    for suffix in ("", ".meta"):
+        (project / (paths[1] + suffix)).rename(project / (renamed[1] + suffix))
+    after = _commit(project)
+    old, new = tmp_path / "old.db", tmp_path / "new.db"
+    _ok(
+        _scan(
+            project,
+            before,
+            paths[0],
+            old,
+            _archive_graph(tmp_path, paths, {0: [1, 3], 1: [2], 3: [4]}, "old"),
+        )
+    )
+    _ok(
+        _scan(
+            project,
+            after,
+            paths[0],
+            new,
+            _archive_graph(tmp_path, renamed, {0: [1, 3], 1: [2]}, "new"),
+        )
+    )
+
+    def compare(first, second, tag):
+        out = tmp_path / (tag + ".jsonl")
+        _ok(
+            _run(
+                "dependency-diff",
+                "--baseline",
+                str(first),
+                "--candidate",
+                str(second),
+                "--output",
+                str(out),
+            )
+        )
+        rows = [json.loads(line) for line in out.read_bytes().splitlines()]
+        return {r["target_path"]: r["change"] for r in rows if r["kind"] == "relation"}, {
+            r["owner_path"] for r in rows if r["kind"] == "consumer"
+        }
+
+    for a, b, change in ((old, new, "removed"), (new, old, "added")):
+        changes, consumers = compare(a, b, change)
+        assert changes == {
+            paths[1]: "target_visibility_unknown",
+            paths[2]: "owner_visibility_unknown",
+            paths[4]: change,
+        }
+        assert consumers == {paths[3]}
+    with closing(sqlite3.connect(new)) as db:
+        db.execute("DROP TABLE selection_gaps")
+    changes, consumers = compare(old, new, "legacy")
+    assert set(changes.values()) == {"target_visibility_unknown", "owner_visibility_unknown"}
+    assert not consumers
+
+
 def test_diff_follows_old_and_current_consumers_and_identifies_explicit_retarget(tmp_path, request):
     paths = [
         "Assets/Room.unity",

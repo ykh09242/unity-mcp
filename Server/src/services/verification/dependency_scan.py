@@ -42,6 +42,9 @@ _SCHEMA = (
     "CREATE INDEX outgoing ON edges(owner,target)",
     "CREATE INDEX incoming ON edges(target,owner)",
     "CREATE TABLE issues (id TEXT PRIMARY KEY, reason TEXT)",
+    "CREATE TABLE selection_gaps (id TEXT PRIMARY KEY, owner TEXT, target TEXT)",
+    "CREATE INDEX gap_owner ON selection_gaps(owner)",
+    "CREATE INDEX gap_target ON selection_gaps(target)",
     "CREATE TABLE reachable (node TEXT PRIMARY KEY) WITHOUT ROWID",
     _METADATA_SCHEMA,
 )
@@ -227,6 +230,12 @@ def _observed(edge):
 
 
 def _record_edges(db, rows):
+    # A resumed older checkpoint may have earlier issues without endpoints.
+    # Leave it in the conservative legacy mode for the whole scan.
+    endpoints = db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='selection_gaps'"
+    ).fetchone()
+
     for edge in rows:
         identity = edge.get("id")
         if not isinstance(identity, str) or not IDENTIFIER.fullmatch(identity):
@@ -254,6 +263,18 @@ def _record_edges(db, rows):
             for field in ("source_path", "target_path")
         ):
             reason = "outside_selected_asset_types"
+            if endpoints:
+
+                def endpoint(field, path):
+                    if _asset(edge[path]):
+                        return None
+                    value = edge.get(field)
+                    return value if isinstance(value, str) and NODE.fullmatch(value) else ""
+
+                db.execute(
+                    "INSERT INTO selection_gaps VALUES (?,?,?)",
+                    (identity, endpoint("owner", "source_path"), endpoint("target", "target_path")),
+                )
         elif edge.get("provider") == "unity":
             reason = "native_dependency_unresolved"
         else:

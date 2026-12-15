@@ -66,17 +66,35 @@ def inventory_rows(db, schema, summary):
         yield {"kind": "unresolved", **dict(row), "reason": "unreachable_native_owner"}
 
 
+def _selection_coverage(db, other):
+    """Native policy coverage does not imply selection of every file type."""
+    if not db.execute(
+        f"SELECT 1 FROM {other}.issues WHERE reason='outside_selected_asset_types' LIMIT 1"
+    ).fetchone():
+        return "s.native_catalog_unfiltered=1"
+    if not db.execute(
+        f"SELECT 1 FROM {other}.sqlite_schema WHERE type='table' AND name='selection_gaps'"
+    ).fetchone():
+        return "0"
+    if db.execute(f"""SELECT 1 FROM {other}.issues i LEFT JOIN {other}.selection_gaps g USING(id)
+        WHERE i.reason='outside_selected_asset_types' AND (g.id IS NULL OR g.owner='' OR g.target='') LIMIT 1""").fetchone():
+        return "0"
+    return f"""s.native_catalog_unfiltered=1 AND NOT EXISTS
+        (SELECT 1 FROM {other}.selection_gaps WHERE owner=e.{{field}} OR target=e.{{field}})"""
+
+
 def _side(db, side, other):
     # Compare an owner's outgoing relations only where both scans cover the owner.
     # A prefab that disappears from a scene's closure can still retain its own links.
     relation = "removed" if side == "baseline" else "added"
     membership = "left_closure" if side == "baseline" else "entered_closure"
+    coverage = _selection_coverage(db, other)
     query = f"""
         SELECT DISTINCT e.owner, a.path AS owner_path, e.target, t.path AS target_path,
                CASE WHEN covered.node IS NULL THEN
-                        CASE WHEN s.native_catalog_unfiltered=1 OR other_owner.node IS NOT NULL
+       CASE WHEN ({coverage.format(field="owner")}) OR other_owner.node IS NOT NULL
                              THEN ? ELSE 'owner_visibility_unknown' END
-                    WHEN s.native_catalog_unfiltered=1 OR other_target.node IS NOT NULL THEN ?
+       WHEN ({coverage.format(field="target")}) OR other_target.node IS NOT NULL THEN ?
                     ELSE 'target_visibility_unknown' END AS change
         FROM {side}.edges e JOIN {side}.reachable r ON r.node=e.owner
         JOIN {side}.assets a ON a.node=e.owner JOIN {side}.assets t ON t.node=e.target
