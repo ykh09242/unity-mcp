@@ -31,6 +31,12 @@ def main() -> int:
             "        private static ErrorResponse ValidateOrderedFinal"
         )
     ]
+    if "        private static void RequireWritableText(" in source:
+        helpers += source[
+            source.index("        private static void RequireWritableText(") : source.index(
+                "        private static void WriteScriptFile("
+            )
+        ]
     method = source[
         source.index("        private static object ApplyPreparedScript(") : source.index(
             "        private static bool TryIndexFromLineCol("
@@ -58,10 +64,13 @@ def main() -> int:
     json_dll = escape((ROOT / ".compile-refs/Newtonsoft.Json.dll").resolve(strict=True).as_posix())
     response = escape((ROOT / "MCPForUnity/Editor/Helpers/Response.cs").as_posix())
     string_case = escape((ROOT / "MCPForUnity/Editor/Helpers/StringCaseUtility.cs").as_posix())
+    helpers_dir = escape((ROOT / "MCPForUnity/Editor/Helpers").as_posix())
+    safe_path = escape((ROOT / "MCPForUnity/Runtime/Helpers/SafePathUtility.cs").as_posix())
     (output / "Harness.csproj").write_text(
         f"""<Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings></PropertyGroup>
 <ItemGroup><Compile Include="{response}"/><Compile Include="{string_case}"/><Reference Include="Newtonsoft.Json"><HintPath>{json_dll}</HintPath></Reference></ItemGroup>
+<ItemGroup><Compile Include="{helpers_dir}/AtomicAssetFile.cs"/><Compile Include="{helpers_dir}/AtomicFilePublication.cs"/><Compile Include="{safe_path}"/></ItemGroup>
 </Project>
 """,
         encoding="utf-8",

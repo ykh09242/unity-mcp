@@ -50,10 +50,11 @@ internal static class Program
     {
         string root = Path.Combine(AppContext.BaseDirectory, "cases-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        UnityEngine.Application.dataPath = root;
         int count = 0;
         foreach (bool bom in new[] { false, true })
         foreach (bool batch in new[] { false, true })
-        foreach (string scenario in new[] { "normal", "before_compare", "before_replace", "observation_failure", "later_write" })
+        foreach (string scenario in new[] { "normal", "before_compare", "before_replace", "observation_failure", "later_write", "stage_changed" })
         {
             string target = Path.Combine(root, (++count).ToString() + ".cs");
             byte[] original = OrderedBytes("// original\n", bom);
@@ -70,6 +71,8 @@ internal static class Program
                     || stage == "after_replace" && scenario == "later_write"
                 )
                     File.WriteAllBytes(target, external);
+                if (stage == "before_replace" && scenario == "stage_changed")
+                    File.WriteAllBytes(Directory.GetFiles(root, Path.GetFileName(target) + ".*.prepared.tmp").Single(), external);
                 if (stage == "after_replace" && scenario == "observation_failure")
                     throw new IOException("Owned observation fault");
             };
@@ -100,7 +103,12 @@ internal static class Program
             }
             else
             {
-                byte[] expected = scenario == "normal" ? candidate : external;
+                if (scenario == "stage_changed")
+                    Require(!result.Value<bool>("success"), "A changed stage must be rejected");
+                byte[] expected =
+                    scenario == "normal" ? candidate
+                    : scenario == "stage_changed" ? original
+                    : external;
                 Require(File.ReadAllBytes(target).SequenceEqual(expected), "Incorrect target bytes for " + scenario);
                 Require(Directory.GetFiles(root, Path.GetFileName(target) + ".*.prepared.*").Length == 0, "Verified attempt must clean its sidecars");
             }
@@ -108,6 +116,32 @@ internal static class Program
             Console.WriteLine($"PASS {scenario} bom={bom} batch={batch}");
         }
         Console.WriteLine($"PASS {count} actual prepared-script commit scenarios");
+    }
+}
+
+namespace UnityEngine
+{
+    public static class Application
+    {
+        public static string dataPath;
+    }
+}
+
+namespace Capabilities
+{
+    internal static class ToolCapabilityCatalog
+    {
+        internal static string GetSource(string name) => name;
+    }
+}
+
+namespace Cameras
+{
+    internal static class ManageCamera
+    {
+        internal static bool IsCaptureAction(string action) => throw new InvalidOperationException("Unexpected camera route");
+
+        internal static bool IsCaptureField(string name) => throw new InvalidOperationException("Unexpected camera route");
     }
 }
 

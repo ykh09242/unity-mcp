@@ -253,7 +253,8 @@ internal static class AtomicHarness
                     backup,
                     AtomicAssetFile.Digest(Bytes("original")),
                     AtomicAssetFile.Digest(Bytes("metadata")),
-                    AtomicAssetFile.Digest(Bytes("candidate"))
+                    AtomicAssetFile.Digest(Bytes("candidate")),
+                    null
                 )
             );
             Require(File.ReadAllText(target) == "candidate" && File.ReadAllText(backup) == "external", "Conflict preimage was discarded");
