@@ -869,3 +869,46 @@ async def test_disabled_source_rejects_wide_json_and_archives_legacy_grants(setu
             w.queries().diff(old, snapshot(w.queries(), "new"))
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, monkeypatch):
+    from services.reference_graph.operations import oversized_configuration
+    from services.reference_graph.store import GraphStore
+    from services.reference_graph.workspace import GraphWorkspace
+
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        w = entry.workspace
+        root = tmp_path / "external"
+        root.mkdir()
+        monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_LOCAL_ROOTS", json.dumps([str(root)]))
+        conf = {"root": str(root), "include": ["*.json"]}
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+        largest = (response_budget.source_identity_capacity() - 512) // 6 - 10
+        too_long = "x" * (largest + 1)
+        params = {"config": conf, "expected_version": 0}
+        with pytest.raises(GraphResponseTooLarge):
+            await service.execute(ctx, "set_source", dict(id=too_long, **params))
+        with w.store._connect(write=True) as db:
+            db.execute(
+                "INSERT INTO sources VALUES (?,1,1,?)", ("external:" + too_long, json.dumps(conf))
+            )
+        receipt = oversized_configuration(w, "source")
+        assert receipt["id_bytes"] == len(too_long) + 9
+        oversized_configuration(w, "source", quarantine=receipt)
+        accepted = "x" * largest
+        await service.execute(ctx, "set_source", dict(id=accepted, **params))
+        assert await entry.engine.reconcile()
+        assert (await service.execute(ctx, "status", {}))["success"]
+        exported = await service.execute(ctx, "export_config", {"kind": "source", "limit": 1})
+        assert exported["data"]["items"][0]["id"] == accepted
+        fresh = GraphWorkspace(GraphStore(w.store.path, w.store.scope))
+        assert (
+            fresh.provider_status(bounded=True)["external:" + accepted]["state"]
+            == "verified_at_scan"
+        )
+    finally:
+        await service.aclose()

@@ -1092,6 +1092,16 @@ class GraphStore:
         )
         if not response_budget.configuration_fits(values[-1]):
             raise GraphResponseTooLarge()
+        if enabled:
+            identity_budget = PageBudget(max_bytes=response_budget.source_identity_capacity())
+            identity_budget.require(
+                bounded_rows(
+                    connection,
+                    "SELECT ? AS provider,? AS version",
+                    (provider, version),
+                    max_bytes=identity_budget.capacity,
+                ).fetchone()
+            )
         connection.execute(
             "INSERT INTO sources VALUES (?,?,?,?) ON CONFLICT(provider) DO UPDATE SET version=excluded.version,enabled=excluded.enabled,config=excluded.config",
             values,

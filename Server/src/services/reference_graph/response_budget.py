@@ -43,6 +43,12 @@ def require_response(value: object) -> None:
         raise GraphResponseTooLarge()
 
 
+def source_identity_capacity() -> int:
+    # provider_status combines this identity with the later scan and watcher
+    # metadata, even when the initial config was very small.
+    return MAX_PAGE_BYTES // 2
+
+
 def configuration_fits(raw: str) -> bool:
     # Leave nodes and depth for the response envelope, progress and source status.
     return (

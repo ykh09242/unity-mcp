@@ -23,6 +23,7 @@ from services.reference_graph.response_budget import (
     bounded_rows,
     row_cost_sql,
     configuration_fits,
+    source_identity_capacity,
 )
 
 
@@ -88,8 +89,13 @@ def oversized_configuration(workspace, kind: str, *, quarantine=None):
     with store._connect(write=write, public_edit=write) as db:
         where = "provider GLOB 'external:*' AND " if source else ""
         db.create_function("configuration_fits", 1, configuration_fits)
+        status_check = (
+            f"WHEN enabled=1 AND ({row_cost_sql(('provider', 'version'))})>{source_identity_capacity()} THEN 1 "
+            if source
+            else ""
+        )
         row = db.execute(
-            f"SELECT rowid,version,{enabled},length(cast({key} AS BLOB)),length(cast({payload} AS BLOB)) FROM {table} WHERE {where}CASE WHEN ({row_cost_sql(columns)})>? THEN 1 ELSE NOT configuration_fits({payload}) END ORDER BY rowid LIMIT 1",
+            f"SELECT rowid,version,{enabled},length(cast({key} AS BLOB)),length(cast({payload} AS BLOB)) FROM {table} WHERE {where}CASE WHEN ({row_cost_sql(columns)})>? THEN 1 {status_check}ELSE NOT configuration_fits({payload}) END ORDER BY rowid LIMIT 1",
             (PageBudget().capacity,),
         ).fetchone()
         if row is None:
