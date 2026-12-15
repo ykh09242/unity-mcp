@@ -30,16 +30,25 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             string createdTag = null;
             object result = null;
             var observations = new PostEditVerification.Batch();
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
             try
             {
                 result = Create(@params, ref createdObject, ref createdTag, observations);
             }
             finally
             {
-                if (!(result is SuccessResponse))
+                Undo.FlushUndoRecordObjects();
+                if (result is SuccessResponse)
+                {
+                    Undo.CollapseUndoOperations(group);
+                    Undo.IncrementCurrentGroup();
+                }
+                else
                 {
                     try
                     {
+                        Undo.RevertAllDownToGroup(group);
                         if (createdObject != null)
                             UnityEngine.Object.DestroyImmediate(createdObject);
                     }
@@ -57,7 +66,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
         private static object Create(JObject @params, ref GameObject newGo, ref string createdTag, PostEditVerification.Batch observations)
         {
             string name = @params["name"]?.ToString();
-            if (string.IsNullOrEmpty(name))
+            if (string.IsNullOrWhiteSpace(name))
             {
                 return new ErrorResponse("'name' parameter is required for 'create' action.");
             }
@@ -65,6 +74,17 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             // Get prefab creation parameters
             bool saveAsPrefab = @params["saveAsPrefab"]?.ReadScalar<bool?>() ?? false;
             string prefabPath = @params["prefabPath"]?.ToString();
+            if (
+                saveAsPrefab
+                && (@params["prefabPath"] == null || @params["prefabPath"].Type == JTokenType.Null)
+                && @params["prefabFolder"]?.Type == JTokenType.String
+            )
+            {
+                string folder = (string)@params["prefabFolder"];
+                if (string.IsNullOrWhiteSpace(folder) || name.IndexOfAny(new[] { '/', '\\' }) >= 0)
+                    return new ErrorResponse("Saving to a prefab folder requires a nonblank folder and a single file name.");
+                prefabPath = folder.Replace('\\', '/').TrimEnd('/') + "/" + name + ".prefab";
+            }
             string tag = @params["tag"]?.ToString();
             string primitiveType = @params["primitiveType"]?.ToString();
             bool? setActive = @params["setActive"]?.ReadScalar<bool?>();
@@ -103,7 +123,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 try
                 {
                     if (!prefabPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
-                        prefabPath += ".prefab";
+                        return new ErrorResponse("A prefab destination must end with .prefab.");
                     prefabPath = AssetPathUtility.GetContainedAssetPath(prefabPath);
                     var collision = CheckPrefabDestination(prefabPath);
                     if (collision != null)

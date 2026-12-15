@@ -326,3 +326,18 @@ def test_create_accepts_empty_removal_list(mock_unity, empty):
     )
     assert reply["success"] is True
     assert mock_unity["params"]["componentsToRemove"] == []
+
+
+@pytest.mark.parametrize("name", ["   ", "sub/Name", "sub\\Name"])
+def test_generated_destination_requires_one_nonempty_name(mock_unity, name):
+    result = asyncio.run(
+        manage_gameobject(
+            SimpleNamespace(),
+            action="create",
+            name=name,
+            save_as_prefab=True,
+            prefab_folder="Assets/Prefabs",
+        )
+    )
+    assert result["success"] is False
+    assert not mock_unity

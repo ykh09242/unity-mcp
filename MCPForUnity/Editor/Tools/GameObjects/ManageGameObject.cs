@@ -53,6 +53,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 && removal is not JArray { Count: 0 }
             )
                 return "components_to_remove requires modify.";
+            if (action == ActionKind.Create && (parameters["name"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)parameters["name"])))
+                return "'name' parameter is required for 'create' action.";
             if (action != ActionKind.Delete)
                 return null;
             var target = parameters["target"];
@@ -256,6 +258,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     "searchMethod",
                     "primitiveType",
                     "prefabPath",
+                    "prefabFolder",
                     "saveAsPrefab",
                     "setActive",
                     "isStatic",

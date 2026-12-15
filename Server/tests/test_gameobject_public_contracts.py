@@ -257,9 +257,9 @@ def test_gameobject_registered_sdk_vectors_flags_and_preflight(tmp_path):
             ),
             (
                 {'action': 'create', 'name': 'Fixture', 'save_as_prefab': True,
-                 'prefab_folder': ''},
+                 'prefab_folder': 'Assets\\Owned\\'},
                 {'action': 'create', 'name': 'Fixture', 'saveAsPrefab': True,
-                 'prefabPath': '/Fixture.prefab'},
+                 'prefabPath': 'Assets/Owned/Fixture.prefab'},
             ),
             (
                 {'action': 'create', 'name': 'Fixture', 'save_as_prefab': False,
@@ -418,6 +418,7 @@ def test_gameobject_registered_sdk_vectors_flags_and_preflight(tmp_path):
                         {'action': 'create', 'components_to_add': '[1]'},
                         {'action': 'modify', 'component_properties': '[]'},
                         {'action': 'create', 'save_as_prefab': True},
+            {'action': 'create','name':'Fixture','save_as_prefab':True,'prefab_folder':''},
                         {'action': 'create', 'name': 'Fixture', 'save_as_prefab': True,
                          'prefab_path': 'Assets/Fixture.bad'},
                     ):

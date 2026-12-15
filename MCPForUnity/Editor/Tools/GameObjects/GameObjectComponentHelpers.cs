@@ -821,9 +821,10 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         }
                     }
 
+                    Mesh originalMesh = null;
                     if (currentObject is MeshFilter meshFilter && string.Equals(part, "mesh", StringComparison.OrdinalIgnoreCase))
                     {
-                        Mesh borrowed = meshFilter.sharedMesh;
+                        Mesh borrowed = originalMesh = meshFilter.sharedMesh;
                         if (borrowed == null)
                         {
                             error = $"Shared mesh is unavailable in path '{path}'.";
@@ -831,11 +832,24 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         }
                         if (!ValidateBorrowedMeshIndices(borrowed, pathParts, i + 1, out error))
                             return false;
+                        Undo.RecordObject(meshFilter, "Set Mesh Binding");
                     }
 
                     object memberOwner = currentObject;
                     MemberInfo member = (MemberInfo)propInfo ?? fieldInfo;
                     currentObject = propInfo != null ? propInfo.GetValue(memberOwner) : fieldInfo.GetValue(memberOwner);
+                    if (originalMesh != null && currentObject is Mesh instance && instance != originalMesh && !EditorUtility.IsPersistent(instance))
+                    {
+                        // MeshFilter.mesh instantiates on first access only. Existing instances belong to the caller.
+                        Undo.RegisterCreatedObjectUndo(instance, "Create Editable Mesh");
+                        // Creation flushes prior RecordObject registrations. Keep tracking later properties.
+                        var actualFilter = (MeshFilter)memberOwner;
+                        Undo.RecordObject(actualFilter, "Set Component Properties");
+                        if (target is UnityEngine.Object root && root != actualFilter)
+                            Undo.RecordObject(root, "Set Component Properties");
+                        if (PrefabUtility.IsPartOfPrefabInstance(actualFilter))
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(actualFilter);
+                    }
                     if (currentObject == null)
                     {
                         error = $"Property '{part}' is null in path '{path}', cannot access nested properties.";

@@ -350,8 +350,6 @@ async def manage_gameobject(
         preview is not None or preview_token is not None
     ):
         return {"success": False, "message": "preview and preview_token require placement."}
-    if action == "create" and not name:
-        return {"success": False, "message": "Action 'create' requires parameter 'name'."}
     components_to_remove, remove_error = normalize_string_list(
         components_to_remove, "components_to_remove"
     )
@@ -574,9 +572,13 @@ async def manage_gameobject(
                         "message": "Cannot create default prefab path: 'name' parameter is missing.",
                     }
                 if prefab_folder is not None:
-                    constructed_path = f"{prefab_folder}/{params['name']}.prefab"
-                    # Ensure clean path separators (Unity prefers '/')
-                    params["prefabPath"] = constructed_path.replace("\\", "/")
+                    if not prefab_folder.strip() or "/" in params["name"] or "\\" in params["name"]:
+                        return {
+                            "success": False,
+                            "message": "Saving to a prefab folder requires a nonblank folder and a single file name.",
+                        }
+                    folder = prefab_folder.replace("\\", "/").rstrip("/")
+                    params["prefabPath"] = f"{folder}/{params['name']}.prefab"
                 else:
                     return {
                         "success": False,

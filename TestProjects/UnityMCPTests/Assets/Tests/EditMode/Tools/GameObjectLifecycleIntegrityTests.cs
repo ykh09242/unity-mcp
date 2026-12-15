@@ -1180,8 +1180,70 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("gameobject_create")]
+        [TestCase("manage_gameobject")]
+        public void BatchCreateHonorsPrefabFolderAndRejectsBlankNames(string tool)
+        {
+            CommandRegistry.Initialize();
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "gameobject_create", "manage_gameobject");
+            CreateAssetRoot();
+            string name = prefix + "Folder";
+            JObject Run(string requested, string destination = null)
+            {
+                var parameters = new JObject
+                {
+                    ["action"] = "create",
+                    ["name"] = requested,
+                    ["save_as_prefab"] = true,
+                    ["prefab_folder"] = assetRoot.Replace('/', '\\') + "\\",
+                };
+                if (destination != null)
+                    parameters["prefab_path"] = destination;
+                var cmd = new JObject { ["commands"] = new JArray(new JObject { ["tool"] = tool, ["params"] = parameters }) };
+                return JObject.FromObject(BatchExecute.HandleCommand(cmd).GetAwaiter().GetResult());
+            }
+            Assert.IsFalse(Run("   ").Value<bool>("success"));
+            Assert.IsFalse(Run(name, assetRoot + "/Invalid.txt").Value<bool>("success"));
+            Assert.IsFalse(File.Exists(assetRoot + "/Invalid.txt.prefab"));
+            Succeeded(Run(name));
+            string path = assetRoot + "/" + name + ".prefab";
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            Assert.AreEqual(name, AssetDatabase.LoadAssetAtPath<GameObject>(path).name);
+        }
+
         [Test]
-        public void ValidNestedMeshEditStillCreatesOwnedInstance()
+        public void CreateFailureReleasesAutomaticMeshClone()
+        {
+            string name = "CreateRollback_" + Guid.NewGuid().ToString("N");
+            var source = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            string meshName = source.GetComponent<MeshFilter>().sharedMesh.name;
+            UnityEngine.Object.DestroyImmediate(source);
+            int CountMeshes() => UnityEngine.Resources.FindObjectsOfTypeAll<Mesh>().Count(m => m.name.StartsWith(meshName, StringComparison.Ordinal));
+            int before = CountMeshes();
+            LogAssert.Expect(
+                LogType.Error,
+                "Instantiating mesh due to calling MeshFilter.mesh during edit mode. This will leak meshes. Please use MeshFilter.sharedMesh instead."
+            );
+            var result = Call(
+                new JObject
+                {
+                    ["action"] = "create",
+                    ["primitiveType"] = "Cube",
+                    ["name"] = name,
+                    ["componentProperties"] = new JObject
+                    {
+                        ["MeshFilter"] = new JObject { ["mesh.name"] = meshName + "Probe", ["mesh.NoSuchProperty_ValidationAudit"] = 1 },
+                    },
+                }
+            );
+            Assert.IsFalse(result.Value<bool>("success"));
+            Assert.IsNull(GameObject.Find(name));
+            Assert.AreEqual(before, CountMeshes());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void NestedMeshEditTracksCreationThroughRollbackAndUndo(bool fail)
         {
             var target = Owned("EditableMesh");
             var filter = target.AddComponent<MeshFilter>();
@@ -1193,22 +1255,43 @@ namespace MCPForUnityTests.Editor.Tools
                     LogType.Error,
                     "Instantiating mesh due to calling MeshFilter.mesh during edit mode. This will leak meshes. Please use MeshFilter.sharedMesh instead."
                 );
+                var properties = new JObject { ["mesh.vertices"] = new JArray(new JArray(1, 0, 0), new JArray(0, 1, 0), new JArray(0, 0, 1)) };
+                if (fail)
+                    properties["mesh.NoSuchProperty_ValidationAudit"] = 1;
+                source.name = "NestedEdit_" + Guid.NewGuid().ToString("N");
+                int Clones() =>
+                    UnityEngine.Resources.FindObjectsOfTypeAll<Mesh>().Count(m => m != source && m.name.StartsWith(source.name, StringComparison.Ordinal));
                 var response = Call(
                     new JObject
                     {
                         ["action"] = "modify",
                         ["target"] = target.GetInstanceIDCompat(),
                         ["searchMethod"] = "by_id",
-                        ["componentProperties"] = new JObject
-                        {
-                            ["MeshFilter"] = new JObject { ["mesh.vertices"] = new JArray(new JArray(1, 0, 0), new JArray(0, 1, 0), new JArray(0, 0, 1)) },
-                        },
+                        ["componentProperties"] = new JObject { ["MeshFilter"] = properties },
                     }
                 );
-                Succeeded(response);
-                Assert.AreNotEqual(source, filter.sharedMesh);
-                Assert.AreEqual(Vector3.right, filter.sharedMesh.vertices[0]);
+                if (fail)
+                {
+                    Assert.IsFalse(response.Value<bool>("success"));
+                }
+                else
+                {
+                    Succeeded(response);
+                    Assert.AreNotEqual(source, filter.sharedMesh);
+                    Assert.AreEqual(Vector3.right, filter.sharedMesh.vertices[0]);
+                    Assert.AreEqual(1, Clones());
+                    Undo.FlushUndoRecordObjects();
+                    Undo.PerformUndo();
+                }
+                Assert.AreEqual(source, filter.sharedMesh);
                 Assert.AreEqual(Vector3.zero, source.vertices[0]);
+                Assert.AreEqual(0, Clones());
+                if (!fail)
+                {
+                    Undo.PerformRedo();
+                    Assert.AreNotEqual(source, filter.sharedMesh);
+                    Assert.AreEqual(Vector3.right, filter.sharedMesh.vertices[0]);
+                }
             }
             finally
             {
