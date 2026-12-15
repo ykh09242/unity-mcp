@@ -278,7 +278,9 @@ def assess_reuse(
         reasons.append("incomplete_execution")
     if old.state_check:
         observation = run.checks.get(("observation", old.scenario), {})
-        if not same_json(observation.get("expected_state"), old.state_check.expected):
+        if observation.get("log_marker") != old.state_check.log_marker or not same_json(
+            observation.get("expected_state"), old.state_check.expected
+        ):
             reasons.append("unconfirmed_state_observation")
     if not run.finished_at_unix_ms or not run.native_finished_unix_ms:
         reasons.append("missing_execution_time")

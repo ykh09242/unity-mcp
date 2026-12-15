@@ -114,6 +114,7 @@ def pair(tmp_path, registered, monkeypatch):
         state="passed",
         environment=None,
         registration=None,
+        state_marker=False,
     ):
         old_commit = git(tmp_path, "rev-parse", "HEAD").decode().strip()
         changed = project / change
@@ -171,6 +172,8 @@ def pair(tmp_path, registered, monkeypatch):
                 source_revision=binding["source_revision"],
                 observations=binding["observations"],
             )
+            if state_marker is not False:
+                manifest["state_check"] = {"expected": {"open": True}, "log_marker": "STATE "}
             if name == "target" and registration:
                 manifest.update(registration)
             manifest["project"] = "/ci/game"
@@ -243,6 +246,13 @@ def pair(tmp_path, registered, monkeypatch):
                 },
             ]
         )
+        if state_marker is not False:
+            evidence = {"expected": {"open": True}, "observed": {"open": True}}
+            if state_marker is not None:
+                evidence["log_marker"] = state_marker
+            report["stages"].append(
+                {"name": "observed_state", "state": "passed", "evidence": evidence}
+            )
         write(report_path, {"success": True, "data": report})
         write(native_path, native)
         return dict(
@@ -418,3 +428,12 @@ def test_rechecks_target_scope_against_the_selected_git_subproject(pair):
     code, result = assess(options)
     assert code == 2 and result["state"] == "incomplete"
     assert "Git objects and scope disagree" in result["error"]
+
+
+@pytest.mark.parametrize("marker", ["STATE ", "OTHER ", None])
+def test_reuse_requires_matching_observation_marker(pair, marker):
+    code, result = assess(pair(state_marker=marker))
+    if marker == "STATE ":
+        assert code == 0 and result["state"] == "retained_observation"
+    else:
+        assert code == 2 and "unconfirmed_state_observation" in result["reasons"]

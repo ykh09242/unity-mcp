@@ -151,3 +151,38 @@ def test_pinned_incomplete_primary_scenario_cannot_pass(tmp_path, corruption):
     path.write_bytes(encoded(bundle))
     with pytest.raises(ValueError, match="primary scenario"):
         replay(path, digest(path.read_bytes()))
+
+
+def test_projection_preserves_marker_comparability_without_raw_text(tmp_path):
+    from unity_mcp_evidence.team_projection import Aliases, project_run, restore_run
+
+    first = read_run(*make_capture(tmp_path, 1))
+    second = read_run(
+        *make_capture(tmp_path, 2, base_manifest=first.manifest, base_source=first.source)
+    )
+    aliases = Aliases()
+
+    def projected(run, marker):
+        run.checks[("observation", run.scenario)] = {
+            "state": "passed",
+            "target": "standalone_player",
+            "expected_state": {"open": True},
+            "log_marker": marker,
+        }
+        row = project_run(run, aliases)
+        assert marker not in json.dumps(row)
+        return row
+
+    def status(a, b):
+        return next(
+            row["classification"]
+            for row in compare_runs(restore_run(a), restore_run(b))["checks"]
+            if row["kind"] == "observation"
+        )
+
+    before = projected(first, "PRIVATE MARKER ")
+    after = projected(second, "PRIVATE MARKER ")
+    assert status(before, after) == "unchanged_pass"
+    assert status(before, projected(second, "ANOTHER MARKER ")) == "not_comparable"
+    next(row for row in after["checks"] if row["kind"] == "observation").pop("log_marker")
+    assert status(before, after) == "incomplete"

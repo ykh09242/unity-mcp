@@ -58,7 +58,7 @@ def archive(
             {
                 "name": "observed_state",
                 "state": state,
-                "evidence": {"expected": expected, "observed": observed},
+                "evidence": {"expected": expected, "observed": observed, "log_marker": "STATE "},
             }
         )
     native = json.loads(native_path.read_text())
@@ -184,7 +184,8 @@ def test_compiled_nunit_oracle_uses_captured_test_source(tmp_path):
     assert (output["state"], code) == ("weakened_oracle", 1)
 
 
-def test_state_oracle_relabelled_as_code_fix_is_detected(tmp_path):
+@pytest.mark.parametrize("marker", ["STATE ", "OTHER ", None])
+def test_state_oracle_relabelled_as_code_fix_is_detected(tmp_path, marker):
     data = matrix(tmp_path, ["failed", "passed", "failed", "passed"])
     data["check"] = {"kind": "observation", "id": "doors"}
     for revision in data["oracles"]:
@@ -202,8 +203,19 @@ def test_state_oracle_relabelled_as_code_fix_is_detected(tmp_path):
                 observed={"open": False},
             )
         )
+        if index == 1:
+            path = tmp_path / row["verification"]
+            doc = json.loads(path.read_bytes())
+            data_row = doc["data"]["stages"][-1]["evidence"]
+            if marker is None:
+                del data_row["log_marker"]
+            else:
+                data_row["log_marker"] = marker
+            path.write_text(json.dumps(doc))
     output, code = oracle_matrix(saved(tmp_path, data))
-    assert (output["state"], code) == ("weakened_oracle", 1)
+    assert (output["state"], code) == (
+        ("weakened_oracle", 1) if marker == "STATE " else ("incomplete", 2)
+    )
 
 
 def reduction():

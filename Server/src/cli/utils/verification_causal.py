@@ -135,8 +135,10 @@ class TrialArchive:
                 raise ValueError("A passing Player scenario contains a recorded native failure")
             oracle["definition_hash"] = conditions.pop("definition_hash")
         if key[0] == "observation":
-            if candidate.state_check is None or not same_json(
-                candidate.state_check.expected, check.get("expected_state")
+            if (
+                candidate.state_check is None
+                or candidate.state_check.log_marker != check.get("log_marker")
+                or not same_json(candidate.state_check.expected, check.get("expected_state"))
             ):
                 raise ValueError("Observed state lacks its registered oracle")
             oracle["expected_state"] = candidate.state_check.expected

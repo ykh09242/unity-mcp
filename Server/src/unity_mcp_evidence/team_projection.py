@@ -96,7 +96,15 @@ def project_run(run: CapturedRun, aliases: Aliases) -> dict:
     checks = []
     for (kind, name), check in sorted(run.checks.items()):
         record = {"kind": kind, "id": aliases.token("check", name), "state": check["state"]}
-        for field in ("target", "mode", "definition_hash", "expected_state", "signature", "job_id"):
+        for field in (
+            "target",
+            "mode",
+            "definition_hash",
+            "expected_state",
+            "log_marker",
+            "signature",
+            "job_id",
+        ):
             if field in check:
                 value = check[field]
                 if field == "signature" and kind == "scenario" and value == {}:
@@ -140,6 +148,7 @@ def restore_run(row) -> CapturedRun:
         "mode",
         "definition_hash",
         "expected_state",
+        "log_marker",
         "signature",
         "job_id",
         "child_job_ids",
@@ -165,6 +174,12 @@ def restore_run(row) -> CapturedRun:
                 checked[field] = value
             else:
                 checked[field] = opaque(value)
+        if (
+            kind == "observation"
+            and checked["state"] in {"passed", "failed"}
+            and not checked.get("log_marker")
+        ):
+            checked["state"] = "incomplete"
         checks[key] = checked
     primary = checks.get(("scenario", ids["scenario"]), {})
     if (
