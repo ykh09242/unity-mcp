@@ -389,6 +389,14 @@ async def manage_build(
     if is_start:
         params_dict["build_id"] = new_build_id(action_lower)
     response = await _send_build_command(ctx, params_dict)
-    if is_start and response.get("success") is False:
-        response = recover_build_response(response, params_dict["build_id"])
+    from models.unity_response import checked_job_receipt
+
+    response = checked_job_receipt("manage_build", params_dict, response)
+    if response.get("success") is not True:
+        recovered = (
+            recover_build_response(response, params_dict["build_id"]) if is_start else response
+        )
+        if recovered is response:
+            return response
+        response = recovered
     return await complete_job(ctx, observation_target, "build", response, wait_timeout)

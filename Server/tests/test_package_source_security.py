@@ -52,7 +52,10 @@ async def test_credential_free_git_and_registry_sources_are_preserved(source):
     with patch(
         "services.tools.manage_packages._send_packages_command", new_callable=AsyncMock
     ) as send:
-        send.return_value = {"success": True}
+        send.side_effect = lambda ctx, params: {
+            "success": True,
+            "data": {"job_id": params["mutation_id"]},
+        }
         # When accepted by the source boundary.
         result = await manage_packages(MagicMock(), action="add_package", package=source)
     # Then the exact source reaches native package validation.

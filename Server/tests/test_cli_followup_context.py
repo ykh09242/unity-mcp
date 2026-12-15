@@ -33,12 +33,19 @@ def wire(monkeypatch, tmp_path):
             from tests.test_source_freshness_contracts import current
 
             return httpx.Response(200, json={"success": True, "source_freshness": current()})
+        params = requests[-1][1]["params"]
+        issued = (
+            params.get("build_id")
+            or params.get("mutation_id")
+            or params.get("job_id")
+            or "owned-job"
+        )
         return httpx.Response(
             200,
             json={
                 "success": True,
                 "data": {
-                    "job_id": "owned-job",
+                    "job_id": issued,
                     "status": "succeeded",
                     "native_control": {"released": False},
                 },
@@ -104,7 +111,9 @@ def test_printed_followup_keeps_endpoint_target_guard_and_timeout(wire, tmp_path
     assert all(row[0] == "http://127.0.0.1:18080/api/context-command" for row in wire)
     for key in ("unity_instance", "expected_project"):
         assert all(row[1][key] == wire[0][1][key] for row in wire)
-    assert wire[-1][1]["params"].get("job_id", wire[-1][1]["params"].get("jobId")) == "owned-job"
+    start_params = wire[0][1]["params"]
+    issued = start_params.get("build_id") or start_params.get("mutation_id") or "owned-job"
+    assert wire[-1][1]["params"].get("job_id", wire[-1][1]["params"].get("jobId")) == issued
     assert get_config().timeout == 41
 
 

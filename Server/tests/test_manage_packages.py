@@ -119,6 +119,7 @@ class TestManagePackagesToolValidation:
             if params["action"] == "status":
                 return {"success": True, "data": receipts[params["job_id"]]}
             receipts[params[id_key]] = {
+                "job_id": params[id_key],
                 "operation": params["action"],
                 "package": params.get("package"),
             }
@@ -187,11 +188,16 @@ class TestManagePackagesToolValidation:
             {"success": True, "data": {"job_id": "legacy-editor-id"}},
         ],
     )
-    def test_query_keeps_rejection_and_legacy_peer_id(self, response):
+    def test_rejection_is_preserved_and_unbound_legacy_start_is_uncertain(self, response):
         from services.tools.manage_packages import manage_packages
 
         with patch("services.tools.manage_packages._send_packages_command", return_value=response):
-            assert asyncio.run(manage_packages(MagicMock(), action="list_packages")) is response
+            result = asyncio.run(manage_packages(MagicMock(), action="list_packages"))
+            if response["success"]:
+                assert result["code"] == "job_identity_unconfirmed"
+                assert result["data"]["job_id"].startswith("query-")
+            else:
+                assert result is response
 
     @pytest.mark.parametrize(
         "url",
@@ -304,7 +310,10 @@ class TestManagePackagesToolValidation:
             "services.tools.manage_packages._send_packages_command",
             new_callable=AsyncMock,
         ) as mock_send:
-            mock_send.return_value = {"success": True, "message": "OK"}
+            mock_send.side_effect = lambda ctx, params: {
+                "success": True,
+                "data": {"job_id": params["query_id"]},
+            }
             result = asyncio.run(manage_packages(ctx, action="LIST_PACKAGES"))
 
         assert result["success"] is True
@@ -491,7 +500,12 @@ def test_resolve_unknown_completion_is_forwarded_without_followup(action):
     with patch(
         "services.tools.manage_packages._send_packages_command", new_callable=AsyncMock
     ) as send:
-        send.return_value = receipt
+
+        async def respond(ctx, params):
+            receipt["data"]["job_id"] = params.get("mutation_id", params.get("job_id"))
+            return receipt
+
+        send.side_effect = respond
         result = asyncio.run(manage_packages(MagicMock(), action=action, job_id="resolve-owned"))
     assert result is receipt
     send.assert_awaited_once()

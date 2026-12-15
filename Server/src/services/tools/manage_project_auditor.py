@@ -126,4 +126,13 @@ async def manage_project_auditor(
                 # A lost result may omit its identity. Observe only the submitted
                 # ID on the pre-dispatch generation, without replaying the start.
                 response["data"] = {**detail, "audit_id": audit_id}
+                return await complete_job(
+                    ctx, observation_target, "auditor", response, wait_timeout
+                )
+        return response
+    from models.unity_response import checked_job_receipt
+
+    response = checked_job_receipt("manage_project_auditor", params, response)
+    if response.get("success") is not True:
+        return response
     return await complete_job(ctx, observation_target, "auditor", response, wait_timeout)

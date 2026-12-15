@@ -19,7 +19,11 @@ def mock_unity(monkeypatch):
         captured["unity_instance"] = unity_instance
         captured["tool_name"] = tool_name
         captured["params"] = params
-        return {"success": True, "message": "ok"}
+        return {
+            "success": True,
+            "message": "ok",
+            "data": {"job_id": params.get("build_id", params.get("job_id"))},
+        }
 
     monkeypatch.setattr(
         "services.tools.manage_build.get_unity_instance_from_context",
@@ -455,7 +459,10 @@ def test_lost_reply_identifies_original_build_among_concurrent_starts(action, mo
 
         async def send(ctx, params):
             if params["action"] == "status":
-                return {"success": True, "data": {"original": admitted[params["job_id"]]}}
+                return {
+                    "success": True,
+                    "data": {"original": admitted[params["job_id"]], "job_id": params["job_id"]},
+                }
             job_id = params["build_id"]
             assert job_id not in admitted
             admitted[job_id] = len(admitted) + 1
@@ -481,6 +488,9 @@ def test_lost_reply_identifies_original_build_among_concurrent_starts(action, mo
         next_action = first["data"]["next_action"]
         assert next_action["tool"] == "manage_build"
         assert next_action["arguments"] == {"action": "status", "job_id": first["data"]["job_id"]}
-        assert (await manage_build(ctx, **next_action["arguments"]))["data"] == {"original": 1}
+        assert (await manage_build(ctx, **next_action["arguments"]))["data"] == {
+            "original": 1,
+            "job_id": first["data"]["job_id"],
+        }
 
     asyncio.run(exercise())

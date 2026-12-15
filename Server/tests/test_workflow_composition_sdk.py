@@ -57,7 +57,7 @@ async def send(instance, command, params, **kwargs):
     if command == 'manage_recording':
         assert params['action'] == 'start'
         assert 'wait_timeout' not in params
-        return {'success': True, 'data': {'job_id': 'c' * 32, 'status': 'recording'}}
+        return {'success': True, 'data': {'job_id': params['job_id'], 'status': 'recording'}}
     raise AssertionError((command, params))
 
 PluginHub.send_command_for_instance = staticmethod(send)
@@ -66,9 +66,9 @@ async def status(captured, command, params):
     assert captured == observation_target
     assert waiting.operation_wait_target.get() == observation_target
     assert command == 'manage_recording'
-    assert params == {'action': 'status', 'job_id': 'c' * 32}
+    assert params == {'action': 'status', 'job_id': calls[-1][1]['job_id']}
     calls.append((command, copy.deepcopy(params)))
-    return {'success': True, 'data': {'job_id': 'c' * 32, 'status': 'failed',
+    return {'success': True, 'data': {'job_id': params['job_id'], 'status': 'failed',
         'error': 'encoder failed', 'frames_recorded': 3}}
 
 waiting.fetch_observation = status

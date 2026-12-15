@@ -36,7 +36,7 @@ async def test_wait_only_observes_an_accepted_recording_start(monkeypatch, accep
     monkeypatch.setattr(waiting, "capture_target", AsyncMock(return_value=target))
     monkeypatch.setattr(waiting, "fetch_status", poll)
 
-    result = await recording.manage_recording(None, "start", wait_timeout=5)
+    result = await recording.manage_recording(None, "start", job_id=job_id, wait_timeout=5)
 
     start.assert_awaited_once()
     if accepted:
@@ -75,6 +75,8 @@ def test_recording_registered_schema_and_routed_jobs(monkeypatch, mode):
 
     async def send(sender, unity_instance, command, params):
         calls.append((unity_instance, command, params))
+        if params["action"] == "start":
+            responses[0]["data"]["job_id"] = params["job_id"]
         return responses[len(calls) - 1]
 
     monkeypatch.setattr(module, "get_unity_instance_from_context", instance)

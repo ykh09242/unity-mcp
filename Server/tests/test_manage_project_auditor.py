@@ -17,7 +17,13 @@ AUDIT_ID = "a" * 32
 
 @pytest.fixture
 def transport(monkeypatch):
-    sender = AsyncMock(return_value={"success": True, "data": {"state": "completed"}})
+    async def receipt(*args):
+        return {
+            "success": True,
+            "data": {"state": "completed", "audit_id": args[3].get("audit_id")},
+        }
+
+    sender = AsyncMock(wraps=receipt)
     monkeypatch.setattr(
         "services.tools.manage_project_auditor.get_unity_instance_from_context",
         AsyncMock(return_value="selected-editor"),

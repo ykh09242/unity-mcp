@@ -156,7 +156,12 @@ async def test_package_query_status_command_keeps_the_accepting_editor(
     lost_reply = False
 
     async def forward(request):
-        return await client.post(request.url.path, json=json.loads(request.content))
+        nonlocal job_id
+        payload = json.loads(request.content)
+        if payload["params"]["action"] == operation:
+            job_id = payload["params"]["query_id"]
+            a.reply["data"]["job_id"] = complete["data"]["job_id"] = job_id
+        return await client.post(request.url.path, json=payload)
 
     def wire(request):
         nonlocal lost_reply

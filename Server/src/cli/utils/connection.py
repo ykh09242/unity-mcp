@@ -455,10 +455,9 @@ async def send_command(
             ):
                 raise uncertain_test_start("invalid_start_response")
             # The receipt owner negotiates the native ID after admitting the original fingerprint.
-            if native_command in {"batch_execute", "batch_apply_preview"}:
-                from services.batch_member_checks import check_raw_batch
+            from models.unity_response import checked_job_receipt
 
-                result = check_raw_batch(result, params)
+            result = checked_job_receipt(native_command, params, result)
             if starting_tests and (execution is None or has_job_identity or result["success"]):
                 from services.test_selectors import project_test_start
 

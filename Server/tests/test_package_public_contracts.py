@@ -43,6 +43,10 @@ client_type = httpx.AsyncClient
 
 def respond(request):
     requests.append(json.loads(request.content))
+    params = requests[-1]['params']
+    issued = params.get('mutation_id') or params.get('query_id') or params.get('job_id')
+    if issued and reply.get('success'):
+        reply['data']['job_id'] = issued
     value = copy.deepcopy(reply)
     body = {'status': 'success', 'result': value} if wrapped else value
     return httpx.Response(200, json=body)
@@ -118,15 +122,16 @@ for command, initial_action in (('add', 'add_package'), ('remove', 'remove_packa
     result = runner.invoke(cli, ['--no-project-context', '--format', 'text', '--host', 'localhost',
                                 '--port', '18080', '--timeout', '41', '--instance', 'Project@fixture',
                                 'packages', *args])
+    issued = requests[-1]['params']['mutation_id']
     hint = result.output.split('Poll with: ', 1)[-1].splitlines()[0]
     hint_args = shlex.split(hint)
     check(result.exit_code == 0 and hint_args == [
         'unity-mcp', '--no-project-context', '--host', 'localhost', '--port', '18080',
         '--timeout', '41', '--format', 'text', '--instance', 'Project@fixture',
-        'packages', 'status', 'package-owned'], 'text job hint retains connection ' + command)
+        'packages', 'status', issued], 'text job hint retains connection ' + command)
     polled = runner.invoke(cli, hint_args[1:])
     check(polled.exit_code == 0 and requests[-1] == {
-        'type': 'manage_packages', 'params': {'action': 'status', 'job_id': 'package-owned'},
+        'type': 'manage_packages', 'params': {'action': 'status', 'job_id': issued},
         'unity_instance': 'Project@fixture'}, 'text job hint dispatches observation ' + command)
 
 for phase in ('running', 'succeeded', 'failed'):
@@ -201,6 +206,11 @@ def check(condition, label):
 
 async def send(instance, command, params, **kwargs):
     requests.append((instance, command, copy.deepcopy(params)))
+    if command == 'manage_packages' and not replies:
+        issued = params.get('mutation_id') or params.get('query_id') or params.get('job_id')
+        response = raw.get('result', raw)
+        if issued and response.get('success'):
+            response['data']['job_id'] = issued
     return copy.deepcopy(replies.pop(0) if replies else raw)
 
 PluginHub.send_command_for_instance = staticmethod(send)

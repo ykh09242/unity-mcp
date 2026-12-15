@@ -148,6 +148,8 @@ def check_raw_batch(reply, params):
 
 def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
     """Bind native job and UI evidence to the original indexed batch member."""
+    from models.unity_response import JOB_COMMANDS, checked_job_receipt
+
     data = reply.get("data") if isinstance(reply, dict) else None
     results = data.get("results") if isinstance(data, dict) else None
     outcomes = data.get("outcomes") if isinstance(data, dict) else None
@@ -179,6 +181,21 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         outcome = outcomes[index] if isinstance(outcomes, list) and index < len(outcomes) else None
         # Validation-failure envelopes list only failing members, so a row is
         # used only when its tool and outcome index match this command.
+        if isinstance(item, dict) and str(item.get("tool")).lower() in JOB_COMMANDS:
+            if item.get("notExecuted") is True or item.get("callSucceeded") is not True:
+                continue
+            aligned = command.get("tool") == item["tool"] and (
+                legacy_aligned or isinstance(outcome, dict) and outcome.get("index") == index
+            )
+            checked = (
+                checked_job_receipt(item["tool"], command.get("params"), item.get("result"))
+                if aligned
+                else {"success": False, "error": "Unaligned job receipt"}
+            )
+            if not isinstance(checked, dict) or checked.get("success") is False:
+                item["result"] = checked
+                _fail_member(reply, item, outcome if aligned else None)
+            continue
         if isinstance(item, dict) and item.get("tool") in ("get_test_job", "cancel_test_job"):
             from services.test_selectors import normalize_requested_job
 

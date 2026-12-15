@@ -162,4 +162,9 @@ async def manage_packages(
     response = await _send_packages_command(ctx, params_dict)
     if owned_id and response.get("success") is False:
         return recover_package_response(response, owned_id)
+    from models.unity_response import checked_job_receipt
+
+    response = checked_job_receipt("manage_packages", params_dict, response)
+    if response.get("success") is not True:
+        return response
     return await complete_job(ctx, observation_target, "package", response, wait_timeout)

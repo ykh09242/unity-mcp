@@ -43,6 +43,10 @@ client_type = httpx.AsyncClient
 
 def respond(request):
     requests.append(json.loads(request.content))
+    params = requests[-1]['params']
+    issued = params.get('build_id') or params.get('job_id')
+    if issued and reply.get('success'):
+        reply['data']['job_id'] = issued
     value = copy.deepcopy(reply)
     return httpx.Response(200, json={'status': 'success', 'result': value} if wrapped else value)
 
@@ -127,15 +131,16 @@ for args, identity in ((['run'], 'build-owned'), (['batch', '--targets', 'window
 reply = {'success': True, '_mcp_status': 'pending', 'data': {'job_id': 'batch-owned'}}
 result = invoke(['--format', 'text', '--host', 'localhost', '--port', '18080', '--timeout', '41',
                  '--instance', 'Project@fixture', 'build', 'batch', '--targets', 'windows64'])
+issued = requests[-1]['params']['build_id']
 hint = result.output.split('Poll with: ', 1)[-1].splitlines()[0]
 hint_args = shlex.split(hint)
 check(result.exit_code == 0 and hint_args == [
     'unity-mcp', '--no-project-context', '--host', 'localhost', '--port', '18080',
     '--timeout', '41', '--format', 'text', '--instance', 'Project@fixture',
-    'build', 'status', 'batch-owned'], 'text poll hint retains effective connection')
+    'build', 'status', issued], 'text poll hint retains effective connection')
 polled = runner.invoke(cli, hint_args[1:])
 check(polled.exit_code == 0 and requests[-1] == {
-    'type': 'manage_build', 'params': {'action': 'status', 'job_id': 'batch-owned'},
+    'type': 'manage_build', 'params': {'action': 'status', 'job_id': issued},
     'unity_instance': 'Project@fixture'}, 'text poll hint dispatches observation')
 for args in (['run', '--backend', 'bad'], ['run', '--expected-plan', 'bad'], ['cancel']):
     before = len(requests)
@@ -181,6 +186,11 @@ def check(condition, label):
 
 async def send(instance, command, params, **kwargs):
     requests.append((instance, command, copy.deepcopy(params)))
+    if command == 'manage_build' and not replies:
+        issued = params.get('build_id') or params.get('job_id')
+        response = raw.get('result', raw)
+        if issued and response.get('success'):
+            response['data']['job_id'] = issued
     return copy.deepcopy(replies.pop(0) if replies else raw)
 
 PluginHub.send_command_for_instance = staticmethod(send)

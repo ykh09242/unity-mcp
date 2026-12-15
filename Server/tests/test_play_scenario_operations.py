@@ -42,6 +42,9 @@ SUITE = {
 async def test_suite_adapter_dispatches_once_when_action_is_valid(route, action, arguments):
     # Given: the selected native Editor owns suite execution.
     expected = PlayScenarioCommand(action=action, **arguments).wire_parameters()
+    if "suite_id" in arguments:
+        field = "job_id" if "job_id" in arguments else "suite_id"
+        route.send.return_value = {"success": True, "data": {field: arguments[field]}}
     # When: one suite management request crosses the public adapter.
     result = await manage_play_scenario(SimpleNamespace(), action, **arguments)
     # Then: it preserves the response and never runs a Python status loop.
@@ -312,7 +315,10 @@ def test_cli_suite_requires_selected_editor_when_wait_is_requested(suite_wire, t
 def test_cli_suite_action_is_one_request_when_not_explicit_wait(suite_wire, action, args):
     # Given: native suite state is immediately available.
     calls, replies = suite_wire
-    replies.append(receipt("succeeded"))
+    reply = receipt("succeeded")
+    if "--job-id" in args:
+        reply["data"] = reply["data"]["scenarios"][0]["report"]
+    replies.append(reply)
     # When: a single suite management action is requested.
     result = CliRunner().invoke(cli, ["--format", "json", "play-scenario", action, *args])
     # Then: one command is sent and no implicit polling occurs.
@@ -412,7 +418,10 @@ def test_cli_exit_is_failure_when_artifact_path_is_not_a_directory(suite_wire, t
 def test_cli_execution_query_fails_when_native_report_cannot_persist(suite_wire, action, args):
     # Given: successful execution has an explicit native persistence error.
     calls, replies = suite_wire
-    replies.append(receipt("succeeded", report_error="disk full"))
+    response = receipt("succeeded", report_error="disk full")
+    if action == "status":
+        response["data"]["job_id"] = response["data"].pop("suite_id")
+    replies.append(response)
     # When: a one-shot execution/query command observes the receipt.
     result = CliRunner().invoke(cli, ["--format", "json", "play-scenario", action, *args])
     # Then: missing retained evidence fails the command without starting a status loop.

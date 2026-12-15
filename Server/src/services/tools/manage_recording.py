@@ -152,6 +152,11 @@ async def manage_recording(
             }
         # A rejected start can carry the already-active recording's snapshot.
         return response
+    from models.unity_response import checked_job_receipt
+
+    response = checked_job_receipt("manage_recording", params, response)
+    if not isinstance(response, dict) or response.get("success") is not True:
+        return response
     pending = recording_observations.get()
     if wait_timeout and pending is not None and isinstance(response, dict):
         observe = partial(

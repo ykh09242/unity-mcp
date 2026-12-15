@@ -574,6 +574,9 @@ def install_http_routes(
             ):
                 # Capture the accepting Editor from the dispatch selection, not a later inventory.
                 headers["X-Unity-MCP-Accepting-Instance"] = session_hash
+            from models.unity_response import checked_job_receipt
+
+            result = checked_job_receipt(command_type, params, result)
             if command_type.lower() in {"batch_execute", "batch_apply_preview"}:
                 from services.batch_member_checks import check_raw_batch
 

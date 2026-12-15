@@ -51,9 +51,13 @@ def wait_for_suite(
     # Deliberately mutable: this loop accumulates the latest receipt and cancellation state.
     try:
         last = _report(request(parameters, min(request_timeout, timeout_seconds)), suite_id)
-    except UnityCommandError:
-        # A definite admission rejection did not reserve the Editor or start a child.
-        raise
+    except UnityCommandError as exc:
+        if exc.response.get("code") != "job_identity_unconfirmed":
+            # A definite admission rejection did not reserve the Editor or start a child.
+            raise
+        # Admission was possible. Only clean up the ID we actually submitted.
+        client_error = str(exc)
+        deadline = monotonic()
     except (UnityConnectionError, ValueError, KeyboardInterrupt) as exc:
         client_error = "Interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
         deadline = monotonic()

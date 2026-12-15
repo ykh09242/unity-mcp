@@ -231,3 +231,131 @@ async def test_optional_wait_preserves_original_status_recovery_diagnostics(monk
     assert (
         completion["next_read"]["arguments"]["job_id"] == "original" and not completion["complete"]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [0, 2])
+@pytest.mark.parametrize("returned", ["foreign", None, "owned", "rejected", "conflicting"])
+async def test_cancel_never_returns_or_observes_another_build(monkeypatch, wait, returned):
+    from services.tools import manage_build as build
+
+    receipt = {"success": returned != "rejected", "data": {"job_id": returned}}
+    if returned == "conflicting":
+        receipt["status"] = "error"
+    if returned == "rejected":
+        receipt["error"] = "busy"
+    monkeypatch.setattr(build, "_send_build_command", AsyncMock(return_value=receipt))
+    monkeypatch.setattr(module, "capture_target", AsyncMock(return_value=object()))
+    monkeypatch.setattr(module, "authorize_remote_operation", AsyncMock())
+    observe = AsyncMock(return_value={"success": False})
+    monkeypatch.setattr(module, "wait_for_operation", observe)
+    result = await build.manage_build(None, action="cancel", job_id="owned", wait_timeout=wait)
+    assert result["success"] is (returned == "owned")
+    if wait and returned == "owned":
+        observe.assert_awaited_once_with(None, "build", "owned", wait)
+    else:
+        observe.assert_not_awaited()
+    if returned in (None, "foreign"):
+        assert result["code"] == "job_identity_unconfirmed"
+
+
+@pytest.mark.parametrize(
+    "tool,action,key",
+    [
+        ("manage_packages", "status", "job_id"),
+        ("manage_packages", "add_package", "mutation_id"),
+        ("manage_packages", "search_packages", "query_id"),
+        ("manage_build", "build", "build_id"),
+        ("manage_build", "status", "job_id"),
+        ("manage_recording", "start", "job_id"),
+        ("manage_recording", "stop", "job_id"),
+        ("manage_project_auditor", "issues", "audit_id"),
+        ("manage_project_auditor", "start", "audit_id"),
+        ("manage_project_auditor", "status", "audit_id"),
+        ("manage_navigation", "bake_status", "job_id"),
+        ("manage_navigation", "cancel_bake", "job_id"),
+        ("manage_play_scenario", "run", "job_id"),
+        ("manage_play_scenario", "status", "job_id"),
+        ("manage_play_scenario", "cancel", "job_id"),
+        ("manage_play_scenario", "suite_run", "suite_id"),
+        ("manage_play_scenario", "suite_status", "suite_id"),
+        ("manage_play_scenario", "suite_cancel", "suite_id"),
+        ("manage_build", "cancel", "jobId"),
+        ("manage_recording", "stop", "jobId"),
+        ("manage_packages", "search_packages", "queryId"),
+        ("manage_packages", "resolve_packages", "mutationId"),
+    ],
+)
+def test_job_identity_is_checked_including_indexed_batch_and_envelope(tool, action, key):
+    from models.unity_response import checked_job_receipt
+    from services.batch_member_checks import check_raw_batch
+
+    field = key if key in {"audit_id", "suite_id"} else "job_id"
+    params = {"action": action, key: "A"}
+    good = {"success": True, "data": {field: "A"}}
+    error = {"status": "error", "error": "operation canceled"}
+    assert checked_job_receipt(tool, params, error) is error
+    assert checked_job_receipt(tool, params, good) is good
+    for detail in ({field: "B"}, {}):
+        bad = {"success": True, "data": detail}
+        assert not checked_job_receipt(tool, params, {"status": "success", "result": bad})[
+            "success"
+        ]
+        item = {"tool": tool, "callSucceeded": True, "result": bad}
+        result = check_raw_batch(
+            {"success": True, "data": {"results": [item]}},
+            {"commands": [{"tool": tool, "params": params}]},
+        )
+        assert not result["success"] and not item["callSucceeded"]
+        assert item["result"]["data"][field] == "A"
+
+
+def test_registry_publication_and_latest_queries_are_not_job_starts():
+    from models.unity_response import checked_job_receipt
+
+    result = {"success": True, "data": {"manifest_saved": True, "job_id": "other"}}
+    for action in ("add_registry", "remove_registry", "status"):
+        assert (
+            checked_job_receipt("manage_packages", {"action": action, "mutation_id": "A"}, result)
+            is result
+        )
+    assert checked_job_receipt("manage_build", {"action": "status"}, result) is result
+
+
+def test_suite_child_requires_the_submitted_child_identity():
+    from models.unity_response import checked_job_receipt
+
+    params = {"action": "suite_status", "suite_id": "parent", "job_id": "child"}
+    for returned in ({"job_id": "child"}, {"job_id": "other"}, {"suite_id": "parent"}, {}):
+        result = checked_job_receipt(
+            "manage_play_scenario", params, {"success": True, "data": returned}
+        )
+        assert result["success"] is (returned.get("job_id") == "child")
+    refusal = {"success": False, "error": "missing"}
+    assert checked_job_receipt("manage_play_scenario", params, refusal) is refusal
+
+
+def test_unconfirmed_suite_start_still_cleans_up_only_the_submitted_id():
+    from cli.utils.connection import UnityCommandError
+    from cli.utils.play_scenario_suite import wait_for_suite
+    from models.unity_response import checked_job_receipt
+
+    actions = []
+
+    def request(params, timeout):
+        actions.append((params["action"], params["suite_id"]))
+        if params["action"] == "suite_run":
+            foreign = {"success": True, "data": {"suite_id": "other"}}
+            raise UnityCommandError(checked_job_receipt("manage_play_scenario", params, foreign))
+        return {"success": True, "data": {"suite_id": "mine", "status": "cancelled"}}
+
+    report = wait_for_suite(
+        request,
+        {"action": "suite_run", "suite_id": "mine"},
+        timeout_seconds=30,
+        cleanup_wait_seconds=5,
+        poll_interval_seconds=0.1,
+        request_timeout=3,
+    )
+    assert actions == [("suite_run", "mine"), ("suite_cancel", "mine")]
+    assert report["client_error"] and report["status"] == "cancelled"

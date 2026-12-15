@@ -109,13 +109,17 @@ async def manage_play_scenario(
     except ValidationError as exc:
         return {"success": False, "error": f"Invalid play scenario parameters: {exc}"}
     unity_instance = await get_unity_instance_from_context(ctx)
+    params = command.wire_parameters()
     response = await send_with_unity_instance(
         async_send_command_with_retry,
         unity_instance,
         "manage_play_scenario",
-        command.wire_parameters(),
+        params,
         retry_on_reload=False,
     )
     if isinstance(response, MCPResponse):
         response = response.model_dump(exclude_none=True)
+    from models.unity_response import checked_job_receipt
+
+    response = checked_job_receipt("manage_play_scenario", params, response)
     return attach_summary(response, "scenario")

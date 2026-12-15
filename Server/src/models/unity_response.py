@@ -136,3 +136,94 @@ def parse_resource_response(response: Any, typed_cls: Type[MCPResponse]) -> MCPR
         )
 
     return typed_cls(**response)
+
+
+JOB_COMMANDS = frozenset(
+    {
+        "manage_build",
+        "manage_packages",
+        "manage_project_auditor",
+        "manage_recording",
+        "manage_play_scenario",
+        "manage_navigation",
+    }
+)
+
+
+def checked_job_receipt(command, params, response):
+    """Bind a positive reply to its request before display or any optional status read."""
+    if (
+        not isinstance(command, str)
+        or command.lower() not in JOB_COMMANDS
+        or not isinstance(params, dict)
+    ):
+        return response
+    command = command.lower()
+    action = str(params.get("action", "")).strip().lower()
+    field = "job_id"
+    if command == "manage_project_auditor":
+        field = "audit_id"
+        expected = params.get(field)
+    elif command == "manage_navigation":
+        expected = params.get(field) if action in {"bake_status", "cancel_bake"} else None
+    elif command == "manage_play_scenario":
+        if action in {"suite_run", "suite_status", "suite_cancel"}:
+            # A suite child lookup returns a job report without its parent ID.
+            field = (
+                "job_id"
+                if action == "suite_status" and params.get("job_id") is not None
+                else "suite_id"
+            )
+            expected = params.get(field)
+        else:
+            expected = params.get(field) if action in {"run", "status", "cancel"} else None
+    elif (
+        action in {"status", "cancel", "stop"}
+        or command == "manage_recording"
+        and action == "start"
+    ):
+        expected = params.get(field, params.get("jobId"))
+    elif command == "manage_build" and action in {"build", "batch", "build_from_plan"}:
+        expected = params.get("build_id")
+    elif command == "manage_packages" and action in {
+        "list_packages",
+        "search_packages",
+        "add_package",
+        "remove_package",
+        "embed_package",
+        "resolve_packages",
+    }:
+        expected = (
+            params.get("query_id", params.get("queryId"))
+            if action in {"list_packages", "search_packages"}
+            else params.get("mutation_id", params.get("mutationId"))
+        )
+    else:
+        return response
+    if expected is None:
+        return response  # Latest lookup, synchronous command or Editor-assigned start.
+    value = response.model_dump() if isinstance(response, MCPResponse) else response
+    if isinstance(value, dict) and value.get("status") == "success" and "success" not in value:
+        value = value.get("result")
+    if isinstance(value, dict):
+        if value.get("success") is False:
+            return response
+        if value.get("status") == "error":
+            if not value.get("success"):
+                return response
+            # Conflicting transport and handler states cannot authorize a poll.
+            value = None
+    data = value.get("data") if isinstance(value, dict) else None
+    if (
+        isinstance(expected, str)
+        and expected.strip()
+        and isinstance(data, dict)
+        and data.get(field) == expected
+    ):
+        return response
+    return {
+        "success": False,
+        "code": "job_identity_unconfirmed",
+        "error": "The Editor did not confirm the requested job identity. Check the submitted ID on the same Editor before retrying. Older Editors may assign their own IDs.",
+        "data": {field: expected, "reason": "job_identity_unconfirmed"},
+    }

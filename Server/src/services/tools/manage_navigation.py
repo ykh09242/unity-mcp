@@ -111,7 +111,9 @@ async def manage_navigation(
     )
     # Both transports preserve their authoritative envelope and recovery evidence.
     if isinstance(response, MCPResponse):
-        return response.model_dump(exclude_none=True)
+        response = response.model_dump(exclude_none=True)
     if isinstance(response, dict):
-        return response
+        from models.unity_response import checked_job_receipt
+
+        return checked_job_receipt("manage_navigation", params, response)
     return {"success": False, "message": str(response)}

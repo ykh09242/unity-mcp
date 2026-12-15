@@ -18,7 +18,7 @@ def test_recording_aspect_mode_routes_when_schema_accepts(monkeypatch, aspect_mo
 
     async def send(sender, unity_instance, command, params):
         calls.append(params)
-        return {"success": True, "data": {"job_id": "aspect"}}
+        return {"success": True, "data": {"job_id": params["job_id"]}}
 
     monkeypatch.setattr(module, "get_unity_instance_from_context", instance)
     monkeypatch.setattr(module, "send_with_unity_instance", send)
