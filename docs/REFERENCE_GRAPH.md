@@ -444,9 +444,11 @@ and user-authored files are preserved. Archival requires extra disk space for th
 verified copy. There is no automatic eviction, vacuum, history deletion, or bulk
 ledger rebuild.
 
-An interrupted operation leaves `.archive-pending.json` in the state directory.
-New graph handles refuse to open while it exists. Keep all servers stopped and
-repeat the **same archive command**, scope and destination; omit `--apply` first
+If interruption occurs just after directory creation, before the pending marker
+is published, all originals and reservations remain. Preserve that directory
+and select a new vacant destination. Once `.archive-pending.json` exists,
+new graph handles refuse to open. Keep all servers stopped and repeat the
+**same archive command**, scope and destination. Omit `--apply` first
 to inspect `recovery_required`, then use `--apply` to resume. Completed copies are
 verified and reused, and an already committed ledger release is not applied twice.
 Copy/permission/ledger failures retain the reservation until recovery completes.

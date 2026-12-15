@@ -1195,3 +1195,27 @@ def test_legacy_gate_rejects_a_manifest_without_its_verified_copy(tmp_path, monk
         run()
     assert not (dest / source.name).exists()
     assert source.read_bytes() == original and _count(root) == 1 and pending.is_file()
+
+
+def test_interrupt_between_mkdir_and_gate_preserves_originals(tmp_path, monkeypatch):
+    m = _maintenance()
+    root, dest = tmp_path / "root", tmp_path / "dest"
+    scope, _ = _seed(root, "mine")
+    source = root / (scope.key + ".sqlite")
+    before = source.read_bytes()
+
+    def run(path):
+        return m.archive_scope(root, scope.key, path, all_servers_stopped=True, apply=True)
+
+    def interrupt(*args, **kwargs):
+        raise OSError("before gate")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(m, "_write_new", interrupt)
+        with pytest.raises(OSError, match="before gate"):
+            run(dest)
+    assert dest.is_dir() and not (root / m.ARCHIVE_PENDING).exists()
+    with pytest.raises(ValueError, match="vacant path"):
+        run(dest)
+    assert source.read_bytes() == before and _count(root) == 1
+    assert run(tmp_path / "retry")["outcome"] == "archived"
