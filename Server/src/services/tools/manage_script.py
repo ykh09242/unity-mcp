@@ -158,6 +158,10 @@ def _normalize_edit_coordinates(edit: dict[str, Any]) -> dict[str, Any]:
             raise _EditCoordinateError(
                 "range", "A text range cannot be combined with another operation."
             )
+        # replacement is the legacy fallback. An explicit text value,
+        # including an empty deletion, always takes precedence.
+        if "text" in parsed or "newText" in parsed:
+            parsed.pop("replacement", None)
         payloads = [
             parsed[key]
             for key in ("newText", "text", "insert", "content", "replacement")

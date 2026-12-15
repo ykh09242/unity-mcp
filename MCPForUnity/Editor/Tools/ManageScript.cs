@@ -854,9 +854,7 @@ namespace MCPForUnity.Editor.Tools
                     if (
                         edit.Property("range") != null
                         || HasConflictingOperation(edit, true)
-                        || new[] { "text", "insert", "content", "replacement" }.Any(field =>
-                            edit.Property(field) != null && !JToken.DeepEquals(edit[field], edit["newText"])
-                        )
+                        || new[] { "text", "insert", "content" }.Any(field => edit.Property(field) != null && !JToken.DeepEquals(edit[field], edit["newText"]))
                     )
                         return new ErrorResponse("invalid_edit", "Conflicting edit operation, coordinates or replacement text.");
                     int sl = e.ReadScalar<int>("startLine");

@@ -917,6 +917,22 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ExplicitTextKeepsPrecedenceOverLegacyReplacement()
+        {
+            var edit = new JObject
+            {
+                ["startLine"] = 4,
+                ["startCol"] = 1,
+                ["endLine"] = 5,
+                ["endCol"] = 1,
+                ["newText"] = "",
+                ["replacement"] = "fallback",
+            };
+            Assert.IsTrue(Apply(new JArray(edit)).Value<bool>("success"));
+            Assert.AreEqual(Original.Replace("    public void A() { }\n", string.Empty), File.ReadAllText(_path));
+        }
+
+        [Test]
         public void RegexQuantifiersDoNotSelectBraceHeuristics()
         {
             const string source = "// AA\n// AA\nclass X {}";
