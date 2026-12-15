@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from cli.utils.play_scenario_analysis_io import AnalysisError, read_json, safe_local_path
 from cli.utils.play_scenario_visual_compare import VisualPair, VisualPolicy
-from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS, RecordedEnvironment
+from cli.utils.play_scenario_soak_environment import (
+    ENVIRONMENT_FIELDS,
+    RecordedEnvironment,
+    known_metadata,
+)
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 
 
 class CheckpointSelection(BaseModel):
@@ -66,10 +71,13 @@ def pair_visual_reports(
     selection: CheckpointSelection,
     policy: VisualPolicy,
     *,
+    baseline_bytes: bytes | None = None,
     candidate_evidence: dict | None = None,
+    reference_only: bool = False,
 ) -> VisualPair:
     """Require compatible capture environments, identical step identities and verified hashes."""
-    raw = tuple(read_json(source) for source in sources)
+    left_raw = parse_report(baseline_bytes) if baseline_bytes is not None else read_json(sources[0])
+    raw = left_raw, left_raw if reference_only else read_json(sources[1])
     if candidate_evidence is not None and raw[1] != candidate_evidence:
         raise AnalysisError("Candidate checkpoint report differs from the launched Player evidence")
     reports = tuple(CheckpointReport.model_validate(value) for value in raw)
@@ -78,7 +86,7 @@ def pair_visual_reports(
         raise AnalysisError("Checkpoint execution environments differ")
     for field in ("definition_hash", "unity_version", "package_version"):
         value = getattr(left.reproduction, field)
-        if not value.strip() or value != getattr(right.reproduction, field):
+        if not known_metadata(value) or value != getattr(right.reproduction, field):
             raise AnalysisError(f"Checkpoint reports require matching known {field}")
     for report in reports:
         if any(

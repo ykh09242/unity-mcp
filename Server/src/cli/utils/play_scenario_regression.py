@@ -23,6 +23,7 @@ from cli.utils.play_scenario_soak_compare_evidence import SavedSoak, read_saved_
 from cli.utils.play_scenario_soak_budget_policy import parse_budget_policy
 from cli.utils.play_scenario_soak_reports import run_player_soak, soak_report_digest
 from cli.utils.play_scenario_visual_compare import compare_visual, load_visual_policy
+from unity_mcp_evidence.play_scenario_report_json import REPORT_LIMIT
 from cli.utils.play_scenario_visual_reports import pair_visual_reports
 
 
@@ -105,10 +106,18 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             policy = load_visual_policy(profile_path(source, visual.policy))
             # Admit the reference screenshot before launching, and bind its bytes again at use.
             baseline = profile_path(source, visual.baseline_report)
-            reference = pair_visual_reports((baseline, baseline), visual.checkpoint, policy)
+            baseline_bytes = read_bytes(baseline, REPORT_LIMIT)
+            reference = pair_visual_reports(
+                (baseline, baseline),
+                visual.checkpoint,
+                policy,
+                baseline_bytes=baseline_bytes,
+                reference_only=True,
+            )
+            visual_references.append(sha256(baseline_bytes).hexdigest())
+            del baseline_bytes
             compare_visual(reference, policy)
             visual_policies.append(policy)
-            visual_references.append(sha256(read_bytes(baseline, 16 * 1024 * 1024)).hexdigest())
             write_new(output / f"visual-policy-{index}.json", policy.model_dump_json().encode())
         options = PlayerRunOptions(
             build_directory=build,
@@ -210,15 +219,14 @@ def run_regression(source: Path, output: Path) -> RegressionResult:
             if directory is None or index >= len(visual_policies):
                 raise ValueError("No admitted visual policy or execution evidence")
             baseline = profile_path(source, visual.baseline_report)
-            if (
-                sha256(read_bytes(baseline, 16 * 1024 * 1024)).hexdigest()
-                != visual_references[index]
-            ):
+            baseline_bytes = read_bytes(baseline, REPORT_LIMIT)
+            if sha256(baseline_bytes).hexdigest() != visual_references[index]:
                 raise ValueError("Visual reference report changed during execution")
             pair = pair_visual_reports(
                 (baseline, directory / "run.json"),
                 visual.checkpoint,
                 visual_policies[index],
+                baseline_bytes=baseline_bytes,
                 candidate_evidence=native_report,
             )
             policy = visual_policies[index]

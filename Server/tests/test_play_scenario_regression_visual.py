@@ -48,7 +48,18 @@ def visual_profile(tmp_path):
     return write_json(tmp_path / "profile.json", value), image, reference
 
 
-@pytest.mark.parametrize("damage", ["missing", "corrupt", "hash", "dimensions", "fully_masked"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing",
+        "corrupt",
+        "hash",
+        "dimensions",
+        "fully_masked",
+        "unity_version",
+        "package_version",
+    ],
+)
 def test_unusable_visual_reference_prevents_player_launch(tmp_path, monkeypatch, damage):
     source, image, reference = visual_profile(tmp_path)
     if damage == "missing":
@@ -61,6 +72,8 @@ def test_unusable_visual_reference_prevents_player_launch(tmp_path, monkeypatch,
     elif damage == "dimensions":
         png(image, size=(3, 2))
         reference["steps"][0]["screenshot"]["sha256"] = sha256(image.read_bytes()).hexdigest()
+    elif damage in ("unity_version", "package_version"):
+        reference["reproduction"][damage] = " Unknown "
     else:
         write_json(
             tmp_path / "policy.json",
@@ -193,3 +206,64 @@ def test_candidate_capture_failure_stays_visible_alongside_semantic_checkpoint(
             term in text
             for term in ("Daylight", "first_failed_step", "world.phase", "day", "night")
         )
+
+
+@pytest.mark.parametrize("phase", ["after_admission", "during_player", "after_read", "png"])
+def test_report_and_png_replacement_never_turn_a_mismatch_into_success(
+    tmp_path, monkeypatch, phase
+):
+    source, image, original = visual_profile(tmp_path)
+    red = png(tmp_path / "red.png", color=(255, 0, 0, 255))
+
+    def swap():
+        original["steps"][0]["screenshot"] = checkpoint_report(red)["steps"][0]["screenshot"]
+        write_json(tmp_path / "baseline.json", original)
+
+    def player(options):
+        if phase == "during_player":
+            swap()
+        directory = options.output_directory / "child"
+        directory.mkdir(parents=True)
+        capture = png(directory / "capture.png", color=(255, 0, 0, 255))
+        report = checkpoint_report(capture)
+        report.update(
+            scenario={"name": "Smoke"},
+            started_unix_ms=100,
+            finished_unix_ms=120,
+            execution_environment="player",
+        )
+        report["reproduction"]["environment"].update(
+            platform="WindowsPlayer", build_mode="development"
+        )
+        write_json(directory / "run.json", report)
+        return PlayerOutcome(report, directory, 0)
+
+    compare = regression.compare_visual
+
+    def compare_then_swap(*args):
+        result = compare(*args)
+        if len(args) == 2 and phase == "after_admission":
+            swap()
+        return result
+
+    pair = regression.pair_visual_reports
+
+    def swap_then_pair(paths, *args, **kwargs):
+        if paths[0] != paths[1]:
+            if phase == "after_read":
+                swap()
+            if phase == "png":
+                image.write_bytes(red.read_bytes())
+        return pair(paths, *args, **kwargs)
+
+    monkeypatch.setattr(regression, "compare_visual", compare_then_swap)
+    monkeypatch.setattr(regression, "pair_visual_reports", swap_then_pair)
+    monkeypatch.setattr(regression, "run_player", player)
+    result = regression.run_regression(source, tmp_path / "result")
+    gate = next(g for g in result.gates if g.name == "visual-0")
+    if phase == "after_read":
+        assert (
+            gate.status == "failed" and gate.detail["changed_pixels"] == 4 and result.exit_code == 1
+        )
+    else:
+        assert gate.status == "unavailable" and result.exit_code == 2

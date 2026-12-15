@@ -181,3 +181,75 @@ def test_report_pairing_checks_identity_hash_and_containment(command_group, tmp_
     assert result.exit_code == (0 if mutation in (None, "last_checkpoint") else 2), result.output
     if mutation in ("step_past_end", "repeat_past_end"):
         assert "Invalid value for" in result.output
+
+
+@pytest.mark.parametrize("key", ["unity_version", "package_version"])
+@pytest.mark.parametrize("value", ["unknown", " Unavailable ", "  ", "6000.1"])
+def test_cli_requires_known_matching_versions(command_group, tmp_path, key, value):
+    image = png(tmp_path / "capture.png")
+    ref = checkpoint_report(image)
+    ref["reproduction"][key] = value
+    left = write_json(tmp_path / "base.json", ref)
+    right = write_json(tmp_path / "other.json", ref)
+    policy_file = write_json(tmp_path / "policy.json", policy())
+    result = CliRunner().invoke(
+        command_group,
+        [
+            "compare-visual-reports",
+            str(left),
+            str(right),
+            "--policy",
+            str(policy_file),
+            "--checkpoint",
+            "menu",
+            "--stage",
+            "main",
+            "--step-index",
+            "0",
+            "--iteration",
+            "1",
+        ],
+    )
+    assert result.exit_code == (0 if value == "6000.1" else 2), result.output
+
+
+def test_equal_path_spelling_cannot_substitute_the_candidate_report(
+    command_group, tmp_path, monkeypatch
+):
+    from cli.utils import play_scenario_visual_reports as reports
+
+    path = write_json(
+        tmp_path / "capture.json", checkpoint_report(png(tmp_path / "capture.png"), 0, 1)
+    )
+    rules = write_json(tmp_path / "policy.json", policy())
+    reads = []
+    load = reports.read_json
+
+    def read(source):
+        reads.append(source)
+        report = load(source)
+        if len(reads) == 2:
+            report["reproduction"]["definition_hash"] = "b" * 64
+        return report
+
+    monkeypatch.setattr(reports, "read_json", read)
+    result = CliRunner().invoke(
+        command_group,
+        [
+            "compare-visual-reports",
+            str(path),
+            str(path),
+            "--policy",
+            str(rules),
+            "--checkpoint",
+            "menu",
+            "--stage",
+            "main",
+            "--step-index",
+            "0",
+            "--iteration",
+            "1",
+        ],
+    )
+    assert reads == [path, path]
+    assert result.exit_code == 2, result.output
