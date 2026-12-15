@@ -222,6 +222,7 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             Assert.Throws<InvalidDataException>(() => store.FindReportForStart(Guid.NewGuid().ToString("N")));
 
             File.Delete(retired);
+            Assert.AreEqual(20, new PlayScenarioStore(root).ListReports().Count);
             new PlayScenarioStore(root).SaveReport(Run(Guid.NewGuid().ToString("N")));
             Assert.AreEqual(20, store.ListReports().Count);
             Assert.Throws<InvalidOperationException>(() => store.FindReportForStart(first));
@@ -605,9 +606,10 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             Assert.That(File.ReadAllText(unrelated), Is.EqualTo("unrelated"));
         }
 
-        [Test]
+        [TestCase(true)]
+        [TestCase(false)]
         [Platform("Win")]
-        public void LockedScreenshotLeavesItsReportForNextSaveToRetire()
+        public void LockedScreenshotLeavesItsReportForNextSaveToRetire(bool lockReport)
         {
             var first = Run(Guid.NewGuid().ToString("N"));
             string report = Path.Combine(root, store.SaveReport(first));
@@ -617,11 +619,16 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             File.WriteAllText(unrelated, "unrelated");
             for (int i = 0; i < 19; i++)
                 store.SaveReport(Run(Guid.NewGuid().ToString("N")));
-            using (File.Open(image, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (File.Open(lockReport ? report : image, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 Assert.Throws<IOException>(() => store.SaveReport(Run(Guid.NewGuid().ToString("N"))));
                 Assert.That(File.Exists(report), Is.True);
+                Assert.IsTrue(File.Exists(image));
             }
+            var reopened = new PlayScenarioStore(root);
+            Assert.AreEqual(20, reopened.ListReports().Count);
+            Assert.AreEqual(20, reopened.ListReportSummaries().Count);
+            Assert.IsTrue(File.Exists(report));
             new PlayScenarioStore(root).SaveReport(Run(Guid.NewGuid().ToString("N")));
             Assert.That(File.Exists(image) || File.Exists(report), Is.False);
             Assert.That(File.ReadAllText(unrelated), Is.EqualTo("unrelated"));

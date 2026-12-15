@@ -558,12 +558,18 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.That((string)detail["steps"][4095]["detail"], Is.EqualTo(host.Detail));
             Assert.Throws<ArgumentException>(() => reader.ReadChild(restored, Guid.NewGuid().ToString("N")));
             string childPath = Path.Combine(root, linked.ReportRef);
+            byte[] originalChild = File.ReadAllBytes(childPath);
             // A different, independently valid child in this location cannot satisfy the read.
             File.WriteAllText(childPath, restored.Scenarios[2].Report.ToString(Formatting.None));
             Assert.Throws<ArgumentException>(() => reader.ReadChild(restored, linked.JobId));
             File.SetLastWriteTimeUtc(parentPath, DateTime.UtcNow.AddDays(-1));
-            for (int i = 0; i < 20; i++)
+            for (int i = 0; i < 19; i++)
                 suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report);
+            var final = new Harness(Suite("stop")).Runner.State.Report;
+            Assert.Throws<ArgumentException>(() => suites.SaveReport(final));
+            Assert.IsTrue(File.Exists(parentPath) && File.Exists(childPath));
+            File.WriteAllBytes(childPath, originalChild);
+            suites.SaveReport(final);
             Assert.That(File.Exists(childPath), Is.False);
             Assert.That(File.Exists(parentPath), Is.False);
         }
@@ -600,6 +606,8 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         [Test]
         public void ReportRetentionKeepsTwentyAndRejectsCrossChildIdentity()
         {
+            string firstFile = null;
+            byte[] firstBytes = null;
             string firstId = null;
             for (int i = 0; i < 21; i++)
             {
@@ -617,6 +625,8 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 if (i == 0)
                 {
                     firstId = harness.Runner.State.Report.SuiteId;
+                    firstFile = Path.Combine(root, relative);
+                    firstBytes = File.ReadAllBytes(firstFile);
                     File.SetLastWriteTimeUtc(Path.Combine(root, relative), DateTime.UtcNow.AddDays(-1));
                 }
             }
@@ -628,6 +638,11 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             );
             Assert.IsNull(reopened.FindReportForStart(Guid.NewGuid().ToString("N")));
             Assert.That(suites.ListReports().Count, Is.EqualTo(20));
+            // Simulate interruption after durable retirement and before unpublishing.
+            File.WriteAllBytes(firstFile, firstBytes);
+            Assert.AreEqual(20, reopened.ListReports().Count);
+            Assert.AreEqual(20, reopened.ListReportSummaries("suite").Count);
+            File.Delete(firstFile);
             PlayScenarioSuiteReport report = suites.ListReports()[0];
             var args = new JObject { ["page_size"] = 1 };
             var page = PlayScenarioReportSummary.Page(args, () => reopened.ListReportSummaries("suite"), "suite_id");

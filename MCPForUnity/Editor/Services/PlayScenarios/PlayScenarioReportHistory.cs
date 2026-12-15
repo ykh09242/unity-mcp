@@ -105,13 +105,42 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         // Called under the store gate, including across store instances. A crash after retirement
         // can leave both records; the next save finishes the eviction and the full report wins on replay.
+        // Check the whole retirement set before removing any attachments. A
+        // locked manifest must not leave an otherwise readable report incomplete.
+        internal static void CheckRemoval(string path)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+
+        internal string[] Visible(string[] files)
+        {
+            if (files.Length <= ReportLimit)
+                return files;
+            // A crash or file lock can interrupt Trim between retirement and deletion.
+            // Do not repair on a read or guess which unverified file to hide.
+            var retired = ReadRetired();
+            var current = files.Where(file => !retired.Contains(Path.GetFileNameWithoutExtension(file))).ToArray();
+            if (files.Length != ReportLimit + 1 || current.Length < ReportLimit)
+                throw new InvalidDataException("Unverified report history overflow.");
+            // Before retirement commits, validate all 21 entries through the normal
+            // reader. The caller still returns only its newest 20 completed rows.
+            return current;
+        }
+
         internal void Trim(string[] files, string currentId, Action<string> delete)
         {
             if (files.Length <= ReportLimit)
                 return;
+            var retired = ReadRetired();
             string oldest = files
                 .Where(file => Path.GetFileNameWithoutExtension(file) != currentId)
-                .OrderBy(File.GetLastWriteTimeUtc)
+                .OrderByDescending(file => retired.Contains(Path.GetFileNameWithoutExtension(file)))
+                .ThenBy(File.GetLastWriteTimeUtc)
                 .ThenByDescending(file => file, StringComparer.Ordinal)
                 .First();
             Retire(Path.GetFileNameWithoutExtension(oldest));

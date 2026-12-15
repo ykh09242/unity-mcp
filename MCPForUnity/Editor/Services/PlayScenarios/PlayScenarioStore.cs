@@ -181,7 +181,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             lock (gate)
             {
                 var reports = new List<PlayScenarioReportSummary>();
-                foreach (string file in Files(Reports, 20))
+                foreach (string file in history.Visible(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1)))
                 {
                     string id = Path.GetFileNameWithoutExtension(file);
                     ValidateJobId(id);
@@ -242,7 +242,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             string jobId = Path.GetFileNameWithoutExtension(file);
             ValidateJobId(jobId);
-            File.Delete(Checked(Reports + "/" + jobId + ".png"));
+            var attachments = new List<string> { Checked(Reports + "/" + jobId + ".png") };
             if (Directory.EnumerateFiles(Checked(Reports), jobId + "-*.png").Any())
             {
                 PlayScenarioRun report = null;
@@ -260,11 +260,15 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     foreach (var step in report.Steps)
                     {
                         if (step.Screenshot?.Status == "captured")
-                            File.Delete(Checked(Reports + "/" + step.Screenshot.Path));
+                            attachments.Add(Checked(Reports + "/" + step.Screenshot.Path));
                     }
                 }
             }
-            // Keep the eviction discoverable if removing a locked image fails.
+            PlayScenarioReportHistory.CheckRemoval(Checked(file));
+            foreach (var path in attachments)
+                PlayScenarioReportHistory.CheckRemoval(path);
+            foreach (var path in attachments)
+                File.Delete(path);
             File.Delete(Checked(file));
         }
 

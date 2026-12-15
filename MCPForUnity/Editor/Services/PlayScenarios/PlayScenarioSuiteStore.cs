@@ -265,10 +265,18 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             string suiteId = Path.GetFileNameWithoutExtension(file);
             ValidateId(suiteId);
             string directory = Checked(Reports + "/" + suiteId);
+            PlayScenarioReportHistory.CheckRemoval(Checked(file));
             if (Directory.Exists(directory))
             {
                 // Only remove the checked, suite-owned references from this report.
-                foreach (var child in GetReport(suiteId).Scenarios.Where(entry => entry.ReportRef != null))
+                var report = GetReport(suiteId);
+                foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null))
+                    if (File.Exists(Checked(ChildPath(suiteId, child.JobId))))
+                    {
+                        ReadChild(report, child.JobId);
+                        PlayScenarioReportHistory.CheckRemoval(Checked(ChildPath(suiteId, child.JobId)));
+                    }
+                foreach (var child in report.Scenarios.Where(entry => entry.ReportRef != null))
                     File.Delete(Checked(ChildPath(suiteId, child.JobId)));
                 if (!Directory.EnumerateFileSystemEntries(directory).Any())
                     Directory.Delete(Checked(directory));
@@ -293,11 +301,13 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (name != null)
                 PlayScenarioDefinition.ValidateName(name);
             lock (Gate)
-                return Files(Reports, 20)
+                return history
+                    .Visible(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1))
                     .Select(file => GetReport(Path.GetFileNameWithoutExtension(file)))
                     .Where(report => report.Status != "running" && (name == null || report.Suite.Name == name))
                     .OrderByDescending(report => report.FinishedUnixMs ?? report.StartedUnixMs)
                     .ThenBy(report => report.SuiteId, StringComparer.Ordinal)
+                    .Take(PlayScenarioReportHistory.ReportLimit)
                     .ToList()
                     .AsReadOnly();
         }
@@ -309,7 +319,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             lock (Gate)
             {
                 var reports = new List<PlayScenarioReportSummary>();
-                foreach (string file in Files(Reports, PlayScenarioReportHistory.ReportLimit))
+                foreach (string file in history.Visible(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1)))
                 {
                     string id = Path.GetFileNameWithoutExtension(file);
                     ValidateId(id);
@@ -320,7 +330,12 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                             reports.Add(summary);
                     }
                 }
-                return reports.OrderByDescending(run => run.SortTime).ThenBy(run => run.JobId, StringComparer.Ordinal).ToList().AsReadOnly();
+                return reports
+                    .OrderByDescending(run => run.SortTime)
+                    .ThenBy(run => run.JobId, StringComparer.Ordinal)
+                    .Take(PlayScenarioReportHistory.ReportLimit)
+                    .ToList()
+                    .AsReadOnly();
             }
         }
 
