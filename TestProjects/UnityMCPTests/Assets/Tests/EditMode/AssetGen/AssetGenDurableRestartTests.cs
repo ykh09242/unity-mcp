@@ -675,6 +675,71 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.IsEmpty(http.RecordedRequests);
         }
 
+        [TestCase(1)]
+        [TestCase(2)]
+        public void EachInterruptedSubmissionKeepsItsDurableOutcome(int count)
+        {
+            var values = Enumerable.Range(0, count).Select(_ => Start()).ToArray();
+            foreach (var item in values)
+            {
+                Pump(item.JobId, 2);
+                var cp = AssetGenJobCheckpoint.Read(AssetGenJobCheckpoint.ParseRecord(SessionState.GetString(Prefix + item.JobId, "")), item.JobId, now);
+                cp.Phase = "submitting";
+                Persist(item, cp);
+            }
+            for (int pass = 0; pass < 2; pass++)
+            {
+                Restart();
+                foreach (var job in values)
+                {
+                    Assert.AreEqual(AssetGenJobState.Failed, AssetGenJobManager.GetJob(job.JobId).State);
+                    var persisted = JObject.Parse(File.ReadAllText(Path.Combine(root, job.JobId + ".json")))["job"];
+                    Assert.AreEqual("submission_outcome_unknown", persisted.Value<string>("RecoveryCode"));
+                }
+            }
+        }
+
+        [Test]
+        public void FailedCancellationAtCapacityDoesNotRetireAnEarlierReceipt()
+        {
+            var job = Start();
+            Pump(job.JobId, 2);
+            string oldest = null;
+            for (int i = 0; i < AssetGenJobManager.MaxTerminalJobs; ++i)
+            {
+                var other = Start();
+                oldest ??= other.JobId;
+                Assert.IsTrue(AssetGenJobManager.Cancel(other.JobId));
+            }
+            var prior = Path.Combine(root, oldest + ".json");
+            var bytes = File.ReadAllBytes(prior);
+            using (new FileStream(Path.Combine(root, job.JobId + ".json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                Assert.IsFalse(AssetGenJobManager.Cancel(job.JobId));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(prior));
+            Start();
+            Restart();
+            Assert.AreEqual(AssetGenJobState.Canceled, AssetGenJobManager.GetJob(oldest).State);
+            Assert.IsTrue(AssetGenJobManager.Cancel(job.JobId));
+            Restart();
+            Assert.AreEqual(AssetGenJobState.Canceled, AssetGenJobManager.GetJob(job.JobId).State);
+            Assert.IsFalse(File.Exists(prior));
+        }
+
+        [TestCase(1)]
+        [TestCase(100)]
+        public void CancellationPublishesFinalRetentionOrderBeforeRestart(int count)
+        {
+            var a = Start();
+            for (int i = 0; i < count; i++)
+                Assert.IsTrue(AssetGenJobManager.Cancel(Start().JobId));
+            Assert.IsTrue(AssetGenJobManager.Cancel(a.JobId));
+            var ids = JObject.Parse(File.ReadAllText(Path.Combine(root, "index.json")))["ids"];
+            Assert.AreEqual(Math.Min(count + 1, AssetGenJobManager.MaxTerminalJobs), ids.Count());
+            Assert.AreEqual(a.JobId, (string)ids.Last);
+            Restart();
+            Assert.AreEqual(AssetGenJobState.Canceled, AssetGenJobManager.GetJob(a.JobId).State);
+        }
+
         [Test]
         public void TerminalCancellationSurvivesCompleteRestart()
         {

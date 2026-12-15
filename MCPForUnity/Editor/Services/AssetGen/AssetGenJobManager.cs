@@ -263,9 +263,13 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     interrupted.Add(job);
                 }
             }
-            // Newly interrupted jobs finish after older terminal history; preserve the existing retention ordering.
+            // Publish only after the whole recovered inventory is known. A partial index
+            // would retire later interrupted records and lose their replacement digests.
             foreach (var job in interrupted)
-                Persist(job);
+                TrackJob(job);
+            foreach (var job in interrupted)
+                if (Jobs.ContainsKey(job.JobId))
+                    Persist(job);
             try
             {
                 WriteJobIndex();
@@ -2234,12 +2238,20 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 }
                 JObject record = AssetGenJobCheckpoint.Project(job, checkpoint);
                 TrackJob(job);
-                string index = string.Join(",", JobOrder);
+                // Cancellation must stay pending in memory until the required write succeeds.
+                // Project the exact order that TrackJob will commit afterwards.
+                IEnumerable<string> order = JobOrder;
+                if (PendingCancellationIds.Contains(job.JobId) && IsTerminal(job.State))
+                {
+                    string oldest = TerminalJobIds.Count >= MaxTerminalJobs ? JobOrder.FirstOrDefault(TerminalJobIds.Contains) : null;
+                    order = JobOrder.Where(id => id != job.JobId && id != oldest).Concat(new[] { job.JobId });
+                }
+                string index = string.Join(",", order);
                 if (Encoding.UTF8.GetByteCount(index) > AssetGenJobCheckpoint.MaxIndexBytes)
                     throw new InvalidDataException("index_size_invalid");
                 BeforeCheckpointWriteForTests?.Invoke(checkpoint?.Phase ?? "terminal");
                 if (JournalEnabled)
-                    Journal.Save(record, JobOrder, Now(), true);
+                    Journal.Save(record, order, Now(), true);
                 SessionState.SetString(JobKeyPrefix + job.JobId, record.ToString(Formatting.None));
                 SessionState.SetString(JobIndexKey, index);
                 if (IsTerminal(job.State))

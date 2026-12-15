@@ -248,6 +248,23 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 || next.Distinct(StringComparer.Ordinal).Count() != next.Length
             )
                 throw new IOException("Invalid journal index.");
+            bool saved = false;
+            void SaveRecord()
+            {
+                var envelope = new JObject
+                {
+                    ["schema"] = 1,
+                    ["owner"] = owner,
+                    ["instance"] = instance,
+                    ["monotonic"] = now,
+                    ["utc"] = utc().ToUnixTimeMilliseconds() / 1000d,
+                    ["job"] = job,
+                };
+                hashes.TryGetValue(id, out string expected);
+                hashes[id] = Publish(id + ".json", envelope.ToString(Formatting.None), expected, EnvelopeBytes);
+                saved = true;
+            }
+
             if (indexHash == null || !ids.SequenceEqual(next))
             {
                 if (!pendingPublications.ContainsKey("index.json"))
@@ -268,7 +285,18 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     ["ids"] = new JArray(next),
                     ["retired"] = JObject.FromObject(pending),
                 };
-                // Index first: interrupted first admission remains discoverable as missing evidence.
+                // Existing jobs are already discoverable. Persist a transition before it
+                // can displace an older receipt, even when cancellation must be retried.
+                if (ids.Contains(id) && removed.Length > 0)
+                {
+                    if (
+                        !pendingPublications.ContainsKey("index.json")
+                        && Hash(ReadText(PathFor("index.json"), AssetGenJobCheckpoint.MaxIndexBytes)) != indexHash
+                    )
+                        throw new IOException("Journal index changed outside this owner.");
+                    SaveRecord();
+                }
+                // Index first for new jobs: interrupted admission remains discoverable as missing evidence.
                 // No provider or import side effect is admitted until the job write also completes.
                 indexHash = Publish("index.json", index.ToString(Formatting.None), indexHash, AssetGenJobCheckpoint.MaxIndexBytes);
                 ids = next;
@@ -283,17 +311,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             }
             else if (Hash(ReadText(PathFor("index.json"), AssetGenJobCheckpoint.MaxIndexBytes)) != indexHash)
                 throw new IOException("Journal index changed outside this owner.");
-            var envelope = new JObject
-            {
-                ["schema"] = 1,
-                ["owner"] = owner,
-                ["instance"] = instance,
-                ["monotonic"] = now,
-                ["utc"] = utc().ToUnixTimeMilliseconds() / 1000d,
-                ["job"] = job,
-            };
-            hashes.TryGetValue(id, out string expected);
-            hashes[id] = Publish(id + ".json", envelope.ToString(Formatting.None), expected, EnvelopeBytes);
+            if (!saved)
+                SaveRecord();
             fingerprints[id] = fingerprint;
         }
 
