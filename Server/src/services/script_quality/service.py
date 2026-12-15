@@ -171,12 +171,16 @@ class ScriptQualityService:
             except (ValueError, RevisionConflict, TimeoutError, ConnectionError) as error:
                 return self.error("impact_unavailable", str(error)[:2048])
         if starting:
+            oldest = None
             if len(self.jobs) >= 512:
                 oldest = next(
                     (
                         key
                         for key, item in self.jobs.items()
-                        if item.terminal and key not in self.results.active
+                        if item.terminal
+                        and not item.lock.locked()
+                        and key not in self.results.active
+                        and key not in self.results.records
                     ),
                     None,
                 )
@@ -185,7 +189,6 @@ class ScriptQualityService:
                         "analysis_capacity_unavailable",
                         "Outstanding native jobs retain their ownership records.",
                     )
-                del self.jobs[oldest]
             job_id = uuid4().hex
             try:
                 self.results.reserve(job_id, owner)
@@ -194,6 +197,9 @@ class ScriptQualityService:
                     str(error),
                     "The bounded evidence store has no capacity; settle outstanding jobs first.",
                 )
+            # Only discard an inactive witness when the replacement owns a reservation.
+            if oldest is not None:
+                del self.jobs[oldest]
             job = self.jobs[job_id] = QualityJob(
                 owner, instance, action, parsed.get("baseline_id"), monotonic()
             )

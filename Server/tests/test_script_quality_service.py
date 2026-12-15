@@ -765,3 +765,37 @@ async def test_new_analysis_refusal_preserves_older_reservation(quality, action,
     refusal = await service.execute(None, action, {"paths": ["Assets/New.cs"]})
     assert set(service.results.active) == {before}
     assert service.jobs[refusal["job_id"]].terminal
+
+
+@pytest.mark.asyncio
+async def test_failed_reservation_keeps_completed_analysis_queryable(quality):
+    service, target, send = quality
+
+    async def start():
+        return await service.execute(None, "analyze", {"paths": ["Assets/A.cs"]})
+
+    first = (await start())["data"]["job_id"]
+    send.return_value = native_completion(first)
+
+    async def status():
+        return await service.execute(None, "status", {"job_id": first})
+
+    assert (await status())["success"]
+    send.return_value = {
+        "success": False,
+        "error": "script_quality_unavailable",
+        "data": {"reason": "host_files_missing"},
+    }
+    for _ in range(511):
+        await start()
+    assert len(service.jobs) == 512
+    capacity = service.results.scope_bytes
+    service.results.scope_bytes = 1
+    assert (await start())["code"] == "analysis_retention_capacity"
+    assert (await status())["success"]
+    service.results.scope_bytes = capacity
+    send.return_value = {"success": True, "data": {"state": "queued"}}
+    assert (await start())["success"]
+    assert len(service.jobs) == 512
+    assert service.results.record(first, target.scope.key)
+    assert (await status())["success"]
