@@ -649,20 +649,13 @@ namespace MCPForUnityTests.EditMode.Tools
                 Assert.IsEmpty(AssetDatabase.FindAssets($"RT_MCP_UI_Render_{panel.GetInstanceIDCompat()}"), "No render target asset outlives the call.");
                 Assert.AreEqual(hadUIFolder, AssetDatabase.IsValidFolder("Assets/UI"), "A folder made only for the render target is removed with it.");
                 Assert.IsFalse(EditorUtility.IsDirty(panel), "Render-only retargeting leaves no unsaved change.");
-                // Callbacks can save the panel during capture, before the render cleanup.
+                // A callback may save the shared asset even if publishing the PNG later fails.
+                var originalTarget = new RenderTexture(32, 32, 0);
+                AssetDatabase.CreateAsset(originalTarget, folder + "/Original.renderTexture");
+                panel.targetTexture = originalTarget;
                 float originalOrder = panel.sortingOrder;
-                void EditDuringRender()
-                {
-                    Assert.IsNull(panel.targetTexture);
-                    EditorUtility.SetDirty(panel);
-                    AssetDatabase.SaveAssetIfDirty(panel);
-                    panel.sortingOrder = originalOrder + 7;
-                    EditorUtility.SetDirty(panel);
-                }
-                Canvas.willRenderCanvases += EditDuringRender;
-                try
-                {
-                    var result = Send(
+                JObject Render(string fileName) =>
+                    Send(
                         new JObject
                         {
                             ["action"] = "render_ui",
@@ -670,23 +663,67 @@ namespace MCPForUnityTests.EditMode.Tools
                             ["component_type"] = "ui_document",
                             ["width"] = 32,
                             ["height"] = 32,
-                            ["file_name"] = "callback.png",
+                            ["file_name"] = fileName,
                             ["output_folder"] = output,
                         }
                     );
-                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
-                }
-                finally
-                {
-                    Canvas.willRenderCanvases -= EditDuringRender;
-                }
-                Assert.IsNull(panel.targetTexture);
+                EditorUtility.SetDirty(panel);
+                var dirty = Render("dirty.png");
+                Assert.IsTrue(dirty.Value<bool>("success"), dirty.ToString());
                 Assert.IsTrue(EditorUtility.IsDirty(panel));
-                AssetDatabase.SaveAssetIfDirty(panel);
-                string copy = folder + "/Reloaded.asset";
-                File.Copy(panelPath, copy);
-                AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
-                Assert.AreEqual(originalOrder + 7, AssetDatabase.LoadAssetAtPath<PanelSettings>(copy).sortingOrder);
+                Assert.AreEqual(originalTarget, panel.targetTexture);
+
+                foreach (bool blockOutput in new[] { false, true })
+                {
+                    panel.sortingOrder = originalOrder;
+                    EditorUtility.SetDirty(panel);
+                    AssetDatabase.SaveAssetIfDirty(panel);
+                    string name = blockOutput ? "blocked.png" : "callback.png";
+                    string blocked = Path.Combine(output, name);
+                    if (blockOutput)
+                        Directory.CreateDirectory(blocked);
+                    bool edited = false;
+                    void EditDuringRender()
+                    {
+                        if (edited)
+                            return;
+                        Assert.AreEqual(originalTarget, panel.targetTexture);
+                        EditorUtility.SetDirty(panel);
+                        AssetDatabase.SaveAssetIfDirty(panel);
+                        panel.sortingOrder = originalOrder + 7;
+                        EditorUtility.SetDirty(panel);
+                        edited = true;
+                    }
+                    Canvas.willRenderCanvases += EditDuringRender;
+                    try
+                    {
+                        var result = Render(name);
+                        Assert.AreEqual(!blockOutput, result.Value<bool>("success"), result.ToString());
+                    }
+                    finally
+                    {
+                        Canvas.willRenderCanvases -= EditDuringRender;
+                        if (blockOutput)
+                            Directory.Delete(blocked);
+                    }
+                    Assert.IsTrue(edited);
+                    Assert.AreEqual(originalTarget, panel.targetTexture);
+                    Assert.IsTrue(EditorUtility.IsDirty(panel));
+                    Assert.IsFalse(renderCache.ContainsKey(panel.GetInstanceIDCompat()));
+                    PanelSettings ReloadCopy(string suffix)
+                    {
+                        string path = folder + "/" + name + suffix + ".asset";
+                        File.Copy(panelPath, path);
+                        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                        return AssetDatabase.LoadAssetAtPath<PanelSettings>(path);
+                    }
+                    Assert.AreEqual(originalTarget, ReloadCopy("During").targetTexture);
+                    AssetDatabase.SaveAssetIfDirty(panel);
+                    var saved = ReloadCopy("After");
+                    Assert.AreEqual(originalTarget, saved.targetTexture);
+                    Assert.AreEqual(originalOrder + 7, saved.sortingOrder);
+                }
+                panel.targetTexture = null;
                 panel.sortingOrder = originalOrder;
                 EditorUtility.SetDirty(panel);
                 AssetDatabase.SaveAssetIfDirty(panel);
