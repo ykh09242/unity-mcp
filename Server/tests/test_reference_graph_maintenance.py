@@ -555,7 +555,10 @@ def test_list_paging_excludes_unknown_reservations_and_cli_parser_errors_are_jso
     assert json.loads(capsys.readouterr().out)["success"] is False
 
 
-def test_crashed_sqlite_wal_and_shm_are_archived_without_losing_committed_rows(tmp_path):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_crashed_sqlite_wal_and_shm_are_archived_without_losing_committed_rows(
+    tmp_path, monkeypatch, interrupted
+):
     maintenance = _maintenance()
     root = tmp_path / "state"
     scope, _ = _seed(root, "one")
@@ -581,6 +584,40 @@ os._exit(23)
     assert child.returncode == 23, child.stderr
     assert Path(str(source) + "-wal").exists()
     assert Path(str(source) + "-shm").exists()
+    if interrupted:
+        destination = tmp_path / "archive"
+
+        def run():
+            return maintenance.archive_scope(
+                root, scope.key, destination, all_servers_stopped=True, apply=True
+            )
+
+        def stop(*args):
+            raise OSError("receipt interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(maintenance, "_release_reservation", stop)
+            with pytest.raises(OSError, match="receipt interrupted"):
+                run()
+        assert not source.exists()
+        _crash_before_recovery_rename(root, scope, destination, source.name + "-wal", full=True)
+        (scratch,) = root.glob(".archive-restore-*.partial")
+        assert (
+            source.exists()
+            and scratch.read_bytes() == (destination / (source.name + "-wal")).read_bytes()
+        )
+        unlink = Path.unlink
+
+        def stop_after_main(path, *args, **kwargs):
+            unlink(path, *args, **kwargs)
+            if path == source:
+                raise OSError("interrupted after main")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "unlink", stop_after_main)
+            with pytest.raises(OSError, match="interrupted after main"):
+                run()
+        assert not source.exists() and not scratch.exists()
     result = maintenance.archive_scope(
         root, scope.key, tmp_path / "archive", all_servers_stopped=True, apply=True
     )
@@ -753,11 +790,18 @@ def test_ledger_transaction_failure_rolls_back_receipt_and_reservation_together(
     assert _count(root) == 0
 
 
-def _crash_before_recovery_rename(root, scope, destination, filename):
+def _crash_before_recovery_rename(root, scope, destination, filename, *, full=False):
     code = """
 import os, sys
 from pathlib import Path
 from services.reference_graph import maintenance
+if sys.argv[5]=="True":
+    import sqlite3
+    def full(*args):
+        error=sqlite3.OperationalError("injected full ledger")
+        error.sqlite_errorcode=sqlite3.SQLITE_FULL
+        raise error
+    maintenance._stage_receipt=full
 rename = os.rename
 def stop(before, after):
     if Path(after).name == sys.argv[4]:
@@ -767,7 +811,17 @@ os.rename = stop
 maintenance.archive_scope(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), all_servers_stopped=True, apply=True)
 """
     result = subprocess.run(
-        [sys.executable, "-B", "-c", code, str(root), scope.key, str(destination), filename],
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            code,
+            str(root),
+            scope.key,
+            str(destination),
+            filename,
+            str(full),
+        ],
         env=_environment(),
         capture_output=True,
         text=True,
