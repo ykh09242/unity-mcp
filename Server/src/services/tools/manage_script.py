@@ -126,11 +126,45 @@ def _edit_integer(value: Any, field: str) -> int:
     return parsed
 
 
+_EDIT_WRAPPERS = (
+    "replace_method",
+    "insert_method",
+    "delete_method",
+    "replace_class",
+    "delete_class",
+    "anchor_insert",
+    "anchor_replace",
+    "anchor_delete",
+)
+
+
 def _normalize_edit_coordinates(edit: dict[str, Any]) -> dict[str, Any]:
     """Parse all supplied coordinate representations before document reads."""
     if not isinstance(edit, dict):
         raise _EditCoordinateError("edit", "Each edit must be an object")
     parsed = dict(edit)
+    operations = {
+        str(parsed[key]).strip().lower()
+        for key in ("op", "type", "operation", "mode")
+        if key in parsed
+    }
+    if len(operations) > 1 or any(key in parsed for key in _EDIT_WRAPPERS):
+        raise _EditCoordinateError("edit", "Provide one unambiguous edit operation.")
+    explicit = any(key in parsed for key in ("startLine", "startCol", "endLine", "endCol"))
+    if explicit and "range" in parsed:
+        raise _EditCoordinateError("range", "Provide a single coordinate representation.")
+    if explicit or "range" in parsed:
+        if operations - {"replace_range", "text_replace"}:
+            raise _EditCoordinateError(
+                "range", "A text range cannot be combined with another operation."
+            )
+        payloads = [
+            parsed[key]
+            for key in ("newText", "text", "insert", "content", "replacement")
+            if key in parsed
+        ]
+        if any(value != payloads[0] for value in payloads):
+            raise _EditCoordinateError("edit", "Conflicting text replacement values.")
     for field in ("startLine", "startCol", "endLine", "endCol"):
         if field in parsed:
             parsed[field] = _edit_integer(parsed[field], field)

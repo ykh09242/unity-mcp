@@ -15,7 +15,7 @@ structured = importlib.import_module("services.tools.script_apply_edits")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured_first", [False, True])
 @pytest.mark.parametrize(
-    "failure", ["structured", "text_refresh", "structured_refresh", "transport"]
+    "failure", ["structured", "text_refresh", "structured_refresh", "transport", "signature"]
 )
 async def test_mixed_failure_retains_committed_bytes(
     monkeypatch, tmp_path, structured_first, failure
@@ -28,6 +28,10 @@ async def test_mixed_failure_retains_committed_bytes(
     async def native(_sender, _instance, _command, params):
         calls.append(params["action"])
         match params["action"]:
+            case "preview_edit" if failure == "signature":
+                from tests.test_script_preparation import prepared
+
+                return prepared(source.read_text(), "\ufeff" + source.read_text())
             case "validate_edit":
                 return {"success": True}
             case "read":
@@ -106,7 +110,12 @@ async def test_mixed_failure_retains_committed_bytes(
     )
     assert data["phase_results"][0]["response"]["data"]["source_saved"] is True
     assert calls.count("apply_text_edits") == 1
-    assert calls.count("edit") == (0 if failure == "text_refresh" else 1)
+    assert calls.count("edit") == (0 if failure in ("text_refresh", "signature") else 1)
+    if failure == "signature":
+        assert response["code"] == "ambiguous_script_signature"
+        assert data["sha256"] == data["committed_sha256"]
+    if failure == "transport":
+        assert "sha256" not in data
 
 
 @pytest.mark.asyncio

@@ -670,8 +670,12 @@ def _find_best_anchor_match(
     if len(matches) == 1:
         return matches[0]
 
-    # For patterns that look like they're trying to match closing braces at end of lines
-    is_closing_brace_pattern = "}" in pattern and ("$" in pattern or pattern.endswith(r"\s*"))
+    # Restrict depth scoring to explicit line-end brace anchors. Quantifiers,
+    # Unicode properties and comments can also contain a '}'.
+    is_closing_brace_pattern = re.fullmatch(
+        r"\^?(?:\\[snt][+*?]?|[ \t]|\[\^\}\]\*)*(?:\\?\}|\[\}\])(?:\\s[+*?]?|[ \t]|\[\^\\n\]\*)*(?:\$|(?<=\\s\*))",
+        pattern,
+    )
 
     if is_closing_brace_pattern and prefer_last:
         # Use heuristics to find the best closing brace match
@@ -1878,7 +1882,14 @@ async def _apply_script_edits(
             params_struct["precondition_sha256"] = sha
         recovery = await prepare_edit_recovery(unity_instance, params_struct, _preview_for_recovery)
         if isinstance(recovery, dict):
-            return recovery
+            result = phase_result("structured", recovery)
+            # Preview failed before the next write was dispatched. Verification
+            # can compare the known prefix without guessing about lost replies.
+            data = result["data"]
+            for field in ("sha256", "bytes_sha256"):
+                if f"committed_{field}" in data:
+                    data[field] = data[f"committed_{field}"]
+            return result
         struct_pre_sha, struct_expected_sha = recovery
         if struct_pre_sha is not None:
             params_struct["precondition_sha256"] = struct_pre_sha

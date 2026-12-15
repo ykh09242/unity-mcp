@@ -505,6 +505,10 @@ async def test_mixed_structured_preflight_rejection_prevents_first_write(monkeyp
 
     assert response["success"] is False
     writer.assert_not_awaited()
+    if "mode" in structured:
+        assert response["code"] == "invalid_range"
+        assert not calls
+        return
     assert [call["action"] for call in calls] == ["validate_edit"]
     assert "mode" not in calls[0]["edits"][0]
 
@@ -742,6 +746,9 @@ async def test_reverse_matches_keep_consumed_end_and_empty_order(mixed):
 
 @pytest.mark.asyncio
 async def test_quantifier_is_not_a_brace_anchor():
+    for pattern in (".{1}$", ".{1,1}$", ".$", r"\P{Nd}$", r"\D$", "(?#}).$"):
+        match = script_edits._find_best_anchor_match(pattern, "class Foo {}\n// A", re.MULTILINE)
+        assert match.start() == 16
     text = "// AA\n// AA\n"
     edit = {"op": "regex_replace", "pattern": "A{2}$", "replacement": "Z"}
     assert (

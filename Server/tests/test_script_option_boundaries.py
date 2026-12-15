@@ -31,6 +31,35 @@ def script_boundary(monkeypatch):
     return context, instance, reader, writer, verify
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", ["method", "absolute", "index", "alias", "text", "wrapper", "insert"]
+)
+async def test_conflicting_edit_intent_never_dispatches(script_boundary, kind):
+    ctx, instance, reader, writer, _ = script_boundary
+    span = {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 4}}
+    edit = {"op": "replace_range", "range": span, "newText": "X"}
+    if kind == "method":
+        edit.update(op="delete_method", methodName="Missing")
+    elif kind == "alias":
+        edit.update(operation="append")
+    elif kind == "wrapper":
+        edit.update(delete_method={"methodName": "Missing"})
+    elif kind in {"text", "insert"}:
+        edit[kind] = ""
+    else:
+        edit.update(startLine=1, startCol=3, endLine=1, endCol=4)
+        if kind == "index":
+            edit["range"] = [3, 4]
+    for result in (
+        await scripts.apply_text_edits(ctx, "Assets/Foo.cs", [edit], precondition_sha256="a" * 64),
+        await structured.script_apply_edits(ctx, "Foo", "Assets", [edit], {"verification": "off"}),
+    ):
+        assert result["success"] is False and result["code"] == "invalid_range"
+    for call in (reader, writer):
+        call.assert_not_awaited()
+
+
 async def invoke(entrypoint, context, options=None, *, normalize=False, omit=False):
     """Invoke the complete public coroutine with a valid edit."""
     kwargs = {} if omit else {"options": options}

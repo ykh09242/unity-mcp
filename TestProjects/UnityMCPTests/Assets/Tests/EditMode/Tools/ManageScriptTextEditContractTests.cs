@@ -896,12 +896,34 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(" " + Original, File.ReadAllText(_path));
         }
 
+        [TestCase("range")]
+        [TestCase("text")]
+        [TestCase("op")]
+        [TestCase("delete_method")]
+        public void ConflictingTextEditsRejectBeforeWriting(string key)
+        {
+            var edit = new JObject
+            {
+                ["startLine"] = 1,
+                ["startCol"] = 1,
+                ["endLine"] = 1,
+                ["endCol"] = 1,
+                ["newText"] = " ",
+            };
+            edit[key] = key == "range" ? new JArray(1, 2) : new JValue("delete_method");
+            foreach (var action in new[] { "preview_text_edits", "apply_text_edits" })
+                Assert.IsFalse(Apply(new JArray(edit), action).Value<bool>("success"));
+            Assert.AreEqual(Original, File.ReadAllText(_path));
+        }
+
         [Test]
         public void RegexQuantifiersDoNotSelectBraceHeuristics()
         {
             const string source = "// AA\n// AA\nclass X {}";
             foreach (var pattern in new[] { "AA$", "A{2}$" })
                 Assert.AreEqual(9, new ManageScript.AnchorSearch(true).Find(source, pattern).Index);
+            foreach (var pattern in new[] { ".{1}$", ".{1,1}$", ".$", @"\P{Nd}$", @"\D$", "(?#}).$" })
+                Assert.AreEqual(16, new ManageScript.AnchorSearch(true).Find("class Foo {}\n// A", pattern).Index);
         }
 
         private JObject Apply(JArray edits, string action = "apply_text_edits", string mode = null)

@@ -851,6 +851,14 @@ namespace MCPForUnity.Editor.Tools
                     )
                         return new ErrorResponse("Invalid edit payload: requires startLine/startCol/endLine/endCol and a string newText (empty for deletion).");
 
+                    if (
+                        edit.Property("range") != null
+                        || HasConflictingOperation(edit, true)
+                        || new[] { "text", "insert", "content", "replacement" }.Any(field =>
+                            edit.Property(field) != null && !JToken.DeepEquals(edit[field], edit["newText"])
+                        )
+                    )
+                        return new ErrorResponse("invalid_edit", "Conflicting edit operation, coordinates or replacement text.");
                     int sl = e.ReadScalar<int>("startLine");
                     int sc = e.ReadScalar<int>("startCol");
                     int el = e.ReadScalar<int>("endLine");
@@ -2353,6 +2361,39 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        private static bool HasConflictingOperation(JObject edit, bool text)
+        {
+            if (
+                new[]
+                {
+                    "replace_method",
+                    "insert_method",
+                    "delete_method",
+                    "replace_class",
+                    "delete_class",
+                    "anchor_insert",
+                    "anchor_replace",
+                    "anchor_delete",
+                }.Any(key => edit.Property(key) != null)
+            )
+                return true;
+            string operation = null;
+            foreach (var key in new[] { "mode", "op", "operation", "type" })
+            {
+                if (edit.Property(key) == null)
+                    continue;
+                if (edit[key].Type != JTokenType.String)
+                    return true;
+                string value = ((string)edit[key]).ToLowerInvariant();
+                if (operation != null && value != operation)
+                    return true;
+                if (text && value != "replace_range" && value != "text_replace")
+                    return true;
+                operation = value;
+            }
+            return false;
+        }
+
         private static ErrorResponse ValidateStructuredEdits(JArray edits, string path, AnchorSearch anchors = null)
         {
             if (edits == null || edits.Count == 0)
@@ -2362,6 +2403,11 @@ namespace MCPForUnity.Editor.Tools
             {
                 if (token is not JObject edit)
                     return new ErrorResponse("invalid_edit", "Each structured edit must be an object.");
+                if (
+                    HasConflictingOperation(edit, false)
+                    || new[] { "startLine", "startCol", "endLine", "endCol", "range" }.Any(key => edit.Property(key) != null)
+                )
+                    return new ErrorResponse("invalid_edit", "Structured edits cannot include text coordinates or conflicting operations.");
                 foreach (
                     string field in new[]
                     {
@@ -4147,7 +4193,12 @@ namespace MCPForUnity.Editor.Tools
                 // actual code candidates and ask the regex for the chosen span only.
                 if (pattern == "}$" || pattern == @"\}$")
                     return LineEndBrace(regex, text);
-                bool closing = pattern.Contains("}") && (pattern.Contains("$") || pattern.EndsWith(@"\s*"));
+                bool closing = Regex.IsMatch(
+                    pattern,
+                    @"\A\^?(?:\\[snt][+*?]?|[ \t]|\[\^\}\]\*)*(?:\\?\}|\[\}\])(?:\\s[+*?]?|[ \t]|\[\^\\n\]\*)*(?:\$|(?<=\\s\*))\z",
+                    RegexOptions.None,
+                    TimeSpan.FromMilliseconds(100)
+                );
                 bool sawBrace = false;
                 Match last = null,
                     best = null;

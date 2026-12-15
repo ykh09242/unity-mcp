@@ -9,7 +9,11 @@ import re
 from typing import Any
 
 from services.tools import bounded_regex
-from services.tools.manage_script import _normalize_edit_coordinates, _validate_text_edit_shape
+from services.tools.manage_script import (
+    _EDIT_WRAPPERS,
+    _normalize_edit_coordinates,
+    _validate_text_edit_shape,
+)
 from services.tools.utils import coerce_bool, coerce_int
 
 MAX_REPLACEMENT_BYTES = 2 * 1024 * 1024
@@ -44,7 +48,7 @@ def _err(
 
 def _normalize_edit_scalars(edit: dict[str, Any]) -> dict[str, Any]:
     """Parse nested edit flags and numbers before they influence edit selection."""
-    parsed = _normalize_edit_coordinates(edit)
+    parsed = edit
     for field, default in (("ignore_case", False), ("allow_noop", True), ("prefer_last", True)):
         if field in parsed:
             parsed[field] = coerce_bool(parsed[field], default=default)
@@ -60,16 +64,7 @@ def normalize_script_edits(
 
     def _unwrap_and_alias(edit: dict[str, Any]) -> dict[str, Any]:
         # Unwrap single-key wrappers like {"replace_method": {...}}
-        wrappers = (
-            "replace_method",
-            "insert_method",
-            "delete_method",
-            "replace_class",
-            "delete_class",
-            "anchor_insert",
-            "anchor_replace",
-            "anchor_delete",
-        )
+        wrappers = _EDIT_WRAPPERS
         for wrapper_key in wrappers:
             if wrapper_key not in edit:
                 continue
@@ -83,7 +78,8 @@ def normalize_script_edits(
             edit = {**inner, "op": wrapper_key}
             break
 
-        e = dict(edit)
+        # Validate before canonicalizing aliases or interpreting any LSP range.
+        e = _normalize_edit_coordinates(edit)
         op = (
             (e.get("op") or e.get("operation") or e.get("type") or e.get("mode") or "")
             .strip()
@@ -160,8 +156,6 @@ def normalize_script_edits(
 
         # LSP-like range edit -> replace_range
         if "range" in e and isinstance(e["range"], dict):
-            if str(e.get("op", "")).strip().lower() in {"regex_replace", "regex_delete"}:
-                raise ValueError("A regex edit cannot also specify an LSP range.")
             # Keep UTF-16 positions until file contents are available to convert.
             e["op"] = "replace_range"
             if "newText" in edit and "text" not in e:
