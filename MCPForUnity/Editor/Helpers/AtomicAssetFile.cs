@@ -40,8 +40,8 @@ namespace MCPForUnity.Editor.Helpers
         // Texture generation intentionally supports updating an existing target.
         internal static void Write(string path, byte[] contents) => Publish(path, contents, null, true, null);
 
-        internal static void Replace(string path, byte[] contents, string expectedDigest = null, Action beforeCommit = null, Action stageRead = null) =>
-            Publish(path, contents, expectedDigest, false, beforeCommit, stageRead: stageRead);
+        internal static void Replace(string path, byte[] contents, string expectedDigest = null, Action beforeCommit = null, Action endOwnership = null) =>
+            Publish(path, contents, expectedDigest, false, beforeCommit, endOwnership: endOwnership);
 
         private static FileStream OpenSource(string path) => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
 
@@ -64,7 +64,7 @@ namespace MCPForUnity.Editor.Helpers
             bool allowCreate,
             Action beforeCommit,
             bool createOnly = false,
-            Action stageRead = null
+            Action endOwnership = null
         )
         {
             if (contents == null)
@@ -86,7 +86,10 @@ namespace MCPForUnity.Editor.Helpers
                 using var original = createOnly || allowCreate && !File.Exists(path) ? null : OpenSource(path);
                 string observed = original == null ? null : DigestStream(original);
                 if (expectedDigest != null && observed != expectedDigest)
+                {
+                    endOwnership?.Invoke();
                     throw new IOException("Source changed since preparation; no bytes were replaced.");
+                }
                 string metadata = Metadata(path);
                 AtomicFilePublication.StageNew(Checked(stage), output =>
                 {
@@ -96,12 +99,21 @@ namespace MCPForUnity.Editor.Helpers
                 beforeCommit?.Invoke();
                 Checked(path);
                 if (Metadata(path) != metadata || (original != null ? DigestFile(path) != observed : File.Exists(path)))
+                {
+                    endOwnership?.Invoke();
                     throw new IOException("Source or metadata changed before publication; no bytes were replaced.");
+                }
                 if (File.Exists(Checked(backup)))
                     throw new IOException("An unexpected replacement backup already exists.");
                 attempted = true;
-                CommitPrepared(stage, path, backup, observed, metadata, Digest(contents), stageRead);
+                CommitPrepared(stage, path, backup, observed, metadata, Digest(contents), endOwnership);
                 confirmed = true;
+            }
+            catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // A vanished path cannot grant ownership again if recreated during cleanup.
+                endOwnership?.Invoke();
+                throw;
             }
             finally
             {
@@ -121,7 +133,7 @@ namespace MCPForUnity.Editor.Helpers
             string observed,
             string metadata,
             string candidate,
-            Action stageRead = null
+            Action endOwnership = null
         )
         {
             try
@@ -130,7 +142,7 @@ namespace MCPForUnity.Editor.Helpers
                 string stagedDigest = DigestFile(stage);
                 // A transient read failure leaves recovery eligible. A readable foreign
                 // stage, or an exchange with uncertain outcome, surrenders ownership.
-                stageRead?.Invoke();
+                endOwnership?.Invoke();
                 if (stagedDigest != candidate)
                     throw new IOException("Staged bytes changed before publication.");
                 if (observed == null)

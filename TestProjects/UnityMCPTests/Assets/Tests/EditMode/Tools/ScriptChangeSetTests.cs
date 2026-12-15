@@ -440,6 +440,42 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(approved, Bytes("First"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RecoveryKeepsRecreatedSourceEvenBeforeFailureRecheck(bool duringRestore)
+        {
+            var id = Prepare();
+            SetSeam("_continueForTests", (Func<int, bool>)(_ => false));
+            Command("apply_change_set", id);
+            var candidate = Bytes("First");
+            var path = Path.Combine(folder, "First.cs");
+            void MoveAside() => File.Move(path, Path.Combine(folder, "first.moved"));
+            if (!duringRestore)
+                MoveAside();
+            bool recreated = false;
+            SetSeam(
+                "_stageForTests",
+                (Action<string, int>)(
+                    (phase, i) =>
+                    {
+                        if (i != 0 || recreated)
+                            return;
+                        if (phase == "before_restore" && duringRestore)
+                            MoveAside();
+                        if (phase == "after_restore_failure")
+                        {
+                            File.WriteAllBytes(path, candidate);
+                            recreated = true;
+                        }
+                    }
+                )
+            );
+            Assert.IsFalse(Command("recover_change_set", id).Value<bool>("success"));
+            Assert.IsTrue(recreated);
+            Assert.IsFalse(Command("recover_change_set", id).Value<bool>("success"));
+            CollectionAssert.AreEqual(candidate, Bytes("First"));
+        }
+
         [Test]
         public void RecoveryPublishesOriginalAtomicallyWhileExistingReaderKeepsCandidate()
         {

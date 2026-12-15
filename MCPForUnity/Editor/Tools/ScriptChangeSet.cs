@@ -416,7 +416,16 @@ namespace MCPForUnity.Editor.Tools
                         restoreDigest = actualDigest;
                     }
                     string fullPath = Target(entry);
-                    string observed = AtomicAssetFile.DigestFile(fullPath);
+                    string observed;
+                    try
+                    {
+                        observed = AtomicAssetFile.DigestFile(fullPath);
+                    }
+                    catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        Release(plan, i);
+                        throw;
+                    }
                     if (observed == entry.Original)
                     {
                         Release(plan, i);
@@ -449,9 +458,12 @@ namespace MCPForUnity.Editor.Tools
                         {
                             _stageForTests?.Invoke("before_restore", i);
                             if (MetaDigest(entry.Path) != entry.Meta)
+                            {
+                                Release(plan, i);
                                 throw new Refusal("metadata_changed", "Metadata changed externally.");
+                            }
                         },
-                        stageRead: () => Release(plan, i)
+                        endOwnership: () => Release(plan, i)
                     );
                     if (!Matches(entry, restoreDigest))
                         throw new IOException("Restored bytes could not be confirmed.");
@@ -460,6 +472,7 @@ namespace MCPForUnity.Editor.Tools
                 }
                 catch (Exception ex)
                 {
+                    _stageForTests?.Invoke("after_restore_failure", i);
                     // A failed read alone does not prove ownership changed.
                     bool changed;
                     try
