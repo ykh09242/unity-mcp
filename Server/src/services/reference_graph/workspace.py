@@ -171,6 +171,18 @@ class GraphWorkspace:
                 "INSERT INTO graph_state VALUES ('probe_admission_generation','1') ON CONFLICT(key) "
                 "DO UPDATE SET value=CAST(value AS INTEGER)+1; END"
             )
+            # Earlier stores fenced runtime observations but could still expose
+            # static or manual history after a GUID moved under an ignored path.
+            if not self._state(connection, "asset_history_fenced", False):
+                if connection.execute(
+                    "SELECT 1 FROM graph_excluded_nodes WHERE id GLOB 'asset:*' LIMIT 1"
+                ).fetchone():
+                    gate.enter_context(self.requested_page_guard())
+                    self.store._bump(connection)
+                    connection.execute(
+                        "UPDATE graph_admission SET revision=(SELECT revision FROM graph_meta) WHERE id=1"
+                    )
+                self._set(connection, "asset_history_fenced", True)
             external_changes.initialize(connection)
             reclamation.initialize(connection)
             if connection.execute(
@@ -1128,6 +1140,7 @@ class GraphWorkspace:
             catalog_changes = []
             catalog_guids = set()
             readmitted = False
+            newly_hidden = False
             for asset in assets:
                 owner = "asset:" + asset["guid"]
                 displaced = connection.execute(
@@ -1168,6 +1181,9 @@ class GraphWorkspace:
                     catalog_changes.append(
                         Catalog.changed_lookups(old, {**asset, "_excluded": True})
                     )
+                    # An unknown GUID may already be a manual endpoint. A separate
+                    # delete event can also precede the import of the hidden path.
+                    newly_hidden |= old is None or not old.get("_excluded")
                     connection.execute(
                         "INSERT OR REPLACE INTO graph_excluded_nodes VALUES (?,?)",
                         (owner, asset["path"]),
@@ -1232,6 +1248,10 @@ class GraphWorkspace:
                 )
             if dirty_owners or catalog_changes:
                 self.store._bump(connection)
+            if newly_hidden:
+                connection.execute(
+                    "UPDATE graph_admission SET revision=(SELECT revision FROM graph_meta) WHERE id=1"
+                )
             self._set(connection, "progress", progress)
             if folder_scan is not None:
                 self._set(connection, "folder_scan", folder_scan)

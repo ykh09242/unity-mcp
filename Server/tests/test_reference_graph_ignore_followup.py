@@ -573,6 +573,49 @@ async def test_runtime_binding_pages_and_refresh_are_batched(setup, monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("moved", ["owner", "target", "unknown"])
+async def test_static_history_follows_newly_excluded_guid_without_runtime(setup, moved):
+    from tests.test_reference_graph_queries import snapshot
+
+    store, workspace, editor, _ = setup
+    editor.ignore_files[".gitignore"] = b"Assets/Private/\n"
+    owner = editor.add(1, "Assets/Owner.asset")
+    target = (
+        editor.add(2, "Assets/Target.asset") if moved != "unknown" else "asset:" + format(2, "032x")
+    )
+
+    async def collect(action, **params):
+        page = await editor(action, **params)
+        if action == "dependencies" and params["guid"] == owner[6:] and moved != "unknown":
+            page["targets"] = [target[6:]]
+        return page
+
+    engine = Reconciler(workspace, collect, allowed)
+    assert await engine.reconcile()
+    store.put_declaration(
+        "kept", "root", Edge(target, "manual", evidence="prior-note"), expected_version=0
+    )
+    q = workspace.queries()
+    before = snapshot(q, "before")
+    assert q.diff(before, before)["changes"] == []
+    path = "Assets/Private/Moved.asset"
+    if moved == "unknown":
+        assert editor.add(2, path) == target
+    else:
+        editor.assets[(owner if moved == "owner" else target)[6:]]["path"] = path
+    editor.event(path)
+    assert await engine.reconcile()
+    after = snapshot(q, "after")
+    editor.event(path)
+    assert await engine.reconcile()
+    reopened = GraphWorkspace(GraphStore(store.path, store.scope)).queries()
+    for mode in ("logical", "evidence"):
+        with pytest.raises(RevisionConflict, match="policy changed"):
+            reopened.diff(before, after, comparison=mode)
+        assert reopened.diff(after, after, comparison=mode)["changes"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("split_move", [False, True])
 async def test_target_readmission_restores_native_edges_without_owner_import(setup, split_move):
     store, workspace, editor, _ = setup
