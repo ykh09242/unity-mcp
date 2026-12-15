@@ -20,7 +20,7 @@ from services.reference_graph.store import (
 from services.reference_graph.workspace import GraphWorkspace
 
 
-@pytest.mark.parametrize("revocation", ["grant", "file", "oversize_metadata"])
+@pytest.mark.parametrize("revocation", ["grant", "delivery", "file", "oversize_metadata"])
 def test_external_proof_progress_reauthorizes_accumulated_owners(tmp_path, monkeypatch, revocation):
     from services.reference_graph import response_budget
     from services.reference_graph.external import ExternalSource
@@ -56,10 +56,13 @@ def test_external_proof_progress_reauthorizes_accumulated_owners(tmp_path, monke
                 ("external:fixture", owner, path, "one", _json(adapter.stamp(path)), "one", "one"),
             )
     revoked = False
+    checked = []
+    root_grant = {"root": str(root)}
 
     def grant(scope, configuration):
-        assert scope == store.scope and configuration == config
-        if revoked:
+        assert scope == store.scope and configuration in (config, root_grant)
+        checked.append(configuration)
+        if revoked and (revocation == "grant" or configuration == root_grant):
             raise PermissionError("revoked fixture grant")
 
     service = ReferenceGraphService(tmp_path / "graph")
@@ -82,7 +85,9 @@ def test_external_proof_progress_reauthorizes_accumulated_owners(tmp_path, monke
             result = queries.path("root", "missing", limit=1, cursor=cursor)
             if cursor is None:
                 earliest_owner = next(path_proof.batches(store, result))[0]["owner"]
+            checked.clear()
             assert not service._validate_exploration(workspace, result)
+            assert checked[0] == config and checked[-1] == root_grant
             if cursor is not None:
                 replay = queries.path("root", "missing", limit=1, cursor=cursor)
                 assert replay == result
@@ -95,7 +100,7 @@ def test_external_proof_progress_reauthorizes_accumulated_owners(tmp_path, monke
         assert result["path_found"] is False
         assert result["_search_proof"]["count"] == 3
     assert earliest_owner is not None
-    if revocation == "grant":
+    if revocation in ("grant", "delivery"):
         revoked = True
         error = PermissionError
     elif revocation == "file":

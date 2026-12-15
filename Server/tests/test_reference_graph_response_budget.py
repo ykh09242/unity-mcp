@@ -1,6 +1,6 @@
 """Large stored evidence stays bounded at the actual operations delivery boundary."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -484,6 +484,74 @@ async def test_diagnostics_byte_offsets_and_response_metadata_are_bounded(
             workspace.policy(bounded=True)
         # Internal collection can still read authored state to replace or recover it.
         assert workspace.policy()["version"] == 1
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_exploration_does_not_materialize_disabled_grants(setup, monkeypatch):
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        for index in range(3):
+            entry.workspace.store.set_source(
+                f"external:test{index}",
+                {"include": ["x" * 4000]},
+                expected_version=0,
+                enabled=False,
+            )
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+        for name, args in [
+            ("impact", {"node": "asset:" + "a" * 32, "limit": 1}),
+            ("snapshot", {"name": "disabled"}),
+        ]:
+            assert (await service.execute(ctx, name, args))["success"]
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_historical_grants_ignore_later_sources_but_require_original_version(
+    setup, monkeypatch
+):
+    from services.reference_graph.store import RevisionConflict
+
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        store = entry.workspace.store
+        for index in range(3):
+            store.set_source(
+                f"external:test{index}", {"include": ["x" * 4000]}, expected_version=0, enabled=True
+            )
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+        original = store._connect
+        active = set()
+
+        @contextmanager
+        def track_reads(*args, **kwargs):
+            with original(*args, **kwargs) as db:
+                active.add(db)
+                try:
+                    yield db
+                finally:
+                    active.remove(db)
+
+        monkeypatch.setattr(store, "_connect", track_reads)
+        wanted = {f"external:test{i}": 1 for i in range(3)}
+        selected = []
+        for name, config in store.exploration_grants(wanted):
+            assert not active  # Filesystem authorization cannot pin a SQLite reader.
+            assert config["include"] == ["x" * 4000]
+            selected.append(name)
+        assert selected == list(wanted)
+        wanted = {"external:test0": 1}
+        assert [name for name, _ in store.exploration_grants(wanted)] == ["external:test0"]
+        store.set_source("external:test0", {}, expected_version=1, enabled=False)
+        with pytest.raises(RevisionConflict):
+            list(store.exploration_grants(wanted))
     finally:
         await service.aclose()
 

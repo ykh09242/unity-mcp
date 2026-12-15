@@ -1116,18 +1116,29 @@ class ReferenceGraphService:
     def _validate_exploration(self, workspace: GraphWorkspace, result: dict) -> bool:
         """Reauthorize current and historical evidence without retaining grants."""
         wanted = result.get("sources", {})
-        sources = {source["provider"]: source for source in workspace.store.sources(bounded=True)}
-        adapters = {}
-        for provider, version in wanted.items():
-            source = sources.get(provider)
-            if source is None or not source["enabled"] or source["version"] != version:
-                raise RevisionConflict("Exploration source grant changed; start a new query")
-            if provider.startswith("external:"):
-                adapters[provider] = self._grant(
-                    workspace.store.scope, source["config"], workspace.policy(bounded=True)
-                )
+        # Validate the exact source versions of the selected evidence. Keep only
+        # paths needed for historical checks and roots for the delivery fence.
+        historical = {}
         if result.get("historical"):
+            # An excluded manual endpoint invalidates its graph identity even
+            # when the same file is also recorded as historical evidence.
             self._validate_manual_endpoints(workspace, result.get("_history_nodes", []))
+            for provider, path in result["_history_access"]:
+                if not provider.startswith("runtime:"):
+                    historical.setdefault(provider, []).append(path)
+        roots = {}
+        if wanted:
+            policy = workspace.policy(bounded=True)
+            for provider, config in workspace.store.exploration_grants(wanted):
+                _check_exploration_stop()
+                adapter = self._grant(workspace.store.scope, config, policy)
+                for path in historical.pop(provider, ()):
+                    adapter.stamp(path)
+                roots[provider] = {"root": config.get("root")}
+                del adapter, config
+        if historical:
+            raise RevisionConflict("Historical source grant unavailable")
+        if result.get("historical"):
             for provider, path in result["_history_access"]:
                 # The captured bytes may differ today. Require access to the
                 # original path, never assert historical evidence is current.
@@ -1136,8 +1147,6 @@ class ReferenceGraphService:
                         raise RevisionConflict(
                             "Historical runtime evidence is excluded by the current collection policy"
                         )
-                else:
-                    adapters[provider].stamp(path)
             changed = False
         else:
             changed = self._validate_external(workspace, result)
@@ -1161,8 +1170,8 @@ class ReferenceGraphService:
                     check_access=True,
                 )
                 changed |= self._validate_external(workspace, {**result, "edges": evidence})
-        for provider in adapters:
-            self._operator_grant(workspace.store.scope, sources[provider]["config"])
+        for root in roots.values():
+            self._operator_grant(workspace.store.scope, root)
         if workspace.store.revision() != result["revision"]:
             raise RevisionConflict("Graph changed before exploration delivery; restart the page")
         return changed

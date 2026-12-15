@@ -1163,6 +1163,37 @@ class GraphStore:
         self._bump(connection)
         return version
 
+    def exploration_grants(self, wanted: dict):
+        """Release each bounded read before checking paths outside SQLite."""
+        requests = iter(wanted.items())
+        current = next(requests, None)
+        while current is not None:
+            page = []
+            budget = PageBudget()
+            with self._connect() as db:
+                while current is not None:
+                    provider, version = current
+                    row = bounded_rows(
+                        db,
+                        "SELECT version,enabled,CASE WHEN provider GLOB 'external:*' THEN config END AS config FROM sources WHERE provider=?",
+                        (provider,),
+                    ).fetchone()
+                    if row is None:
+                        raise RevisionConflict(
+                            "Exploration source grant changed; start a new query"
+                        )
+                    if not budget.admit(row):
+                        break
+                    if not row["enabled"] or row["version"] != version:
+                        raise RevisionConflict(
+                            "Exploration source grant changed; start a new query"
+                        )
+                    if provider.startswith("external:"):
+                        page.append((provider, row["config"]))
+                    current = next(requests, None)
+            for provider, config in page:
+                yield provider, json.loads(config)
+
     def sources(self, *, bounded: bool = False, enabled_external_only: bool = False) -> list[dict]:
         with self._connect() as connection:
             statement = "SELECT * FROM sources"
