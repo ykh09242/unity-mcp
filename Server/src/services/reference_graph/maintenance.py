@@ -538,13 +538,11 @@ def _verify_resume_destination(
         final = destination / record["name"]
         if _exact_file(final):
             _verify(final, record)
-        else:
-            partial = final.with_name(final.name + ".partial")
-            if _exact_file(partial):
-                # The archive protocol cannot create a partial before its manifest.
-                if not has_manifest:
-                    raise ValueError("Unknown archive partial; preserve the directory")
-                _verify_partial(root / record["name"], partial)
+        partial = final.with_name(final.name + ".partial")
+        if _exact_file(partial):
+            if not has_manifest:
+                raise ValueError("Unknown archive partial; preserve the directory")
+            _verify_partial(final if _exact_file(final) else root / record["name"], partial)
 
 
 def _verified_scratch(root, destination, manifest, note):
@@ -722,6 +720,11 @@ def archive_scope(
         # No original is removed until every archive copy has been verified.
         for record in manifest["files"]:
             _verify(destination / record["name"], record)
+        # A recovery scratch is tied to the first missing original. Remove
+        # verified scratch before deleting any original can change that order.
+        if note is not None and _verified_scratch(root, destination, manifest, note):
+            _scratch(root, note).unlink()
+            _sync_directory(root)
         for record in manifest["files"]:
             source = root / record["name"]
             if _exact_file(source):
@@ -730,8 +733,6 @@ def archive_scope(
                 _sync_directory(root)
         _release_reservation(db)
         if note is not None:
-            if _exact_file(_scratch(root, note)):
-                _scratch(root, note).unlink()
             recovery.unlink()
         pending.unlink()
         _sync_directory(root)

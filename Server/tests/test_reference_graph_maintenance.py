@@ -148,7 +148,13 @@ def test_ambiguous_scope_input_is_rejected_without_changes(tmp_path, scope):
 
 @pytest.mark.parametrize(
     "manifest_written,kind",
-    [(False, "foreign"), (False, "prefix"), (True, "foreign"), (True, "prefix")],
+    [
+        (False, "foreign"),
+        (False, "prefix"),
+        (False, "with_final"),
+        (True, "foreign"),
+        (True, "prefix"),
+    ],
 )
 def test_pending_partial_requires_manifest_and_matching_bytes(
     tmp_path, monkeypatch, manifest_written, kind
@@ -183,6 +189,8 @@ def test_pending_partial_requires_manifest_and_matching_bytes(
     partial = destination / (source.name + ".partial")
     content = original[:120] if kind == "prefix" else b"operator file"
     partial.write_bytes(content)
+    if kind == "with_final":
+        (destination / source.name).write_bytes(original)
     if not manifest_written or kind == "foreign":
         with pytest.raises(ValueError, match="partial"):
             run()
