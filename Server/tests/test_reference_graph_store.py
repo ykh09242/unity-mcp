@@ -531,6 +531,24 @@ def test_optional_indexes_need_room_for_all_missing_roots(tmp_path, monkeypatch)
     store._ensure_store_indexes()
     store._ensure_store_indexes()
     assert not ddl
+    # Two roots fit but their contents do not leave the reserve. A long idle
+    # interval alone must not trigger the same DDL and rollback.
+    import time
+
+    with connect(write=True) as db:
+        db.executemany(
+            "INSERT INTO edges VALUES (?,?,'external:batch',?,'manual','{}')",
+            ((str(i), "a", "b") for i in range(1000)),
+        )
+    room = 66
+    store._ensure_store_indexes()
+    assert ddl
+    ddl.clear()
+    now = time.monotonic()
+    with monkeypatch.context() as later:
+        later.setattr(time, "monotonic", lambda: now + 61)
+        store._ensure_store_indexes()
+    assert not ddl
     room = 128
     store._ensure_store_indexes()
     assert ddl

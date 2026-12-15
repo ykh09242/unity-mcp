@@ -371,7 +371,7 @@ class GraphStore:
                     db.execute("SELECT revision FROM graph_meta").fetchone()[0],
                 )
                 with self._index_lock:
-                    if self._index_retries.get(key, 0) > time.monotonic():
+                    if key in self._index_retries:
                         return
                 for name, spec in definitions.items():
                     db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
@@ -385,7 +385,7 @@ class GraphStore:
                 with self._index_lock:
                     if len(self._index_retries) >= 128:
                         self._index_retries.pop(next(iter(self._index_retries)))
-                    self._index_retries[key] = time.monotonic() + 60
+                    self._index_retries[key] = None
             # An older store at capacity can still serve reads using the old plans.
             return
 
