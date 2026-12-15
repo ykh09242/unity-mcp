@@ -458,6 +458,8 @@ def test_empty_runtime_does_not_rebuild_the_key_catalog(capture, monkeypatch):
 
     monkeypatch.setattr(GraphWorkspace, "_catalog_rows", staticmethod(rows))
     runtime.ingest(identity, 0, page([], offset=0))
+    assert runtime.events(identity)["events"] == []
+    assert runtime.handles(identity)["handles"] == []
     asset = dict(
         guid="a" * 32,
         path="Assets/Renamed.prefab",
@@ -467,6 +469,13 @@ def test_empty_runtime_does_not_rebuild_the_key_catalog(capture, monkeypatch):
     workspace.finish_admission("worker")
     assert not seen
     runtime.ingest(identity, 0, page([event()]))
+    workspace.clear_caches()
+    seen.clear()
+    assert runtime.events(identity, after=1)["events"] == []
+    assert runtime.handles(identity, after="handle")["handles"] == []
+    assert not seen
+    assert runtime.events(identity)["events"] == [event()]
+    assert seen
     workspace.set_ignore_rules("worker", [], {})
     workspace.finish_admission("worker")
     seen.clear()

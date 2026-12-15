@@ -46,6 +46,21 @@ def initialize_retirement(connection) -> None:
         connection.execute("UPDATE graph_runtime_schema SET version=3")
 
 
+def initialize_guid_bindings(connection) -> bool:
+    """A resolved target remains bound to its handle across renames and releases."""
+    if connection.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] >= 4:
+        return False
+    added = connection.execute(
+        "INSERT OR IGNORE INTO graph_runtime_bindings "
+        "SELECT session,json_extract(payload,'$.handle'),'guid',json_extract(payload,'$.target_guid'),'','' "
+        "FROM graph_runtime_events WHERE json_extract(payload,'$.kind')='acquire' "
+        "AND COALESCE(json_extract(payload,'$.handle'),'')<>'' "
+        "AND length(json_extract(payload,'$.target_guid'))=32"
+    ).rowcount
+    connection.execute("UPDATE graph_runtime_schema SET version=4")
+    return added > 0
+
+
 def blocked_bindings(connection, identity, handles, admission, catalog):
     """Stream one indexed page lookup; retain only blocked handle IDs, not whole histories."""
     result = set()
@@ -70,6 +85,12 @@ def runtime_admitted(row, admission, catalog) -> bool:
             or not admission(path)
         ):
             return False
+    if (
+        row.get("target_guid")
+        and catalog is not None
+        and catalog.resolve_detail("guid", row["target_guid"])[1] == "excluded"
+    ):
+        return False
     return not (
         row.get("key")
         and catalog is not None
@@ -85,7 +106,7 @@ class RuntimeObservations:
                 "CREATE TABLE IF NOT EXISTS graph_runtime_schema(version INTEGER NOT NULL)"
             )
             row = connection.execute("SELECT version FROM graph_runtime_schema").fetchone()
-            if row is not None and row[0] not in (1, 2, 3):
+            if row is not None and row[0] not in (1, 2, 3, 4):
                 raise ValueError("Unsupported runtime observation schema")
             if row is None:
                 for sql in (
@@ -97,6 +118,7 @@ class RuntimeObservations:
                 connection.execute("INSERT INTO graph_runtime_schema VALUES (1)")
             initialize_bindings(connection)
             initialize_retirement(connection)
+            initialize_guid_bindings(connection)
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_runtime_blocked_handles(session TEXT NOT NULL,handle TEXT NOT NULL,PRIMARY KEY(session,handle))"
             )
@@ -188,7 +210,7 @@ class RuntimeObservations:
             )
             if key in page
         }
-        with self.store._connect(write=True) as connection:
+        with self.store._connect(write=True) as connection, self.workspace._key_cache_lock:
             session = self._session(connection, identity)
             previous = json.loads(session["metadata"])
             if previous and any(
@@ -203,7 +225,7 @@ class RuntimeObservations:
             provider = "runtime:" + identity
             accepted, sequence = session["accepted"], session["sequence"]
             admission = self.workspace._admission(connection)
-            catalog = self.workspace.key_admission() if events else None
+            catalog = self.workspace.key_admission(connection) if events else None
             blocked = blocked_bindings(
                 connection,
                 identity,
@@ -269,6 +291,11 @@ class RuntimeObservations:
                             row.get("target_path", ""),
                         ),
                     )
+                    if len(row.get("target_guid", "")) == 32:
+                        connection.execute(
+                            "INSERT OR IGNORE INTO graph_runtime_bindings VALUES (?,?,'guid',?,'','')",
+                            (identity, handle, row["target_guid"]),
+                        )
                 inserted = connection.execute(
                     "INSERT OR IGNORE INTO graph_runtime_events VALUES (?,?,?)",
                     (identity, row["sequence"], _json(row)),
@@ -372,9 +399,7 @@ class RuntimeObservations:
         GraphQueries._page_size(limit)
         if type(after) is not int or after < 0:
             raise InvalidGraphRequest("Runtime event cursor must be nonnegative")
-        admission = self.workspace.admission()
-        catalog = self.workspace.key_admission()
-        with self.store._connect() as connection:
+        with self.store._connect() as connection, self.workspace._key_cache_lock:
             self._session(connection, identity)
             rows, budget, more = [], PageBudget(), False
             records = bounded_rows(
@@ -388,6 +413,10 @@ class RuntimeObservations:
                     break
                 rows.append(json.loads(record["payload"]))
             records.close()
+            if not rows:
+                return {"events": [], "next_after": None}
+            admission = self.workspace._admission(connection)
+            catalog = self.workspace.key_admission(connection)
             blocked = blocked_bindings(
                 connection, identity, (row.get("handle", "") for row in rows), admission, catalog
             )
@@ -405,9 +434,7 @@ class RuntimeObservations:
         GraphQueries._page_size(limit)
         if not isinstance(after, str):
             raise InvalidGraphRequest("Handle cursor must be a string")
-        admission = self.workspace.admission()
-        catalog = self.workspace.key_admission()
-        with self.store._connect() as connection:
+        with self.store._connect() as connection, self.workspace._key_cache_lock:
             self._session(connection, identity)
             rows = [
                 dict(row)
@@ -418,6 +445,10 @@ class RuntimeObservations:
             ]
             more = len(rows) > limit
             rows = rows[:limit]
+            if not rows:
+                return {"handles": [], "next_after": None, "not_a_leak_proof": True}
+            admission = self.workspace._admission(connection)
+            catalog = self.workspace.key_admission(connection)
             blocked = blocked_bindings(
                 connection, identity, (row["handle"] for row in rows), admission, catalog
             )

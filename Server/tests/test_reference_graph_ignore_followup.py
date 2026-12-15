@@ -545,9 +545,9 @@ async def test_runtime_binding_pages_and_refresh_are_batched(setup, monkeypatch,
             yield connection
 
     monkeypatch.setattr(store, "_connect", counted)
-    # When reading either page size, then metadata uses one binding lookup and three connections.
+    # When reading either page size, then metadata uses one binding lookup on the same read connection.
     assert len(runtime.handles(capture, limit=1000)["handles"]) == count
-    assert len(counts) == 3
+    assert counts == [False]
     assert sum("FROM graph_runtime_bindings b" in query for query in queries) == 1
     monkeypatch.setattr(store, "_connect", connect)
     workspace.set_policy({"exclude": ["Assets/Resources/Private.prefab"]}, expected_version=0)
@@ -779,3 +779,45 @@ async def test_large_ignored_import_page_batches_private_metadata_once(setup, mo
     assert batches == [128]
     assert sum(action == "asset" for action, _ in editor.calls) == 128
     assert not any(action in {"inventory", "source", "dependencies"} for action, _ in editor.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upgrade", [False, True])
+async def test_resolved_capture_follows_target_into_exclusion_and_back(setup, upgrade):
+    from tests.test_reference_graph_runtime import event, page
+
+    store, w, editor, engine = setup
+    editor.ignore_files[".gitignore"] = b"Assets/Resources/Private.prefab\n"
+    path = "Assets/Resources/Public.prefab"
+    target = editor.add(1, path, keys=[dict(scheme="resources", value="Public")])
+    assert await engine.reconcile()
+    r = RuntimeObservations(w)
+    sid = r.begin()["id"]
+    owner = "runtime:" + sid + ":"
+    ev = dict(event(handle="h"), key="Public", target_path=path, target_guid=target[6:])
+    r.ingest(sid, 0, page([ev], 1))
+    assert r.handles(sid)["handles"][0]["balance"] == 1
+
+    async def move(name):
+        changed = f"Assets/Resources/{name}.prefab"
+        editor.assets[target[6:]].update(path=changed, keys=[dict(scheme="resources", value=name)])
+        editor.event(changed)
+        assert await engine.reconcile()
+
+    await move("Private")
+    release = dict(sequence=2, kind="release", handle="h")
+    if upgrade:
+        with store._connect(write=True) as db:
+            db.execute("UPDATE graph_runtime_schema SET version=3")
+            db.execute("DELETE FROM graph_runtime_bindings WHERE scheme='guid'")
+    r.ingest(sid, 1, page([release], 2))
+    for current in [RuntimeObservations(GraphWorkspace(GraphStore(store.path, store.scope))), r]:
+        for call in [current.events, current.handles]:
+            with pytest.raises(RevisionConflict, match="excluded"):
+                call(sid)
+        assert not store.query(owner + "1")["edges"]
+        assert not store.query(owner + "2")["edges"]
+    await move("Public")
+    assert r.events(sid)["events"] == [ev, release]
+    assert r.handles(sid)["handles"][0]["balance"] == 0
+    assert all(store.query(owner + seq)["edges"] for seq in ("1", "2"))

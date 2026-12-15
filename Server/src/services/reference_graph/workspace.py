@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict
 from itertools import chain
 import json
@@ -45,7 +45,7 @@ class GraphWorkspace:
         self._mutations = None
         self._admission_cache = None
         self._key_cache = None
-        self._key_cache_lock = threading.Lock()
+        self._key_cache_lock = threading.RLock()
         if store.read_only:
             return
         previous_runtime = None
@@ -178,21 +178,26 @@ class GraphWorkspace:
             ).fetchone():
                 from services.reference_graph.runtime import (
                     initialize_bindings,
+                    initialize_guid_bindings,
                     initialize_retirement,
                 )
 
                 previous_runtime = connection.execute(
                     "SELECT version FROM graph_runtime_schema"
                 ).fetchone()[0]
-                if previous_runtime not in (1, 2, 3):
+                if previous_runtime not in (1, 2, 3, 4):
                     raise ValueError("Unsupported runtime observation schema")
                 initialize_bindings(connection)
                 initialize_retirement(connection)
+                if initialize_guid_bindings(connection) and previous_runtime >= 2:
+                    gate.enter_context(self.requested_page_guard())
+                    self._refresh_runtime_admission(connection, self._admission(connection))
+                    self.store._bump(connection)
                 if previous_runtime < 2:
                     gate.enter_context(self.requested_page_guard())
                     connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
                     self.store._bump(connection)
-        if previous_runtime in (1, 2):
+        if previous_runtime in (1, 2, 3):
             store._ensure_store_indexes()
         store._lookup_indexes(
             {
@@ -2227,10 +2232,10 @@ class GraphWorkspace:
         if blocked:
             yield blocked
 
-    def key_admission(self):
+    def key_admission(self, connection=None):
         """Reuse a minimal key admission catalog across runtime pages."""
         with self._key_cache_lock:
-            self._key_cache = self.refresh_catalog(self._key_cache)
+            self._key_cache = self.refresh_catalog(self._key_cache, connection)
             return self._key_cache[1]
 
     def clear_caches(self) -> None:
@@ -2239,9 +2244,11 @@ class GraphWorkspace:
             self._key_cache = None
             self._admission_cache = None
 
-    def refresh_catalog(self, cache: tuple[int, Catalog] | None) -> tuple[int, Catalog]:
+    def refresh_catalog(
+        self, cache: tuple[int, Catalog] | None, connection=None
+    ) -> tuple[int, Catalog]:
         """Update only journaled GUIDs; a gap, reset or cold open rebuilds safely."""
-        with self.store._connect() as connection:
+        with self.store._connect() if connection is None else nullcontext(connection) as connection:
             revision = self._state(connection, "catalog_revision", 0)
             if cache is not None and revision == cache[0]:
                 return cache

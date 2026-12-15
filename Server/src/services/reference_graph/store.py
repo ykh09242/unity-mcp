@@ -347,7 +347,7 @@ class GraphStore:
                 and db.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='graph_runtime_schema'"
                 ).fetchone()
-                and db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] < 3
+                and db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] < 4
             ):
                 return
 

@@ -300,7 +300,7 @@ def test_runtime_reclamation_indexes_migrate_without_losing_legacy_events(worksp
     runtime = RuntimeObservations(reopened)
     assert len(runtime.events(identity)["events"]) == 2
     with store._connect() as db:
-        assert db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] == 3
+        assert db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] == 4
         assert (
             db.execute(
                 "SELECT count(*) FROM sqlite_master WHERE name IN ('rules_enabled','external_edges_provider')"
