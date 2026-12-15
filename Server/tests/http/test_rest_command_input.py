@@ -716,3 +716,26 @@ async def test_receipt_forwarding_owns_a_fresh_envelope(environment, tmp_path, m
             assert len(a.executes) == 1
     finally:
         runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("command", ["batch_execute", "batch_validate", "batch_apply_preview"])
+async def test_duplicate_command_lists_do_not_select_last_batch(environment, route, command):
+    _, _, a, b, client = environment
+    params = {
+        "commands": [{"tool": "manage_gameobject", "params": {"action": "get", "target": "B"}}]
+    }
+    body = payload(a.root, command=command, params=params)
+    if route == "/api/command":
+        body.pop("expected_project")
+    for earlier in [
+        [],
+        [{"tool": "manage_gameobject", "params": {"action": "get", "target": "A"}}],
+    ]:
+        raw = json.dumps(body).replace(
+            '"commands":', '"commands":' + json.dumps(earlier) + ',"commands":'
+        )
+        response = await client.post(route, content=raw, headers=JSON_HEADERS)
+        assert response.status_code == 400
+        assert not a.executes and not b.executes

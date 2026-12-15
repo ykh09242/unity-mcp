@@ -40,10 +40,8 @@ namespace MCPForUnityTests.Editor.Services
         {
             string List(bool animation) => animation ? "[{\"params\":{},\"tool\":\"manage_animation\"}]" : "[{\"tool\":\"probe\"}]";
             string raw = "{\"type\":\"batch_execute\",\"params\":{\"commands\":" + List(first) + ",\"commands\":" + List(second) + "}}";
-            if (first || second)
-                Assert.Throws<JsonException>(() => TransportJson.DeserializeCommand(raw));
-            else
-                Assert.AreEqual("probe", (string)TransportJson.DeserializeCommand(raw).@params["commands"][0]["tool"]);
+            foreach (string type in new[] { "batch_execute", "batch_validate", "batch_apply_preview" })
+                Assert.Throws<JsonException>(() => TransportJson.DeserializeCommand(raw.Replace("batch_execute", type)));
         }
 
         private static void AssertLiteral(JObject value, string expected)

@@ -20,12 +20,11 @@ namespace MCPForUnity.Editor.Services.Transport
         internal static void ValidateAnimationParameters(string json, string command)
         {
             bool animation = string.Equals(command, "manage_animation", StringComparison.OrdinalIgnoreCase);
-            if (!animation && command != "batch_execute" && command != "batch_validate" && command != "batch_apply_preview")
+            if (!animation && command?.ToLowerInvariant() is not ("batch_execute" or "batch_validate" or "batch_apply_preview"))
                 return;
             using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
             int parameterCount = 0;
             int listCount = 0;
-            bool containsAnimation = animation;
             while (reader.Read())
             {
                 if (reader.TokenType != JsonToken.PropertyName || reader.Depth != 1 || (string)reader.Value != "params")
@@ -48,12 +47,12 @@ namespace MCPForUnity.Editor.Services.Transport
                     while (reader.Read() && !(reader.TokenType == JsonToken.EndArray && reader.Depth == 2))
                     {
                         if (reader.TokenType == JsonToken.StartObject && reader.Depth == 3)
-                            containsAnimation |= InspectMember(reader, false);
+                            InspectMember(reader, false);
                     }
                 }
             }
-            if (containsAnimation && (parameterCount > 1 || listCount > 1))
-                throw new JsonException("Duplicate parameters or commands in an animation request.");
+            if (parameterCount > 1 || listCount > 1)
+                throw new JsonException("Duplicate parameters or commands in a batch or animation request.");
         }
 
         // Streaming inspection retains duplicate evidence before JObject keeps the last value.

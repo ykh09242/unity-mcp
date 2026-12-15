@@ -266,8 +266,6 @@ def validate_animation_envelope(command, value):
             if isinstance(value, _RepeatedBatchObject)
             else [value.get("commands")]
         )
-        if len(lists) > 1 and any(
-            isinstance(rows, list) and any(_guarded_member(row) for row in rows) for rows in lists
-        ):
-            raise ValueError("Duplicate commands arrays in an animation batch.")
+        if len(lists) > 1:
+            raise ValueError("Duplicate commands arrays in a batch.")
         validate_batch_animation_json(value.get("commands"))
