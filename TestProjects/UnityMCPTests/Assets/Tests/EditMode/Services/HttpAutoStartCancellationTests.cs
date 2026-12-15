@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
 using NUnit.Framework;
@@ -17,6 +18,7 @@ namespace MCPForUnityTests.Editor.Services
         private const BindingFlags StaticFlags = BindingFlags.NonPublic | BindingFlags.Static;
         private readonly Dictionary<string, object> savedServices = new();
         private bool hadAutoStart;
+        private string savedDestination;
         private bool savedAutoStart;
         private bool savedPending;
         private bool hadPending;
@@ -48,6 +50,7 @@ namespace MCPForUnityTests.Editor.Services
             foreach (string name in new[] { "_bridgeService", "_serverManagementService", "_transportManager" })
                 savedServices[name] = typeof(MCPServiceLocator).GetField(name, StaticFlags).GetValue(null);
             hadAutoStart = EditorPrefs.HasKey(EditorPrefKeys.AutoStartOnLoad);
+            savedDestination = SessionState.GetString(HttpAutoStartHandler.DestinationKey, "");
             savedAutoStart = EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false);
             hadScope = EditorPrefs.HasKey(EditorPrefKeys.HttpTransportScope);
             savedScope = EditorPrefs.GetString(EditorPrefKeys.HttpTransportScope);
@@ -95,6 +98,7 @@ namespace MCPForUnityTests.Editor.Services
                 EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, savedRemoteUrl);
             else
                 EditorPrefs.DeleteKey(EditorPrefKeys.HttpRemoteBaseUrl);
+            SessionState.SetString(HttpAutoStartHandler.DestinationKey, savedDestination);
             RestoreFlag(HttpAutoStartHandler.ConnectPendingKey, hadPending, savedPending);
             RestoreFlag(HttpAutoStartHandler.SessionInitKey, hadLatch, savedLatch);
             foreach (var entry in savedServices)
@@ -237,6 +241,7 @@ namespace MCPForUnityTests.Editor.Services
 
         private Task Reconnect()
         {
+            SessionState.SetString(HttpAutoStartHandler.DestinationKey, HttpEndpointUtility.ConnectionIdentity());
             var task = (Task)typeof(HttpAutoStartHandler).GetMethod("ReconnectAsync", StaticFlags).Invoke(null, null);
             pendingTasks.Add(task);
             return task;

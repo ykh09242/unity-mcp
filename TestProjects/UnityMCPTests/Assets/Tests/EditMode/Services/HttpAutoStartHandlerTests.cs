@@ -22,11 +22,13 @@ namespace MCPForUnityTests.Editor.Services
         private bool _savedResumeFlag;
         private bool _savedAutoStart;
         private bool _savedUseHttpTransport;
+        private string _savedDestination;
 
         [SetUp]
         public void SetUp()
         {
             _savedLatch = SessionState.GetBool(HttpAutoStartHandler.SessionInitKey, false);
+            _savedDestination = SessionState.GetString(HttpAutoStartHandler.DestinationKey, "");
             _savedConnectPending = SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false);
             _savedResumeFlag = SessionState.GetBool(HttpBridgeReloadHandler.ResumeSessionKey, false);
             _savedAutoStart = EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false);
@@ -50,6 +52,7 @@ namespace MCPForUnityTests.Editor.Services
         {
             // Stored-false and absent are indistinguishable: every read uses GetBool(key, false).
             SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, _savedLatch);
+            SessionState.SetString(HttpAutoStartHandler.DestinationKey, _savedDestination);
             SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, _savedConnectPending);
             SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, _savedResumeFlag);
             EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, _savedAutoStart);
@@ -129,6 +132,17 @@ namespace MCPForUnityTests.Editor.Services
             SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, true);
 
             Assert.AreEqual(HttpAutoStartHandler.TickDecision.Skip, HttpAutoStartHandler.TickCore(editorBusy: false));
+        }
+
+        [Test]
+        public void DestinationChangeRetiresPendingAutoStart()
+        {
+            EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, true);
+            SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, true);
+            SessionState.SetString(HttpAutoStartHandler.DestinationKey, "previous-endpoint");
+            Assert.IsTrue(HttpAutoStartHandler.TryBeginReconnect());
+            Assert.IsFalse(ConnectPendingSet);
+            Assert.AreEqual(0, _fakeClient.StartCalls);
         }
 
         [Test]

@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
 using NUnit.Framework;
@@ -24,6 +25,8 @@ namespace MCPForUnityTests.Editor.Services
         private bool _savedResumeFlag;
         private bool _savedUseHttpTransport;
         private string _savedResumeStatus;
+        private string _savedIdentity;
+        private bool _savedLatch;
 
         [SetUp]
         public void SetUp()
@@ -31,6 +34,8 @@ namespace MCPForUnityTests.Editor.Services
             if (Environment.GetEnvironmentVariable("UNITY_MCP_OWNED_TRANSPORT_TESTS") == "1")
                 UnityEngine.Debug.Log("Owned lifecycle test: " + TestContext.CurrentContext.Test.FullName);
 
+            _savedLatch = SessionState.GetBool(HttpAutoStartHandler.SessionInitKey, false);
+            _savedIdentity = SessionState.GetString(HttpBridgeReloadHandler.DestinationKey, "");
             _savedResumeFlag = SessionState.GetBool(HttpBridgeReloadHandler.ResumeSessionKey, false);
             _savedResumeStatus = HttpBridgeReloadHandler.ResumeStatus;
             _savedUseHttpTransport = EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -51,6 +56,8 @@ namespace MCPForUnityTests.Editor.Services
         {
             HttpBridgeReloadHandler.CancelPendingResume();
             // Stored-false and absent are indistinguishable: every read uses GetBool(key, false).
+            SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, _savedLatch);
+            SessionState.SetString(HttpBridgeReloadHandler.DestinationKey, _savedIdentity);
             SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, _savedResumeFlag);
             SessionState.SetString(HttpBridgeReloadHandler.ResumeStatusSessionKey, _savedResumeStatus);
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _savedUseHttpTransport);
@@ -65,6 +72,25 @@ namespace MCPForUnityTests.Editor.Services
         {
             Task<bool> start = _manager.StartAsync(TransportMode.Http);
             Assert.IsTrue(start.IsCompleted && start.Result, "fake bridge should start synchronously");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ChangedDestinationCancelsPendingConnection(bool duringRetry)
+        {
+            SessionState.SetBool(HttpAutoStartHandler.SessionInitKey, false);
+            StartBridge();
+            HttpBridgeReloadHandler.OnBeforeAssemblyReloadCore(_manager);
+            if (duringRetry)
+                Assert.IsTrue(HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
+            SessionState.SetString(HttpBridgeReloadHandler.DestinationKey, "previous-endpoint");
+            if (duringRetry)
+                HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(ZeroSchedule, () => false).GetAwaiter().GetResult();
+            else
+                Assert.IsFalse(HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
+            Assert.IsFalse(ResumeFlagSet);
+            Assert.AreEqual(HttpAutoStartHandler.TickDecision.Skip, HttpAutoStartHandler.TickCore(false));
+            Assert.AreEqual(1, _fakeClient.StartCalls);
         }
 
         [Test]
@@ -163,7 +189,7 @@ namespace MCPForUnityTests.Editor.Services
         [Test]
         public void BeforeReloadCore_BridgeNotRunning_PreservesPendingFlag()
         {
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
 
             HttpBridgeReloadHandler.OnBeforeAssemblyReloadCore(_manager);
 
@@ -179,7 +205,7 @@ namespace MCPForUnityTests.Editor.Services
         [Test]
         public void AfterReloadCore_FlagSetHttpSelected_ResumesAndKeepsFlag()
         {
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
 
             Assert.IsTrue(HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
             Assert.IsTrue(ResumeFlagSet, "flag is only consumed when the resume actually succeeds");
@@ -188,7 +214,7 @@ namespace MCPForUnityTests.Editor.Services
         [Test]
         public void AfterReloadCore_FlagSetStdioSelected_ClearsFlagAndSkips()
         {
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);
             EditorConfigurationCache.Instance.Refresh();
 
@@ -199,7 +225,7 @@ namespace MCPForUnityTests.Editor.Services
         [Test]
         public void Resume_Success_ConnectsAndClearsFlag()
         {
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
 
             Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(ZeroSchedule, () => false);
 
@@ -213,7 +239,7 @@ namespace MCPForUnityTests.Editor.Services
         public void Resume_Exhaustion_ClearsFlagAfterAllAttempts()
         {
             _fakeClient.StartResult = false;
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
 
             Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(ZeroSchedule, () => false);
 
@@ -228,7 +254,7 @@ namespace MCPForUnityTests.Editor.Services
         public void Resume_EditorBecomesBusy_DefersWithoutConsumingFlag()
         {
             // Given a pending connection and a newly started compilation/import.
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
             // When recovery attempts to run while the editor is busy.
             Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(ZeroSchedule, () => true);
             // Then no connection is attempted and the next editor tick retains the work.
@@ -245,7 +271,7 @@ namespace MCPForUnityTests.Editor.Services
             _fakeClient.StartResult = false;
             // Simulates End Session / transport switch cancelling while a retry is in flight.
             _fakeClient.OnStart = () => SessionState.EraseBool(HttpBridgeReloadHandler.ResumeSessionKey);
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
 
             Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(ZeroSchedule, () => false);
 
@@ -257,7 +283,7 @@ namespace MCPForUnityTests.Editor.Services
         public void Resume_BridgeAlreadyRunning_ClearsFlagWithoutRestart()
         {
             StartBridge();
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
 
             Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(ZeroSchedule, () => false);
 
@@ -279,14 +305,14 @@ namespace MCPForUnityTests.Editor.Services
             SynchronizationContext.SetSynchronizationContext(null);
             try
             {
-                SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+                HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
                 Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero }, () => false);
                 Assert.IsFalse(resume.IsCompleted);
                 if (replaceOwner)
                     MCPServiceLocator.Register(new TransportManager());
                 else
                     HttpBridgeReloadHandler.CancelPendingResume();
-                SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+                HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
                 SessionState.SetString(HttpBridgeReloadHandler.ResumeStatusSessionKey, "new-owner-intent");
 
                 // When the retired final attempt faults after newer pending intent is recorded.

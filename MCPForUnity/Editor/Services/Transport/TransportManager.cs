@@ -21,6 +21,7 @@ namespace MCPForUnity.Editor.Services.Transport
         private long _httpGeneration;
         private long _stdioGeneration;
         private bool _httpConnectionIntent;
+        internal string HttpIntentIdentity { get; private set; }
         private bool _stdioConnectionIntent;
         private bool _disposed;
 
@@ -344,6 +345,7 @@ namespace MCPForUnity.Editor.Services.Transport
             UpdateState(mode, TransportState.Disconnected(mode.ToString().ToLowerInvariant()));
             if (mode == TransportMode.Http)
             {
+                HttpIntentIdentity = HttpEndpointUtility.ConnectionIdentity();
                 _httpConnectionIntent = true;
                 return ++_httpGeneration;
             }
@@ -360,6 +362,7 @@ namespace MCPForUnity.Editor.Services.Transport
             if (mode == TransportMode.Http)
             {
                 _httpConnectionIntent = false;
+                HttpIntentIdentity = null;
                 _httpStartTask = null;
                 return ++_httpGeneration;
             }

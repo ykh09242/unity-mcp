@@ -20,6 +20,24 @@ namespace MCPForUnity.Editor.Services
         // launch (#1229).
         internal const string ResumeSessionKey = "MCPForUnity.ResumeHttpAfterReload";
         internal const string ResumeStatusSessionKey = ResumeSessionKey + ".Status";
+        internal const string DestinationKey = ResumeSessionKey + ".Destination";
+
+        internal static void RecordResume(string destination)
+        {
+            SessionState.SetString(DestinationKey, destination);
+            SessionState.SetBool(ResumeSessionKey, true);
+        }
+
+        private static void ClearIntent()
+        {
+            SessionState.EraseString(DestinationKey);
+            SessionState.EraseBool(ResumeSessionKey);
+        }
+
+        private static bool SameDestination() =>
+            EditorConfigurationCache.Instance.UseHttpTransport
+            && SessionState.GetString(DestinationKey, string.Empty) == HttpEndpointUtility.ConnectionIdentity();
+
         private static int _resumeGeneration;
 
         internal static string ResumeStatus => SessionState.GetString(ResumeStatusSessionKey, string.Empty);
@@ -67,7 +85,7 @@ namespace MCPForUnity.Editor.Services
         internal static void CancelPendingResume()
         {
             _resumeGeneration++;
-            SessionState.EraseBool(ResumeSessionKey);
+            ClearIntent();
             SessionState.EraseString(ResumeStatusSessionKey);
             EditorApplication.update -= ResumeTick;
         }
@@ -88,7 +106,7 @@ namespace MCPForUnity.Editor.Services
         {
             if (transport.HasConnectionIntent(TransportMode.Http) || transport.IsRunning(TransportMode.Http))
             {
-                SessionState.SetBool(ResumeSessionKey, true);
+                RecordResume(transport.HttpIntentIdentity ?? HttpEndpointUtility.ConnectionIdentity());
                 SessionState.SetString(ResumeStatusSessionKey, "Waiting for assembly reload to finish");
 
                 // beforeAssemblyReload is synchronous; force a synchronous teardown so we do not
@@ -124,9 +142,10 @@ namespace MCPForUnity.Editor.Services
                     return false;
 
                 // Only resume HTTP if it is still the selected transport.
-                if (!EditorConfigurationCache.Instance.UseHttpTransport)
+                if (!SameDestination())
                 {
-                    SessionState.EraseBool(ResumeSessionKey);
+                    HttpAutoStartHandler.StopForSession();
+                    ClearIntent();
                     SessionState.EraseString(ResumeStatusSessionKey);
                     return false;
                 }
@@ -219,9 +238,10 @@ namespace MCPForUnity.Editor.Services
                     // (which would leave nothing scheduled to consume it until the next reload).
 
                     // Abort retries if the user switched transports while we were waiting.
-                    if (!EditorConfigurationCache.Instance.UseHttpTransport)
+                    if (!SameDestination())
                     {
-                        SessionState.EraseBool(ResumeSessionKey);
+                        HttpAutoStartHandler.StopForSession();
+                        ClearIntent();
                         SessionState.EraseString(ResumeStatusSessionKey);
                         return;
                     }
@@ -231,7 +251,7 @@ namespace MCPForUnity.Editor.Services
                     owner ??= MCPServiceLocator.TransportManager;
                     if (owner.IsRunning(TransportMode.Http))
                     {
-                        SessionState.EraseBool(ResumeSessionKey);
+                        ClearIntent();
                         SessionState.EraseString(ResumeStatusSessionKey);
                         return;
                     }
@@ -241,7 +261,7 @@ namespace MCPForUnity.Editor.Services
                         return;
                     if (started)
                     {
-                        SessionState.EraseBool(ResumeSessionKey);
+                        ClearIntent();
                         SessionState.EraseString(ResumeStatusSessionKey);
                         McpLog.Debug($"[HTTP Reload] Resume succeeded on attempt {attempt}");
                         MCPForUnityEditorWindow.RequestHealthVerification();
@@ -268,7 +288,7 @@ namespace MCPForUnity.Editor.Services
             // reload mid-loop kills the task before this line, leaving the flag set.
             if (!IsCurrentResume())
                 return;
-            SessionState.EraseBool(ResumeSessionKey);
+            ClearIntent();
             SessionState.SetString(
                 ResumeStatusSessionKey,
                 $"Resume failed after {schedule.Length} attempts: {lastReason}. Check the local server and reconnect manually. "

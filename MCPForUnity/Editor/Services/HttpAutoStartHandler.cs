@@ -23,12 +23,14 @@ namespace MCPForUnity.Editor.Services
         // leaves this set, so the next domain load can finish the connect phase without
         // re-spawning the server (StartLocalHttpServer would first stop a still-booting process).
         internal const string ConnectPendingKey = "HttpAutoStartHandler.ConnectPending";
+        internal const string DestinationKey = ConnectPendingKey + ".Destination";
 
         // A reload during the first local probe still owes the launch decision.
         private const string InspectionKey = "HttpAutoStartHandler.LocalInspection";
 
         private static void ClearPending()
         {
+            SessionState.EraseString(DestinationKey);
             SessionState.EraseString(InspectionKey);
             SessionState.EraseBool(ConnectPendingKey);
         }
@@ -211,6 +213,7 @@ namespace MCPForUnity.Editor.Services
                 proceed =
                     EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false)
                     && EditorConfigurationCache.Instance.UseHttpTransport
+                    && SessionState.GetString(DestinationKey, string.Empty) == HttpEndpointUtility.ConnectionIdentity()
                     && !MCPServiceLocator.TransportManager.IsRunning(TransportMode.Http);
             }
             catch (Exception ex)
@@ -242,6 +245,7 @@ namespace MCPForUnity.Editor.Services
         private static async Task AutoStartAsync()
         {
             int generation = _connectGeneration;
+            SessionState.SetString(DestinationKey, HttpEndpointUtility.ConnectionIdentity());
             SessionState.SetBool(ConnectPendingKey, true);
             try
             {
@@ -409,6 +413,7 @@ namespace MCPForUnity.Editor.Services
         private static bool IsConnectContextCurrent(int generation) =>
             generation == _connectGeneration
             && SessionState.GetBool(ConnectPendingKey, false)
+            && SessionState.GetString(DestinationKey, string.Empty) == HttpEndpointUtility.ConnectionIdentity()
             && EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false)
             && EditorConfigurationCache.Instance.UseHttpTransport;
 

@@ -22,12 +22,16 @@ namespace MCPForUnityTests.Editor.Services
         private bool _resume;
         private string _resumeStatus;
         private bool _connectPending;
+        private string _resumeIdentity,
+            _startIdentity;
 
         [SetUp]
         public void SetUp()
         {
             foreach (string key in new[] { EditorPrefKeys.HttpTransportScope, EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl })
                 _preferences[key] = (EditorPrefs.HasKey(key), EditorPrefs.GetString(key));
+            _resumeIdentity = SessionState.GetString(HttpBridgeReloadHandler.DestinationKey, "");
+            _startIdentity = SessionState.GetString(HttpAutoStartHandler.DestinationKey, "");
             _resume = HttpBridgeReloadHandler.IsResumePending;
             _resumeStatus = HttpBridgeReloadHandler.ResumeStatus;
             _connectPending = SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false);
@@ -62,6 +66,8 @@ namespace MCPForUnityTests.Editor.Services
                     EditorPrefs.DeleteKey(pref.Key);
             _preferences.Clear();
             EditorConfigurationCache.Instance.Refresh();
+            SessionState.SetString(HttpBridgeReloadHandler.DestinationKey, _resumeIdentity);
+            SessionState.SetString(HttpAutoStartHandler.DestinationKey, _startIdentity);
             SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, _resume);
             SessionState.SetString(HttpBridgeReloadHandler.ResumeStatusSessionKey, _resumeStatus);
             SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, _connectPending);
@@ -336,9 +342,23 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsNull(_http.State.Error, "The fake models cleanup that erases the client's error.");
             var bridge = new BridgeControlService();
             Assert.AreEqual(_http.StartFailure, bridge.VerifyAsync().Result.Message);
-            SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
             HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero }, () => false).GetAwaiter().GetResult();
             StringAssert.Contains(_http.StartFailure, HttpBridgeReloadHandler.ResumeStatus);
+        }
+
+        [Test]
+        public void DestinationIsBoundBeforeReloadEvenIfUrlChangesWithoutAnEvent()
+        {
+            EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:17001");
+            EditorConfigurationCache.Instance.Refresh();
+            _manager.StartAsync(TransportMode.Http).GetAwaiter().GetResult();
+            HttpBridgeReloadHandler.OnBeforeAssemblyReloadCore(_manager);
+            Assert.IsTrue(HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://localhost:17002");
+            Assert.IsFalse(HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
+            Assert.IsFalse(HttpBridgeReloadHandler.IsResumePending);
         }
 
         private sealed class ControlledClient : IMcpTransportClient

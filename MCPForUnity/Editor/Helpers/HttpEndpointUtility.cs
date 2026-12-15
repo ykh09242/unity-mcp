@@ -247,6 +247,13 @@ namespace MCPForUnity.Editor.Helpers
         /// Returns the normalized base URL for the currently active HTTP scope.
         /// If the scope is "remote", returns the remote URL; otherwise returns the local URL.
         /// </summary>
+        internal static string ConnectionIdentity()
+        {
+            bool remote = IsRemoteScope();
+            var url = remote ? GetRemoteBaseUrl() : GetLocalBaseUrl();
+            return UnityEngine.Hash128.Compute((remote ? "remote:" : "local:") + url).ToString();
+        }
+
         public static string GetBaseUrl()
         {
             return IsRemoteScope() ? GetRemoteBaseUrl() : GetLocalBaseUrl();
