@@ -561,7 +561,14 @@ async def wait_for_operation(
                 or response["data"]["phase"] in {"terminal", "unknown", "recovery_required"}
             ):
                 return response
-            marker["last_observation"] = response["data"].copy()
+            # An outer deadline or a later transport failure can outlive this
+            # poll's response reservation. Only keep bounded status facts there.
+            marker["last_observation"] = {
+                key: value
+                for key in ("kind", "job_id", "phase", "terminal", "job_status", "wait_status")
+                if isinstance((value := response["data"].get(key)), bool)
+                or (isinstance(value, str) and len(value) <= 256)
+            }
             remaining = deadline - loop.time()
             if remaining > 0:
                 await asyncio.sleep(min(POLL_INTERVAL, remaining))

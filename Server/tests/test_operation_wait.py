@@ -8,6 +8,59 @@ import pytest
 from services.tools import wait_for_operation as wait_module
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["timeout", "disconnect", "success"])
+async def test_diagnostic_does_not_retain_uncharged_poll_body(monkeypatch, mode):
+    from models.response_limits import response_owner, ResponseOwner
+
+    monkeypatch.setattr(
+        wait_module,
+        "capture_target",
+        AsyncMock(return_value=SimpleNamespace(instance="ed", generation="one")),
+    )
+    monkeypatch.setattr(wait_module, "POLL_INTERVAL", 0)
+    ledger = {"reservation": True}
+    owner = ResponseOwner()
+    token = response_owner.set(owner)
+    calls = 0
+
+    async def fetch(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            response_owner.get().entries.append((ledger, "reservation"))
+            return {
+                "success": True,
+                "data": {"job_id": "job", "status": "running", "blob": "x" * 100000},
+            }
+        if mode == "timeout":
+            raise TimeoutError
+        if mode == "success":
+            return {"success": True, "data": {"job_id": "job", "status": "succeeded"}}
+        return {
+            "success": False,
+            "data": {
+                "reason": "outcome_unknown",
+                "cause": "disconnected",
+                "command": "manage_packages",
+            },
+        }
+
+    monkeypatch.setattr(wait_module, "fetch_status", fetch)
+    try:
+        result = await wait_module.wait_for_operation(AsyncMock(), "package", "job", 1)
+        assert calls == 2
+        assert len(str(result)) < 5000
+        if mode != "success":
+            assert result["data"]["last_observation"]["job_status"] == "running"
+        if mode == "success":
+            assert not ledger
+    finally:
+        owner.release()
+        response_owner.reset(token)
+    assert not ledger
+
+
 @pytest.mark.parametrize(
     "kind,state,phase,terminal",
     [
