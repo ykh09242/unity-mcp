@@ -447,6 +447,23 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
                 }
+                else
+                {
+                    // Failed before exchange: the target still has its preimage and no backup
+                    // exists. Preserve uncertain writes, displaced preimages and replaced stages.
+                    try
+                    {
+                        if (
+                            !File.Exists(backup)
+                            && File.Exists(stage)
+                            && (previous == null ? !File.Exists(path) : File.Exists(path) && ReadText(path, maximum) == previous)
+                            && new FileInfo(stage).Length == bytes.Length
+                            && ReadText(stage, maximum) == text
+                        )
+                            File.Delete(stage);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+                }
             }
         }
 

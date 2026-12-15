@@ -699,6 +699,27 @@ namespace MCPForUnityTests.Editor.AssetGen
             }
         }
 
+        [Test]
+        public void RepeatedLockedCancellationReclaimsUnpublishedStages()
+        {
+            if (UnityEngine.Application.platform != UnityEngine.RuntimePlatform.WindowsEditor)
+                Assert.Ignore("Requires Windows replacement sharing semantics.");
+            var job = Start();
+            Pump(job.JobId, 2);
+            var path = Path.Combine(root, job.JobId + ".json");
+            var initial = File.ReadAllBytes(path);
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                for (int i = 0; i < 10; i++)
+                    Assert.IsFalse(AssetGenJobManager.Cancel(job.JobId));
+            }
+            CollectionAssert.AreEqual(initial, File.ReadAllBytes(path));
+            Assert.IsTrue(AssetGenJobManager.Cancel(job.JobId));
+            Restart();
+            Assert.AreEqual(AssetGenJobState.Canceled, AssetGenJobManager.GetJob(job.JobId).State);
+            Assert.IsEmpty(Directory.GetFiles(root, ".journal-*.tmp*"));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void FailedCancellationAtCapacityDoesNotRetireAnEarlierReceipt(bool lockIndex)
