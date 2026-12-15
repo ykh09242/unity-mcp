@@ -289,7 +289,9 @@ class GraphQueries:
         if row is not None:
             PageBudget(max_bytes=MAX_REPLAY_BYTES).require(row)
         if row is None or row["abandoned"] or row["kind"] != kind or row["signature"] != signature:
-            raise InvalidGraphRequest("Cursor belongs to another or released query")
+            raise InvalidGraphRequest(
+                "Cursor belongs to another or released query. Restart from the first page with the same options."
+            )
         if row["revision"] != revision:
             raise RevisionConflict("Graph changed during exploration; start a new query")
         if sequence == row["sequence"] - 1 and row["result"] is not None:
@@ -353,9 +355,15 @@ class GraphQueries:
         limit: int = 100,
         cursor: str | None = None,
         max_depth: int | None = None,
+        commit: str | None = None,
     ) -> dict:
         return self._traverse(
-            node, direction=direction, limit=limit, cursor=cursor, max_depth=max_depth
+            node,
+            direction=direction,
+            limit=limit,
+            cursor=cursor,
+            max_depth=max_depth,
+            commit=commit,
         )
 
     def path(
@@ -390,7 +398,10 @@ class GraphQueries:
         cursor: str | None = None,
         max_depth: int | None = None,
         objects: dict | None = None,
+        commit: str | None = None,
     ) -> dict:
+        from services.reference_graph.commit_evidence import MAX_ASSETS
+
         self._page_size(limit)
         if not isinstance(node, str) or not node or direction not in {"incoming", "outgoing"}:
             raise InvalidGraphRequest("Use a node and incoming/outgoing direction")
@@ -425,6 +436,11 @@ class GraphQueries:
                     "direction": direction,
                     "limit": limit,
                     "max_depth": max_depth,
+                    **(
+                        {"commit": commit, "commit_asset_limit": MAX_ASSETS}
+                        if commit is not None
+                        else {}
+                    ),
                     **(objects or {}),
                 },
                 cursor,
@@ -502,6 +518,7 @@ class GraphQueries:
                 retain_evidence(edge)
             edges, budget = [], limit * 2
             page_budget, full = PageBudget(), False
+            commit_assets = {node} if commit is not None else None
             examined = 0
             coarse = prior.get("asset_only_evidence_seen", False)
             route_node = job["last"] or (start if goal == start else "")
@@ -546,6 +563,13 @@ class GraphQueries:
                         last_edge = row["id"]
                         continue
                     if target is None:
+                        if commit_assets is not None:
+                            # Stop before advancing the cursor or enqueuing this edge.
+                            endpoints = {row["owner"], row["target"]}
+                            if len(commit_assets | endpoints) > MAX_ASSETS:
+                                full = True
+                                break
+                            commit_assets.update(endpoints)
                         if not page_budget.admit(row):
                             full = True
                             break
@@ -897,7 +921,7 @@ class GraphQueries:
  UNION SELECT id FROM graph_snapshot_edges WHERE snapshot=? AND id>?
  ORDER BY id LIMIT ?)
  SELECT ids.id,a.rowid AS old_row,b.rowid AS new_row,
- a.payload AS previous,b.payload AS current FROM ids
+                   a.payload AS previous, CASE WHEN a.payload IS b.payload THEN NULL ELSE b.payload END AS current FROM ids
  LEFT JOIN graph_snapshot_edges a ON a.snapshot=? AND a.id=ids.id
  LEFT JOIN graph_snapshot_edges b ON b.snapshot=? AND b.id=ids.id
  ORDER BY ids.id""",
@@ -912,9 +936,15 @@ class GraphQueries:
                 compared += 1
                 anchor = row
                 previous = json.loads(row["previous"]) if row["previous"] else None
+                # Equal non-null payloads are projected once. A missing row means a real deletion.
+                identical = (
+                    row["old_row"] is not None
+                    and row["new_row"] is not None
+                    and row["current"] is None
+                )
                 current = (
                     previous
-                    if row["previous"] == row["current"]
+                    if identical
                     else json.loads(row["current"])
                     if row["current"]
                     else None
@@ -969,7 +999,7 @@ class GraphQueries:
                             )
                     if keyed:
                         continue
-                if row["previous"] != row["current"]:
+                if not identical:
                     changes.append(
                         {
                             "id": row["id"],

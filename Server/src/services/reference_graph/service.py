@@ -1594,6 +1594,7 @@ class ReferenceGraphService:
             }
             if action == "impact" and "commit" in options:
                 arguments["direction"] = "outgoing"
+                arguments["commit"] = options["commit"]
             if action == "explain":
                 data = await drained_thread(queries.explain, options["id"])
             elif action == "release_query":

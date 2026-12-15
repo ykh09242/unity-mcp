@@ -697,3 +697,47 @@ def test_object_path_authenticates_cursor_before_building_indexes(graph, monkeyp
             assert not calls
             queries.path(node, node, node_file_id="1", target_file_id="2")
             assert len(calls) == 1
+
+
+@pytest.mark.parametrize("count", [15, 16, 32])
+def test_committed_impact_bounds_endpoints_before_advancing(graph, count):
+    from services.reference_graph.commit_evidence import page_nodes
+    from services.reference_graph.store import InvalidGraphRequest
+
+    store, queries = graph
+    nodes = [f"asset:{i:032x}" for i in range(count * 2 + 1)]
+    publish(store, nodes[0], nodes[1 : count + 1])
+    for i in range(1, count + 1):
+        publish(store, nodes[i], [nodes[count + i]])
+    opts = dict(node=nodes[0], direction="outgoing", limit=16, commit="a" * 40)
+    seen = []
+    cursor = None
+    for _ in range(12):
+        page = queries.impact(**opts, cursor=cursor)
+        assert len(page_nodes(page)) <= 32
+        if cursor:
+            assert queries.impact(**opts, cursor=cursor) == page
+        seen.extend(e["target"] for e in page["edges"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+        with pytest.raises(InvalidGraphRequest):
+            queries.impact(**{**opts, "commit": "b" * 40}, cursor=cursor)
+    assert cursor is None and sorted(seen) == nodes[1:]
+
+
+def test_unchanged_large_evidence_is_charged_once_before_compare(graph, monkeypatch):
+    from services.reference_graph import response_budget
+
+    store, queries = graph
+    store.put_declaration("a", "root", Edge("a", "manual", evidence="x" * 4500), expected_version=0)
+    store.put_declaration("b", "root", Edge("b", "manual", evidence="before"), expected_version=0)
+    before = snapshot(queries)
+    store.put_declaration("b", "root", Edge("b", "manual", evidence="after"), expected_version=1)
+    after = snapshot(queries)
+    monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+    queries = GraphQueries(GraphStore(store.path, store.scope))
+    first = queries.diff(before, after, limit=1)
+    assert not first["changes"] and first["compared"] == 1
+    second = queries.diff(before, after, limit=1, cursor=first["next_cursor"])
+    assert [r["id"] for r in second["changes"]] == ["declared:b"]
