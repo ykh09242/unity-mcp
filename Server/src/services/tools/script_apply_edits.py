@@ -769,8 +769,8 @@ def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:
 
     Returns (name_without_extension, directory_for_editor_containment).
     """
-    n = (name or "").strip().replace("\\", "/")
-    p = (path or "").strip().replace("\\", "/")
+    n = (name or "").replace("\\", "/")
+    p = (path or "").replace("\\", "/")
     if "/" in n:
         return _split_uri(n, mutation=True)
     if not n and p.lower().endswith(".cs"):
@@ -827,6 +827,8 @@ def _prepared_handoff(
         original, candidate = data["original_contents"], data["new_contents"]
         if not isinstance(original, str) or not isinstance(candidate, str):
             raise ValueError("Complete original and proposed contents are required")
+        if "\x00" in original or "\x00" in candidate:
+            raise ValueError("Script preparation must contain NUL-free text")
         original_bytes = original.encode("utf-8")
         original_sha = hashlib.sha256(original_bytes).hexdigest()
         candidate_bytes = candidate.encode("utf-8")

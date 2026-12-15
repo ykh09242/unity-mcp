@@ -60,7 +60,7 @@ def normalize_script_edits(
 
     def _unwrap_and_alias(edit: dict[str, Any]) -> dict[str, Any]:
         # Unwrap single-key wrappers like {"replace_method": {...}}
-        for wrapper_key in (
+        wrappers = (
             "replace_method",
             "insert_method",
             "delete_method",
@@ -69,12 +69,19 @@ def normalize_script_edits(
             "anchor_insert",
             "anchor_replace",
             "anchor_delete",
-        ):
-            if wrapper_key in edit and isinstance(edit[wrapper_key], dict):
-                inner = dict(edit[wrapper_key])
-                inner["op"] = wrapper_key
-                edit = inner
-                break
+        )
+        for wrapper_key in wrappers:
+            if wrapper_key not in edit:
+                continue
+            if len(edit) != 1 or not isinstance(edit[wrapper_key], dict):
+                raise ValueError(
+                    "A wrapped edit must contain exactly one operation and no sibling fields."
+                )
+            inner = dict(edit[wrapper_key])
+            if any(key in inner for key in (*wrappers, "op", "operation", "type", "mode")):
+                raise ValueError("Nested operations are not valid in wrapped edits.")
+            edit = {**inner, "op": wrapper_key}
+            break
 
         e = dict(edit)
         op = (
@@ -90,10 +97,16 @@ def normalize_script_edits(
             e.pop(alias, None)
 
         # Common field aliases
-        if "class_name" in e and "className" not in e:
-            e["className"] = e.pop("class_name")
-        if "class" in e and "className" not in e:
-            e["className"] = e.pop("class")
+        names = [e.pop(key) for key in ("className", "class_name", "class") if key in e]
+        if names:
+            if any(
+                not isinstance(value, str) or not value.strip() or value != names[0]
+                for value in names
+            ):
+                raise ValueError(
+                    "Provide one nonblank className or omit it to use the script name."
+                )
+            e["className"] = names[0]
         if "method_name" in e and "methodName" not in e:
             e["methodName"] = e.pop("method_name")
         # Some clients use a generic 'target' for method name
@@ -174,7 +187,7 @@ def normalize_script_edits(
             "delete_method",
             "insert_method",
         ):
-            if not e.get("className"):
+            if "className" not in e:
                 e["className"] = name
             if namespace and e.get("namespace") is None:
                 e["namespace"] = namespace

@@ -5,8 +5,14 @@ from posixpath import splitext
 import re
 
 
+def validate_script_locator(value: str) -> None:
+    if re.search(r"[\x00-\x1f\x7f-\x9f]", value):
+        raise ValueError("Script locators must not contain control characters.")
+
+
 def script_name_from_filename(filename: str) -> str:
     """Return the script name, refusing extensions that would change its identity."""
+    validate_script_locator(filename)
     name, extension = splitext(filename)
     if extension and extension.lower() != ".cs":
         raise ValueError("Script paths must use a .cs suffix or be extensionless.")
@@ -15,6 +21,9 @@ def script_name_from_filename(filename: str) -> str:
 
 def script_directory_parameter(directory: str) -> str:
     """Distinguish an explicit directory from the Editor's legacy full-file form."""
+    validate_script_locator(directory)
+    if any(part != part.strip() for part in directory.replace("\\", "/").split("/")):
+        raise ValueError("Script directory segments cannot begin or end with whitespace.")
     return directory + "/" if directory.lower().endswith(".cs") else directory
 
 
@@ -25,6 +34,8 @@ def legacy_script_filename(filename: str, name: str) -> bool:
 
 def script_source_candidates(name: str, directory: str) -> tuple[str, ...]:
     """Preserve the historical full-file spelling until the Editor resolves it."""
+    validate_script_locator(directory)
+    validate_script_locator(name)
     base = directory.replace("\\", "/")
     if not base:
         base = "Assets/Scripts"

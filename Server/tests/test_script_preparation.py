@@ -1026,3 +1026,20 @@ async def test_ordered_anchor_empty_replacement_respects_native_base64_precedenc
         assert reader.await_count == 1
         assert reader.await_args.args[3]["action"] == "preview_script_buffer"
     writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["original", "candidate"])
+async def test_older_peer_cannot_supply_nul_in_verified_handoff(wire, field):
+    reader, writer = wire
+    reader.return_value = prepared(**{field: "class Foo { /* X\0Y */ }\n"})
+    result = await tools.script_apply_edits(
+        AsyncMock(),
+        "Foo",
+        "Assets",
+        [{"op": "insert_method", "replacement": "void M() {}"}],
+        {"preview": True},
+    )
+    assert result["success"] is False
+    assert "new_contents" not in result.get("data", {})
+    writer.assert_not_awaited()

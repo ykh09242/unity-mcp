@@ -411,6 +411,29 @@ namespace MCPForUnityTests.Editor.Tools
             });
         }
 
+        [TestCase("// peer\n")]
+        [TestCase("// \0\n")]
+        public void PreparedStageMustStillMatchApprovedBytes(string suffix)
+        {
+            WithProbe(probe =>
+            {
+                var preview = probe.Stage(probe.Snapshot(), Original, Replacement(), true);
+                File.WriteAllText(probe.FullPath + ".meta", "unchanged");
+                probe.CommitStage = stage =>
+                {
+                    if (stage == "before_replace")
+                        File.AppendAllText(Directory.GetFiles(Path.GetDirectoryName(probe.FullPath), "*.prepared.tmp")[0], suffix);
+                };
+                var result = probe.Apply(preview);
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                Assert.That(result.ToString(), Does.Contain("candidate_mismatch"));
+                CollectionAssert.AreEqual(Bytes(Original, false), File.ReadAllBytes(probe.FullPath));
+                Assert.AreEqual("unchanged", File.ReadAllText(probe.FullPath + ".meta"));
+                Assert.AreEqual(0, probe.RefreshCount);
+                Assert.AreEqual(0, probe.ReplaceCount);
+            });
+        }
+
         [Test]
         public void RefreshFailureRetainsKnownCommitWithoutRollback()
         {

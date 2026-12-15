@@ -610,3 +610,50 @@ async def test_native_script_rejection_preserves_data_shape(
         assert reads == ["preview_edit"]
         writer.assert_awaited_once()
         assert writer.call_args.args[3]["action"] == "edit"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"className": False},
+        {"class_name": 0},
+        {"class": []},
+        {"className": None},
+        {"className": ""},
+        {"class_name": "  "},
+        {"className": "Foo", "class": "Bar"},
+    ],
+)
+@pytest.mark.parametrize("wrapped", [True, False])
+async def test_explicit_class_is_validated_before_defaults(script_transport, selector, wrapped):
+    edit = {"delete_class": selector} if wrapped else {"op": "delete_class", **selector}
+    response = await script_edits.script_apply_edits(AsyncMock(), "Foo", "Assets", [edit])
+    assert not response["success"]
+    for send in script_transport:
+        send.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["Assets/Nest ", "Assets/Nest\u00a0", "Assets/Nest /Child"])
+def test_locator_does_not_trim_directory_to_neighbor(path):
+    with pytest.raises(ValueError):
+        script_edits._normalize_script_locator("Foo", path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outer",
+    [
+        {"className": "Bar"},
+        {"class_name": False},
+        {"delete_method": {"methodName": "M"}},
+        {"delete_class": {"delete_class": {"className": "Bar"}}},
+    ],
+)
+async def test_wrapped_edit_cannot_discard_an_outer_selector(script_transport, outer):
+    response = await script_edits.script_apply_edits(
+        AsyncMock(), "Foo", "Assets", [{"delete_class": {}, **outer}]
+    )
+    assert not response["success"]
+    for send in script_transport:
+        send.assert_not_called()

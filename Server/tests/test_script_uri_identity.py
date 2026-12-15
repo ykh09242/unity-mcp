@@ -137,7 +137,14 @@ def test_script_locator_refuses_traversal_and_rerooted_directories(uri):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "uri", ["Assets/Scripts/../../Foo.cs", "Assets/Editor/../../ProjectSettings/Foo.cs"]
+    "uri",
+    [
+        "Assets/Scripts/../../Foo.cs",
+        "Assets/Editor/../../ProjectSettings/Foo.cs",
+        "file:///C:/Game/Assets/Nest\t/Foo.cs",
+        "file:///C:/Game/Assets/Ne%09st/Foo.cs",
+        "file:///C:/Game/Assets/Ne\r\nst/Foo.cs",
+    ],
 )
 @pytest.mark.parametrize(
     "entrypoint", ["apply_text_edits", "get_sha", "delete_script", "validate_script"]
@@ -341,3 +348,24 @@ def test_native_absolute_receipt_preserves_host_root_and_child_identity(
 
     result = observed_script_path("Foo", directory, {"data": {"path": observed}})
     assert result == (observed if matches else None)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "mcpforunity://path-v2/Assets/Nest%C2%A0/Foo.cs",
+        "Assets/Nest /Foo.cs",
+        "file:///C:/Game/Assets/Nest%20/Foo.cs",
+    ],
+)
+def test_paths_cannot_collapse_onto_another_directory(uri):
+    with pytest.raises(ValueError):
+        scripts._split_uri(uri, mutation=True)
+
+
+def test_literal_control_escape_in_a_directory_is_not_a_decoded_control():
+    assert (
+        scripts._split_uri("Assets/Data%09A/Foo.cs", mutation=True)
+        == scripts._split_uri("mcpforunity://path-v2/Assets/Data%2509A/Foo.cs", mutation=True)
+        == ("Foo", "Assets/Data%09A")
+    )

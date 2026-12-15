@@ -98,7 +98,9 @@ namespace MCPForUnity.Editor.Tools
             relPathSafe = null;
             try
             {
-                string rel = string.IsNullOrWhiteSpace(relDir) ? "Scripts" : relDir.Trim();
+                string rel = string.IsNullOrEmpty(relDir) ? "Scripts" : relDir;
+                if (rel.Replace('\\', '/').Split('/').Any(part => part.Trim() != part))
+                    return false;
                 // Strip the terminal directory separator without turning a drive or UNC root into a relative path.
                 if (!Path.IsPathRooted(rel))
                     rel = rel.TrimEnd('/', '\\');
@@ -485,8 +487,15 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        private static void RequireWritableText(string contents)
+        {
+            if (contents?.IndexOf('\0') >= 0)
+                throw new ArgumentException("Script buffers must be NUL-free UTF-8.");
+        }
+
         private static void WriteScriptFile(string fullPath, string contents, bool overwrite, string expectedDigest = null)
         {
+            RequireWritableText(contents);
             byte[] bytes = StrictFileUtf8.GetBytes(contents ?? string.Empty);
             if (overwrite)
             {
@@ -1064,6 +1073,8 @@ namespace MCPForUnity.Editor.Tools
 
         private static object ScriptPreviewResponse(string fullPath, string relativePath, string original, string candidate, int preparedCount)
         {
+            if (original.IndexOf('\0') >= 0 || candidate.IndexOf('\0') >= 0)
+                return new ErrorResponse("invalid_script_contents", new { message = "Script buffers must be NUL-free UTF-8." });
             long textBytes = (long)StrictFileUtf8.GetByteCount(original) + StrictFileUtf8.GetByteCount(candidate);
             if (textBytes > MaxPreviewTextBytes)
                 return new ErrorResponse(
@@ -1135,6 +1146,7 @@ namespace MCPForUnity.Editor.Tools
 
         private static byte[] OrderedBytes(string text, bool bom)
         {
+            RequireWritableText(text);
             int count = StrictFileUtf8.GetByteCount(text);
             if (count > MaxPreviewTextBytes - (bom ? 3 : 0))
                 throw new ArgumentException("Ordered script buffer exceeds the byte limit.");
@@ -1439,6 +1451,8 @@ namespace MCPForUnity.Editor.Tools
                     return OrderedRefusal("stale_file", "Original raw bytes changed at final comparison.");
                 fullPath = AssetPathUtility.GetFullAssetPath(relativePath);
                 _preparedCommitStageForTests?.Invoke("before_replace");
+                if (AtomicAssetFile.DigestFile(tempPath) != expectedRaw)
+                    return OrderedRefusal("candidate_mismatch", "Staged bytes no longer match the approved candidate.");
                 attempted = true;
                 File.Replace(tempPath, fullPath, backupPath);
                 committed = true;
@@ -2308,6 +2322,8 @@ namespace MCPForUnity.Editor.Tools
                 )
                 {
                     var value = edit[field];
+                    if (field == "className" && value != null && (value.Type != JTokenType.String || string.IsNullOrWhiteSpace(value.Value<string>())))
+                        return new ErrorResponse("invalid_edit", "An explicit className must be a nonempty string.");
                     if (value != null && value.Type != JTokenType.Null && value.Type != JTokenType.String)
                         return new ErrorResponse("invalid_edit", $"Structured edit '{field}' must be a string.");
                     if (value?.Type == JTokenType.String)
@@ -2697,6 +2713,8 @@ namespace MCPForUnity.Editor.Tools
                                 )
                                     return new ErrorResponse($"insert_method(after) failed to locate anchor method: {whyAfter}");
                                 int insAt = position == "after" ? aStart + aLen : aStart;
+                                if (position == "before" && DeclarationCrossesDirective(working, ActiveBuffer(), aStart, aLen))
+                                    return DirectiveBoundaryError();
                                 if (position == "before")
                                     insAt = BeforeMethodTrivia(working, clsStart, insAt);
                                 string text = FormatMethodInsertion(working, clsStart, clsLen, ref insAt, snippet);
@@ -3754,7 +3772,14 @@ namespace MCPForUnity.Editor.Tools
             {
                 while (end > first && char.IsWhiteSpace(code[end - 1]))
                     end--;
-                return end == first ? incoming : code[end - 1] == ']' && BeforeClassAttributes(code, end) < end;
+                if (end == first)
+                    return incoming;
+                if (code[end - 1] == ']')
+                    return BeforeClassAttributes(code, end) < end;
+                // Only a complete sibling or the start of a new scope safely
+                // separates a declaration from a conditional prefix (including
+                // split modifiers, qualified return types and alias qualifiers).
+                return code[end - 1] is not (';' or '{' or '}');
             }
         }
 

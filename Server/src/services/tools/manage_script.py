@@ -21,6 +21,7 @@ from utils.script_paths import (
     observed_script_path,
     script_source_candidates,
     split_script_path,
+    validate_script_locator,
     script_directory_parameter,
     script_name_from_filename,
 )
@@ -198,6 +199,7 @@ def _lsp_position_to_line_col(lines: list[str], position: dict[str, int]) -> tup
 
 def _split_uri(uri: str, *, mutation: bool = False) -> tuple[str, str]:
     """Preserve file identity until the selected Editor checks its Assets root."""
+    validate_script_locator(uri)
     raw_path: str
     if uri.startswith("mcpforunity://path-v2/"):
         raw_path = uri[len("mcpforunity://path-v2/") :]
@@ -211,7 +213,9 @@ def _split_uri(uri: str, *, mutation: bool = False) -> tuple[str, str]:
         parsed = urlparse(uri)
         if parsed.query or parsed.fragment:
             raise ValueError("Script file URIs must not contain a query or fragment.")
-        host = (parsed.netloc or "").strip()
+        host = parsed.netloc or ""
+        if host != host.strip():
+            raise ValueError("Invalid script file URI host.")
         p = parsed.path or ""
         # UNC: file://server/share/... -> //server/share/...
         if host and host.lower() != "localhost":
@@ -224,6 +228,7 @@ def _split_uri(uri: str, *, mutation: bool = False) -> tuple[str, str]:
     explicit_uri = uri.startswith(("mcpforunity://path/", "mcpforunity://path-v2/", "file://"))
     decoded = unquote(raw_path, errors="strict" if explicit_uri else "replace").replace("\\", "/")
     if explicit_uri:
+        validate_script_locator(decoded)
         if re.search(r"%(?:2f|5c)", raw_path, re.IGNORECASE):
             raise ValueError(
                 "Ambiguous encoded separator. Use the raw Assets path or escape literal percent signs."
@@ -732,7 +737,11 @@ async def create_script(
     raw_path = (path or "").replace("\\", "/")
     norm_path = posixpath.normpath(raw_path)
     name = posixpath.splitext(posixpath.basename(norm_path))[0]
-    directory = script_directory_parameter(posixpath.dirname(norm_path))
+    try:
+        validate_script_locator(raw_path)
+        directory = script_directory_parameter(posixpath.dirname(norm_path))
+    except ValueError as exc:
+        return {"success": False, "code": "bad_path", "message": str(exc)}
     if not directory or directory.split("/")[0].lower() != "assets":
         return {
             "success": False,

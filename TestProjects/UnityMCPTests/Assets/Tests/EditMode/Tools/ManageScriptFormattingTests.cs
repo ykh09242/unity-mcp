@@ -500,5 +500,138 @@ namespace MCPForUnityTests.Editor.Tools
         {
             return File.ReadAllText(_path);
         }
+
+        [TestCase("")]
+        [TestCase("\u00a0")]
+        [TestCase(" ")]
+        public void DirectoryWhitespaceCannotSelectNeighbor(string suffix)
+        {
+            string original = "public class FormattingProbe {}\n";
+            Write(original);
+            foreach (string action in new[] { "read", "preview_script_buffer" })
+            {
+                var reply = JObject.FromObject(
+                    ManageScript.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = action,
+                            ["name"] = "FormattingProbe",
+                            ["path"] = _folder + suffix,
+                        }
+                    )
+                );
+                Assert.AreEqual(suffix == "", reply.Value<bool>("success"), reply.ToString());
+            }
+            if (suffix != "")
+            {
+                var reply = JObject.FromObject(
+                    ManageScript.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "delete",
+                            ["name"] = "FormattingProbe",
+                            ["path"] = _folder + suffix,
+                        }
+                    )
+                );
+                Assert.IsFalse(reply.Value<bool>("success"));
+            }
+            Assert.AreEqual(original, Read());
+        }
+
+        [TestCase("#define FEATURE\n", false)]
+        [TestCase("#undef FEATURE\n", false)]
+        [TestCase("", true)]
+        [TestCase("#undef FEATURE\n", false, true)]
+        [TestCase("#define FEATURE\n", false, true)]
+        [TestCase("", true, false, "preview_edit")]
+        [TestCase("#undef FEATURE\n", false, true, "edit", true)]
+        [TestCase("#define FEATURE\n", false, true, "edit", true)]
+        public void BeforeMethodNeverSplitsConditionalAttributesOrPublishesNul(
+            string define,
+            bool nul,
+            bool modifier = false,
+            string action = "edit",
+            bool qualified = false
+        )
+        {
+            string source =
+                define
+                + "public class FormattingProbe\n{\n"
+                + (nul ? "" : "#if FEATURE\n[System.Obsolete]\n" + (modifier ? "public\n" : "") + "#endif\n")
+                + (modifier ? "" : "  public ")
+                + "void Anchor() { }\n}\n";
+            if (qualified)
+                source = source.Replace("public\n#endif\nvoid Anchor() { }", "public global::\n#endif\nSystem.Int32 Anchor() => 1;");
+            Write(source);
+            var edit = new JObject
+            {
+                ["op"] = "insert_method",
+                ["className"] = "FormattingProbe",
+                ["position"] = "before",
+                ["beforeMethodName"] = "Anchor",
+                ["replacement"] = nul ? "public void Added() { /* X\0Y */ }" : "public void Added() { }",
+            };
+            var reply = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = action,
+                        ["name"] = "FormattingProbe",
+                        ["path"] = _folder,
+                        ["edits"] = new JArray(edit),
+                        ["options"] = new JObject { ["refresh"] = "deferred", ["validate"] = "basic" },
+                    }
+                )
+            );
+            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+            Assert.AreEqual(source, Read());
+            var read = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "preview_script_buffer",
+                        ["name"] = "FormattingProbe",
+                        ["path"] = _folder,
+                    }
+                )
+            );
+            Assert.IsTrue(read.Value<bool>("success"), read.ToString());
+        }
+
+        [Test]
+        public void TextPreviewRejectsNulWithoutPublishing()
+        {
+            const string source = "public class FormattingProbe {}\n";
+            Write(source);
+            using var sha = SHA256.Create();
+            var reply = JObject.FromObject(
+                ManageScript.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "preview_text_edits",
+                        ["precondition_sha256"] = BitConverter
+                            .ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(source)))
+                            .Replace("-", string.Empty)
+                            .ToLowerInvariant(),
+                        ["name"] = "FormattingProbe",
+                        ["path"] = _folder,
+                        ["edits"] = new JArray(
+                            new JObject
+                            {
+                                ["startLine"] = 1,
+                                ["startCol"] = 1,
+                                ["endLine"] = 1,
+                                ["endCol"] = 1,
+                                ["newText"] = "/*\0*/",
+                            }
+                        ),
+                        ["options"] = new JObject { ["validate"] = "basic" },
+                    }
+                )
+            );
+            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+            StringAssert.Contains("invalid_script_contents", reply.ToString());
+        }
     }
 }
