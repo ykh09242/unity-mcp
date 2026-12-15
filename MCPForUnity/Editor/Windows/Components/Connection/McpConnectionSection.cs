@@ -93,6 +93,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private PendingLaunchState pendingLaunch;
         private bool localProbeHasResult;
         private int consecutiveServerDownPolls;
+        private Func<bool> editorBusyOverride = null;
+        private bool EditorBusy => editorBusyOverride?.Invoke() ?? (EditorApplication.isCompiling || EditorApplication.isUpdating);
         private (IBridgeControlService bridge, TransportManager manager, TransportState state, IServerManagementService server, bool running) probeOwner;
         private bool awaitingFreshProbe;
 
@@ -465,7 +467,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             // Detect orphaned session: if HTTP Local session thinks it's running but the server is gone,
             // automatically end the session to keep UI in sync with reality.
-            bool editorBusy = EditorApplication.isCompiling || EditorApplication.isUpdating;
+            bool editorBusy = EditorBusy;
             if (
                 ShouldEndOrphanedSession(showLocalServerControls, isRunning, connectionToggleInProgress, editorBusy, consecutiveServerDownPolls)
                 && ProbeOwnerCurrent()
@@ -923,9 +925,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 McpLog.Debug($"Local HTTP probe failed: {HttpEndpointUtility.RedactUrls(localProbe.Exception.GetBaseException().Message)}");
             localProbe = null;
             consecutiveServerDownPolls =
-                sampled && lastLocalServerState == LocalHttpServerState.Unavailable && !EditorApplication.isCompiling && !EditorApplication.isUpdating
-                    ? consecutiveServerDownPolls + 1
-                    : 0;
+                sampled && lastLocalServerState == LocalHttpServerState.Unavailable && !EditorBusy ? consecutiveServerDownPolls + 1 : 0;
         }
 
         private void SetConnectionBlocker(string reason, VisualElement target)

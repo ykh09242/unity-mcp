@@ -573,6 +573,10 @@ namespace MCPForUnityTests.Editor.Windows
         public IEnumerator LocalProbe_DelayedEndpointChangeSharesWorkAndCountsOnlyFreshFailures()
         {
             var section = CreateSection();
+            // Script import from a preceding test can keep the host busy until
+            // the whole run finishes. Exercise both states on this section only.
+            bool busy = true;
+            Set(section, "editorBusyOverride", new Func<bool>(() => busy));
             UseHttp("local");
             var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
             Get<EnumField>(section, "transportDropdown").SetValueWithoutNotify((Enum)Enum.Parse(protocol, "HTTPLocal"));
@@ -606,21 +610,18 @@ namespace MCPForUnityTests.Editor.Windows
             yield return Complete(launch);
             Assert.AreEqual(0, bridge.StartCalls, "The late old endpoint must not connect or enable Stop Server.");
             Assert.AreEqual(LocalHttpServerState.Unavailable, Get<LocalHttpServerState>(section, "lastLocalServerState"));
-            for (int failure = 1; failure <= 3; failure++)
+            for (int failure = 0; failure <= 3; failure++)
             {
-                Assert.AreEqual(failure + 1, probes.Count);
+                busy = failure == 0;
+                Assert.AreEqual(failure + 2, probes.Count);
                 var sample = Get<Task<LocalHttpServerState>>(section, "localProbe");
                 Assert.IsNotNull(sample);
                 // Advancing the endpoint's task can queue the outer probe continuation.
                 // Keep the poll cadence under fixture control while waiting for that sample.
                 Set(section, "lastLocalServerRunningPollTime", double.PositiveInfinity);
-                probes[failure].SetResult((false, null));
+                probes[failure + 1].SetResult((false, null));
                 yield return Complete(sample);
                 Assert.AreEqual(LocalHttpServerState.Unavailable, sample.Result);
-                double idleDeadline = EditorApplication.timeSinceStartup + 3;
-                while ((EditorApplication.isCompiling || EditorApplication.isUpdating) && EditorApplication.timeSinceStartup < idleDeadline)
-                    yield return null;
-                Assert.IsFalse(EditorApplication.isCompiling || EditorApplication.isUpdating, "The Editor must be idle to count an outage sample.");
 
                 section.UpdateConnectionStatus();
                 if (failure < 3)
