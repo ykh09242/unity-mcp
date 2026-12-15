@@ -348,6 +348,8 @@ def render_html(
                         raise HtmlReportError(str(exc)) from exc
                 detail = source.get("report") if isinstance(source, dict) else None
                 body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
+                if case.status == "skipped":
+                    body += f"<p>{_text(case.skip_detail())}</p>"
                 if isinstance(source.get("report_ref"), str) and detail is None:
                     body += f"<p>Retained Editor child report: {_text(source['report_ref'])}</p>"
                     detail = source.get("report_summary")
@@ -365,7 +367,7 @@ def render_html(
                         remaining_detail -= size
                     else:
                         body += "<p>Execution details exceed the HTML budget. Consult the source JSON.</p>"
-                else:
+                elif case.status != "skipped":
                     reason = (
                         case.skip_reason or source.get("client_error") or "Child report unavailable"
                     )

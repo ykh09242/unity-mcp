@@ -89,6 +89,13 @@ class SuiteCase(BaseModel):
     report_ref: str | None = None
     report_summary: RetainedSummary | None = None
     skip_reason: str | None = None
+    client_error: str | None = None
+
+    def skip_detail(self) -> str:
+        reason = (self.skip_reason or "Skipped")[:2048]
+        if self.client_error and self.client_error != self.skip_reason:
+            return reason + "\n" + self.client_error[:2048]
+        return reason
 
     def verify_retained_identity(self, suite_id: str) -> None:
         """Bind a streamed or embedded summary to the native parent and child."""
@@ -432,7 +439,7 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
         _properties(case, properties)
         if entry.status == "skipped":
             counts["skipped"] += 1
-            ElementTree.SubElement(case, "skipped").text = _xml_text(entry.skip_reason or "Skipped")
+            ElementTree.SubElement(case, "skipped").text = _xml_text(entry.skip_detail())
         elif entry.status == "failed":
             counts["failures"] += 1
             ElementTree.SubElement(case, "failure", type="scenario_failed").text = _xml_text(

@@ -496,3 +496,33 @@ def test_retained_omission_count_is_not_native_summary_evidence():
         render_html({**suite, "scenarios": []}, streamed_cases=iter(duplicate))
     with pytest.raises(ValueError):
         junit_xml({**suite, "scenarios": duplicate})
+
+
+def test_skipped_case_error_is_bounded_and_escaped_separately():
+    from cli.utils.play_scenario_reports import junit_xml
+    from xml.etree import ElementTree
+
+    raw = {
+        "suite": {"name": "smoke"},
+        "status": "failed",
+        "client_error": "launch failed",
+        "scenarios": [
+            {
+                "name": "first",
+                "status": "skipped",
+                "skip_reason": "Not started",
+                "client_error": "Changed <exe> & fingerprint" + "x" * 3000 + "omitted-tail-marker",
+            },
+            {"name": "next", "status": "skipped", "skip_reason": "Earlier failure"},
+        ],
+    }
+    html = render_html(raw)
+    assert "Changed &lt;exe&gt; &amp; fingerprint" in html and "omitted-tail-marker" not in html
+    xml = ElementTree.fromstring(junit_xml(raw))
+    skipped = xml.findall(".//skipped")
+    assert len(skipped) == 2 and "Not started" in skipped[0].text
+    assert (
+        "Changed <exe> & fingerprint" in skipped[0].text
+        and "omitted-tail-marker" not in skipped[0].text
+    )
+    assert skipped[1].text == "Earlier failure" and int(xml.attrib["errors"]) == 1
