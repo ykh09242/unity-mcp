@@ -236,6 +236,9 @@ def _record_edges(db, rows):
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='selection_gaps'"
     ).fetchone()
 
+    def endpoint(value):
+        return value if isinstance(value, str) and NODE.fullmatch(value) else ""
+
     for edge in rows:
         identity = edge.get("id")
         if not isinstance(identity, str) or not IDENTIFIER.fullmatch(identity):
@@ -264,14 +267,9 @@ def _record_edges(db, rows):
         ):
             reason = "outside_selected_asset_types"
             if endpoints:
-
-                def endpoint(field):
-                    value = edge.get(field)
-                    return value if isinstance(value, str) and NODE.fullmatch(value) else ""
-
                 db.execute(
                     "INSERT INTO selection_gaps VALUES (?,?,?)",
-                    (identity, endpoint("owner"), endpoint("target")),
+                    (identity, endpoint(edge.get("owner")), endpoint(edge.get("target"))),
                 )
         elif edge.get("provider") == "unity":
             reason = "native_dependency_unresolved"
