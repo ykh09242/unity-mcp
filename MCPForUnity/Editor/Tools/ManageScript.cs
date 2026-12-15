@@ -489,8 +489,10 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static void RequireWritableText(string contents)
+        private static void RequireWritableText(string contents, bool bom = false)
         {
+            if (!bom && contents?.Length > 0 && contents[0] == '\uFEFF')
+                throw new ArgumentException("A leading U+FEFF would be consumed as the UTF-8 signature on the next read.");
             if (contents?.IndexOf('\0') >= 0)
                 throw new ArgumentException("Script buffers must be NUL-free UTF-8.");
         }
@@ -1099,6 +1101,8 @@ namespace MCPForUnity.Editor.Tools
 
         private static object ScriptPreviewResponse(string fullPath, string relativePath, string original, string candidate, int preparedCount)
         {
+            if (candidate.Length > 0 && candidate[0] == '\uFEFF')
+                return new ErrorResponse("invalid_script_contents", new { message = "A leading U+FEFF cannot round-trip without an explicit BOM." });
             if (original.IndexOf('\0') >= 0 || candidate.IndexOf('\0') >= 0)
                 return new ErrorResponse("invalid_script_contents", new { message = "Script buffers must be NUL-free UTF-8." });
             long textBytes = (long)StrictFileUtf8.GetByteCount(original) + StrictFileUtf8.GetByteCount(candidate);
@@ -1172,7 +1176,7 @@ namespace MCPForUnity.Editor.Tools
 
         private static byte[] OrderedBytes(string text, bool bom)
         {
-            RequireWritableText(text);
+            RequireWritableText(text, bom);
             int count = StrictFileUtf8.GetByteCount(text);
             if (count > MaxPreviewTextBytes - (bom ? 3 : 0))
                 throw new ArgumentException("Ordered script buffer exceeds the byte limit.");
@@ -4144,6 +4148,7 @@ namespace MCPForUnity.Editor.Tools
                 if (pattern == "}$" || pattern == @"\}$")
                     return LineEndBrace(regex, text);
                 bool closing = pattern.Contains("}") && (pattern.Contains("$") || pattern.EndsWith(@"\s*"));
+                bool sawBrace = false;
                 Match last = null,
                     best = null;
                 int depth = 0,
@@ -4160,6 +4165,7 @@ namespace MCPForUnity.Editor.Tools
                     int brace = text.IndexOf('}', match.Index, match.Length);
                     if (brace < 0)
                         continue;
+                    sawBrace = true;
                     // Match positions are ordered. Advance one lexer only as far as
                     // the first brace in each match, ignoring strings and comments.
                     while (lexer.Position <= brace && lexer.Advance(out char c))
@@ -4179,7 +4185,7 @@ namespace MCPForUnity.Editor.Tools
                         }
                     }
                 }
-                return closing && count > 1 ? best : last;
+                return sawBrace && count > 1 ? best : last;
             }
 
             private Match LineEndBrace(Regex regex, string text)

@@ -160,6 +160,8 @@ def normalize_script_edits(
 
         # LSP-like range edit -> replace_range
         if "range" in e and isinstance(e["range"], dict):
+            if str(e.get("op", "")).strip().lower() in {"regex_replace", "regex_delete"}:
+                raise ValueError("A regex edit cannot also specify an LSP range.")
             # Keep UTF-16 positions until file contents are available to convert.
             e["op"] = "replace_range"
             if "newText" in edit and "text" not in e:
@@ -272,12 +274,14 @@ def validate_script_edits(
                     _validate_text_edit_shape({**e, "newText": payload})
                 except ValueError as exc:
                     return _err("missing_field", str(exc))
+            if op == "regex_replace" and not isinstance(e.get("pattern"), str):
+                return _err("bad_regex", "Regex pattern must be a string")
             if op == "regex_replace" and e.get("count") is not None and e["count"] < 0:
                 return _err("invalid_edit", "Regex replacement count must be nonnegative")
             if op == "regex_replace" and not ordered:
                 try:
                     flags = re.MULTILINE | (re.IGNORECASE if e.get("ignore_case") else 0)
-                    bounded_regex._compile(e.get("pattern") or "", "", flags)
+                    bounded_regex._compile(e["pattern"], "", flags)
                 except (ValueError, TypeError, bounded_regex.regex.error) as exc:
                     return _err("bad_regex", f"Invalid regex pattern: {exc}")
         if op == "replace_class" and not (e.get("replacement") or e.get("replacementBase64")):

@@ -685,3 +685,89 @@ def test_lsp_utf16_index_is_buffer_local_and_rejects_both_interior_units():
             _lsp_position_to_line_col(lines, {"line": 0, "character": units}, cache)
     assert _lsp_position_to_line_col(lines, {"line": 2, "character": 9000}, cache) == (3, 9001)
     assert list(cache[0]) == [2, 5] and 2 not in cache
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rng", [[7, 8], {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 4}}]
+)
+async def test_position_conversion_must_use_precondition_buffer(monkeypatch, rng):
+    import hashlib
+
+    module = importlib.import_module("services.tools.manage_script")
+    original = "//a\n//bcd\nclass X {}"
+    sha = hashlib.sha256(original.encode()).hexdigest()
+    read = AsyncMock(
+        return_value={"success": True, "data": {"contents": "//aa\n//bcd\nclass X {}"}}
+    )
+    write = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "send_with_unity_instance", read)
+    monkeypatch.setattr(module, "send_mutation", write)
+
+    async def run():
+        return await module.apply_text_edits(
+            AsyncMock(), "Assets/Foo.cs", [{"range": rng, "newText": "Z"}], precondition_sha256=sha
+        )
+
+    assert (await run())["code"] == "stale_file"
+    write.assert_not_awaited()
+    read.return_value["data"]["contents"] = original
+    assert (await run())["success"]
+    assert write.await_args.args[3]["edits"][0]["startCol"] == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["regex_replace", "regex_delete"])
+@pytest.mark.parametrize("options", [{}, {"pattern": False}, {"pattern": 0}, {"pattern": None}])
+async def test_invalid_pattern_cannot_become_empty(script_transport, operation, options):
+    read, write = script_transport
+    result = await script_edits.script_apply_edits(
+        AsyncMock(), "Foo", "Assets", [{"op": operation, "replacement": "Z", **options}]
+    )
+    assert not result["success"]
+    write.assert_not_awaited()
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [True, False])
+async def test_reverse_matches_keep_consumed_end_and_empty_order(mixed):
+    edit = {"op": "regex_replace", "pattern": "(?r)(?=q)|q", "count": 0, "replacement": "Z"}
+    spans = await script_edits._text_edit_spans("//q", [edit], mixed=mixed)
+    assert script_edits._preview_text_spans("//q", spans) == "//ZZ"
+    edit.update(pattern="", count=1)
+    assert await script_edits._text_edit_spans("//q", [edit], mixed=mixed)
+
+
+@pytest.mark.asyncio
+async def test_quantifier_is_not_a_brace_anchor():
+    text = "// AA\n// AA\n"
+    edit = {"op": "regex_replace", "pattern": "A{2}$", "replacement": "Z"}
+    assert (
+        script_edits._preview_text_spans(text, await script_edits._text_edit_spans(text, [edit]))
+        == "// AA\n// Z\n"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["(?r)", ""])
+async def test_zero_width_pair_keeps_distinct_group_order(prefix):
+    pattern = prefix + "(?=(q))|(q)"
+    edit = {"op": "regex_replace", "pattern": pattern, "count": 0, "replacement": "<$1:$2>"}
+    spans = await script_edits._text_edit_spans("//q", [edit])
+    expected = script_edits.bounded_regex.regex.sub(pattern, r"<\1:\2>", "//q")
+    assert script_edits._preview_text_spans("//q", spans) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["regex_replace", "regex_delete"])
+async def test_range_cannot_reinterpret_a_regex(script_transport, op):
+    read, write = script_transport
+    pos = {"line": 0, "character": 0}
+    result = await script_edits.script_apply_edits(
+        AsyncMock(), "Foo", "Assets", [{"op": op, "text": "Z", "range": {"start": pos, "end": pos}}]
+    )
+    assert not result["success"]
+    read.assert_not_awaited()
+    write.assert_not_awaited()

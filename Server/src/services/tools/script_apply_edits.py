@@ -473,9 +473,17 @@ def _regex_replacements(
         start, end = match.span()
         payload = expand_replacement(match)
         if replacements and replacements[-1][0] == start:
-            # An empty match can immediately precede a consuming match at the same start.
-            payload = replacements.pop()[2] + payload
+            # Reverse matches encounter the consuming match before the empty one.
+            _, prior_end, prior_payload = replacements.pop()
+            end = max(end, prior_end)
+            payload = (
+                payload + prior_payload
+                if match.re.flags & bounded_regex.regex.REVERSE
+                else prior_payload + payload
+            )
         replacements.append((start, end, payload))
+    # Selection and expansion follow engine order. Literal ranges use source order.
+    replacements.sort(key=lambda item: item[0])
     budget.check()
     return replacements
 
@@ -528,7 +536,7 @@ async def _text_edit_spans(
             line, col = line_col(0 if op == "prepend" else len(contents))
             span = {"startLine": line, "startCol": col, "endLine": line, "endCol": col}
         elif op == "regex_replace":
-            pattern = edit.get("pattern") or ""
+            pattern = edit["pattern"]
             flags = re.MULTILINE | (re.IGNORECASE if edit.get("ignore_case") else 0)
             try:
                 replacements = await _run_regex_work(
@@ -734,7 +742,8 @@ def _find_best_closing_brace_match(
             brace_positions[offset] = m
 
     if not brace_positions:
-        return None
+        # A quantifier such as {2} need not match a literal brace.
+        return matches[-1]
 
     # This one lexer pass both filters non-code candidates and records depth.
     depths = _brace_depth_at_positions(text, set(brace_positions), budget)
@@ -803,13 +812,36 @@ def _with_norm(
     return resp
 
 
-def _prepared_handoff(
+def _preview_diff(original: str, candidate: str) -> tuple[str, bool]:
+    import difflib
+    from itertools import islice
+
+    if original == candidate:
+        return "", False
+    # Limit matching work before constructing line arrays, independently of output size.
+    if (
+        len(original) + len(candidate) > 512 * 1024
+        or sum(t.count("\n") + t.count("\r") for t in (original, candidate)) > 8192
+    ):
+        return "... (diff omitted: comparison budget) ...", True
+    before, after = _edit_lines(original), _edit_lines(candidate)
+    if len(before) * len(after) > 1_000_000:
+        return "... (diff omitted: comparison budget) ...", True
+    diff = list(
+        islice(difflib.unified_diff(before, after, fromfile="before", tofile="after", n=3), 2001)
+    )
+    truncated = len(diff) > 2000
+    return "".join(diff[:2000]) + ("... (diff truncated) ..." if truncated else ""), truncated
+
+
+async def _prepared_handoff(
     response: Any,
     unity_instance: str | None,
     expected_path: str | tuple[str, ...],
     *,
     ordered: bool = False,
     final: bool = True,
+    include_diff: bool = True,
 ) -> dict[str, Any]:
     """Verify a complete Unity snapshot; local native eligibility remains unproven."""
     if isinstance(response, dict) and not response.get("success"):
@@ -829,6 +861,10 @@ def _prepared_handoff(
             raise ValueError("Complete original and proposed contents are required")
         if "\x00" in original or "\x00" in candidate:
             raise ValueError("Script preparation must contain NUL-free text")
+        if candidate.startswith("\ufeff") and not (ordered and data.get("bom") is True):
+            return _err(
+                "ambiguous_script_signature", "A leading U+FEFF would disappear on readback."
+            )
         original_bytes = original.encode("utf-8")
         original_sha = hashlib.sha256(original_bytes).hexdigest()
         candidate_bytes = candidate.encode("utf-8")
@@ -893,25 +929,13 @@ def _prepared_handoff(
             or (prepared_count == 0) is not no_op
         ):
             raise ValueError("Prepared edit count does not match the no-op status")
-        import difflib
-        from itertools import islice
-
-        diff = list(
-            islice(
-                difflib.unified_diff(
-                    _edit_lines(original),
-                    _edit_lines(candidate),
-                    fromfile="before",
-                    tofile="after",
-                    n=3,
-                ),
-                2001,
+        if include_diff and final:
+            data["diff"], data["diff_truncated"] = await asyncio.to_thread(
+                _preview_diff, original, candidate
             )
-        )
-        data["diff_truncated"] = len(diff) > 2000
-        data["diff"] = "".join(diff[:2000]) + (
-            "... (diff truncated) ..." if data["diff_truncated"] else ""
-        )
+        else:
+            data.pop("diff", None)
+            data.pop("diff_truncated", None)
         data["unity_instance"] = unity_instance
         status = (
             "not_needed"
@@ -1017,7 +1041,9 @@ async def _ordered_script_edits(
                     "options": request.options,
                 }
             )
-            prepared = _prepared_handoff(response, instance, candidates, ordered=True, final=False)
+            prepared = await _prepared_handoff(
+                response, instance, candidates, ordered=True, final=False
+            )
             if not prepared.get("success"):
                 return prepared
             original = prepared["data"]
@@ -1128,7 +1154,9 @@ async def _ordered_script_edits(
                 if edit is not None:
                     params["edit"] = edit
                 response = await send(params)
-                prepared = _prepared_handoff(response, instance, target, ordered=True, final=final)
+                prepared = await _prepared_handoff(
+                    response, instance, target, ordered=True, final=final
+                )
                 if not prepared.get("success"):
                     return prepared
                 data = prepared["data"]
@@ -1507,7 +1535,7 @@ async def _apply_script_edits(
                     "options": dict(options or {}),
                 },
             )
-            prepared = _prepared_handoff(
+            prepared = await _prepared_handoff(
                 response, unity_instance, script_source_candidates(name, path)
             )
             return (
@@ -1527,9 +1555,10 @@ async def _apply_script_edits(
             "edits": edits,
             "options": opts2,
         }
-        pre_sha, expected_sha = await prepare_edit_recovery(
-            unity_instance, params_struct, _preview_for_recovery
-        )
+        recovery = await prepare_edit_recovery(unity_instance, params_struct, _preview_for_recovery)
+        if isinstance(recovery, dict):
+            return recovery
+        pre_sha, expected_sha = recovery
         if len(script_source_candidates(params_struct["name"], params_struct["path"])) > 1:
             return _err(
                 "unconfirmed_script_path",
@@ -1741,7 +1770,9 @@ async def _apply_script_edits(
                 },
             },
         )
-        prepared = _prepared_handoff(response, unity_instance, script_source_candidates(name, path))
+        prepared = await _prepared_handoff(
+            response, unity_instance, script_source_candidates(name, path)
+        )
         return (
             _with_norm(prepared, normalized_for_echo, routing="text/preview")
             if prepared.get("success")
@@ -1766,9 +1797,10 @@ async def _apply_script_edits(
                 else (options or {}).get("applyMode", "sequential"),
             },
         }
-        text_pre_sha, text_expected_sha = await prepare_edit_recovery(
-            unity_instance, params_text, _preview_for_recovery
-        )
+        recovery = await prepare_edit_recovery(unity_instance, params_text, _preview_for_recovery)
+        if isinstance(recovery, dict):
+            return recovery
+        text_pre_sha, text_expected_sha = recovery
 
         async def _verify_text():
             if await verify_edit_by_sha(
@@ -1844,9 +1876,10 @@ async def _apply_script_edits(
         }
         if sha is not None:
             params_struct["precondition_sha256"] = sha
-        struct_pre_sha, struct_expected_sha = await prepare_edit_recovery(
-            unity_instance, params_struct, _preview_for_recovery
-        )
+        recovery = await prepare_edit_recovery(unity_instance, params_struct, _preview_for_recovery)
+        if isinstance(recovery, dict):
+            return recovery
+        struct_pre_sha, struct_expected_sha = recovery
         if struct_pre_sha is not None:
             params_struct["precondition_sha256"] = struct_pre_sha
 

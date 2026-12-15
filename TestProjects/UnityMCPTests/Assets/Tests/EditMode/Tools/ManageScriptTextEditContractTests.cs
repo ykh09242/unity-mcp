@@ -871,6 +871,39 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreSame(callbacks, EditorApplication.delayCall);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TextEditsRejectLeadingSignatureWithoutChangingFile(bool bom)
+        {
+            File.WriteAllText(_path, Original, new UTF8Encoding(bom));
+            byte[] before = File.ReadAllBytes(_path);
+            var edits = new JArray(
+                new JObject
+                {
+                    ["startLine"] = 1,
+                    ["startCol"] = 1,
+                    ["endLine"] = 1,
+                    ["endCol"] = 1,
+                    ["newText"] = "\uFEFF",
+                }
+            );
+            Assert.IsFalse(Apply(edits, "preview_text_edits").Value<bool>("success"));
+            Assert.IsFalse(Apply(edits).Value<bool>("success"));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(_path));
+            edits[0]["newText"] = " ";
+            Assert.IsTrue(Apply(edits, "preview_text_edits").Value<bool>("success"));
+            Assert.IsTrue(Apply(edits).Value<bool>("success"));
+            Assert.AreEqual(" " + Original, File.ReadAllText(_path));
+        }
+
+        [Test]
+        public void RegexQuantifiersDoNotSelectBraceHeuristics()
+        {
+            const string source = "// AA\n// AA\nclass X {}";
+            foreach (var pattern in new[] { "AA$", "A{2}$" })
+                Assert.AreEqual(9, new ManageScript.AnchorSearch(true).Find(source, pattern).Index);
+        }
+
         private JObject Apply(JArray edits, string action = "apply_text_edits", string mode = null)
         {
             string hash;

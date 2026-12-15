@@ -1043,3 +1043,47 @@ async def test_older_peer_cannot_supply_nul_in_verified_handoff(wire, field):
     assert result["success"] is False
     assert "new_contents" not in result.get("data", {})
     writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ordered_reverse_match_group_uses_source_extents(ordered_wire):
+    ordered_wire.original = "//q q\n" + ordered_wire.original
+    result = await ordered_preview(
+        ordered_wire,
+        [
+            {"op": "regex_replace", "pattern": "(?r)q", "count": 2, "replacement": "Z"},
+            {
+                "op": "replace_method",
+                "methodName": "Existing",
+                "replacement": "void Existing() { return; }",
+            },
+        ],
+    )
+    assert result["success"]
+    assert result["data"]["new_contents"].startswith("//Z Z\n")
+
+
+@pytest.mark.asyncio
+async def test_repetitive_diff_is_bounded_but_keeps_candidate(wire):
+    reader, _ = wire
+    original = "".join(f"//{i}\n//old\n" for i in range(1000))
+    candidate = original.replace("old", "new")
+    reader.return_value = prepared(original, candidate)
+    result = await tools.script_apply_edits(
+        AsyncMock(), "Foo", "Assets", ordered_edits()[1:], {"preview": True}
+    )
+    assert result["success"]
+    assert result["data"]["diff_truncated"]
+    assert result["data"]["new_contents"] == candidate
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preview", [True, False])
+async def test_older_peer_cannot_publish_ambiguous_leading_bom(wire, preview):
+    reader, writer = wire
+    reader.return_value = prepared(candidate="\ufeffclass Foo {}\n")
+    result = await tools.script_apply_edits(
+        AsyncMock(), "Foo", "Assets", ordered_edits()[1:], {"preview": preview}
+    )
+    assert result["code"] == "ambiguous_script_signature"
+    writer.assert_not_awaited()

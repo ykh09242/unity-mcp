@@ -375,7 +375,8 @@ async def apply_text_edits(
 
     normalized_edits: list[dict[str, Any]] = []
     warnings: list[str] = []
-    if _needs_normalization(edits):
+    needs_conversion = _needs_normalization(edits)
+    if needs_conversion:
         # Read file to support index->line/col conversion when needed
         unity_instance = await get_unity_instance_from_context(ctx)
         read_resp = await send_with_unity_instance(
@@ -403,6 +404,23 @@ async def apply_text_edits(
                 )
             except Exception:
                 contents = contents or ""
+        if not isinstance(contents, str) or data.get("truncated"):
+            return {
+                "success": False,
+                "code": "incomplete_read",
+                "message": "Position conversion requires a complete script.",
+            }
+        if precondition_sha256 is not None:
+            import hashlib
+
+            read_sha = hashlib.sha256(contents.encode("utf-8")).hexdigest()
+            if read_sha != precondition_sha256.lower():
+                return {
+                    "success": False,
+                    "code": "stale_file",
+                    "message": "The script changed before position conversion.",
+                    "data": {"current_sha256": read_sha},
+                }
         source_lines, line_starts = (
             _script_lines_and_starts(contents) if isinstance(contents, str) else ([], [])
         )
@@ -615,7 +633,7 @@ async def apply_text_edits(
     }
     params = {k: v for k, v in params.items() if v is not None}
 
-    if not _needs_normalization(edits):
+    if not needs_conversion:
         unity_instance = await get_unity_instance_from_context(ctx)
 
     if opts.get("preview"):
@@ -628,7 +646,7 @@ async def apply_text_edits(
             "manage_script",
             params,
         )
-        prepared = _prepared_handoff(
+        prepared = await _prepared_handoff(
             response, unity_instance, script_source_candidates(name, directory)
         )
         if prepared.get("success"):
@@ -643,9 +661,10 @@ async def apply_text_edits(
             preview_params,
         )
 
-    pre_sha, expected_sha = await prepare_edit_recovery(
-        unity_instance, params, _preview_for_recovery
-    )
+    recovery = await prepare_edit_recovery(unity_instance, params, _preview_for_recovery)
+    if isinstance(recovery, dict):
+        return recovery
+    pre_sha, expected_sha = recovery
 
     async def _verify_edit():
         if await verify_edit_by_sha(

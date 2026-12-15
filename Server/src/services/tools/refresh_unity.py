@@ -355,7 +355,7 @@ async def prepare_edit_recovery(
     unity_instance: str | None,
     params: dict[str, Any],
     send_preview: Callable[[dict[str, Any]], Awaitable[Any]],
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None] | dict[str, Any]:
     """Retain only exact native digests, inside the caller's existing request budget.
 
     Preparation is read-only and uses the same native engine/options as the write.
@@ -374,9 +374,14 @@ async def prepare_edit_recovery(
             "options": {**(params.get("options") or {}), "preview": True},
         }
         response = await send_preview(preview)
-        prepared = _prepared_handoff(
-            response, unity_instance, script_source_candidates(params["name"], params["path"])
+        prepared = await _prepared_handoff(
+            response,
+            unity_instance,
+            script_source_candidates(params["name"], params["path"]),
+            include_diff=False,
         )
+        if prepared.get("code") == "ambiguous_script_signature":
+            return prepared
         if prepared.get("success"):
             data = prepared["data"]
             original = data["original_sha256"]
