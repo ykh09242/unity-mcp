@@ -217,3 +217,47 @@ def test_current_workspace_reopens_do_not_scan_asset_or_external_backfills(tmp_p
         and ("graph_assets" in statement or "graph_external" in statement)
         for statement in traces
     ), traces
+
+
+def test_reopen_reserves_path_backfill_before_optional_index_ddl(tmp_path, monkeypatch):
+    def legacy(name):
+        w = workspace_with_history(tmp_path / name)
+        with w.store._connect(write=True) as db:
+            db.execute("DROP INDEX rules_enabled")
+            db.execute("DROP TABLE graph_asset_paths")
+            db.executemany(
+                "INSERT INTO graph_assets VALUES(?,?, '{}','seen',0)",
+                ((f"{i:032x}", f"Assets/{i:010d}/" + "x" * 96) for i in range(2048)),
+            )
+        return w.store
+
+    probe = legacy("probe")
+    with probe._connect() as db:
+        before = db.execute("PRAGMA page_count").fetchone()[0]
+    with monkeypatch.context() as control:
+        control.setattr(GraphStore, "_ensure_store_indexes", lambda self: None)
+        GraphWorkspace(probe)
+    with probe._connect() as db:
+        cap = db.execute("PRAGMA page_count").fetchone()[0]
+    assert cap - before > 64
+    store = legacy("upgrade")
+    original = GraphStore._connect
+
+    @contextmanager
+    def limited(self, **kwargs):
+        with original(self, **kwargs) as db:
+            if kwargs.get("write"):
+                db.execute(f"PRAGMA max_page_count={cap}")
+            yield db
+
+    with monkeypatch.context() as limit:
+        limit.setattr(GraphStore, "_connect", limited)
+        for _ in range(2):
+            reopened = GraphWorkspace(GraphStore(store.path, store.scope))
+            with reopened.store._connect() as db:
+                assert db.execute("SELECT count(*) FROM graph_asset_paths").fetchone()[0] == 2049
+                assert not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='rules_enabled'"
+                ).fetchone()
+    with GraphStore(store.path, store.scope)._connect() as db:
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='rules_enabled'").fetchone()

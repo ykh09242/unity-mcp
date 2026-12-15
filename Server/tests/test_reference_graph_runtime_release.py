@@ -313,3 +313,20 @@ def test_runtime_reclamation_indexes_migrate_without_losing_legacy_events(worksp
             break
     else:
         pytest.fail("Migrated runtime history did not drain")
+
+
+def test_guid_backfill_does_not_repopulate_retired_captures(workspace):
+    runtime = RuntimeObservations(workspace)
+    session = runtime.begin()["id"]
+    with workspace.store._connect(write=True) as db:
+        db.execute(
+            "INSERT INTO graph_runtime_events VALUES(?,1,json_object('kind','acquire','handle','old','target_guid',?))",
+            (session, "a" * 32),
+        )
+        db.execute("DELETE FROM graph_runtime_sessions WHERE id=?", (session,))
+        db.execute("UPDATE graph_runtime_schema SET version=3")
+    GraphWorkspace(workspace.store)
+    with workspace.store._connect() as db:
+        assert not db.execute(
+            "SELECT 1 FROM graph_runtime_bindings WHERE session=?", (session,)
+        ).fetchone()

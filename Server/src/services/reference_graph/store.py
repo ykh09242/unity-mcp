@@ -341,15 +341,13 @@ class GraphStore:
             }
             if definitions.keys() <= existing:
                 return
-            # Nothing optional may consume pages required by an earlier runtime schema.
-            if (
-                "observations_provider" in definitions
-                and db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='graph_runtime_schema'"
-                ).fetchone()
-                and db.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] < 4
-            ):
-                return
+            # Backfills can need much more space than the ordinary schema reserve.
+            if "observations_provider" in definitions:
+                for table, current in (("graph_workspace", 12), ("graph_runtime_schema", 4)):
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                        version = db.execute(f"SELECT version FROM {table}").fetchone()
+                        if version is not None and version[0] < current:
+                            return
 
         def room(db):
             return (

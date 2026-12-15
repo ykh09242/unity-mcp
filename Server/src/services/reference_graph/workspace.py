@@ -197,7 +197,7 @@ class GraphWorkspace:
                     gate.enter_context(self.requested_page_guard())
                     connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
                     self.store._bump(connection)
-        if previous_runtime in (1, 2, 3):
+        if (version is not None and version[0] < 12) or previous_runtime in (1, 2, 3):
             store._ensure_store_indexes()
         store._lookup_indexes(
             {
