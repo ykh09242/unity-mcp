@@ -835,11 +835,16 @@ class GraphQueries:
                 "Historical graph collection policy changed; excluded evidence requires a new snapshot"
             )
         result["sources"] = json.loads(result["sources"])
-        current = self._sources(connection)
-        if any(current.get(provider) != version for provider, version in result["sources"].items()):
-            raise RevisionConflict(
-                "Historical external source grant changed; capture a new snapshot"
-            )
+        # New providers cannot invalidate this historical selection. Look up
+        # only captured versions, including providers disabled since capture.
+        for provider, version in result["sources"].items():
+            current = connection.execute(
+                "SELECT version FROM sources WHERE enabled=1 AND provider=?", (provider,)
+            ).fetchone()
+            if current is None or current[0] != version:
+                raise RevisionConflict(
+                    "Historical external source grant changed; capture a new snapshot"
+                )
         return result
 
     def diff(

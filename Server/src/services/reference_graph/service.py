@@ -1122,7 +1122,9 @@ class ReferenceGraphService:
         if result.get("historical"):
             # An excluded manual endpoint invalidates its graph identity even
             # when the same file is also recorded as historical evidence.
-            self._validate_manual_endpoints(workspace, result.get("_history_nodes", []))
+            self._validate_manual_endpoints(
+                workspace, result.get("_history_nodes", []), check_access=True
+            )
             for provider, path in result["_history_access"]:
                 if not provider.startswith("runtime:"):
                     historical.setdefault(provider, []).append(path)
@@ -1156,25 +1158,39 @@ class ReferenceGraphService:
                 evidence_batches = batches(workspace.store, result)
             else:
                 legacy = result.get("_search_evidence", [])
-                evidence_batches = (legacy,) if legacy else ()
-            for evidence in evidence_batches:
-                _check_exploration_stop()
-                self._validate_manual_endpoints(
-                    workspace,
-                    (
-                        node
-                        for edge in evidence
-                        if edge["provider"] == "manual"
-                        for node in (edge["owner"], edge["target"])
-                    ),
-                    check_access=True,
+                evidence_batches = (
+                    legacy[start : start + 128] for start in range(0, len(legacy), 128)
                 )
-                changed |= self._validate_external(workspace, {**result, "edges": evidence})
+            for evidence in evidence_batches:
+                changed |= self._validate_proof_batch(workspace, result, evidence)
         for root in roots.values():
             self._operator_grant(workspace.store.scope, root)
         if workspace.store.revision() != result["revision"]:
             raise RevisionConflict("Graph changed before exploration delivery; restart the page")
         return changed
+
+    def _validate_proof_batch(self, workspace, result, evidence):
+        _check_exploration_stop()
+        try:
+            self._validate_manual_endpoints(
+                workspace,
+                (
+                    node
+                    for edge in evidence
+                    if edge["provider"] == "manual"
+                    for node in (edge["owner"], edge["target"])
+                ),
+                check_access=True,
+            )
+            return self._validate_external(workspace, {**result, "edges": evidence})
+        except GraphResponseTooLarge:
+            if len(evidence) <= 1:
+                raise
+        # Compact proof rows can expand to large source configurations. Drop
+        # the oversized attempt (including its traceback) before retrying.
+        middle = len(evidence) // 2
+        changed = self._validate_proof_batch(workspace, result, evidence[:middle])
+        return self._validate_proof_batch(workspace, result, evidence[middle:]) or changed
 
     def _validate_receipt_sources(self, workspace: GraphWorkspace, expected: dict) -> None:
         """Reauthorize receipt metadata without fencing unrelated graph publication."""
@@ -1773,16 +1789,11 @@ class ReferenceGraphService:
         if local_query_page:
             if data["revision"] != status["revision"]:
                 raise RevisionConflict("Graph changed before delivery; restart the page")
-        elif action in {"query", "diagnostics"}:
-            external_changed |= await drained_thread(
-                self._validate_external, workspace, data, options.get("node")
-            )
-        elif action in {"explain", "impact", "path", "snapshot", "diff", "mutation_diff"}:
-            external_changed |= await self._validate_exploration_page(workspace, data)
         if checked_providers is not None:
-            await drained_thread(
-                self._validate_checked_sources, workspace, checked_providers, data["revision"]
-            )
+            if not protected:
+                await drained_thread(
+                    self._validate_checked_sources, workspace, checked_providers, data["revision"]
+                )
             providers = await drained_thread(workspace.provider_status, bounded=True)
         external_providers = {
             key: value for key, value in providers.items() if key.startswith("external:")
@@ -1879,11 +1890,6 @@ class ReferenceGraphService:
         if external_changed:
             current = False
             status["queue_idle"] = False
-        # Internal bounded authorization inputs are never part of tool output.
-        data.pop("_search_evidence", None)
-        data.pop("_search_proof", None)
-        data.pop("_history_access", None)
-        data.pop("_history_nodes", None)
         runtime_policy = data.pop("_runtime_policy", None)
         if runtime_policy is not None and runtime_policy != await drained_thread(
             workspace.policy, bounded=True
@@ -1936,6 +1942,27 @@ class ReferenceGraphService:
                         text(latest.get("epoch"), "epoch")
                         integer(latest.get("revision"), "revision")
                         integer(latest.get("ignore_revision"), "ignore_revision")
+            # The Editor status request can outlive a filesystem change.
+            # Keep the existing second pass, but perform it after that wait
+            # and before taking the final SQLite fence.
+            changed_at_delivery = False
+            if action in {"query", "diagnostics"} and not local_query_page:
+                changed_at_delivery = await drained_thread(
+                    self._validate_external, workspace, data, options.get("node")
+                )
+            elif action in {"explain", "impact", "path", "snapshot", "diff", "mutation_diff"}:
+                changed_at_delivery = await self._validate_exploration_page(workspace, data)
+            if checked_providers is not None:
+                await drained_thread(
+                    self._validate_checked_sources, workspace, checked_providers, data["revision"]
+                )
+            if changed_at_delivery and not external_changed:
+                self.start(entry, full_external=True, wake=True)
+                current = False
+                external_changed = True
+                status["queue_idle"] = False
+                for provider in external_providers.values():
+                    provider["current"] = False
             if partial_static:
                 if not _partial_proof_current(entry, latest, produced_fence):
                     raise RevisionConflict("Partial graph proof changed; retry the query")
@@ -1971,6 +1998,9 @@ class ReferenceGraphService:
                 raise RevisionConflict(
                     "Graph admission changed before delivery; restart the request"
                 )
+        # Internal authorization inputs are never part of tool output.
+        for key in ("_search_evidence", "_search_proof", "_history_access", "_history_nodes"):
+            data.pop(key, None)
         graph_status = {
             **status,
             **counts,

@@ -1129,3 +1129,39 @@ async def test_active_source_reserves_its_later_scan_status(setup, tmp_path, mon
         service._validate_checked_sources(w, w.provider_status(bounded=True), w.store.revision())
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_old_diff_does_not_charge_unrelated_later_sources(setup, tmp_path, monkeypatch):
+    service, ctx = setup
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        shots = [
+            (await service.execute(ctx, "snapshot", {"name": str(i)}))["data"]["snapshot"]["id"]
+            for i in range(2)
+        ]
+        folder = tmp_path / "external"
+        folder.mkdir()
+        monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_LOCAL_ROOTS", json.dumps([str(folder)]))
+        monkeypatch.setattr(response_budget, "MAX_PAGE_BYTES", 8192)
+        for k in "xyz":
+            result = await service.execute(
+                ctx,
+                "set_source",
+                dict(
+                    id=k * 587,
+                    enabled=True,
+                    expected_version=0,
+                    config={"root": str(folder), "include": ["*.json"]},
+                ),
+            )
+            assert result["success"] and await entry.engine.reconcile()
+        result = await service.execute(ctx, "diff", dict(before=shots[0], after=shots[1], limit=1))
+        assert (
+            result["success"]
+            and not result["data"]["changes"]
+            and not result["data"]["next_cursor"]
+        )
+    finally:
+        await service.aclose()

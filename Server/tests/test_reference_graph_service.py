@@ -623,6 +623,10 @@ async def test_external_validation_batches_metadata_without_skipping_each_file(
     monkeypatch.setattr(service, "_grant", counted_grant)
     assert not service._validate_external(entry.workspace, result)
     assert counts == {"reads": 2, "stamps": 16, "grants": 1}
+    page = entry.workspace.queries().path(target, "missing", direction="incoming", limit=1000)
+    counts.update(reads=0, stamps=0, grants=0)
+    assert not service._validate_exploration(entry.workspace, page)
+    assert counts["stamps"] == 16 and counts["reads"] <= 12 and counts["grants"] <= 2
     await service.aclose()
 
 
@@ -2402,3 +2406,105 @@ async def test_cached_reopened_graph_marks_old_analysis_pending_until_migrated(s
         assert not after["analysis_version_pending"] and "hint" not in after
     finally:
         await reopened.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["query", "impact", "path", "snapshot"])
+async def test_last_editor_reply_cannot_hide_lost_external_evidence(
+    setup, tmp_path, monkeypatch, action
+):
+    service, sender, ctx = setup
+    root = tmp_path / "ext"
+    entry, target = await external_fixture(service, sender, ctx, root, monkeypatch)
+    options = {"node": target, "direction": "incoming"}
+    if action == "path":
+        options["target"] = "missing"
+    if action == "snapshot":
+        options = {"name": "base"}
+    options["consistency"] = "checked"
+    original = entry.collect
+    calls = []
+    cutoff = None
+
+    async def monitor(kind, *args, **kwargs):
+        response = await original(kind, *args, **kwargs)
+        calls.append(kind)
+        if kind == "status" and len(calls) == cutoff:
+            (root / "0.json").unlink()
+        return response
+
+    monkeypatch.setattr(entry, "collect", monitor)
+    try:
+        first = await service.execute(ctx, action, options)
+        assert first["success"] and calls[-1] == "status"
+        cutoff = len(calls)
+        calls.clear()
+        with pytest.raises(FileNotFoundError):
+            await service.execute(ctx, action, options)
+        assert not (root / "0.json").exists()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["target", "owner"])
+@pytest.mark.parametrize("comparison", ["logical", "evidence"])
+async def test_historical_manual_files_must_remain_accessible(
+    setup, tmp_path, monkeypatch, endpoint, comparison
+):
+    service, sender, ctx = setup
+    root = tmp_path / "ext"
+    entry, _ = await external_fixture(service, sender, ctx, root, monkeypatch)
+    try:
+        w = entry.workspace
+        path = root / "0.json"
+        path.write_text("{}", encoding="utf8")
+        assert await entry.engine.reconcile()
+        owner = w.external_inputs("external:fixture")["0.json"]["owner"]
+        start, end = (owner, "other") if endpoint == "owner" else ("other", owner)
+        shots = []
+        for n in range(2):
+            w.store.put_declaration(
+                "one", start, Edge(end, "manual", evidence=str(n)), expected_version=n
+            )
+            shots.append(
+                (await service.execute(ctx, "snapshot", {"name": str(n)}))["data"]["snapshot"]["id"]
+            )
+        args = {"before": shots[0], "after": shots[1], "comparison": comparison}
+        assert (await service.execute(ctx, "diff", args))["success"]
+        path.unlink()
+        with pytest.raises(FileNotFoundError):
+            await service.execute(ctx, "diff", args)
+        assert len(w.store.declarations()) == 1
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cached_late_file_change_wakes_recollection(setup, tmp_path, monkeypatch):
+    service, sender, ctx = setup
+    root = tmp_path / "ext"
+    entry, target = await external_fixture(service, sender, ctx, root, monkeypatch)
+    original = entry.collect
+    scheduled = []
+    monkeypatch.setattr(service, "start", lambda _, **kw: scheduled.append(kw))
+
+    async def late(kind, *args, **kwargs):
+        response = await original(kind, *args, **kwargs)
+        if kind == "status" and scheduled:
+            (root / "0.json").write_text("{}", encoding="utf-8")
+        return response
+
+    monkeypatch.setattr(entry, "collect", late)
+    try:
+        data = (await service.execute(ctx, "query", {"node": target, "direction": "incoming"}))[
+            "data"
+        ]
+        assert data["edges"][0]["stale"]
+        assert (
+            data["graph_status"]["external_inputs_changed"]
+            and not data["graph_status"]["queue_idle"]
+        )
+        assert scheduled[-1]["wake"] and scheduled[-1]["full_external"]
+    finally:
+        await service.aclose()

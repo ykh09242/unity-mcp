@@ -204,10 +204,15 @@ def test_durable_path_proof_rechecks_all_fences(protected_path, tmp_path, change
         service._validate_exploration(workspace, result)
 
 
+@pytest.mark.parametrize("inline", [False, True])
 def test_proof_stream_checks_cancellation_between_batches_and_cleanup_is_bounded(
-    protected_path, tmp_path, monkeypatch
+    protected_path, tmp_path, monkeypatch, inline
 ):
     workspace, result = protected_path
+    if inline:
+        evidence = [edge for group in path_proof.batches(workspace.store, result) for edge in group]
+        result = {**result, "_search_evidence": evidence}
+        result.pop("_search_proof")
     service = ReferenceGraphService(tmp_path)
     original = service._validate_external
     stop = threading.Event()
