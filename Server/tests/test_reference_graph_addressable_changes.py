@@ -95,3 +95,28 @@ async def test_uncertain_entry_identity_falls_back_to_census(setup, evidence):
     assert await engine.reconcile()
     assert any(action == "inventory" for action, _ in editor.calls)
     assert workspace.catalog()[0]["keys"] == editor.assets[target[6:]]["keys"]
+
+
+@pytest.mark.asyncio
+async def test_same_private_addressable_entry_preserves_revisions_and_survives_reopen(setup):
+    from services.reference_graph.store import GraphStore
+    from services.reference_graph.workspace import GraphWorkspace
+
+    store, w, editor, engine = setup
+    path = "Assets/Private.asset"
+    editor.ignore_files[".gitignore"] = b"Assets/Private.asset\n"
+    target = editor.add(1, path, keys=[{"scheme": "addressables", "value": "secret"}])
+    assert await engine.reconcile()
+    before = w.delivery_fence()
+    revision = w.state("catalog_revision")
+    catalog_event(editor, entry_guid=target[6:])
+    assert await engine.reconcile()
+    fresh = GraphWorkspace(GraphStore(store.path, store.scope))
+    assert fresh.delivery_fence() == before
+    assert fresh.state("catalog_revision") == revision
+    assert fresh.key_admission().resolve_detail("addressables", "secret")[1] == "excluded"
+    editor.assets[target[6:]]["keys"][0]["value"] = "different"
+    catalog_event(editor, entry_guid=target[6:])
+    assert await engine.reconcile()
+    assert w.state("catalog_revision") > revision
+    assert fresh.key_admission().resolve_detail("addressables", "different")[1] == "excluded"

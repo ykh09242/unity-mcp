@@ -792,7 +792,9 @@ class Reconciler:
         ):
             return True
         if not admitted(path):
-            await drained_thread(self.workspace.block_admission)
+            token = await drained_thread(self.workspace.block_admission, provisional=True)
+            if token is not None:
+                self._import_fence = token
         self._budget.admit_items(1)
         await drained_thread(
             self.workspace.record_page, self.worker, [asset], self.progress, "event", force=False
