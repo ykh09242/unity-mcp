@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools.Prefabs;
+using MCPForUnity.Runtime.Helpers;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
@@ -409,6 +411,104 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(AssetDatabase.LoadAssetAtPath<Material>(path) == owned);
         }
 
+        private sealed class MaterialPublicationHook : UnityEditor.AssetModificationProcessor
+        {
+            public static Action<string> trigger;
+
+            public static void OnWillCreateAsset(string p) => trigger?.Invoke(p);
+        }
+
+        [TestCase("unshared")]
+        [TestCase("renderer")]
+        [TestCase("asset")]
+        [TestCase("unloaded")]
+        [TestCase("terrain")]
+        [TestCase("subasset")]
+        public void RollbackChecksWhetherAnotherOwnerAdoptedPublishedMaterial(string adopter)
+        {
+            bool adopt = adopter != "unshared";
+            var external = ScriptableObject.CreateInstance<VerificationAsset>();
+            AssetDatabase.CreateAsset(external, assetRoot + "/Peer.asset");
+            GameObject root = Root();
+            var first = Material(Color.red);
+            var original = Material(Color.green);
+            Renderer source = Child(root, "Shared", first, original);
+            var other = Child(Root(), "Peer", Material(Color.blue));
+            var later = Material(Color.white);
+            string path = null;
+            MaterialPublicationHook.trigger = n =>
+            {
+                if (path != null || !n.EndsWith(".mat"))
+                    return;
+                var slots = source.sharedMaterials;
+                if (slots[0] == first || !EditorUtility.IsPersistent(slots[0]))
+                    return;
+                path = AssetDatabase.GetAssetPath(slots[0]);
+                if (adopter == "asset" || adopter == "unloaded")
+                {
+                    external.reference = slots[0];
+                    EditorUtility.SetDirty(external);
+                    AssetDatabase.SaveAssetIfDirty(external);
+                    if (adopter == "unloaded")
+                        UnityEngine.Resources.UnloadAsset(external);
+                }
+                else if (adopter == "subasset")
+                {
+                    AssetDatabase.AddObjectToAsset(ScriptableObject.CreateInstance<VerificationAsset>(), slots[0]);
+                    AssetDatabase.SaveAssetIfDirty(slots[0]);
+                }
+                else if (adopter == "terrain")
+                    other.gameObject.AddComponent<Terrain>().materialTemplate = slots[0];
+                else if (adopter == "renderer")
+                    other.sharedMaterial = slots[0];
+                slots[1] = later;
+                source.sharedMaterials = slots;
+            };
+            try
+            {
+                LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("Error creating prefab"));
+                var response = JObject.FromObject(
+                    ManagePrefabs.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "create_from_gameobject",
+                            ["target"] = root.name,
+                            ["prefabPath"] = assetRoot + "/One.prefab",
+                        }
+                    )
+                );
+                Assert.IsNotNull(path, response.ToString());
+                Assert.IsFalse((bool)response["success"]);
+                var kept = AssetDatabase.LoadAssetAtPath<Material>(path);
+                Assert.AreEqual(adopt, kept != null);
+                Assert.AreSame(first, source.sharedMaterials[0]);
+                Assert.AreSame(later, source.sharedMaterials[1]);
+                if (adopt)
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+                    if (adopter == "renderer")
+                    {
+                        Assert.IsNotNull(other.sharedMaterial);
+                        Assert.AreEqual(AssetDatabase.LoadAssetAtPath<Material>(path), other.sharedMaterial);
+                    }
+                    if (adopter == "unloaded")
+                        Assert.AreEqual(kept, AssetDatabase.LoadAssetAtPath<VerificationAsset>(assetRoot + "/Peer.asset").reference);
+                    if (adopter == "terrain")
+                        Assert.AreEqual(kept, other.GetComponent<Terrain>().materialTemplate);
+                    if (adopter == "asset")
+                        Assert.AreEqual(kept, external.reference);
+                    if (adopter == "subasset")
+                        Assert.AreEqual(2, AssetDatabase.LoadAllAssetsAtPath(path).Length);
+                }
+            }
+            finally
+            {
+                MaterialPublicationHook.trigger = null;
+            }
+        }
+
         [Test]
         public void RollbackPreservesExternalSlotChangesAndPersistentNeighbors()
         {
@@ -500,6 +600,49 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(source.sharedMaterials[0] == original);
             Assert.IsTrue(AssetDatabase.LoadAssetAtPath<Material>(materialPath) == owned);
             Assert.IsTrue(AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath).GetComponentInChildren<Renderer>().sharedMaterials[0] == owned);
+        }
+
+        [Test]
+        public void InactiveLoadedSceneSkyboxRetainsItsSharedQueue()
+        {
+            var renderer = Child(Root(), "Owner", Material(Color.red));
+            Assert.IsTrue(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(ownedScene, assetRoot + "/" + ownedScene.name + ".unity"));
+            Material Edit(int queue)
+            {
+                var response = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ManageMaterial.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "set_render_state",
+                            ["target"] = renderer.gameObject.GetInstanceIDCompat().ToString(),
+                            ["mode"] = "instance",
+                            ["slot"] = 0,
+                            ["renderState"] = new JObject { ["render_queue"] = queue },
+                        }
+                    )
+                );
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                var result = renderer.sharedMaterial;
+                runtimeObjects.Add(result);
+                return result;
+            }
+            var clone = Edit(2501);
+            Scene added = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            try
+            {
+                SceneManager.SetActiveScene(added);
+                RenderSettings.skybox = clone;
+                SceneManager.SetActiveScene(ownedScene);
+                Assert.AreEqual(2502, Edit(2502).renderQueue);
+                SceneManager.SetActiveScene(added);
+                Assert.AreSame(clone, RenderSettings.skybox);
+                Assert.AreEqual(2501, clone.renderQueue);
+            }
+            finally
+            {
+                SceneManager.SetActiveScene(ownedScene);
+                EditorSceneManager.CloseScene(added, true);
+            }
         }
 
         private GameObject Root()

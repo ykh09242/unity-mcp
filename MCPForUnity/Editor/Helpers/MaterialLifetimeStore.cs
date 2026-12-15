@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -157,33 +158,109 @@ namespace MCPForUnity.Editor.Helpers
             return material;
         }
 
-        private static bool IsExclusive(Material material, Renderer owner, int slot)
+        // Direct serialized fields may hold a material before a component (e.g. an inactive
+        // Graphic) publishes any renderer slots. Never follow references back into the owner.
+        private static bool VisitReferences(UnityEngine.Object candidate, Func<SerializedProperty, bool> visit)
         {
-            // Recheck on an explicit edit, never per frame: copying a renderer or assigning
-            // its material through another editor/script can create an unobserved shared use.
-            if (RenderSettings.skybox == material)
+            if (candidate == null || candidate is MaterialLifetimeStore || candidate is UnityEditor.Editor || candidate is EditorWindow)
                 return false;
+            var type = candidate.GetType();
+            if (type.Namespace?.StartsWith("UnityEditor", StringComparison.Ordinal) == true)
+                return false;
+            using var serialized = new SerializedObject(candidate);
+            using var property = serialized.GetIterator();
+            bool descend = true;
+            HashSet<long> managed = null;
+            while (property.Next(descend))
+            {
+                if (property.propertyType == SerializedPropertyType.ObjectReference)
+                {
+                    if (visit(property))
+                        return true;
+                }
+                descend = property.propertyType == SerializedPropertyType.Generic;
+                if (property.propertyType == SerializedPropertyType.ManagedReference)
+                    descend = (managed ??= new HashSet<long>()).Add(property.managedReferenceId);
+                if (descend && property.isArray && property.arrayElementType is "int" or "float" or "UInt8" or "string")
+                    descend = false;
+            }
+            return false;
+        }
+
+        internal static bool IsExclusive(Material material, Renderer owner = null, int slot = -1) =>
+            ExclusiveMaterials(new[] { material }, owner, slot).Contains(material);
+
+        internal static HashSet<Material> ExclusiveMaterials(IEnumerable<Material> candidates, Renderer owner = null, int slot = -1)
+        {
+            // Evaluate the whole transaction in one pass. Comparing IDs avoids
+            // loading arbitrary serialized references while visiting a field.
+            var remaining = new HashSet<Material>(candidates.Where(m => m != null));
+            if (remaining.Count == 0)
+                return remaining;
+            remaining.Remove(RenderSettings.skybox);
+            foreach (var projector in UnityEngine.Resources.FindObjectsOfTypeAll<Projector>())
+                remaining.Remove(projector.material);
+            if (UnityEngine.SceneManagement.SceneManager.sceneCount > 1)
+            {
+                foreach (var settings in UnityEngine.Resources.FindObjectsOfTypeAll<RenderSettings>())
+                {
+                    using var serialized = new SerializedObject(settings);
+                    var skyboxProperty = serialized.FindProperty("m_SkyboxMaterial");
+                    if (skyboxProperty == null)
+                    {
+                        remaining.Clear();
+                        return remaining;
+                    }
+                    remaining.Remove(skyboxProperty.objectReferenceValue as Material);
+                }
+            }
             foreach (var skybox in UnityEngine.Resources.FindObjectsOfTypeAll<Skybox>())
-                if (skybox.material == material)
-                    return false;
+                remaining.Remove(skybox.material);
             foreach (Renderer renderer in UnityEngine.Resources.FindObjectsOfTypeAll<Renderer>())
             {
                 var materials = renderer.sharedMaterials;
                 for (int index = 0; index < materials.Length; index++)
-                    if (materials[index] == material && (renderer != owner || index != slot))
-                        return false;
+                    if (renderer != owner || index != slot)
+                        remaining.Remove(materials[index]);
             }
-            // CanvasRenderer isn't a Renderer. Its normal and masking slots can share this instance.
             foreach (var canvas in UnityEngine.Resources.FindObjectsOfTypeAll<CanvasRenderer>())
             {
                 for (int i = 0; i < canvas.materialCount; i++)
-                    if (canvas.GetMaterial(i) == material)
-                        return false;
+                    remaining.Remove(canvas.GetMaterial(i));
                 for (int i = 0; i < canvas.popMaterialCount; i++)
-                    if (canvas.GetPopMaterial(i) == material)
-                        return false;
+                    remaining.Remove(canvas.GetPopMaterial(i));
             }
-            return true;
+            if (remaining.Count == 0)
+                return remaining;
+#if UNITY_6000_4_OR_NEWER
+            var byId = remaining.ToDictionary(m => m.GetEntityId());
+#else
+            var byId = remaining.ToDictionary(m => m.GetInstanceID());
+#endif
+            bool Check(SerializedProperty property)
+            {
+#if UNITY_6000_4_OR_NEWER
+                var id = property.objectReferenceEntityIdValue;
+#else
+                var id = property.objectReferenceInstanceIDValue;
+#endif
+                if (byId.TryGetValue(id, out var referenced))
+                    remaining.Remove(referenced);
+                return remaining.Count == 0;
+            }
+            // Keep Terrain optional for projects without the module.
+            var terrain = Type.GetType("UnityEngine.Terrain, UnityEngine.TerrainModule");
+            if (terrain != null)
+                foreach (var component in UnityEngine.Resources.FindObjectsOfTypeAll(terrain))
+                    if (VisitReferences(component, Check))
+                        return remaining;
+            foreach (var component in UnityEngine.Resources.FindObjectsOfTypeAll<MonoBehaviour>())
+                if (VisitReferences(component, Check))
+                    return remaining;
+            foreach (var asset in UnityEngine.Resources.FindObjectsOfTypeAll<ScriptableObject>())
+                if (VisitReferences(asset, Check))
+                    return remaining;
+            return remaining;
         }
     }
 }

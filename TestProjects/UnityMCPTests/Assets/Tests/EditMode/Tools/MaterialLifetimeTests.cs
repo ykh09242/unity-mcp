@@ -104,6 +104,51 @@ namespace MCPForUnityTests.Editor.Tools
             AssertNativeInstanceCount(1);
         }
 
+        [TestCase("scriptable")]
+        [TestCase("projector")]
+        [TestCase("image")]
+        [TestCase("terrain")]
+        [TestCase("single")]
+        public void InstanceEditsRespectAdditionalMaterialConsumers(string mode)
+        {
+            Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2501 } });
+            Material clone = renderer.sharedMaterials[1];
+            var other = new GameObject("Other", typeof(RectTransform), typeof(CanvasRenderer));
+            var asset = ScriptableObject.CreateInstance<VerificationAsset>();
+            if (mode == "scriptable")
+                asset.reference = clone;
+            try
+            {
+                if (mode == "terrain")
+                    other.AddComponent<Terrain>().materialTemplate = clone;
+                if (mode == "projector")
+                    other.AddComponent<Projector>().material = clone;
+                if (mode == "image")
+                {
+                    other.SetActive(false);
+                    var type = Type.GetType("UnityEngine.UI.Image, UnityEngine.UI");
+                    if (type == null)
+                        Assert.Ignore("UGUI not installed.");
+                    var image = other.AddComponent(type);
+                    type.GetProperty("material").SetValue(image, clone);
+                    Assert.AreSame(clone, type.GetProperty("material").GetValue(image));
+                    Assert.AreEqual(0, other.GetComponent<CanvasRenderer>().materialCount);
+                }
+                Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
+                if (mode == "terrain")
+                    Assert.AreSame(clone, other.GetComponent<Terrain>().materialTemplate);
+                if (mode == "projector")
+                    Assert.AreSame(clone, other.GetComponent<Projector>().material);
+                Assert.AreEqual(2502, renderer.sharedMaterials[1].renderQueue);
+                Assert.AreEqual(mode == "single" ? 2502 : 2501, clone.renderQueue);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(asset);
+                UnityEngine.Object.DestroyImmediate(other);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void SkyboxMaterialIsNotEditedInPlace(bool global)

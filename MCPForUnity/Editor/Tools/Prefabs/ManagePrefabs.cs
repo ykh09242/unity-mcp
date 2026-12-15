@@ -591,6 +591,38 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             private static bool SameMaterial(Material first, Material second) =>
                 ReferenceEquals(first, second) || (first != null && second != null && first == second);
 
+            private void RetainExternalDependencies()
+            {
+                var published = new HashSet<string>(
+                    created.Where(item => item.material != null && EditorUtility.IsPersistent(item.material)).Select(item => item.path),
+                    StringComparer.Ordinal
+                );
+                if (published.Count == 0)
+                    return;
+                // Only on failed publication. A callback can save an unrelated
+                // asset and unload it before the renderer assignment fails.
+                var batch = new List<string>(256);
+                void Inspect()
+                {
+                    foreach (string dependency in AssetDatabase.GetDependencies(batch.ToArray(), false))
+                        if (published.Contains(dependency))
+                            savedDependencies.Add(dependency);
+                    batch.Clear();
+                }
+                foreach (string path in AssetDatabase.GetAllAssetPaths())
+                {
+                    if (!path.StartsWith("Assets/", StringComparison.Ordinal) && !path.StartsWith("Packages/", StringComparison.Ordinal))
+                        continue;
+                    if (published.Contains(path) || AssetDatabase.IsValidFolder(path))
+                        continue;
+                    batch.Add(path);
+                    if (batch.Count == 256)
+                        Inspect();
+                }
+                if (batch.Count > 0)
+                    Inspect();
+            }
+
             public void Dispose()
             {
                 if (disposed)
@@ -619,14 +651,38 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         McpLog.Warn($"[ManagePrefabs] Could not restore a runtime material slot: {ex.Message}");
                     }
                 }
+                if (created.Count == 0)
+                    return;
+                HashSet<Material> exclusive;
+                try
+                {
+                    RetainExternalDependencies();
+                    exclusive = MaterialLifetimeStore.ExclusiveMaterials(created.Select(item => item.material));
+                }
+                catch (Exception ex)
+                {
+                    McpLog.Warn($"[ManagePrefabs] Preserved runtime materials because adoption could not be checked: {ex.Message}");
+                    return;
+                }
                 foreach (var item in created)
                 {
                     if (item.material == null || savedDependencies.Contains(item.path) || retained.Any(material => SameMaterial(material, item.material)))
                         continue;
                     try
                     {
+                        if (!exclusive.Contains(item.material))
+                        {
+                            McpLog.Warn($"[ManagePrefabs] Preserved shared runtime material '{item.path}' after rollback.");
+                            continue;
+                        }
                         if (AssetDatabase.LoadAssetAtPath<Material>(item.path) == item.material && AssetDatabase.GetAssetPath(item.material) == item.path)
                         {
+                            var contents = AssetDatabase.LoadAllAssetsAtPath(item.path);
+                            if (contents.Length != 1 || contents[0] != item.material)
+                            {
+                                McpLog.Warn($"[ManagePrefabs] Preserved material container '{item.path}' with additional contents.");
+                                continue;
+                            }
                             if (!AssetDatabase.DeleteAsset(item.path))
                                 McpLog.Warn($"[ManagePrefabs] Could not remove runtime material '{item.path}'.");
                         }
