@@ -98,7 +98,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
         }
 
-        public string SaveReport(PlayScenarioSuiteReport report)
+        public string SaveReport(PlayScenarioSuiteReport report) => SaveReport(report, deferCleanupError: false);
+
+        internal string SaveReport(PlayScenarioSuiteReport report, bool deferCleanupError)
         {
             ValidateId(report?.SuiteId);
             string relative = Reports + "/" + report.SuiteId + ".json";
@@ -114,7 +116,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), report.SuiteId, DeleteReport);
                 Write(Checked(relative), bytes);
                 report.ReportPath = relative;
-                history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), report.SuiteId, DeleteReport);
+                PlayScenarioReportHistory.AfterPublication(
+                    () => history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), report.SuiteId, DeleteReport),
+                    deferCleanupError
+                );
             }
             return relative;
         }

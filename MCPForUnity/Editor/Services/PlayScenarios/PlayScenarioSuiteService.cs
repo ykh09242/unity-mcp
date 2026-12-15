@@ -276,6 +276,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
             catch (Exception exception)
             {
+                if (_finalized)
+                {
+                    UnityEngine.Debug.LogWarning("Could not checkpoint the finalized play scenario suite. " + exception.Message);
+                    return;
+                }
                 _runner.State.Report.ReportError = Bounded("Suite coordination failed: " + exception.Message);
                 _runner.RequestStop("failed", _runner.State.Report.ReportError, Now);
                 // Keep observing the reserved child; publishing a terminal parent before its cleanup is unsafe.
@@ -305,7 +310,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             PlayScenarioSuiteReport report = _runner.State.Report;
             try
             {
-                Store.SaveReport(report);
+                Store.SaveReport(report, deferCleanupError: true);
             }
             catch (Exception exception)
             {

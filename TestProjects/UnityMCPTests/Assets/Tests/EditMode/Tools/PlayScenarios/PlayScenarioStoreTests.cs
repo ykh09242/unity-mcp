@@ -635,6 +635,27 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
         }
 
         [Test]
+        public void FinalizationKeepsThePublishedRunAndRetriesLockedCleanup()
+        {
+            var first = Run(Guid.NewGuid().ToString("N"));
+            string prior = Path.Combine(root, store.SaveReport(first));
+            File.SetLastWriteTimeUtc(prior, DateTime.UtcNow.AddDays(-1));
+            for (int i = 0; i < 19; i++)
+                store.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            var latest = Run(Guid.NewGuid().ToString("N"));
+            using (File.Open(prior, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                store.SaveReport(latest, deferCleanupError: true);
+                Assert.Throws<InvalidOperationException>(() => store.SaveReport(first));
+            }
+            Assert.IsNull(latest.ReportError);
+            var fresh = new PlayScenarioStore(root);
+            Assert.AreEqual(latest.Status, fresh.GetReport(latest.JobId).Status);
+            fresh.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            Assert.IsFalse(File.Exists(prior));
+        }
+
+        [Test]
         public void AdvancedReportShapeAndDiagnosticPathsRejectUnboundedOrCoercedValues()
         {
             var run = Run(new string('e', 32));

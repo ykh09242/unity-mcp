@@ -132,11 +132,26 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return current;
         }
 
+        internal static void AfterPublication(Action cleanup, bool deferCleanupError)
+        {
+            try
+            {
+                cleanup();
+            }
+            catch (Exception ex) when (deferCleanupError)
+            {
+                // The committed file is authoritative. Trim runs again before the next write.
+                UnityEngine.Debug.LogWarning("Play scenario report committed. Cleanup will retry on the next save. " + ex.Message);
+            }
+        }
+
         internal void Trim(string[] files, string currentId, Action<string> delete)
         {
             if (files.Length <= ReportLimit)
                 return;
             var retired = ReadRetired();
+            if (retired.Contains(currentId))
+                throw new InvalidOperationException("Cannot replace a report pending retirement.");
             string oldest = files
                 .Where(file => Path.GetFileNameWithoutExtension(file) != currentId)
                 .OrderByDescending(file => retired.Contains(Path.GetFileNameWithoutExtension(file)))

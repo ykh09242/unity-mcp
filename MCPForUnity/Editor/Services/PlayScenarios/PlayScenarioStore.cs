@@ -106,7 +106,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
         }
 
-        public string SaveReport(PlayScenarioRun run)
+        public string SaveReport(PlayScenarioRun run) => SaveReport(run, deferCleanupError: false);
+
+        internal string SaveReport(PlayScenarioRun run, bool deferCleanupError)
         {
             if (run == null)
                 throw new ArgumentNullException(nameof(run));
@@ -122,7 +124,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), run.JobId, DeleteReport);
                 AtomicWrite(Checked(relative), bytes);
                 run.ReportPath = relative;
-                history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), run.JobId, DeleteReport);
+                PlayScenarioReportHistory.AfterPublication(
+                    () => history.Trim(Files(Reports, PlayScenarioReportHistory.ReportLimit + 1), run.JobId, DeleteReport),
+                    deferCleanupError
+                );
             }
             return relative;
         }

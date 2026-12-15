@@ -866,6 +866,55 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.AreEqual(path, suites.GetReport(report.SuiteId).ReportPath);
         }
 
+        [Test]
+        public void FinalizedSuiteStatusSurvivesLockedHistoryCleanup()
+        {
+            var suite = new PlayScenarioSuiteDefinition
+            {
+                Name = "suite",
+                Scenarios = new List<string> { "first" },
+            };
+            var harness = new Harness(suite, suiteId: Guid.NewGuid().ToString("N"));
+            harness.Runner.Tick(1001, true);
+            harness.Complete("succeeded", null);
+            harness.Runner.Tick(1002, true);
+            var original = harness.Runner.State.Report;
+            string prior = Path.Combine(root, suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report));
+            File.SetLastWriteTimeUtc(prior, DateTime.UtcNow.AddDays(-1));
+            for (int i = 0; i < 19; i++)
+                suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report);
+            const string session = "MCPForUnity.PlayScenarioSuite.V1";
+            string[] keys = { session, session + ".definition.0", session + ".definition.1" };
+            var saved = keys.Select(key => SessionState.GetString(key, "")).ToArray();
+            Type service = typeof(PlayScenarioSuiteService);
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var storeRoot = service.GetField("_storeRoot", flags);
+            object previousRoot = storeRoot.GetValue(null);
+            using (File.Open(prior, FileMode.Open, FileAccess.Read, FileShare.Read))
+                WithCurrentSuite(harness.Runner, false, () =>
+                {
+                    storeRoot.SetValue(null, root);
+                    try
+                    {
+                        service.GetMethod("FinalizeReport", flags).Invoke(null, null);
+                        var response = (SuccessResponse)
+                            ManagePlayScenario.HandleCommand(new JObject { ["action"] = "suite_status", ["suite_id"] = original.SuiteId });
+                        Assert.AreEqual("succeeded", (string)JObject.FromObject(response.Data)["status"]);
+                        Assert.AreEqual("succeeded", original.Status);
+                        Assert.IsNull(original.ReportError);
+                        Assert.AreEqual(original.Status, new PlayScenarioSuiteStore(root).GetReport(original.SuiteId).Status);
+                    }
+                    finally
+                    {
+                        storeRoot.SetValue(null, previousRoot);
+                        for (int i = 0; i < keys.Length; i++)
+                            SessionState.SetString(keys[i], saved[i]);
+                    }
+                });
+            suites.SaveReport(new Harness(Suite("stop")).Runner.State.Report);
+            Assert.IsFalse(File.Exists(prior));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void UnpublishedSuiteIdCannotReplayAfterAnotherSuiteReplacesItsCheckpoint(bool receiptAlsoFails)
