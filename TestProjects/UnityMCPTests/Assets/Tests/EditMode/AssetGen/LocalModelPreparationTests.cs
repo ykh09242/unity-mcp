@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Http;
@@ -239,6 +240,124 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.IsFalse(Directory.Exists(Path.Combine(project, outputRoot)));
             Assert.IsTrue(File.Exists(source));
             Assert.AreEqual("data", File.ReadAllText(buffer));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CancellationAfterPublicationPreservesAReplacementButRemovesOwnedSiblings(bool bundle)
+        {
+            string source = Write(
+                "swap.gltf",
+                bundle ? "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"mesh.bin\",\"byteLength\":4}]}" : "{\"asset\":{\"version\":\"2.0\"}}"
+            );
+            if (bundle)
+                Write("mesh.bin", "data");
+            using var canceled = new CancellationTokenSource();
+            string replaced;
+            string main;
+            string saved = source + ".saved";
+            string replacement;
+            using (var prepared = LocalModelPreparation.Prepare(source, assetsRoot, canceled.Token))
+            {
+                main = Path.Combine(project, prepared.Publish(outputRoot, "swap").MainAssetPath);
+                replaced = bundle ? Path.Combine(Path.GetDirectoryName(main), "mesh.bin") : main;
+                DateTime stamp = File.GetLastWriteTimeUtc(replaced);
+                replacement = new string('x', (int)new FileInfo(replaced).Length);
+                File.Move(replaced, saved);
+                File.WriteAllText(replaced, replacement);
+                File.SetLastWriteTimeUtc(replaced, stamp);
+                canceled.Cancel();
+                Assert.Throws<OperationCanceledException>(() => prepared.Commit());
+            }
+            Assert.IsTrue(File.Exists(replaced), "A different file took the published name.");
+            Assert.AreEqual(replacement, File.ReadAllText(replaced));
+            if (bundle && FileRevision.Read(source).HasValue)
+                Assert.IsFalse(File.Exists(main));
+            Assert.IsTrue(File.Exists(saved));
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void PublishedDigestIsBoundToTheExactModelBytesAndPath(bool changed, bool noMetadata)
+        {
+            string source = Write("model.gltf", "{\"asset\":{\"version\":\"2.0\"}}");
+            using var prepared = LocalModelPreparation.Prepare(source, assetsRoot, CancellationToken.None);
+            if (noMetadata)
+                typeof(LocalModelPreparation).GetField("inspectedRevision", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(prepared, null);
+            if (changed && Path.DirectorySeparatorChar != '\\' && FileRevision.Read(source).HasValue)
+                prepared.AfterMoveForTests = path => File.WriteAllText(path, File.ReadAllText(path).Replace("2.0", "2.1"));
+            var staged = prepared.Publish(outputRoot, "Checked");
+            prepared.Commit();
+            string path = Path.Combine(project, staged.MainAssetPath);
+            if (noMetadata || Path.DirectorySeparatorChar != '\\' || !FileRevision.Read(path).HasValue)
+            {
+                Assert.IsFalse(prepared.Covers(staged.MainAssetPath));
+                int inspections = 0;
+                var prior = ModelMetadataAdmission.InspectionForTests;
+                try
+                {
+                    ModelMetadataAdmission.InspectionForTests = () => inspections++;
+                    ModelImportPipeline.ImportInto(new AssetGenJob { Kind = "model" }, staged.MainAssetPath, false, default, prepared.Covers);
+                    Assert.AreEqual(1, inspections);
+                }
+                finally
+                {
+                    ModelMetadataAdmission.InspectionForTests = prior;
+                }
+                return;
+            }
+            if (changed)
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                bytes[3] = (byte)'x';
+                Assert.Throws<IOException>(() => File.WriteAllBytes(path, bytes));
+                Assert.IsTrue(prepared.Covers(staged.MainAssetPath));
+                CollectionAssert.AreEqual(File.ReadAllBytes(source), File.ReadAllBytes(path));
+                prepared.Dispose();
+                File.WriteAllBytes(path, bytes);
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+            }
+            else
+            {
+                Assert.IsTrue(prepared.Covers(staged.MainAssetPath));
+                Assert.Throws<IOException>(() => prepared.Covers(staged.MainAssetPath + ".other"));
+            }
+        }
+
+        [Test]
+        public void ReplacedFileDoesNotInheritInspectionOrRollbackOwnershipAtPublication()
+        {
+            string source = Write("replace.gltf", "{\"asset\":{\"version\":\"2.0\"}}");
+            if (!FileRevision.Read(source).HasValue)
+            {
+                Assert.Ignore("This filesystem falls back to checking the published bytes.");
+                return;
+            }
+            string destination = null;
+            string backup = source + ".prior";
+            string replacement = new string('x', (int)new FileInfo(source).Length);
+            try
+            {
+                using (var prepared = LocalModelPreparation.Prepare(source, assetsRoot, CancellationToken.None))
+                {
+                    prepared.AfterMoveForTests = path =>
+                    {
+                        destination = path;
+                        File.Move(path, backup);
+                        File.WriteAllText(path, replacement);
+                    };
+                    var error = Assert.Throws<IOException>(() => prepared.Publish(outputRoot, "Checked"));
+                    StringAssert.Contains("replaced", error.Message);
+                }
+                Assert.AreEqual(replacement, File.ReadAllText(destination));
+                CollectionAssert.AreEqual(File.ReadAllBytes(source), File.ReadAllBytes(backup));
+            }
+            finally
+            {
+                if (File.Exists(backup))
+                    File.Delete(backup);
+            }
         }
 
         [Test]

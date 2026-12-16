@@ -21,6 +21,10 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
         private readonly BundlePlan plan;
         private readonly CancellationToken token;
         private readonly string temporaryRoot;
+        private (ulong, ulong, long, long)? inspectedRevision;
+        private FileStream publicationPin;
+        internal Action<string> AfterMoveForTests;
+        private string published;
         private readonly List<string> directories = new();
         private LocalAssetCopy copying;
         private AssetFolderScope folders;
@@ -85,10 +89,27 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     string input = ModelDependencyBundle.ResolveSource(plan, entry.RelativePath);
                     string destination = SafePathUtility.ResolveWithinRoot(owner.temporaryRoot, entry.RelativePath);
                     owner.EnsurePrivateDirectory(Path.GetDirectoryName(destination));
-                    owner.copying.Copy(input, destination, entry.Length, entry.MetadataHash);
+                    bool inspectable = plan.Entries.Count == 1 && entry.MetadataHash != null && extension is ".glb" or ".gltf";
+                    bool pin = inspectable && Path.DirectorySeparatorChar == '\\';
+                    owner.copying.Copy(input, destination, entry.Length, pin ? null : entry.MetadataHash);
+                    if (inspectable)
+                    {
+                        owner.inspectedRevision = FileRevision.Read(destination);
+                        if (pin)
+                        {
+                            // Change time can remain unchanged across two writes in one
+                            // clock tick. Hash the final copy under a read lease that permits
+                            // the same-volume rename but prevents in-place changes.
+                            owner.publicationPin = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 81920);
+                            byte[] actual = ModelDependencyBundle.HashBounded(plan, owner.publicationPin, entry);
+                            if (!System.Linq.Enumerable.SequenceEqual(actual, entry.MetadataHash))
+                                throw new IOException("Local model metadata changed after dependency inspection.");
+                            owner.VerifyRevision(destination);
+                        }
+                    }
                 }
                 token.ThrowIfCancellationRequested();
-                // The worker has closed every stream. Publication retains byte credit, but
+                // Publication retains byte credit and at most one read handle, but
                 // must not hold the copy slot while awaiting an Editor-thread continuation.
                 owner.copying.CompleteTransfer();
                 return owner;
@@ -186,10 +207,35 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 directories.AddRange(relocated);
             }
             else
-                copying.MoveFile(SafePathUtility.ResolveWithinRoot(temporaryRoot, plan.Entries[0].RelativePath), absolute);
+            {
+                string privatePath = SafePathUtility.ResolveWithinRoot(temporaryRoot, plan.Entries[0].RelativePath);
+                VerifyRevision(privatePath);
+                copying.MoveFile(privatePath, absolute);
+                // A same-volume rename can change ctime, but never the volume and
+                // object ID. Do not let an unrelated file inherit the worker proof.
+                if (inspectedRevision.HasValue)
+                {
+                    try
+                    {
+                        AfterMoveForTests?.Invoke(absolute);
+                        var moved = FileRevision.Read(absolute);
+                        if (moved.HasValue && !FileRevision.SameObject(inspectedRevision.Value, moved.Value))
+                            throw new IOException("The published model was replaced during the move.");
+                        inspectedRevision = moved;
+                    }
+                    catch
+                    {
+                        // The path may now belong to another writer. Never remove it on rollback.
+                        copying.Complete();
+                        folders.Complete();
+                        throw;
+                    }
+                }
+            }
             token.ThrowIfCancellationRequested();
 
             string main = bundle ? selected + "/" + plan.Entries[0].RelativePath : selected;
+            published = main;
             var evidence = (JObject)plan.Evidence.DeepClone();
             evidence["stage"] = "staged";
             evidence["main_asset_path"] = main;
@@ -224,11 +270,30 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             committed = true;
         }
 
+        private void VerifyRevision(string path)
+        {
+            if (inspectedRevision.HasValue && (FileRevision.Read(path) != inspectedRevision || new FileInfo(path).Length != plan.Entries[0].Length))
+                throw new IOException("The local model changed after inspection.");
+        }
+
+        internal bool Covers(string assetPath)
+        {
+            // A rename itself can change ctime. Without a read lease an
+            // in-place write in that interval is indistinguishable from the rename.
+            if (publicationPin == null || !inspectedRevision.HasValue)
+                return false;
+            if (!committed || disposed || assetPath != published)
+                throw new IOException("The inspected model no longer owns this publication.");
+            VerifyRevision(AssetGenPaths.ToAbsolute(assetPath));
+            return true;
+        }
+
         public void Dispose()
         {
             if (disposed)
                 return;
             disposed = true;
+            publicationPin?.Dispose();
             copying?.Dispose();
             for (int i = directories.Count - 1; i >= 0; i--)
             {

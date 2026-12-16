@@ -403,9 +403,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             string originalGuid = AssetDatabase.AssetPathToGUID(source);
             byte[] originalBytes = File.ReadAllBytes(source);
             var job = new AssetGenJob { TargetSize = 2f, ArchiveModelPath = "selected.obj" };
-            MethodInfo method = typeof(ModelImportPipeline).GetMethod("ImportInto", BindingFlags.NonPublic | BindingFlags.Static);
-            Assert.IsNotNull(method);
-            var result = (AssetGenJob)method.Invoke(null, new object[] { job, source, true });
+            var result = ModelImportPipeline.ImportInto(job, source, true);
             Assert.AreEqual(AssetGenJobState.Done, result.State, result.Error);
             Assert.AreEqual(root + "/source/selected.obj", (string)result.ArchiveSelection["selected_asset_path"]);
             Assert.AreEqual(result.AssetPath, (string)result.ArchiveSelection["selected_asset_path"]);

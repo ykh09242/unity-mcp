@@ -16,6 +16,27 @@ namespace MCPForUnityTests.Editor.AssetGen
         );
 
         [Test]
+        public void LocalMetadataInspectionIsBoundToTheOpenedMainFile()
+        {
+            string path = Path.Combine(Path.GetTempPath(), "mcp-path-" + Guid.NewGuid().ToString("N") + ".gltf");
+            byte[] invalid = Encoding.UTF8.GetBytes("invalid");
+            try
+            {
+                File.WriteAllText(path, "{\"asset\":{\"version\":\"2.0\"}}");
+                using var selected = new MemoryStream(invalid);
+                selected.Position = invalid.Length;
+                Assert.Catch(() => ModelMetadataAdmission.InspectLocal(path, selected, new ImageAdmission(), true, default));
+                using var valid = new MemoryStream(File.ReadAllBytes(path));
+                File.WriteAllBytes(path, invalid);
+                Assert.DoesNotThrow(() => ModelMetadataAdmission.InspectLocal(path, valid, new ImageAdmission(), true, default));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Test]
         public void SharedEmbeddedBufferIsValidatedOnceForManyDistinctViews()
         {
             JObject document = Model(512);

@@ -83,7 +83,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 job.AssetPath = staged.MainAssetPath;
                 job.ModelImportStage = "saved";
                 AfterCommitForTests?.Invoke();
-                AssetGenJob result = ImportStaged(job, staged.MainAssetPath, staged.BundleRoot, cancellationToken);
+                AssetGenJob result = ImportStaged(job, staged.MainAssetPath, staged.BundleRoot, cancellationToken, prepared);
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (result == null || result.State == AssetGenJobState.Failed)
@@ -166,7 +166,13 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             return retained;
         }
 
-        private static AssetGenJob ImportStaged(AssetGenJob job, string mainPath, string bundleRoot, CancellationToken cancellationToken)
+        private static AssetGenJob ImportStaged(
+            AssetGenJob job,
+            string mainPath,
+            string bundleRoot,
+            CancellationToken cancellationToken,
+            LocalModelPreparation prepared
+        )
         {
             try
             {
@@ -176,7 +182,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                         bundleRoot,
                         ImportAssetOptions.ImportRecursive | ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport
                     );
-                return ModelImportPipeline.ImportInto(job, mainPath, cancellationToken);
+                return ModelImportPipeline.ImportInto(job, mainPath, AssetGenPrefs.AutoNormalize, cancellationToken, prepared.Covers);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

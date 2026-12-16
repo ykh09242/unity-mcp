@@ -145,8 +145,11 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 plan.SourceRoot = Path.GetDirectoryName(source);
                 BundleEntry main = AddFile(plan, Path.GetFileName(source));
                 string extension = Path.GetExtension(source).ToLowerInvariant();
-                if (extension == ".gltf" || extension == ".glb")
-                    ReadGltf(plan, main, extension == ".glb");
+                // Bind dependency discovery, metadata admission and the copy digest to
+                // one open file. A rename cannot substitute another set of images.
+                using var model = extension is ".gltf" or ".glb" ? new FileStream(main.AbsolutePath, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+                if (model != null)
+                    ReadGltf(plan, main, extension == ".glb", model);
                 else if (extension == ".obj")
                 {
                     ReadStatements(plan, main, false);
@@ -169,7 +172,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                         entry.MetadataHash = HashBounded(plan, imageStream, entry);
                     }
                 }
-                ModelMetadataAdmission.File(source, imageAdmission, externalImagesAlreadyAdmitted: true, cancellationToken: cancellationToken);
+                if (model != null)
+                    ModelMetadataAdmission.InspectLocal(source, model, imageAdmission, true, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 return plan;
             }
@@ -334,10 +338,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 throw Error(plan, "dependency_limit_exceeded", "Dependency reference count exceeds the local bundle limit.");
         }
 
-        private static void ReadGltf(BundlePlan plan, BundleEntry main, bool glb)
+        private static void ReadGltf(BundlePlan plan, BundleEntry main, bool glb, Stream stream)
         {
             JObject document;
-            using (var stream = new FileStream(main.AbsolutePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 long length = stream.Length;
                 if (length != main.Length)
@@ -737,7 +740,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             }
         }
 
-        private static byte[] HashBounded(BundlePlan plan, Stream stream, BundleEntry entry)
+        internal static byte[] HashBounded(BundlePlan plan, Stream stream, BundleEntry entry)
         {
             using var hash = new ArtifactDigest();
             byte[] buffer = new byte[81920];

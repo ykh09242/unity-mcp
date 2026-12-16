@@ -54,7 +54,13 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             ImportInto(job, localFilePath, AssetGenPrefs.AutoNormalize, cancellationToken);
 
         // Capture policy once per import. The explicit overload lets native fixtures avoid global preference writes.
-        internal static AssetGenJob ImportInto(AssetGenJob job, string localFilePath, bool autoNormalize, CancellationToken cancellationToken = default)
+        internal static AssetGenJob ImportInto(
+            AssetGenJob job,
+            string localFilePath,
+            bool autoNormalize,
+            CancellationToken cancellationToken = default,
+            Func<string, bool> inspected = null
+        )
         {
             if (job == null)
                 return null;
@@ -85,7 +91,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 if (ext == ".zip")
                     return ImportArchive(job, rel, autoNormalize, cancellationToken);
 
-                return ImportModelFile(job, rel, ext, autoNormalize, cancellationToken: cancellationToken);
+                return ImportModelFile(job, rel, ext, autoNormalize, cancellationToken: cancellationToken, inspected: inspected);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -124,12 +130,14 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             string ext,
             bool autoNormalize,
             bool importAsset = true,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken = default,
+            Func<string, bool> inspected = null
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
             RecordSavedFile(job, rel);
-            ModelMetadataAdmission.File(AssetGenPaths.ToAbsolute(rel), cancellationToken: cancellationToken);
+            if (inspected?.Invoke(rel) != true)
+                ModelMetadataAdmission.File(AssetGenPaths.ToAbsolute(rel), cancellationToken: cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (importAsset)
                 AssetDatabase.ImportAsset(rel, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);

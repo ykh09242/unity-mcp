@@ -901,6 +901,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
             public Task<PreparedArtifact> PreparationTask;
             public Task<SavedValidation> ValidationTask;
             public SavedValidation Validation;
+
+            // Only the live runner whose worker admitted these bytes may reuse that decision.
+            public string InspectedModelHash;
             public bool AutoRefreshSuppressed;
             public NativeCommandArbitrator.Lease ImportLease;
             public bool Canceled;
@@ -1654,6 +1657,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             r.AutoRefreshSuppressed = true;
                             r.Job.Format = prepared.Extension;
                             r.LocalPath = WriteValidatedFile(r, null, prepared.Length, prepared.Hash, prepared.Extension, prepared);
+                            if (r.Job.Kind == "model" && prepared.Extension is "glb" or "gltf")
+                                r.InspectedModelHash = prepared.Hash;
                         }
                         r.Job.State = AssetGenJobState.Importing;
                         Persist(r.Job);
@@ -1717,7 +1722,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             // model/archive pipeline its owning runner's cancellation token.
                             imported =
                                 r.ImportFn == (Func<AssetGenJob, string, AssetGenJob>)ModelImportPipeline.ImportInto
-                                    ? ModelImportPipeline.ImportInto(r.Job, r.LocalPath, r.Cts.Token)
+                                    ? ModelImportPipeline.ImportInto(r.Job, r.LocalPath, AssetGenPrefs.AutoNormalize, r.Cts.Token, path =>
+                                        validation.CoversInspectedModel(path, r.InspectedModelHash)
+                                    )
                                     : r.ImportFn(r.Job, r.LocalPath);
                         }
                         finally
@@ -2086,6 +2093,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             private DateTime metadataWritten;
             private DateTime contentCreated;
             private DateTime metadataCreated;
+            private (ulong, ulong, long, long)? unixIdentity;
             internal string Fingerprint { get; private set; }
 
             internal SavedValidation(AssetGenJobCheckpoint cp, double now, Func<double> clock, CancellationToken token, Action<long, CancellationToken> chunk)
@@ -2126,6 +2134,14 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 {
                     Check();
                     content = Open(path, length, out contentWritten, out contentCreated);
+                    if (
+                        Path.DirectorySeparatorChar != '\\'
+                        && (
+                            Path.GetExtension(path).Equals(".glb", StringComparison.OrdinalIgnoreCase)
+                            || Path.GetExtension(path).Equals(".gltf", StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                        unixIdentity = UnixFileIdentity.Read(path);
                     if (metadataPresent)
                         metadata = Open(path + ".meta", metadataLength, out metadataWritten, out metadataCreated);
                     if (Digest(content, length, out string fingerprint) != hash || metadataPresent && Digest(metadata, metadataLength, out _) != metadataHash)
@@ -2205,6 +2221,19 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     throw new RecoveryAbort("saved_asset_identity_changed");
             }
 
+            internal bool CoversInspectedModel(string assetPath, string inspectedHash)
+            {
+                if (
+                    inspectedHash == null
+                    || inspectedHash != hash
+                    || relativePath != assetPath
+                    || (Path.DirectorySeparatorChar != '\\' && !unixIdentity.HasValue)
+                )
+                    return false;
+                ValidateSourceIdentity();
+                return true;
+            }
+
             internal void ValidateSourceIdentity()
             {
                 Check();
@@ -2213,6 +2242,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     content == null
                     || content.Length != length
                     || new FileInfo(path).Length != length
+                    || (unixIdentity.HasValue && UnixFileIdentity.Read(path) != unixIdentity)
                     || File.GetLastWriteTimeUtc(path) != contentWritten
                     || File.GetCreationTimeUtc(path) != contentCreated
                 )

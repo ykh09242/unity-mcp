@@ -10,6 +10,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     /// <summary>Admits glTF JSON and embedded image work before any installed importer can decode it.</summary>
     internal static class ModelMetadataAdmission
     {
+        internal static Action InspectionForTests = null;
+
         internal static void File(
             string path,
             ImageAdmission images = null,
@@ -22,6 +24,19 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             if (extension != ".gltf" && extension != ".glb")
                 return;
             using var stream = System.IO.File.OpenRead(path);
+            InspectLocal(path, stream, images, externalImagesAlreadyAdmitted, cancellationToken);
+        }
+
+        internal static void InspectLocal(
+            string path,
+            Stream stream,
+            ImageAdmission images,
+            bool externalImagesAlreadyAdmitted,
+            CancellationToken cancellationToken
+        )
+        {
+            stream.Position = 0;
+            string extension = Path.GetExtension(path).ToLowerInvariant();
             Inspect(
                 stream,
                 stream.Length,
@@ -45,6 +60,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
+            InspectionForTests?.Invoke();
             bool glb = extension.Equals(".glb", StringComparison.OrdinalIgnoreCase);
             long jsonOffset = 0,
                 jsonLength = length,

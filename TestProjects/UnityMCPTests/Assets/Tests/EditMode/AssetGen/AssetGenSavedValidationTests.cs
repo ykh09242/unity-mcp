@@ -145,22 +145,26 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
         }
 
-        private AssetGenJob StartDownload(int bytes = LargeBytes)
+        private AssetGenJob StartDownload(int bytes = LargeBytes, byte[] model = null)
         {
             var job = new AssetGenJob
             {
                 JobId = Guid.NewGuid().ToString("N"),
-                Kind = "audio",
+                Kind = model == null ? "audio" : "model",
+                Format = model == null ? null : "gltf",
                 Provider = "fal",
                 State = AssetGenJobState.Running,
             };
             runner = Activator.CreateInstance(RunnerType, true);
             Set(runner, "Job", job);
-            Set(runner, "Ext", "wav");
-            Set(runner, "Subfolder", "Audio");
+            Set(runner, "Ext", model == null ? "wav" : "gltf");
+            Set(runner, "Subfolder", model == null ? "Audio" : "Models");
             Set(runner, "Name", job.JobId);
             Set(runner, "OutputFolder", folder);
-            Set(runner, "ImportFn", (Func<AssetGenJob, string, AssetGenJob>)Import);
+            Func<AssetGenJob, string, AssetGenJob> importer = Import;
+            if (model != null)
+                importer = ModelImportPipeline.ImportInto;
+            Set(runner, "ImportFn", importer);
             Phase(runner, "AwaitDownload");
             typeof(AssetGenJobManager).GetMethod("Register", Static).Invoke(null, new[] { job, runner });
             Set(
@@ -171,7 +175,7 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
                     {
                         Status = 200,
                         IsSuccess = true,
-                        Body = Wave(bytes),
+                        Body = model ?? Wave(bytes),
                     }
                 )
             );
@@ -551,6 +555,40 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
             interrupted.Append(data, 17);
             interrupted.Dispose();
             Assert.Throws<ObjectDisposedException>(() => interrupted.Finish());
+        }
+
+        [UnityTest]
+        public IEnumerator LargeProviderModelReusesWorkerInspectionOnlyDuringVerifiedPublication()
+        {
+            var body = System.Text.Encoding.UTF8.GetBytes("{\"asset\":{\"version\":\"2.0\"}}".PadRight(PreparedArtifact.BackgroundThreshold + 1));
+            var job = StartDownload(model: body);
+            int inspections = 0;
+            int firstThread = 0;
+            var prior = ModelMetadataAdmission.InspectionForTests;
+            ModelMetadataAdmission.InspectionForTests = () =>
+            {
+                if (Interlocked.Increment(ref inspections) == 1)
+                    firstThread = Thread.CurrentThread.ManagedThreadId;
+            };
+            try
+            {
+                yield return Until(() => Terminal(job), "Manager did not import the staged glTF.");
+                Assert.IsFalse(string.IsNullOrEmpty(job.AssetPath), job.State + " " + job.Error + " " + job.RecoveryCode);
+                Assert.AreEqual(Hash(body), Get(runner, "InspectedModelHash"));
+                Assert.AreNotEqual(firstThread, Thread.CurrentThread.ManagedThreadId);
+                string path = AssetGenPaths.ToAbsolute(job.AssetPath);
+                CollectionAssert.AreEqual(body, File.ReadAllBytes(path));
+                // A project with no glTF importer may finish at registered.
+                Assert.IsFalse(string.IsNullOrEmpty(job.AssetGuid), job.State + " " + job.Error + " " + job.RecoveryCode);
+                bool supported = Path.DirectorySeparatorChar == '\\' || UnixFileIdentity.Read(path) != null;
+                Assert.AreEqual(supported ? 1 : 2, inspections, "Only a live validated copy can reuse its inspection.");
+                ModelImportPipeline.ImportInto(new AssetGenJob { Kind = "model" }, job.AssetPath, false);
+                Assert.AreEqual(supported ? 2 : 3, inspections, "An unrelated import must inspect the file again.");
+            }
+            finally
+            {
+                ModelMetadataAdmission.InspectionForTests = prior;
+            }
         }
 
         [UnityTest]
