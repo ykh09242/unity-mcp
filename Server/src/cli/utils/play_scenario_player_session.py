@@ -133,7 +133,8 @@ def _retained_entries(directory: Path) -> tuple[Path, ...]:
         else ()
     )
     checkpoint_names = {capture.filename for capture in captures}
-    allowed_files = OWNED_FILES | checkpoint_names
+    cancellation = f"cancel.{directory.name}"
+    allowed_files = OWNED_FILES | checkpoint_names | {cancellation}
     entries = []
     with os.scandir(directory) as discovered:
         for entry in discovered:
@@ -147,7 +148,10 @@ def _retained_entries(directory: Path) -> tuple[Path, ...]:
             entry.name not in allowed_files
             or not stat.S_ISREG(info.st_mode)
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or (entry.name == REPORT_EXPORT_GUARD and (info.st_size or info.st_nlink != 1))
+            or (
+                entry.name in {REPORT_EXPORT_GUARD, cancellation}
+                and (info.st_size or info.st_nlink != 1)
+            )
         ):
             raise PlayerLaunchError(
                 "Session child contains unexpected or linked artifacts", directory

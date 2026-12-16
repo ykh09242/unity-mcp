@@ -1146,3 +1146,27 @@ def test_ambiguous_heartbeat_cannot_prove_progress(verified_bundle, child, tmp_p
     build, output, _ = verified_bundle
     outcome = run_player(PlayerRunOptions(build, output))
     assert outcome.exit_code != 0 and not outcome.diagnostics["heartbeat_observed"]
+
+
+@pytest.mark.parametrize("kind", ["owned", "foreign", "nonempty"])
+def test_session_accepts_only_the_current_empty_fallback_marker(tmp_path, kind):
+    from collections import deque
+    from cli.utils.play_scenario_player import PlayerLaunchError
+    from cli.utils.play_scenario_player_session import _retain
+
+    kept = deque()
+    child = tmp_path / ("a" * 32)
+    newer = tmp_path / ("b" * 32)
+    for folder in (child, newer):
+        folder.mkdir()
+        (folder / "process.json").write_text('{"process_ended":true}', encoding="utf-8")
+    name = "c" * 32 if kind == "foreign" else child.name
+    (child / ("cancel." + name)).write_bytes(b"x" if kind == "nonempty" else b"")
+    if kind != "owned":
+        with pytest.raises(PlayerLaunchError):
+            _retain(child, kept, None, 1)
+        assert child.exists() and not kept
+        return
+    _retain(child, kept, None, 1)
+    _retain(newer, kept, None, 1)
+    assert list(kept) == [newer] and not child.exists()
