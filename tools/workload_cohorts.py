@@ -415,7 +415,30 @@ def compare(before, after):
     return {
         "status": "advisory_regression"
         if any(r["advisory_regression"] for r in comparisons)
-        else "comparable",
+        else "comparable"
+        if comparisons
+        else "not_comparable",
+        "compared": ["warm.p50_ms"] if comparisons else [],
+        **({} if comparisons else {"reason": "No warm latency samples to compare"}),
+        "not_compared": [
+            "first_call_warm_library",
+            "warm.p95_ms",
+            "warm.count",
+            "warm.throughput_units_per_second",
+            "retained_managed_delta_bytes",
+            "max_main_thread_work_ms",
+            "allocation_observation",
+            "worker_allocation_observation",
+            "python_observation",
+            "event_loop_callback_gap_ms",
+            "retention",
+            "reload_retention",
+            "allocation_bytes",
+            "traced_peak_bytes",
+            "main_thread_stall_ms",
+            "memory_observations",
+            "repeated_reload",
+        ],
         "cases": comparisons,
     }
 

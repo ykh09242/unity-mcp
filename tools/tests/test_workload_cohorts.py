@@ -113,6 +113,10 @@ def test_regression_is_advisory_but_output_drift_is_not_a_speedup():
     result = compare(left, right)
     assert result["status"] == "advisory_regression"
     assert result["cases"][0]["ratio"] == 2
+    assert result["compared"] == ["warm.p50_ms"]
+    assert {"main_thread_stall_ms", "allocation_bytes", "repeated_reload"} <= set(
+        result["not_compared"]
+    )
     for sample in right["cases"][0]["samples"]:
         sample["output_sha256"] = "c" * 64
     assert compare(left, right)["status"] == "not_comparable"
@@ -157,6 +161,9 @@ def test_reload_cannot_use_duplicate_xml_or_invent_latency():
         samples=[],
     )
     validate_raw(value, load_manifest())
+    result = compare(report(value), report(value))
+    assert result["status"] == "not_comparable" and result["compared"] == []
+    assert "reload_retention" in result["not_compared"]
     value["evidence_sha256"][1] = "a" * 64
     with pytest.raises(ValueError, match="duplicated"):
         validate_raw(value, load_manifest())
