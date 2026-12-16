@@ -29,6 +29,25 @@ namespace MCPForUnityTests.Editor.Tools
         private UnityEngine.Object[] previousSelection;
         private UnityEngine.Object previousActiveObject;
 
+        [TestCase("particle_set_main", "maxParticles", 50)]
+        [TestCase("particle_set_emission", "rateOverTime", 10)]
+        public void ModuleWritesObserveMaterialAfterAnySceneRepair(string action, string key, int value)
+        {
+            renderer.sharedMaterial = null;
+            var response = Call(action, new JObject { [key] = value });
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            var report = response["data"]["verification"];
+            Assert.IsNotNull(renderer.sharedMaterial, "Scene writes should keep the ordinary default-material repair.");
+            Assert.IsEmpty((JArray)report["findings"]);
+            renderer.renderMode = ParticleSystemRenderMode.None;
+            var hidden = Call(action, new JObject { [key] = value + 1 });
+            Assert.IsEmpty((JArray)hidden["data"]["verification"]["findings"]);
+            renderer.renderMode = ParticleSystemRenderMode.Billboard;
+            AssignUsableMaterial();
+            var repaired = Call(action, new JObject { [key] = value + 2 });
+            Assert.IsEmpty((JArray)repaired["data"]["verification"]["findings"]);
+        }
+
         [Test]
         public void MainWrite_ObservesExactSystemWithoutPlaying()
         {

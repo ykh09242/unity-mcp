@@ -117,7 +117,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             );
         }
 
-        internal static Snapshot Capture(GameObject root)
+        private static Dictionary<Object, string> Index(GameObject root)
         {
             var objects = new Dictionary<Object, string>();
             var pending = new Stack<(Transform transform, string path)>();
@@ -154,6 +154,22 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 }
             }
 
+            return objects;
+        }
+
+        // Isolated contents have transient IDs. Bind each object to its original
+        // imported path before the edit, then follow that object through moves.
+        // New objects must never reuse a vacated path or occurrence number.
+        internal static Dictionary<Object, string> BindContents(GameObject root) => Index(root);
+
+        internal static Snapshot Capture(GameObject root, Dictionary<Object, string> original = null)
+        {
+            var objects = Index(root);
+            if (original != null)
+            {
+                foreach (var item in objects.ToArray())
+                    objects[item.Key] = original.TryGetValue(item.Key, out string path) ? path : "+" + item.Value;
+            }
             return CaptureObjects(root, objects, "prefab");
         }
 

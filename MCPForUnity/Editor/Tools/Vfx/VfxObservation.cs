@@ -9,6 +9,19 @@ namespace MCPForUnity.Editor.Tools.Vfx
 {
     internal static class VfxObservation
     {
+        internal static JObject MissingParticleMaterial(GameObject owner)
+        {
+            if (
+                owner == null
+                || !owner.TryGetComponent<ParticleSystemRenderer>(out var renderer)
+                || !renderer.enabled
+                || renderer.renderMode == ParticleSystemRenderMode.None
+                || renderer.sharedMaterial != null
+            )
+                return null;
+            return new JObject { ["code"] = "missing_material", ["renderer_instance_id"] = renderer.GetInstanceIDCompat() };
+        }
+
         internal static JObject ModuleEnabled(ParticleSystem system, string module)
         {
             try
@@ -26,9 +39,11 @@ namespace MCPForUnity.Editor.Tools.Vfx
                     "lights" => system.lights.enabled,
                     _ => null,
                 };
+                var missing = MissingParticleMaterial(system.gameObject);
                 return PostEditVerification.Summary(
                     "exact_particle_module_enabled",
                     new JObject { ["target_instance_id"] = system.GetInstanceIDCompat(), ["enabled"] = enabled },
+                    missing == null ? null : new JArray(missing),
                     complete: enabled.HasValue
                 );
             }
@@ -117,7 +132,8 @@ namespace MCPForUnity.Editor.Tools.Vfx
                         complete = false;
                         break;
                 }
-                var report = PostEditVerification.Summary("exact_particle_module", value, complete: complete);
+                var missing = MissingParticleMaterial(system.gameObject);
+                var report = PostEditVerification.Summary("exact_particle_module", value, missing == null ? null : new JArray(missing), complete: complete);
                 report["target_instance_id"] = system.GetInstanceIDCompat();
                 return report;
             }

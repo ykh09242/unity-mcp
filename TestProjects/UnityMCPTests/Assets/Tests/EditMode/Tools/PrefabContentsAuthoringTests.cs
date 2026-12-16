@@ -477,6 +477,62 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void SavedVerificationReportsMissingVisibleParticleMaterial()
+        {
+            var contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                contents.AddComponent<ParticleSystem>();
+                contents.GetComponent<ParticleSystemRenderer>().sharedMaterial = null;
+                PrefabUtility.SaveAsPrefabAsset(contents, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            var report = ManagePrefabs.SavedVerification(path, Array.Empty<int>(), null, new JObject());
+            Assert.AreEqual("issues_found", (string)report["status"], report.ToString());
+            StringAssert.Contains("missing_material", report["findings"].ToString());
+        }
+
+        [Test]
+        public void Preview_ReparentPreservesSiblingAndReferenceIdentity()
+        {
+            var root = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                foreach (var name in new[] { "Move", "Stay", "Parent" })
+                    new GameObject(name, typeof(RectTransform)).transform.SetParent(root.transform, false);
+                root.AddComponent<PrefabPreviewLifecycleProbe>().Reference = root.transform.GetChild(1);
+                PrefabUtility.SaveAsPrefabAsset(root, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(root);
+            }
+            var before = File.ReadAllBytes(path);
+            var result = JObject.FromObject(
+                ManagePrefabs.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "modify_contents",
+                        ["prefabPath"] = path,
+                        ["previewOnly"] = true,
+                        ["target"] = "Move",
+                        ["parent"] = "Parent",
+                    }
+                )
+            );
+            Assert.IsTrue((bool)result["success"], result.ToString());
+            var changes = (JArray)result["data"]["preview"]["changes"];
+            StringAssert.Contains("m_Father", changes.ToString());
+            StringAssert.DoesNotContain(":m_Name", changes.ToString());
+            StringAssert.DoesNotContain(":Reference", changes.ToString());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+        }
+
+        [Test]
         public void Preview_ShowsValuesWithoutSaving()
         {
             byte[] before = File.ReadAllBytes(path);

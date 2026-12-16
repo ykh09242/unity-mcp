@@ -244,6 +244,56 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void StageSaveReportsMissingParticleMaterialsAfterReload(bool close, bool child)
+        {
+            string path = CreateTestPrefab("ParticleStageRoot");
+            string materialPath = Path.ChangeExtension(path, ".mat");
+            bool created = false;
+            try
+            {
+                AssertOpenPrefabStage(path);
+                var root = PrefabStageUtility.GetCurrentPrefabStage().prefabContentsRoot;
+                var target = child ? new GameObject("ParticleChild") : root;
+                if (child)
+                    target.transform.SetParent(root.transform, false);
+                target.AddComponent<ParticleSystem>();
+                var renderer = target.GetComponent<ParticleSystemRenderer>();
+                renderer.sharedMaterial = null;
+                var request = new JObject { ["action"] = close ? "close_prefab_stage" : "save_prefab_stage", ["saveBeforeClose"] = true };
+                var response = ToJObject(ManagePrefabs.HandleCommand(request));
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                var report = response["data"]["verification"];
+                Assert.AreEqual("issues_found", (string)report["status"], report.ToString());
+                StringAssert.Contains("missing_material", report.ToString());
+                CloseOwnedPrefabStage();
+                var imported = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                Assert.IsNull(imported.GetComponentInChildren<ParticleSystemRenderer>(true).sharedMaterial);
+                Assert.IsFalse(File.Exists(materialPath));
+                AssetDatabase.CreateAsset(new Material(Shader.Find("Sprites/Default")), materialPath);
+                created = true;
+                AssertOpenPrefabStage(path);
+                root = PrefabStageUtility.GetCurrentPrefabStage().prefabContentsRoot;
+                root.GetComponentInChildren<ParticleSystemRenderer>(true).sharedMaterial = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
+                response = ToJObject(ManagePrefabs.HandleCommand(request));
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                StringAssert.DoesNotContain("missing_material", response["data"]["verification"].ToString());
+                CloseOwnedPrefabStage();
+                imported = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                Assert.AreEqual(materialPath, AssetDatabase.GetAssetPath(imported.GetComponentInChildren<ParticleSystemRenderer>(true).sharedMaterial));
+            }
+            finally
+            {
+                CloseOwnedPrefabStage();
+                SafeDeleteAsset(path);
+                if (created)
+                    SafeDeleteAsset(materialPath);
+            }
+        }
+
         [Test]
         public void SavePrefabStage_PersistsPrefabContentChanges()
         {

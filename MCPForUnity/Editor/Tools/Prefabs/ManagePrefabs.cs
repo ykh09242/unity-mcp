@@ -1091,6 +1091,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         originalId = GlobalObjectId.GetGlobalObjectIdSlow(sourceTarget.gameObject);
                 }
 
+                var originalPaths = previewOnly && previewScope != "components" ? PrefabContentsPreview.BindContents(prefabContents) : null;
                 var modifyResult = ApplyModificationsToPrefabObject(targetGo, @params, prefabContents, sanitizedPath);
                 if (modifyResult.error != null)
                 {
@@ -1111,7 +1112,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                                 baseline,
                                 previewScope == "components"
                                     ? PrefabContentsPreview.CaptureComponents(prefabContents, targetGo, (JObject)@params["componentProperties"])
-                                    : PrefabContentsPreview.Capture(prefabContents)
+                                    : PrefabContentsPreview.Capture(prefabContents, originalPaths)
                             ),
                         }
                     );
@@ -2395,6 +2396,17 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     result["status"] = "issues_found";
                     result["further_fixes_required"] = true;
                 }
+                var particleIssue = Vfx.VfxObservation.MissingParticleMaterial(selected.gameObject);
+                if (particleIssue != null)
+                {
+                    var issues = (JArray)result["findings"];
+                    if (issues.Count < PostEditVerification.MaxFindings)
+                        issues.Add(particleIssue);
+                    else
+                        result["findings_truncated"] = true;
+                    result["status"] = "issues_found";
+                    result["further_fixes_required"] = true;
+                }
                 if (ambiguous || requested["createChild"] != null || requested["deleteChild"] != null || requested["parent"] != null)
                 {
                     result["complete"] = false;
@@ -2441,6 +2453,61 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             return null;
         }
 
+        private static JObject SavedStageVerification(string path)
+        {
+            var report = SavedVerification(path, Array.Empty<int>(), null, new JObject());
+            try
+            {
+                var root = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (root == null || report["findings"] is not JArray findings)
+                    return report;
+                const int maxObjects = 2048;
+                var pending = new Queue<Transform>();
+                pending.Enqueue(root.transform);
+                int observed = 0;
+                bool complete = true;
+                while (pending.Count > 0)
+                {
+                    var current = pending.Dequeue();
+                    observed++;
+                    if (current != root.transform && Vfx.VfxObservation.MissingParticleMaterial(current.gameObject) is JObject issue)
+                    {
+                        if (findings.Count < PostEditVerification.MaxFindings)
+                            findings.Add(issue);
+                        else
+                            report["findings_truncated"] = true;
+                        report["status"] = "issues_found";
+                        report["further_fixes_required"] = true;
+                    }
+                    for (int i = 0; i < current.childCount; i++)
+                    {
+                        if (observed + pending.Count >= maxObjects)
+                        {
+                            complete = false;
+                            break;
+                        }
+                        pending.Enqueue(current.GetChild(i));
+                    }
+                }
+                report["scope"] = "saved_prefab_root_fields_and_component_references; particle_materials_up_to_2048_objects";
+                report["particle_objects_scanned"] = observed;
+                if (!complete)
+                {
+                    report["complete"] = false;
+                    if ((string)report["status"] == "passed")
+                    {
+                        report["status"] = "incomplete";
+                        report["further_fixes_required"] = JValue.CreateNull();
+                    }
+                }
+                return report;
+            }
+            catch (Exception)
+            {
+                return PostEditVerification.Unavailable("saved_prefab_stage", "saved_state_readback_failed");
+            }
+        }
+
         private static object SavePrefabStage(JObject parameters)
         {
             try
@@ -2468,7 +2535,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         materialPaths,
                         materialsPersisted = materialPaths.Count,
                         stage_dirty = prefabStage.scene.isDirty,
-                        verification = SavedVerification(prefabPath, Array.Empty<int>(), null, new JObject()),
+                        verification = SavedStageVerification(prefabPath),
                     }
                 );
             }
@@ -2514,6 +2581,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         prefabPath,
                         materialPaths,
                         materialsPersisted = materialPaths.Count,
+                        verification = saveBeforeClose ? SavedStageVerification(prefabPath) : null,
                     }
                 );
             }
