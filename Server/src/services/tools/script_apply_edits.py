@@ -9,6 +9,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from functools import partial
 from pathlib import PurePosixPath, PureWindowsPath
+from enum import IntEnum
 from threading import Event
 from typing import Annotated, Any, Callable, TypeVar, Union
 
@@ -66,6 +67,21 @@ async def _run_regex_work(
     return await bounded_regex.run_work(budget, work, workers=_REGEX_WORKERS)
 
 
+class _Conditional(IntEnum):
+    # Negative token depths are directive events, never interpolation holes.
+    START = -1
+    NEXT = -2
+    END = -3
+    END_OPTIONAL = -4
+
+
+def _ambiguous_anchor():
+    return _TextEditError(
+        "ambiguous_conditional_anchor",
+        "The closing brace depends on #if compilation symbols. Use a unique anchor or a structured edit.",
+    )
+
+
 def _iter_csharp_tokens(text: str, budget=None):
     """Yield source positions without counting literal, directive or comment braces.
 
@@ -95,28 +111,33 @@ def _iter_csharp_tokens(text: str, budget=None):
         if directive or disabled or text.startswith("//", i):
             newline = CSHARP_NEWLINE.search(text, i)
             stop = newline.start() if newline else end
+            event = 0
             if directive:
-                parts = text[i + 1 : stop].partition("//")[0].split(None, 1)
-                kind = parts[0] if parts else ""
+                rule = text[i + 1 : stop].partition("//")[0].strip()
+                name = re.match(r"\w+", rule)
+                kind = name[0] if name else ""
                 if kind in {"if", "elif", "else"}:
                     if kind == "if":
-                        branches.append((disabled, False))
+                        branches.append((disabled, False, False))
                     if branches:
-                        parent, taken = branches[-1]
-                        condition = (
-                            "true" if kind == "else" else parts[1].strip() if len(parts) > 1 else ""
-                        )
-                        if not parent and not taken and condition not in {"true", "false"}:
-                            # Only Unity knows the active assembly's define set.
-                            raise _TextEditError(
-                                "ambiguous_conditional_anchor",
-                                "A closing brace depends on compilation symbols. Use a unique anchor or a structured edit.",
-                            )
-                        disabled = parent or taken or condition != "true"
-                        branches[-1] = (parent, taken or not disabled)
+                        parent, taken, uncertain = branches[-1]
+                        condition = "true" if kind == "else" else rule[len(kind) :].strip()
+                        disabled = parent or taken or condition == "false"
+                        if not disabled:
+                            if uncertain:
+                                event = _Conditional.NEXT
+                            elif condition != "true":
+                                event = _Conditional.START
+                                uncertain = True
+                            taken = condition == "true"
+                        branches[-1] = (parent, taken, uncertain)
                 elif kind == "endif" and branches:
-                    disabled, _ = branches.pop()
-            for offset in range(i, stop):
+                    disabled, taken, uncertain = branches.pop()
+                    if uncertain:
+                        event = _Conditional.END if taken else _Conditional.END_OPTIONAL
+            if event:
+                yield i, c, False, event
+            for offset in range(i + int(bool(event)), stop):
                 yield offset, text[offset], False, 0
             i = stop
             continue
@@ -275,6 +296,9 @@ async def _text_edit_spans(
                         budget=budget,
                     ),
                 )
+            except _TextEditError as exc:
+                exc.edit_index = edit_index
+                raise
             except (
                 IndexError,
                 ValueError,
@@ -389,10 +413,6 @@ def _find_best_anchor_match(
     if not matches:
         return None
 
-    # If only one match, return it
-    if len(matches) == 1:
-        return matches[0]
-
     # Restrict depth scoring to explicit line-end brace anchors. Quantifiers,
     # Unicode properties and comments can also contain a '}'.
     is_closing_brace_pattern = re.fullmatch(
@@ -408,33 +428,53 @@ def _find_best_anchor_match(
     return matches[-1] if prefer_last else matches[0]
 
 
-def _brace_depth_at_positions(
-    text: str, positions: set[int], budget: bounded_regex.WorkBudget | None = None
-) -> dict[int, int]:
-    """Compute the brace depth just before each requested position.
-
-    For every ``}`` in real code at a position in *positions*, stores the
-    depth **before** that ``}`` is applied (i.e. the depth it decrements from).
-
-    Returns a dict mapping position -> depth-before.
-    """
-    depths: dict[int, int] = {}
-    budget = budget or bounded_regex.WorkBudget()
+def _winning_brace_position(
+    text: str, positions: set[int], budget: bounded_regex.WorkBudget
+) -> int | None:
+    """Keep alternatives until a common shallowest (then last) brace wins."""
     budget.consume(len(text))
-    depth = 0
-    for pos, c, is_code, interp_depth in _iter_csharp_tokens(text, budget):
+    # Equal states coalesce at every join. A conditional namespace changes
+    # absolute depth but need not change the winner. Bound divergent states
+    # by charging each transition to the same budget as the regex.
+    states = {(0, len(text) + 1, None)}
+    branches = []
+    for pos, c, is_code, event in _iter_csharp_tokens(text, budget):
         if pos % 1024 == 0:
             budget.check()
-        if not is_code or interp_depth:
+        if event < 0:
+            if event == _Conditional.START:
+                branches.append((states, set()))
+            else:
+                entry, ends = branches[-1]
+                budget.consume(len(states))
+                ends.update(states)
+                if event == _Conditional.NEXT:
+                    states = entry
+                else:
+                    if event == _Conditional.END_OPTIONAL:
+                        budget.consume(len(entry))
+                        ends.update(entry)
+                    states = ends
+                    branches.pop()
             continue
+        if not is_code or event or c not in "{}":
+            continue
+        budget.consume(len(states))
         if c == "{":
-            depth += 1
-        elif c == "}":
-            if pos in positions:
-                depths[pos] = depth
-            depth = max(0, depth - 1)
+            states = {(d + 1, best, winner) for d, best, winner in states}
+        else:
+            candidate = pos in positions
+            states = {
+                (max(0, d - 1), d, pos)
+                if candidate and d <= best
+                else (max(0, d - 1), best, winner)
+                for d, best, winner in states
+            }
+    winners = {winner for _, _, winner in states}
+    if branches or len(winners) != 1:
+        raise _ambiguous_anchor()
     budget.check()
-    return depths
+    return winners.pop()
 
 
 def _find_best_closing_brace_match(
@@ -472,24 +512,8 @@ def _find_best_closing_brace_match(
         # A quantifier such as {2} need not match a literal brace.
         return matches[-1]
 
-    # This one lexer pass both filters non-code candidates and records depth.
-    depths = _brace_depth_at_positions(text, set(brace_positions), budget)
-
-    # Score: prefer shallowest depth (outermost brace), then latest position
-    best_match = None
-    best_key = (float("inf"), -1)  # (depth, -position) — lower is better
-    for pos, m in brace_positions.items():
-        budget.consume(1)
-        if pos not in depths:
-            continue
-        d = depths[pos]
-        key = (d, -pos)  # lower depth wins, then later position wins
-        if key < best_key:
-            best_key = key
-            best_match = m
-
-    budget.check()
-    return best_match
+    position = _winning_brace_position(text, set(brace_positions), budget)
+    return brace_positions.get(position) if position is not None else None
 
 
 def _normalize_script_locator(name: str, path: str) -> tuple[str, str]:

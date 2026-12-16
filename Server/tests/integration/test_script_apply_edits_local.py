@@ -272,3 +272,50 @@ def test_multiple_braces_with_unknown_defines_require_a_unique_anchor():
     source = "class C {\nvoid First(){\n}\n#if EXTERNAL\n/*\n#endif\n}\n"
     with pytest.raises(ValueError, match="compilation symbols"):
         _find_best_anchor_match(r"}$", source, re.MULTILINE)
+
+
+def test_symbolic_branches_preserve_unconditional_winner():
+    for conditional in (
+        "#if DEBUG\nusing X;\n#endif",
+        "#if(DEBUG)\nvoid A(){\n}\n#else\nvoid B(){}\n#endif",
+        "#if false\n/*\n#elif A\n#if B\nvoid F(){}\n#endif\n#else\n// }\n#endif",
+        '#if A\nint n;\n#elif B\nstring value="}";\n#endif',
+    ):
+        source = "class C {\nvoid Earlier(){\n}\n" + conditional + "\n}\n"
+        assert _find_best_anchor_match(r"}$", source, re.MULTILINE).start() == source.rindex("}")
+
+
+def test_symbolic_branches_reject_conditional_winner_and_preserve_error_code():
+    import asyncio
+    import pytest
+    from services.tools.script_apply_edits import _text_edit_spans, _TextEditError
+
+    for source in (
+        "class C {\n#if A\n}\n#else\n}\n#endif\n",
+        "class C {\n}\n#if B\nclass D {\n}\n#endif\n",
+    ):
+        with pytest.raises(_TextEditError) as error:
+            asyncio.run(
+                _text_edit_spans(
+                    source, [{"op": "regex_replace", "pattern": "}$", "replacement": "}"}]
+                )
+            )
+        assert error.value.code == "ambiguous_conditional_anchor"
+        assert error.value.edit_index == 0
+
+
+def test_symbolic_namespace_can_change_depth_without_changing_anchor():
+    source = (
+        "#if A\nnamespace N {\n#endif\nclass C {\nvoid M(){\n}\n}\n#if A\n} // namespace\n#endif"
+    )
+    for defines in ("A", "true", "false"):
+        text = source.replace("#if A", "#if " + defines)
+        assert _find_best_anchor_match(r"}$", text, re.MULTILINE).start() == text.index("}\n#if")
+
+
+def test_only_candidate_must_exist_outside_symbolic_branch():
+    import pytest
+    from services.tools.script_apply_edits import _TextEditError
+
+    with pytest.raises(_TextEditError, match="compilation symbols"):
+        _find_best_anchor_match(r"}$", "#if A\nclass C {\n}\n#endif", re.MULTILINE)
