@@ -344,6 +344,10 @@ def cleanup(workspace, *, before, limit=100):
             "UPDATE graph_query_cleanup SET after_used=?,after_id=?,cutoff=?,revision=? WHERE id=1",
             (*(after if queries_remain and after is not None else (None, None)), before, revision),
         )
+        from services.reference_graph.mutations import cleanup_automatic
+
+        automatic, automatic_remain = cleanup_automatic(db, before, budget)
+        budget -= automatic
         reclaimed, released_remain = reclamation.reclaim(db, budget, query_tables)
         scratch += reclaimed
         abandoned, staging_remain = reclamation.staging(db, max(0, budget - reclaimed), time.time())
@@ -355,7 +359,12 @@ def cleanup(workspace, *, before, limit=100):
         "obsolete_queries_removed": obsolete,
         "query_scratch_rows_removed": scratch,
         "abandoned_staging_removed": abandoned + mutation_removed,
-        "more": queries_remain or released_remain or staging_remain or mutation_remain,
+        "automatic_receipts_removed": automatic,
+        "more": automatic_remain
+        or queries_remain
+        or released_remain
+        or staging_remain
+        or mutation_remain,
         "disk_reclamation": "reusable_sqlite_pages_no_vacuum",
     }
 

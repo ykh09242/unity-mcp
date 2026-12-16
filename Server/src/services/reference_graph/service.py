@@ -1639,6 +1639,7 @@ class ReferenceGraphService:
             "finish_mutation",
             "await_mutation",
             "mutation_diff",
+            "list_mutations",
             "release_mutation",
         }:
             from services.reference_graph.mutation_service import execute as execute_mutation
@@ -1934,6 +1935,7 @@ class ReferenceGraphService:
                             "add_mutation_targets",
                             "await_mutation",
                             "mutation_diff",
+                            "list_mutations",
                             "release_mutation",
                             "declarations",
                             "sources",

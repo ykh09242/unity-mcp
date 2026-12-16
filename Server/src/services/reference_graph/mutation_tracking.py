@@ -217,6 +217,8 @@ async def tracked_mutation(
             raise RevisionConflict("Mutation receipt belongs to the previous Editor scope")
         await entry.check()
         receipts = await drained_thread(entry.workspace.mutations)
+        if await_graph_seconds is not None:
+            await drained_thread(receipts.claim, receipt["id"])
         finished = await drained_thread(receipts.finish, receipt["id"], result, "tool_response")
         await entry.check()
         service.start(entry, wake=True)

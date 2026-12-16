@@ -70,7 +70,9 @@ from services.registry import mcp_for_unity_tool
         " seals caller-reported outcomes. await_mutation {id,wait_seconds?} waits for imported "
         "evidence without a total job deadline, returning pending early if collection needs the "
         "Editor operation; mutation_diff {id,limit?,cursor?} pages direct "
-        "incident changes after synchronization. release_mutation {id} releases private receipt "
+        "incident changes after synchronization. list_mutations {after?,limit?} lists receipt IDs. "
+        "Explicit cleanup can release unclaimed automatic receipts with known outcomes before its cutoff. "
+        "release_mutation {id} releases private receipt "
         "state. A synchronized receipt is not proof that an uncertain mutation succeeded; "
         "concurrent changes can contribute to its delta. Runtime evidence is opt-in: runtime_start "
         "{} (or {id} to recover a start) returns a capture ID; runtime_poll {id,limit?} ingests one"
@@ -118,6 +120,7 @@ async def manage_reference_graph(
         "finish_mutation",
         "await_mutation",
         "mutation_diff",
+        "list_mutations",
         "release_mutation",
         "runtime_sessions",
         "runtime_start",

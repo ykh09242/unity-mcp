@@ -104,6 +104,7 @@ GRAPH_ACTION_OPTIONS: Final = {
     "finish_mutation": GraphOptions(("id",), ("outcome",)),
     "await_mutation": GraphOptions(("id",), ("wait_seconds",)),
     "mutation_diff": GraphOptions(("id",), ("limit", "cursor")),
+    "list_mutations": GraphOptions(optional=("after", "limit")),
     "release_mutation": GraphOptions(("id",)),
     "runtime_sessions": GraphOptions(optional=("after", "limit")),
     "runtime_start": GraphOptions(optional=("id",)),

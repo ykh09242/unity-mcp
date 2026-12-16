@@ -11,6 +11,7 @@ from itertools import islice
 import json
 import re
 import uuid
+import time
 
 from services.reference_graph import mutation_capture, reclamation, snapshot_storage
 from services.reference_graph.queries import GraphQueries
@@ -114,10 +115,12 @@ class MutationReceipts:
             raise RevisionConflict("Collection policy changed during mutation target verification")
         return actual
 
-    def begin(self, probes: list[dict], baseline: dict, *, token=None) -> dict:
+    def begin(self, probes: list[dict], baseline: dict, *, token=None, automatic=False) -> dict:
         self.paths([probe["path"] for probe in probes])
         identity = uuid.uuid4().hex
-        return mutation_capture.capture(self, "begin", identity, probes, baseline, None, token)
+        return mutation_capture.capture(
+            self, "begin", identity, probes, baseline, None, token, automatic=automatic
+        )
 
     def add(self, identity, probes, baseline, *, token=None):
         self.paths([probe["path"] for probe in probes])
@@ -192,7 +195,44 @@ class MutationReceipts:
                     "UPDATE graph_mutations SET state='pending',outcome=?,outcome_source=? WHERE id=?",
                     (outcome, source, identity),
                 )
+                if source == "tool_response" and outcome != "unknown":
+                    connection.execute(
+                        "UPDATE graph_automatic_receipts SET settled=? WHERE id=? AND claimed=0",
+                        (time.time(), identity),
+                    )
         return self.read(identity)
+
+    def claim(self, identity):
+        # Take durable ownership before waiting, including across server restarts.
+        with self.store._connect(write=True) as db:
+            db.execute(
+                "UPDATE graph_automatic_receipts SET claimed=1, settled=NULL WHERE id=? AND claimed=0",
+                (identity,),
+            )
+
+    def page(self, *, after="", limit=100):
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 100
+            or not isinstance(after, str)
+            or (after and not re.fullmatch("[0-9a-f]{32}", after))
+        ):
+            raise InvalidGraphRequest("Use a receipt id for after and limit 1-100")
+        with self.store._connect() as db:
+            rows = list(
+                db.execute(
+                    "SELECT m.id,m.state,m.created,m.outcome,m.outcome_source,a.id IS NOT NULL AS automatic,a.claimed,a.settled AS cleanup_after "
+                    "FROM graph_mutations m LEFT JOIN graph_automatic_receipts a ON a.id=m.id WHERE m.id>? ORDER BY m.id LIMIT ?",
+                    (after, limit + 1),
+                )
+            )
+        return {
+            "receipts": [
+                {**dict(row), "automatic": bool(row["automatic"]), "claimed": bool(row["claimed"])}
+                for row in rows[:limit]
+            ],
+            "next_after": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
 
     def targets(self, identity, after="", limit=128):
         GraphQueries._page_size(limit)
@@ -376,21 +416,42 @@ class MutationReceipts:
 
     def release(self, identity):
         with self.store._connect(write=True) as connection:
-            row = self._row(connection, identity)
-            snapshots = [row["before_snapshot"], row["after_snapshot"]]
-            for (batch,) in connection.execute(
-                f"SELECT * FROM {mutation_capture.MEMBERS}", (identity,)
-            ):
-                reclamation.enqueue(connection, "mutation_batch", batch)
-            reclamation.enqueue(connection, "mutation_events", identity)
-            connection.execute("DELETE FROM graph_mutation_validation WHERE receipt=?", (identity,))
-            connection.execute("DELETE FROM graph_mutation_batches WHERE receipt=?", (identity,))
-            connection.execute(
-                "DELETE FROM graph_mutation_repairs WHERE snapshot=?", (row["before_snapshot"],)
-            )
-            connection.execute("DELETE FROM graph_mutation_counts WHERE receipt=?", (identity,))
-            connection.execute("DELETE FROM graph_mutations WHERE id=?", (identity,))
-            for snapshot in snapshots:
-                if snapshot:
-                    snapshot_storage.discard(connection, snapshot)
+            return self.release_in(connection, identity)
+
+    @classmethod
+    def release_in(cls, connection, identity):
+        row = cls._row(connection, identity)
+        connection.execute("DELETE FROM graph_automatic_receipts WHERE id=?", (identity,))
+        snapshots = [row["before_snapshot"], row["after_snapshot"]]
+        for (batch,) in connection.execute(
+            f"SELECT * FROM {mutation_capture.MEMBERS}", (identity,)
+        ):
+            reclamation.enqueue(connection, "mutation_batch", batch)
+        reclamation.enqueue(connection, "mutation_events", identity)
+        connection.execute("DELETE FROM graph_mutation_validation WHERE receipt=?", (identity,))
+        connection.execute("DELETE FROM graph_mutation_batches WHERE receipt=?", (identity,))
+        connection.execute(
+            "DELETE FROM graph_mutation_repairs WHERE snapshot=?", (row["before_snapshot"],)
+        )
+        connection.execute("DELETE FROM graph_mutation_counts WHERE receipt=?", (identity,))
+        connection.execute("DELETE FROM graph_mutations WHERE id=?", (identity,))
+        for snapshot in snapshots:
+            if snapshot:
+                snapshot_storage.discard(connection, snapshot)
         return True
+
+
+def cleanup_automatic(db, before, budget):
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_automatic_receipts'"
+    ).fetchone():
+        return 0, False
+    rows = list(
+        db.execute(
+            "SELECT id FROM graph_automatic_receipts WHERE settled<? ORDER BY settled,id LIMIT ?",
+            (before, budget + 1),
+        )
+    )
+    for (identity,) in rows[:budget]:
+        MutationReceipts.release_in(db, identity)
+    return min(len(rows), budget), len(rows) > budget

@@ -37,6 +37,12 @@ def missing_version(reader):
 
 def initialize(db):
     db.execute(
+        "CREATE TABLE IF NOT EXISTS graph_automatic_receipts(id TEXT PRIMARY KEY,claimed INTEGER NOT NULL DEFAULT 0,settled REAL)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS graph_receipts_expiry ON graph_automatic_receipts(settled,id) WHERE settled IS NOT NULL"
+    )
+    db.execute(
         "CREATE TABLE IF NOT EXISTS graph_mutation_batches(receipt TEXT NOT NULL,batch TEXT NOT NULL,"
         "PRIMARY KEY(receipt,batch))"
     )
@@ -400,7 +406,7 @@ def _append_packets(pages):
         yield from packets((kind, (key, payload)) for kind, key, payload in group)
 
 
-def capture(receipts, mode, identity, probes, native, revision, token):
+def capture(receipts, mode, identity, probes, native, revision, token, *, automatic=False):
     store = receipts.store
     # Release on process exit. Every successor retires the interrupted private
     # backing before writing its first page. Other graph writers never take this lock.
@@ -527,6 +533,8 @@ def capture(receipts, mode, identity, probes, native, revision, token):
                     "INSERT INTO graph_mutations VALUES (?,'open','unknown','not_reported',?,?,?,NULL,NULL,?)",
                     (identity, _json(native), _json(checkpoint), snapshot, time.time()),
                 )
+                if automatic:
+                    db.execute("INSERT INTO graph_automatic_receipts(id) VALUES (?)", (identity,))
             elif mode == "complete":
                 checked = {
                     "revision": committed,

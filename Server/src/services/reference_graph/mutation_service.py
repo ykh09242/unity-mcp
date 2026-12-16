@@ -130,6 +130,8 @@ async def step(entry, receipts, identity):
 
 async def execute(service, entry, editor, action, options, *, undelivered=None, automatic=False):
     receipts = await drained_thread(entry.workspace.mutations)
+    if action == "list_mutations":
+        return await drained_thread(receipts.page, **options)
     identity = options.get("id")
     if action in {"begin_mutation", "add_mutation_targets"}:
         paths = (
@@ -153,7 +155,7 @@ async def execute(service, entry, editor, action, options, *, undelivered=None, 
         if action == "begin_mutation":
 
             def create():
-                result = receipts.begin(rows, observed, token=token)
+                result = receipts.begin(rows, observed, token=token, automatic=automatic)
                 # Record ownership on the producer thread. Cancellation can
                 # win the race between COMMIT and the caller resuming.
                 if undelivered is not None:
@@ -164,6 +166,8 @@ async def execute(service, entry, editor, action, options, *, undelivered=None, 
         else:
             data = await cancellable_thread(receipts.add, identity, rows, observed, token=token)
         return {"receipt": data}
+    if action == "mutation_diff":
+        await drained_thread(receipts.claim, identity)
     lock_key = "mutation:" + entry.workspace.store.scope.key + ":" + identity
     if action != "await_mutation":
         async with service._coordinate(lock_key):
@@ -178,6 +182,7 @@ async def execute(service, entry, editor, action, options, *, undelivered=None, 
         raise InvalidGraphRequest(
             "wait_seconds must be a nonnegative finite request wait; it never expires the receipt"
         )
+    await drained_thread(receipts.claim, identity)
     service.start(entry, wake=True)
     deadline = time.monotonic() + wait
     owner = active_operation()

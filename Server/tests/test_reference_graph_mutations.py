@@ -1891,3 +1891,55 @@ async def test_receipt_delivery_ignores_only_watcher_revision(service_graph, mon
 
     monkeypatch.setattr(workspace, "delivery_fence", progressing)
     assert (await call(service, ctx, "begin_mutation", paths=[PATH]))["receipt"]["state"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_only_unclaimed_automatic_receipts_and_page_ids(service_graph):
+    import time
+
+    service, _, ctx, entry = service_graph
+
+    async def write(success):
+        return {"success": success, "error": "" if success else "connection closed"}
+
+    async def track(success=True):
+        result = await tracked_mutation(
+            ctx,
+            ctx.instance,
+            "manage_asset",
+            {"action": "modify", "path": PATH},
+            lambda: write(success),
+        )
+        return result["data"]["reference_graph"]["id"]
+
+    explicit = (await call(service, ctx, "begin_mutation", paths=[PATH]))["receipt"]["id"]
+    await call(service, ctx, "finish_mutation", id=explicit, outcome="accepted")
+    first, second, waiting, unknown = (
+        await track(),
+        await track(),
+        await track(),
+        await track(False),
+    )
+    await call(service, ctx, "await_mutation", id=waiting, wait_seconds=0)
+    listed = {}
+    after = ""
+    while True:
+        page = await call(service, ctx, "list_mutations", limit=2, after=after)
+        listed.update((item["id"], item) for item in page["receipts"])
+        after = page["next_after"]
+        if after is None:
+            break
+    assert listed[waiting]["claimed"] and listed[unknown]["automatic"]
+    assert not listed[explicit]["automatic"]
+    assert {k for k, v in listed.items() if v["cleanup_after"]} == {first, second}
+    assert (await call(service, ctx, "cleanup", before=0))["automatic_receipts_removed"] == 0
+    cutoff = time.time() + 1
+    for _ in range(100):
+        result = await call(service, ctx, "cleanup", before=cutoff, limit=1)
+        assert result["automatic_receipts_removed"] <= 1
+        if not result["more"]:
+            break
+    else:
+        pytest.fail("cleanup did not converge")
+    reopened = MutationReceipts(entry.workspace)
+    assert {r["id"] for r in reopened.page()["receipts"]} == {waiting, unknown, explicit}
