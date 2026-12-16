@@ -119,6 +119,36 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void ProjectScopedToolsHeartbeatRechecksTheSharedPreferenceWithoutThrottle()
+        {
+            const string key = MCPForUnity.Editor.Constants.EditorPrefKeys.ProjectScopedToolsLocalHttp;
+            bool present = EditorPrefs.HasKey(key),
+                previous = EditorPrefs.GetBool(key);
+            try
+            {
+                EditorPrefs.DeleteKey(key);
+                WithHeartbeatFile(path =>
+                {
+                    foreach (bool? enabled in new bool?[] { null, true, false })
+                    {
+                        if (enabled.HasValue)
+                            EditorPrefs.SetBool(key, enabled.Value);
+                        StdioBridgeHost.WriteHeartbeat(false);
+                        var status = JObject.Parse(File.ReadAllText(path));
+                        Assert.AreEqual(enabled ?? false, (bool)status["project_scoped_tools"]);
+                    }
+                });
+            }
+            finally
+            {
+                if (present)
+                    EditorPrefs.SetBool(key, previous);
+                else
+                    EditorPrefs.DeleteKey(key);
+            }
+        }
+
+        [Test]
         public void RoutineHeartbeatReusesReadyFileButChangesAndExpiryPublishImmediately()
         {
             WithHeartbeatFile(path =>

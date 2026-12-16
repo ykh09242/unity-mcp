@@ -108,6 +108,43 @@ namespace MCPForUnityTests.Editor.Helpers
             }
         }
 
+        [Test]
+        public void ProjectScopedToolsDefaultAndOverridesMatchLocalLaunchAndToolsWindow()
+        {
+            const string key = MCPForUnity.Editor.Constants.EditorPrefKeys.ProjectScopedToolsLocalHttp;
+            bool present = EditorPrefs.HasKey(key),
+                previous = EditorPrefs.GetBool(key);
+            var paths = MCPServiceLocator.Paths;
+            try
+            {
+                MCPServiceLocator.Register<IPathResolverService>(new SyntheticClientPaths { UvxPath = "uvx" });
+                EditorPrefs.SetBool(UseHttpTransportPrefKey, true);
+                EditorConfigCache.Instance.Refresh();
+                foreach (bool? enabled in new bool?[] { null, true, false })
+                {
+                    if (enabled.HasValue)
+                        EditorPrefs.SetBool(key, enabled.Value);
+                    else
+                        EditorPrefs.DeleteKey(key);
+                    var root = new UnityEngine.UIElements.VisualElement();
+                    var toggle = new UnityEngine.UIElements.Toggle { name = "project-scoped-tools-toggle", value = !(enabled ?? false) };
+                    root.Add(toggle);
+                    _ = new MCPForUnity.Editor.Windows.Components.Tools.McpToolsSection(root, null, true);
+                    Assert.AreEqual(enabled ?? false, toggle.value);
+                    Assert.IsTrue(new ServerCommandBuilder().TryBuildLaunchCommand(out _, out var args, out var error), error);
+                    Assert.AreEqual(enabled ?? false, args.Contains("--project-scoped-tools"));
+                }
+            }
+            finally
+            {
+                MCPServiceLocator.Register<IPathResolverService>(paths);
+                if (present)
+                    EditorPrefs.SetBool(key, previous);
+                else
+                    EditorPrefs.DeleteKey(key);
+            }
+        }
+
         [TestCase("uv", true)]
         [TestCase(@"C:\Program Files\uv\uv.exe", true)]
         [TestCase("uvx", false)]
