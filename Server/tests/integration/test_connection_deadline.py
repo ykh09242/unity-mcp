@@ -236,8 +236,9 @@ def test_retry_probe_uses_original_budget_and_leaves_no_partial_cache(
     failed_connection, monkeypatch, tmp_path, cancel
 ):
     conn, registry, attempts = failed_connection
-    # Two status files exercise the real discovery loop after a slow first listener.
-    for name, key, port in [("Repro", "deadbeef", 6400), ("Other", "cafebabe", 6401)]:
+    # A single silent peer isolates the connection deadline. Multi-port
+    # cancellation is exercised with independent workers in test_stdio_discovery_async.
+    for name, key, port in [("Repro", "deadbeef", 6400)]:
         (tmp_path / f"unity-mcp-status-{key}.json").write_text(
             json.dumps({"project_path": f"/{name}/Assets", "unity_port": port}),
             encoding="utf-8",

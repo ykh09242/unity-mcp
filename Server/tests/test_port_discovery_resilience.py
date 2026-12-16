@@ -190,3 +190,32 @@ def test_duplicate_port_memo_uses_real_framed_probe_and_refreshes_next_scan(monk
     assert probes == [port, port]
     assert first == []
     assert [instance.id for instance in first] == [instance.id for instance in second]
+
+
+def test_registered_editors_checked_in_parallel_and_deduplicated(isolated_registry, monkeypatch):
+    import threading
+    from transport.legacy.port_discovery import discovery_checks, check_discovery
+
+    barrier = threading.Barrier(2)
+    calls = []
+
+    def simulate(port):
+        assert check_discovery() == 1234
+        calls.append(port)
+        barrier.wait(timeout=5)
+        return True
+
+    monkeypatch.setattr(PortDiscovery, "_try_probe_unity_mcp", simulate)
+    stamp = datetime(2021, 1, 1, tzinfo=timezone.utc)
+    paths = [
+        (
+            isolated_registry / f"unity-mcp-status-p{k}.json",
+            {"unity_port": 6400 + k, "project_path": f"/Owned/{k}/Assets"},
+            stamp,
+        )
+        for k in (1, 2, 2)
+    ]
+    with discovery_checks(lambda: 1234):
+        instances = PortDiscovery._discover_status_entries(paths)
+    assert sorted(calls) == [6401, 6402]
+    assert sorted(item.port for item in instances) == [6401, 6402]

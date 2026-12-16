@@ -11,6 +11,8 @@ What changed and why:
   (quick socket connect + ping) before choosing it.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -581,7 +583,8 @@ class PortDiscovery:
         instances_by_port: dict[int, tuple[UnityInstanceInfo, datetime]] = {}
         # A scan is one liveness snapshot: legacy/duplicate status files for a
         # port do not need additional handshakes. Metadata still competes below.
-        probes_by_port: dict[int, str | bool] = {}
+        candidates = []
+        ports: dict[int, None] = {}
         conflicting_ports: set[int] = set()
         for status_path, data, file_mtime in entries:
             check_discovery()
@@ -607,9 +610,65 @@ class PortDiscovery:
                 # Parse last_heartbeat
                 last_heartbeat = heartbeat_time(data)
 
-                # Verify port is actually responding
-                if isinstance(port, int) and port not in probes_by_port:
-                    probes_by_port[port] = PortDiscovery._try_probe_unity_mcp(port)
+                candidates.append(
+                    (
+                        status_path,
+                        data,
+                        file_mtime,
+                        hash_value,
+                        legacy_hash,
+                        project_path,
+                        project_name,
+                        port,
+                        reload_heartbeat,
+                        generation,
+                        last_heartbeat,
+                    )
+                )
+                if type(port) is int and 0 < port <= 65535:
+                    ports[port] = None
+            except Exception as e:
+                logger.debug(f"Failed to parse status file {status_path}: {e}")
+
+        def probe_status(port):
+            try:
+                return PortDiscovery._try_probe_unity_mcp(port)
+            except Exception:
+                check_discovery()
+                return False
+
+        if len(ports) < 2:
+            probes_by_port = {port: probe_status(port) for port in ports}
+        else:
+            # Only the local Editor registrations in this snapshot are eligible.
+            # Preserve discovery deadlines and bound outstanding work per scan.
+            probes_by_port = {}
+            ordered = list(ports)
+            with ThreadPoolExecutor(max_workers=8, thread_name_prefix="editor-status") as pool:
+                for start in range(0, len(ordered), 8):
+                    check_discovery()
+                    futures = {
+                        port: pool.submit(copy_context().run, probe_status, port)
+                        for port in ordered[start : start + 8]
+                    }
+                    for port, future in futures.items():
+                        probes_by_port[port] = future.result()
+        for (
+            status_path,
+            data,
+            file_mtime,
+            hash_value,
+            legacy_hash,
+            project_path,
+            project_name,
+            port,
+            reload_heartbeat,
+            generation,
+            last_heartbeat,
+        ) in candidates:
+            check_discovery()
+            try:
+                is_reloading = reload_heartbeat
                 probe = probes_by_port.get(port, False) if isinstance(port, int) else False
                 if isinstance(probe, str) and generation != probe:
                     continue

@@ -527,7 +527,7 @@ async def test_abandoned_scan_releases_next_waiter_without_probing_more_ports(
     release = threading.Event()
     owners = []
     probes = []
-    ports = [6401, 6402, 6403]
+    ports = list(range(6401, 6412))  # More than one bounded batch.
 
     def entries():
         owners.append(uc._connection_selection.get())
@@ -581,8 +581,10 @@ async def test_abandoned_scan_releases_next_waiter_without_probing_more_ports(
             result = await second
     assert sorted(instance.port for instance in result) == ports
     assert len(owners) == 2 and owners[0] is not owners[1]
-    assert [port for owner, port in probes if owner is owners[0]] == ports[:1]
-    assert [port for owner, port in probes if owner is owners[1]] == ports
+    initial = [port for owner, port in probes if owner is owners[0]]
+    # Already started peers may finish, but cancellation must prevent the next wave.
+    assert ports[0] in initial and set(initial).issubset(ports[:8])
+    assert sorted(port for owner, port in probes if owner is owners[1]) == ports
     assert ctx.state == {}
 
 
