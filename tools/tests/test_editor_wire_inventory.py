@@ -93,6 +93,7 @@ ALIASED = {
     "GetTestJob": "job_id",
     "ManageAsset": "asset_type page_number page_size",
     "ManageComponents": "component_index component_type search_method",
+    "ManageMaterial": "search_method",
     "ManageScene": (
         "allow_overwrite auto_repair build_index include_image include_transform max_children_per_node "
         "max_depth max_nodes max_resolution orbit_angles orbit_distance orbit_elevations orbit_fov "
