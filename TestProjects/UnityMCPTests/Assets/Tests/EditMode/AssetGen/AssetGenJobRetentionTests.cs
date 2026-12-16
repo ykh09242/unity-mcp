@@ -58,8 +58,15 @@ namespace MCPForUnityTests.Editor.AssetGen
                     File.WriteAllText(Path.Combine(root, "index.json"), index.ToString(Formatting.None));
                     using (var journal = new AssetGenJobJournal(root, owner, Guid.NewGuid().ToString("N"), () => DateTimeOffset.UtcNow))
                     {
+                        var invalid = (JObject)index.DeepClone();
+                        invalid["displaced"] = new JArray("invalid");
+                        File.WriteAllText(Path.Combine(root, "index.json"), invalid.ToString(Formatting.None));
+                        Assert.Throws<IOException>(() => journal.ReserveRetirement(1));
+                        File.WriteAllText(Path.Combine(root, "index.json"), index.ToString(Formatting.None));
                         Assert.DoesNotThrow(() => journal.ReserveRetirement(100 - count));
                         Assert.Throws<IOException>(() => journal.ReserveRetirement(101 - count));
+                        journal.Dispose();
+                        Assert.IsFalse(journal.WasRetired(1.ToString("x32")));
                     }
                 }
             }

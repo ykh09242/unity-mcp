@@ -529,6 +529,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             indexHash = null;
             hashes.Clear();
             fingerprints.Clear();
+            retired.Clear();
+            publishedRetirements.Clear();
             pendingPublications.Clear();
         }
     }
