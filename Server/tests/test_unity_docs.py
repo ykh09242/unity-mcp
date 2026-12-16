@@ -1067,3 +1067,19 @@ async def test_docs_search_requires_every_name_term_and_one_native_type(monkeypa
     assert params["searchPattern"] == "frost axe" and params["filterType"] == "Prefab"
     assert [row["name"] for row in result["assets"]] == ["Frost Axe"]
     assert await docs._search_assets(None, "absent prefab") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parser", ["_parse_manual_html", "_parse_unity_doc_html"])
+async def test_html_parser_runs_outside_the_owner_loop(parser):
+    import threading
+
+    owner = threading.get_ident()
+    original = getattr(docs_module, parser)
+    html = "<title>Fixture</title>" + "<p>body</p>" * 4096
+
+    def check(body):
+        assert threading.get_ident() != owner
+        return original(body)
+
+    assert await docs_module._parse_page(check, html) == original(html)

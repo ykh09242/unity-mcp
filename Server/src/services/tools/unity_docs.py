@@ -20,6 +20,7 @@ from pydantic import Field
 
 from core.config import config
 from services.tools import get_unity_instance_from_context
+from services.tools.response_work import response_work
 from services.registry import mcp_for_unity_tool
 from services.declared_action_contracts import ASSET_SEARCH_WIRE
 from transport.legacy.unity_connection import get_unity_connection_pool, run_discovery
@@ -605,6 +606,11 @@ class _ManualPageParser(HTMLParser):
         super().close()
 
 
+async def _parse_page(parser, html: str) -> dict[str, Any]:
+    # Even small pages may contain enough tags to block command progress.
+    return await response_work(lambda: parser(html), large=True)
+
+
 def _parse_manual_html(html: str) -> dict[str, Any]:
     """Parse Unity Manual or package doc HTML into structured data."""
     parser = _ManualPageParser()
@@ -630,7 +636,7 @@ async def _get_manual(
     )
     data = result["data"]
     if data["found"]:
-        data.update(_parse_manual_html(result.pop("body")))
+        data.update(await _parse_page(_parse_manual_html, result.pop("body")))
     elif result["success"]:
         data.update(slug=slug, suggestion="Check the slug matches the Manual page URL path.")
     return result
@@ -664,7 +670,7 @@ async def _get_package_doc(
         if status != 200:
             return {"success": False, "message": f"docs.unity3d.com returned HTTP {status}."}
 
-        parsed = _parse_manual_html(body)
+        parsed = await _parse_page(_parse_manual_html, body)
         return {
             "success": True,
             "data": {
@@ -1164,7 +1170,7 @@ async def _get_doc(
     result = await _fetch_editor_page(paths, version_info or _version_info(version), "script_ref")
     data = result["data"]
     if data["found"]:
-        data.update(_parse_unity_doc_html(result.pop("body")))
+        data.update(await _parse_page(_parse_unity_doc_html, result.pop("body")))
         data.update({"class": class_name, "member": member_name})
     elif result["success"]:
         data["suggestion"] = (
