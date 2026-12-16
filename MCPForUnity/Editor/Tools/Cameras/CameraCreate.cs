@@ -34,6 +34,10 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new ErrorResponse($"Could not find follow target '{followToken}'.");
             if (lookToken != null && lookToken.Type != JTokenType.Null && lookAt == null)
                 return new ErrorResponse($"Could not find lookAt target '{lookToken}'.");
+            var root = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
+            var destination = root != null ? root.scene : UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if ((follow != null && follow.scene != destination) || (lookAt != null && lookAt.scene != destination))
+                return new ErrorResponse("Follow and LookAt targets must belong to the camera scene or Prefab Stage.");
             return null;
         }
 

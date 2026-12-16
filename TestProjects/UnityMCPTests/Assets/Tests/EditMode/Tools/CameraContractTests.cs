@@ -263,6 +263,45 @@ namespace MCPForUnityTests.Editor.Tools
             _camera = _cameraGo.GetComponent<Camera>();
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void StageCamerasRefuseMainSceneReferencesBeforeCreationOrAssignment(bool cinema)
+        {
+            CreatePrefabCamera(cinema);
+            Assert.IsTrue(EditorSceneManager.SaveScene(_ownedScene, _assetRoot + "/" + _ownedScene.name + ".unity"));
+            var stage = PrefabStageUtility.OpenPrefab(_assetRoot + "/Camera.prefab");
+            Assert.IsNotNull(stage);
+            try
+            {
+                var local = stage.prefabContentsRoot;
+                var stageCamera = local.GetComponentInChildren<Camera>(true).gameObject;
+                var count = local.transform.childCount;
+                foreach (string alias in new[] { "follow", "lookAt", "look_at" })
+                {
+                    var props = new JObject { ["follow"] = local.GetInstanceIDCompat(), [alias] = _rig.GetInstanceIDCompat() };
+                    var args = new JObject { ["target"] = stageCamera.GetInstanceIDCompat(), ["properties"] = props };
+                    var create = JObject.FromObject(cinema ? CameraCreate.CreateCinemachineCamera(args) : CameraCreate.CreateBasicCamera(args));
+                    Assert.IsFalse(create.Value<bool>("success"), create.ToString());
+                    StringAssert.Contains("camera scene", create.ToString());
+                    Assert.AreEqual(count, local.transform.childCount);
+                    if (!cinema)
+                        props.Remove(alias == "follow" ? "lookAt" : "follow");
+                    var result = JObject.FromObject(cinema ? CameraConfigure.SetCinemachineTarget(args) : CameraConfigure.SetBasicCameraTarget(args));
+                    Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                    StringAssert.Contains("camera scene", result.ToString());
+                    Assert.IsFalse(stage.scene.isDirty);
+                }
+            }
+            finally
+            {
+                if (PrefabStageUtility.GetCurrentPrefabStage() == stage)
+                {
+                    stage.ClearDirtiness();
+                    StageUtility.GoToMainStage();
+                }
+            }
+        }
+
         [Test]
         public void CameraCreationTargetsTheOpenStageAndUndoLeavesTheSceneAlone()
         {

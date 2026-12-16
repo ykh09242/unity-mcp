@@ -32,6 +32,9 @@ namespace MCPForUnity.Editor.Tools.Cameras
             if (target == null)
                 return new ErrorResponse($"Target '{lookAtToken}' not found.");
 
+            if (target.scene != go.scene)
+                return new ErrorResponse("The target must belong to the camera scene or Prefab Stage.");
+
             Undo.RecordObject(go.transform, "Set Camera Target");
             go.transform.LookAt(target.transform);
             CameraHelpers.RecordPrefabInstanceChanges(go.transform);
@@ -142,6 +145,8 @@ namespace MCPForUnity.Editor.Tools.Cameras
                     var resolved = CameraHelpers.ResolveGameObjectRef(target.Value);
                     if (resolved == null)
                         return new ErrorResponse($"Target '{target.Value}' not found for {target.Key}.");
+                    if (resolved.scene != cmCamera.gameObject.scene)
+                        return new ErrorResponse($"{target.Key} must belong to the camera scene or Prefab Stage.");
                     transform = resolved.transform;
                 }
                 setters.Add(() => property.SetValue(cmCamera, transform));
