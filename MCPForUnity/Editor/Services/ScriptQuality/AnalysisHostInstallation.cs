@@ -29,6 +29,15 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             "THIRD-PARTY-NOTICES.md",
         };
 
+        private const string NugetConfiguration =
+            "<configuration><packageSources><clear/><add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" /></packageSources></configuration>";
+
+        private static string SdkConfiguration(string sdk) =>
+            new JObject
+            {
+                ["sdk"] = new JObject { ["version"] = sdk, ["rollForward"] = "disable" },
+            }.ToString();
+
         internal static void RequireUnlinked(string path)
         {
             for (
@@ -140,6 +149,19 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             bool committed = false;
             cancellation.ThrowIfCancellationRequested();
             Directory.CreateDirectory(root);
+            if (previous != null)
+            {
+                string oldStage = Path.Combine(root, (string)previous["directory"]!);
+                if (SourceFiles.All(name => File.Exists(Path.Combine(oldStage, name))) && SourceSignature(oldStage) == (string?)previous["source_signature"])
+                {
+                    // Preserve per-file proof in the existing retry plan. A lock can
+                    // interrupt retirement after earlier inputs have disappeared.
+                    var inputs = new JObject();
+                    foreach (string name in SourceFiles)
+                        inputs[name] = Hash(Path.Combine(oldStage, name));
+                    previous["retired_inputs"] = inputs;
+                }
+            }
             string plan = Path.Combine(root, ".cleanup-" + id + ".json");
             using (var file = new FileStream(plan, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var writer = new StreamWriter(file, new UTF8Encoding(false)))
@@ -168,24 +190,14 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 }
                 if (SourceSignature(stage) != sourceSignature)
                     throw new IOException("host_source_changed");
-                File.WriteAllText(
-                    Path.Combine(stage, "NuGet.Config"),
-                    "<configuration><packageSources><clear/><add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" /></packageSources></configuration>",
-                    new UTF8Encoding(false)
-                );
+                File.WriteAllText(Path.Combine(stage, "NuGet.Config"), NugetConfiguration, new UTF8Encoding(false));
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 deadline.CancelAfter(TimeSpan.FromMinutes(10));
                 string sdk = Encoding.UTF8.GetString(await owner.RunAsync("dotnet", new[] { "--version" }, stage, null, false, deadline.Token)).Trim();
                 if (!Version.TryParse(sdk, out var version) || version.Major < 10)
                     throw new IOException("dotnet_sdk_10_required");
                 // Freeze the selected SDK for this stage; target projects/global imports are never built.
-                File.WriteAllText(
-                    Path.Combine(stage, "global.json"),
-                    new JObject
-                    {
-                        ["sdk"] = new JObject { ["version"] = sdk, ["rollForward"] = "disable" },
-                    }.ToString()
-                );
+                File.WriteAllText(Path.Combine(stage, "global.json"), SdkConfiguration(sdk));
                 await owner.RunAsync(
                     "dotnet",
                     new[]
@@ -324,6 +336,18 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is JsonException) { }
         }
 
+        private static void DeleteOwnedFile(string path)
+        {
+            RequireUnlinked(path);
+            if (File.Exists(path))
+            {
+                var flags = File.GetAttributes(path);
+                if ((flags & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(path, flags & ~FileAttributes.ReadOnly);
+            }
+            File.Delete(path);
+        }
+
         private static void DeleteBuildTree(string directory)
         {
             RequireUnlinked(directory);
@@ -335,7 +359,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 if (Directory.Exists(entry))
                     DeleteBuildTree(entry);
                 else
-                    File.Delete(entry);
+                    DeleteOwnedFile(entry);
             }
             Directory.Delete(directory);
         }
@@ -350,7 +374,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             {
                 string file = Path.Combine(stage, name);
                 RequireUnlinked(file);
-                File.Delete(file);
+                DeleteOwnedFile(file);
             }
             DeleteBuildTree(Path.Combine(stage, "bin"));
             DeleteBuildTree(Path.Combine(stage, "obj"));
@@ -376,6 +400,32 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             string stage = Path.Combine(root, id);
             string publish = Path.Combine(stage, "publish");
             RequireUnlinked(publish);
+            if (
+                previous["retired_inputs"] is JObject inputs
+                && inputs.Count == SourceFiles.Length
+                && SourceFiles.All(name => inputs[name]?.Type == JTokenType.String)
+            )
+            {
+                DeleteBuildTree(Path.Combine(stage, "bin"));
+                DeleteBuildTree(Path.Combine(stage, "obj"));
+                foreach (string name in SourceFiles)
+                {
+                    string path = Path.Combine(stage, name);
+                    RequireUnlinked(path);
+                    if (File.Exists(path) && new FileInfo(path).Length <= 2 * 1024 * 1024 && Hash(path) == (string?)inputs[name])
+                        DeleteOwnedFile(path);
+                }
+                void RemoveGenerated(string name, string expected)
+                {
+                    string path = Path.Combine(stage, name);
+                    RequireUnlinked(path);
+                    if (File.Exists(path) && new FileInfo(path).Length < 4096 && File.ReadAllText(path) == expected)
+                        DeleteOwnedFile(path);
+                }
+                RemoveGenerated("NuGet.Config", NugetConfiguration);
+                if (previous["sdk"]?.Type == JTokenType.String)
+                    RemoveGenerated("global.json", SdkConfiguration((string)previous["sdk"]!));
+            }
             // Enumerate actual entries, never treat manifest names as deletion paths.
             if (Directory.Exists(publish))
                 RetirePublishedFiles(publish, publish, hashes);
@@ -391,7 +441,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 if (Directory.Exists(entry))
                     RetirePublishedFiles(root, entry, hashes);
                 else if (hashes[Relative(root, entry)] is JValue value && value.Type == JTokenType.String && Hash(entry) == (string?)value)
-                    File.Delete(entry);
+                    DeleteOwnedFile(entry);
             }
             if (!Directory.EnumerateFileSystemEntries(directory).Any())
                 Directory.Delete(directory);

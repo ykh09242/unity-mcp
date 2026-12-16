@@ -37,6 +37,29 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [Test]
+        public void CleanupOfOwnedCopyPreservesReadOnlySource()
+        {
+            var source = MakePackage("ReadOnlySource", "original");
+            var input = Directory.GetFiles(source, "*", SearchOption.AllDirectories).First();
+            string copy = Owned("ReadOnlyCopy");
+            try
+            {
+                File.SetAttributes(input, File.GetAttributes(input) | FileAttributes.ReadOnly);
+                GuardedFileSystem.CopyDirectory(source, copy);
+                GuardedFileSystem.CleanupOwnedDirectory(copy);
+                Assert.IsFalse(Directory.Exists(copy));
+                Assert.IsTrue(File.GetAttributes(input).HasFlag(FileAttributes.ReadOnly));
+            }
+            finally
+            {
+                File.SetAttributes(input, FileAttributes.Normal);
+                if (Directory.Exists(copy))
+                    foreach (var file in Directory.GetFiles(copy, "*", SearchOption.AllDirectories))
+                        File.SetAttributes(file, FileAttributes.Normal);
+            }
+        }
+
         [TestCase("Package", "Package", true)]
         [TestCase("Package", "Package/Editor/Incoming", true)]
         [TestCase("Package/Runtime/Incoming", "Package", true)]

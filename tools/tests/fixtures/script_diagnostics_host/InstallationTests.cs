@@ -30,7 +30,17 @@ public class InstallationTests
             File.Copy(Path.Combine(source, name), Path.Combine(package, name));
         string cache = Path.Combine(root, "Library/MCPForUnity/ScriptDiagnosticsHost");
         using var owner = new AnalysisHostProcess();
-        await AnalysisHostInstallation.InstallAsync(package, cache, owner, CancellationToken.None);
+        string readOnly = Path.Combine(package, "THIRD-PARTY-NOTICES.md");
+        File.SetAttributes(readOnly, File.GetAttributes(readOnly) | FileAttributes.ReadOnly);
+        try
+        {
+            await AnalysisHostInstallation.InstallAsync(package, cache, owner, CancellationToken.None);
+            Assert.That(File.GetAttributes(readOnly).HasFlag(FileAttributes.ReadOnly), Is.True);
+        }
+        finally
+        {
+            File.SetAttributes(readOnly, FileAttributes.Normal);
+        }
         string host = AnalysisHostInstallation.ResolveVerifiedHost(cache);
         Assert.That(File.Exists(host), Is.True);
         string stage = Path.GetDirectoryName(Path.GetDirectoryName(host)!)!;
@@ -53,6 +63,17 @@ public class InstallationTests
         Assert.That(Directory.GetDirectories(cache), Has.Length.EqualTo(1));
         string keep = Path.Combine(stage, "keep.txt");
         File.WriteAllText(keep, "user");
+        string customConfiguration = Path.Combine(stage, "global.json");
+        File.WriteAllText(customConfiguration, "user configuration");
+        foreach (string name in AnalysisHostInstallation.SourceFiles)
+            File.Copy(Path.Combine(package, name), Path.Combine(stage, name));
+        foreach (string folder in new[] { "bin", "obj" })
+        {
+            string generated = Path.Combine(Directory.CreateDirectory(Path.Combine(stage, folder)).FullName, "fixture");
+            File.WriteAllText(generated, "owned");
+            File.SetAttributes(generated, FileAttributes.ReadOnly);
+        }
+        File.SetAttributes(Path.Combine(stage, "Program.cs"), FileAttributes.ReadOnly);
         string aborted = Guid.NewGuid().ToString("N");
         string incomplete = Path.Combine(cache, aborted);
         using (var reader = owner.RetainInstallation())
@@ -79,6 +100,14 @@ public class InstallationTests
             Assert.That(lastUse, Is.Not.Empty);
             if (OperatingSystem.IsWindows())
             {
+                using (var lockedInput = File.Open(Path.Combine(stage, "Program.cs"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    reader.Dispose();
+                    Assert.That(AnalysisHostInstallation.TryResumeCleanup(cache, owner), Is.True);
+                    Assert.That(File.Exists(Path.Combine(stage, "Program.cs")), Is.True);
+                    Assert.That(File.Exists(Path.Combine(stage, AnalysisHostInstallation.SourceFiles[0])), Is.False);
+                    Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Has.Length.EqualTo(1));
+                }
                 using var locked = File.Open(host, FileMode.Open, FileAccess.Read, FileShare.Read);
                 reader.Dispose();
                 Assert.That(AnalysisHostInstallation.TryResumeCleanup(cache, owner), Is.True);
@@ -91,6 +120,7 @@ public class InstallationTests
         Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Is.Empty);
         Assert.That(File.Exists(host), Is.False);
         Assert.That(File.ReadAllText(keep), Is.EqualTo("user"));
+        Assert.That(Directory.EnumerateFileSystemEntries(stage), Is.EquivalentTo(new[] { keep, customConfiguration }));
         pointer = File.ReadAllBytes(Path.Combine(cache, "current.json"));
         Assert.That(File.Exists(AnalysisHostInstallation.ResolveVerifiedHost(cache)), Is.True);
         File.AppendAllText(Path.Combine(package, "Protocol.cs"), "\n// newer shipped host\n");

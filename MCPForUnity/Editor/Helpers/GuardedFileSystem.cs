@@ -115,6 +115,15 @@ namespace MCPForUnity.Editor.Helpers
                 if (!Directory.Exists(CheckPath(path)))
                     return;
                 CheckTree(path);
+                // File.Copy preserves Windows read-only flags. Only change the
+                // owned, validated stage or backup after the rollback decision.
+                foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    string owned = CheckPath(file);
+                    var flags = File.GetAttributes(owned);
+                    if ((flags & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(owned, flags & ~FileAttributes.ReadOnly);
+                }
                 Directory.Delete(path, true);
             }
             catch (Exception ex)
