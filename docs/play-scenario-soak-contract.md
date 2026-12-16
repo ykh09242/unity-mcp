@@ -133,7 +133,7 @@ disabled. Metrics/resource sampling does not establish a leak.
 
 metrics_summary is null when metrics are disabled. Otherwise it has sample_count
 (integer 0-1000), usable_samples (integer 0-1000), warmup_iterations (integer
-0-9), bounded_samples (at most 10 native metric snapshots attributed to global
+0-99), bounded_samples (at most 10 native metric snapshots attributed to global
 iteration), warnings (at most 3 strings of at most 128 characters), and summary
 (string at most 128 characters). sample_count counts persisted row snapshots;
 usable_samples excludes warmup and error samples. A missing boundary sample or

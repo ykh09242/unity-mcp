@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 from typing import Annotated, Final, Literal
 
+from models.play_scenario_limits import MAX_REPEATS
 from models.play_scenarios import JobId, PlayScenarioCommand
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
@@ -83,7 +84,7 @@ class SoakMetricsSummary(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
     sample_count: Annotated[int, Field(ge=0, le=1000)]
     usable_samples: Annotated[int, Field(ge=0, le=1000)]
-    warmup_iterations: Annotated[int, Field(ge=0, le=9)]
+    warmup_iterations: Annotated[int, Field(ge=0, le=MAX_REPEATS - 1)]
     bounded_samples: Annotated[list[SoakMetric], Field(max_length=10)]
     warnings: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=3)]
     summary: Annotated[str, Field(max_length=128)]

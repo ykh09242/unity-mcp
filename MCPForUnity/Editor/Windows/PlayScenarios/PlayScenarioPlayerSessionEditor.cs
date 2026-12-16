@@ -531,7 +531,12 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 if (failure["iteration"]?.Type != JTokenType.Null && failure["iteration"] != null)
                     Integer(failure, "iteration", 0, repeats);
                 if (failure["step_index"]?.Type != JTokenType.Null && failure["step_index"] != null)
-                    Integer(failure, "step_index", -1, 63);
+                    Integer(
+                        failure,
+                        "step_index",
+                        -1,
+                        (stage == "setup" || stage == "cleanup" ? PlayScenarioDefinition.MaximumAuxiliarySteps : PlayScenarioDefinition.MaximumSteps) - 1
+                    );
             }
             else if (item["failure"] != null && item["failure"].Type != JTokenType.Null)
                 throw new InvalidDataException("failure must be an object or null.");

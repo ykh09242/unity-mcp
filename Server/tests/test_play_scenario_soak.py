@@ -18,7 +18,13 @@ from cli.main import cli
 from cli.utils import play_scenario_player as player
 from cli.utils.play_scenario_player import PlayerRunOptions
 from cli.utils.play_scenario_player_progress import ProgressIdentity, ProgressObserver
-from cli.utils.play_scenario_soak import SoakContractError, SoakIdentity, SoakRequest, SoakRow
+from cli.utils.play_scenario_soak import (
+    SoakContractError,
+    SoakIdentity,
+    SoakMetricsSummary,
+    SoakRequest,
+    SoakRow,
+)
 from cli.utils.play_scenario_soak_reports import run_player_soak
 from tests.timing import watchdog_timeout
 from .test_play_scenario_player import bundle, child
@@ -934,3 +940,20 @@ def test_soak_native_numbers_must_be_finite(value):
     assert parse_soak_json(b'{"value":1.5}') == {"value": 1.5}
     with pytest.raises(SoakContractError):
         parse_soak_json(b'{"value":' + value + b"}")
+
+
+@pytest.mark.parametrize("warmup", [9, 10, 99, 100])
+def test_metrics_summary_matches_definition_warmup(warmup):
+    fields = dict(
+        sample_count=100,
+        usable_samples=100 - warmup,
+        warmup_iterations=warmup,
+        bounded_samples=[],
+        warnings=[],
+        summary="ok",
+    )
+    if warmup == 100:
+        with pytest.raises(ValidationError):
+            SoakMetricsSummary(**fields)
+    else:
+        assert SoakMetricsSummary(**fields).warmup_iterations == warmup

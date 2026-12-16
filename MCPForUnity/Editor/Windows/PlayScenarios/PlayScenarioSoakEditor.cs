@@ -859,7 +859,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 throw new InvalidDataException("Soak metrics_summary must be an object or null.");
             long count = Integer(value, "sample_count", 0, 1000);
             Integer(value, "usable_samples", 0, count);
-            Integer(value, "warmup_iterations", 0, 9);
+            Integer(value, "warmup_iterations", 0, PlayScenarioDefinition.MaximumRepeats - 1);
             Text(value, "summary", 128);
             if (
                 !(value["warnings"] is JArray warnings)

@@ -278,8 +278,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 foreach (string scenarioName in scenarios.List())
                     if (scenarios.Get(scenarioName).Tags.Any(requested.Contains) && !selected.Contains(scenarioName))
                         selected.Add(scenarioName);
-                if (selected.Count == 0 || selected.Count > 16 || selected.Distinct().Count() != selected.Count)
-                    throw new InvalidOperationException("Selection must resolve to 1–16 unique saved scenarios.");
+                if (selected.Count == 0 || selected.Count > PlayScenarioDefinition.MaximumSuiteScenarios || selected.Distinct().Count() != selected.Count)
+                    throw new InvalidOperationException($"Selection must resolve to 1–{PlayScenarioDefinition.MaximumSuiteScenarios} unique saved scenarios.");
                 foreach (string scenarioName in selected)
                     scenarios.Get(scenarioName);
                 preview.text = "Saved selection: " + string.Join(" → ", selected) + ". Preview is not an execution reservation.";
