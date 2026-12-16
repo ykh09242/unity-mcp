@@ -11,7 +11,7 @@ namespace MCPForUnity.Editor.Tools.InputActions
     internal sealed class InputActionUndoState : ScriptableObject
     {
         [SerializeField]
-        internal string Bytes;
+        internal bool IsAfter;
     }
 
     [InitializeOnLoad]
@@ -20,15 +20,36 @@ namespace MCPForUnity.Editor.Tools.InputActions
         private sealed class Record
         {
             internal string Path,
-                Guid,
-                Before,
-                After,
-                Applied;
-            internal bool Conflict;
+                Guid;
+            internal byte[] Before,
+                After;
+            internal bool Applied,
+                Conflict;
+            internal int Group;
+            internal long Size => (long)Before.Length + After.Length;
             internal InputActionUndoState State;
         }
 
         private static readonly List<Record> Records = new();
+        private const int RecordLimit = 32;
+        private const long ByteLimit = 64L * 1024 * 1024;
+
+        private static void TrimHistory()
+        {
+            // Only retire complete native groups after a successful publication.
+            long bytes = Records.Sum(entry => entry.Size);
+            while (Records.Count > RecordLimit || bytes > ByteLimit)
+            {
+                int group = Records[0].Group;
+                do
+                {
+                    var first = Records[0];
+                    bytes -= first.Size;
+                    Records.RemoveAt(0);
+                    Release(first);
+                } while (Records.Count > 0 && Records[0].Group == group);
+            }
+        }
 
         static InputActionFileUndo()
         {
@@ -44,13 +65,17 @@ namespace MCPForUnity.Editor.Tools.InputActions
 
         internal static void ApplyObserved(string path, string guid, byte[] before, byte[] after, Action beforeCommit = null, Action afterWrite = null)
         {
-            foreach (Record expired in Records.Where(record => !File.Exists(AssetPathUtility.GetFullAssetPath(record.Path))).ToArray())
+            // A temporarily unavailable path can be restored. Evict by
+            // committed history only, never by observing one missing member.
+            // Start a new group only when one contiguous group would itself
+            // exceed the retention window. Failed publication keeps old records.
+            int group = Undo.GetCurrentGroup();
+            var current = Records.Where(entry => entry.Group == group);
+            if (current.Count() >= RecordLimit || current.Sum(entry => entry.Size) + before.Length + after.Length > ByteLimit)
             {
-                Release(expired);
-                Records.Remove(expired);
+                Undo.IncrementCurrentGroup();
+                group = Undo.GetCurrentGroup();
             }
-            if (Records.Count >= 32)
-                throw new InvalidOperationException("Current-domain InputAction Undo budget reached (32 edits); no source write was attempted.");
             var state = ScriptableObject.CreateInstance<InputActionUndoState>();
             state.hideFlags = HideFlags.HideAndDontSave;
             state.name = "InputAction source edit";
@@ -58,20 +83,21 @@ namespace MCPForUnity.Editor.Tools.InputActions
             {
                 Path = path,
                 Guid = guid,
-                Before = Convert.ToBase64String(before),
-                After = Convert.ToBase64String(after),
+                Group = group,
+                Before = (byte[])before.Clone(),
+                After = (byte[])after.Clone(),
                 State = state,
             };
-            state.Bytes = record.Before;
             Undo.RegisterCompleteObjectUndo(state, "Edit InputAction source");
             try
             {
                 Write(path, guid, before, after, beforeCommit);
                 afterWrite?.Invoke();
-                record.Applied = record.After;
-                state.Bytes = record.After;
+                record.Applied = true;
+                state.IsAfter = true;
                 Records.Add(record);
                 Undo.FlushUndoRecordObjects();
+                TrimHistory();
                 Import(path, guid);
             }
             catch
@@ -114,10 +140,10 @@ namespace MCPForUnity.Editor.Tools.InputActions
         private static void Restore()
         {
             // A native Undo group may contain several writes: undo newest first, redo oldest first.
-            var pending = Records.Where(record => record.State != null && record.State.Bytes != record.Applied && !record.Conflict).ToArray();
-            foreach (Record record in pending.Where(record => record.State.Bytes == record.Before).Reverse())
+            var pending = Records.Where(record => record.State != null && record.State.IsAfter != record.Applied && !record.Conflict).ToArray();
+            foreach (Record record in pending.Where(record => !record.State.IsAfter).Reverse())
                 Restore(record);
-            foreach (Record record in pending.Where(record => record.State.Bytes == record.After))
+            foreach (Record record in pending.Where(record => record.State.IsAfter))
                 Restore(record);
         }
 
@@ -125,8 +151,8 @@ namespace MCPForUnity.Editor.Tools.InputActions
         {
             try
             {
-                Write(record.Path, record.Guid, Convert.FromBase64String(record.Applied), Convert.FromBase64String(record.State.Bytes));
-                record.Applied = record.State.Bytes;
+                Write(record.Path, record.Guid, record.Applied ? record.After : record.Before, record.State.IsAfter ? record.After : record.Before);
+                record.Applied = record.State.IsAfter;
                 Import(record.Path, record.Guid);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException || ex is ArgumentException)

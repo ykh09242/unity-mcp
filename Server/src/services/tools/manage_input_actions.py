@@ -184,8 +184,8 @@ class InputActionRequest(BaseModel):
         "for a new file; existing edits require expected_revision. Commands share the 8 KiB request limit. "
         "Simple bindings only; existing composite/control-scheme data and PlayerInput "
         "asset linkage are preserved. Edits save/import immediately; configured importer wrapper "
-        "generation may compile scripts. Conditional file-backed Undo/Redo is limited to32 edits in "
-        "the current Editor domain, refuses external drift and does not survive domain reload. "
+        "generation may compile scripts. File-backed Undo/Redo keeps up to 32 edits and 64 MiB of source bytes, "
+        "retiring oldest groups after publication. It refuses external drift and does not survive domain reload. "
         "Asset creation is not Undoable. Does not simulate input, pair devices, enable actions or install packages."
     ),
     annotations=ToolAnnotations(title="Manage Input Actions", destructiveHint=True),

@@ -879,6 +879,105 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void TemporarilyMissingMemberDoesNotEvictHalfAnUndoGroup()
+        {
+            string first = path;
+            var a = CreateOneBinding();
+            path = folder + "/Other.inputactions";
+            var b = CreateOneBinding();
+            string second = path;
+            string fa = AssetPathUtility.GetFullAssetPath(first),
+                fb = AssetPathUtility.GetFullAssetPath(second);
+            byte[] priorA = File.ReadAllBytes(fa),
+                priorB = File.ReadAllBytes(fb);
+            Undo.IncrementCurrentGroup();
+            path = first;
+            Edit(
+                "set_binding",
+                new JObject
+                {
+                    ["map_id"] = a.map,
+                    ["binding_id"] = a.binding,
+                    ["binding_path"] = "<Keyboard>/enter",
+                }
+            );
+            path = second;
+            Edit(
+                "set_binding",
+                new JObject
+                {
+                    ["map_id"] = b.map,
+                    ["binding_id"] = b.binding,
+                    ["binding_path"] = "<Keyboard>/enter",
+                }
+            );
+            var afterA = File.ReadAllBytes(fa);
+            var afterB = File.ReadAllBytes(fb);
+            File.Move(fa, fa + ".tmp");
+            try
+            {
+                Type undo = typeof(BatchExecute).Assembly.GetType("MCPForUnity.Editor.Tools.InputActions.InputActionFileUndo");
+                var error = Assert.Throws<TargetInvocationException>(() =>
+                    undo.GetMethod("Apply", BindingFlags.NonPublic | BindingFlags.Static)
+                        .Invoke(
+                            null,
+                            new object[] { path, AssetDatabase.AssetPathToGUID(path), afterB, priorB, (Action)(() => throw new IOException("refused")) }
+                        )
+                );
+                Assert.IsInstanceOf<IOException>(error.InnerException);
+            }
+            finally
+            {
+                File.Move(fa + ".tmp", fa);
+            }
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(priorA, File.ReadAllBytes(fa));
+            CollectionAssert.AreEqual(priorB, File.ReadAllBytes(fb));
+            Undo.PerformRedo();
+            CollectionAssert.AreEqual(afterA, File.ReadAllBytes(fa));
+            CollectionAssert.AreEqual(afterB, File.ReadAllBytes(fb));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void MoreThanThirtyTwoEditsKeepTheLatestUndoGroup(bool separate)
+        {
+            var ids = CreateOneBinding();
+            Undo.IncrementCurrentGroup();
+            byte[] beforeLast = null;
+            for (int i = 0; i < 40; i++)
+            {
+                if (separate)
+                    Undo.IncrementCurrentGroup();
+                if (i == (separate ? 39 : 32))
+                    beforeLast = File.ReadAllBytes(AssetPathUtility.GetFullAssetPath(path));
+                Edit(
+                    "set_binding",
+                    new JObject
+                    {
+                        ["map_id"] = ids.map,
+                        ["binding_id"] = ids.binding,
+                        ["binding_path"] =
+                            i == 39 ? "<Keyboard>/tab"
+                            : i % 2 == 0 ? "<Keyboard>/enter"
+                            : "<Keyboard>/space",
+                    }
+                );
+            }
+            Undo.FlushUndoRecordObjects();
+            byte[] afterLast = File.ReadAllBytes(AssetPathUtility.GetFullAssetPath(path));
+            Assert.AreNotEqual(beforeLast, afterLast);
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(beforeLast, File.ReadAllBytes(AssetPathUtility.GetFullAssetPath(path)));
+            Assert.AreEqual(separate ? "<Keyboard>/enter" : "<Keyboard>/space", (string)NativeJson()["maps"][0]["bindings"][0]["path"]);
+            Undo.PerformRedo();
+            CollectionAssert.AreEqual(afterLast, File.ReadAllBytes(AssetPathUtility.GetFullAssetPath(path)));
+            Assert.AreEqual("<Keyboard>/tab", (string)NativeJson()["maps"][0]["bindings"][0]["path"]);
+            var type = typeof(BatchExecute).Assembly.GetType("MCPForUnity.Editor.Tools.InputActions.InputActionUndoState");
+            Assert.LessOrEqual(UnityEngine.Resources.FindObjectsOfTypeAll(type).Length, 32);
+        }
+
+        [Test]
         public void UndoRedo_PersistsBindingEditAndPreservesExistingPlayerInputLink()
         {
             // Given a real PlayerInput component already linked to this imported asset.
