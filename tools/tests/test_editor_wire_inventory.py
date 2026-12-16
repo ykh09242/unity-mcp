@@ -124,3 +124,18 @@ def test_classify_direct_snake_case_readers_before_batch_conversion():
         for field in fields.split()
     }
     assert found == classified, (found - classified, classified - found)
+
+
+def test_scene_dirty_calls_share_the_play_mode_guard():
+    from pathlib import Path
+    import re
+
+    editor = Path(__file__).resolve().parents[2] / "MCPForUnity" / "Editor"
+    calls = [
+        path.relative_to(editor).as_posix()
+        for path in editor.rglob("*.cs")
+        for _ in re.finditer(
+            r"\bEditorSceneManager\s*\.\s*MarkSceneDirty\s*\(", path.read_text(encoding="utf-8-sig")
+        )
+    ]
+    assert calls == ["Helpers/SceneValidation.cs"]

@@ -38,7 +38,7 @@ EXTENSIONS:
 
 CAMERA CONTROL:
 - set_blend: Configure default blend (style: Cut/EaseInOut/Linear/etc., duration)
-- force_camera: Override Brain to use specific camera
+- force_camera: Override Brain to use specific camera. For force_camera, set_blend and get_brain_status, use properties.brain (camera name, path or ID) when several Brains are active.
 - release_override: Release camera override
 - list_cameras: List all cameras with status
 

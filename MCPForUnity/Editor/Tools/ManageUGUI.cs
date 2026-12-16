@@ -366,11 +366,13 @@ namespace MCPForUnity.Editor.Tools
             return Mutate("Create uGUI " + kind, () =>
             {
                 var go = new GameObject(name, typeof(RectTransform));
+                if (parent == null)
+                    MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
+                else
+                    MCPForUnity.Editor.Helpers.SceneEditing.MoveToStage(go, parent);
                 Undo.RegisterCreatedObjectUndo(go, "Create uGUI " + kind);
                 if (parent != null)
                     Undo.SetTransformParent(go.transform, parent.transform, "Parent uGUI element");
-                else
-                    MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
 
                 var rt = (RectTransform)go.transform;
                 rt.localScale = Vector3.one;

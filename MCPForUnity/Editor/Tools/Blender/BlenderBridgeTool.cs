@@ -407,8 +407,8 @@ namespace MCPForUnity.Editor.Tools.Blender
                 return export.Preserve(new SuccessResponse($"Imported {assetPath} but could not instantiate it.", data));
             }
             cancellationToken.ThrowIfCancellationRequested();
-            Undo.RegisterCreatedObjectUndo(go, "Import from Blender");
             MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
+            Undo.RegisterCreatedObjectUndo(go, "Import from Blender");
 
             cancellationToken.ThrowIfCancellationRequested();
             MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(go.scene);

@@ -337,8 +337,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
             try
             {
                 go.transform.position = position;
-                Undo.RegisterCreatedObjectUndo(go, $"Create Light Probe Group '{name}'");
                 MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
+                Undo.RegisterCreatedObjectUndo(go, $"Create Light Probe Group '{name}'");
                 var probeGroup = go.AddComponent<LightProbeGroup>();
                 if (probeGroup == null)
                     return new ErrorResponse("Could not add LightProbeGroup component.");
@@ -415,8 +415,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
             try
             {
                 go.transform.position = position;
-                Undo.RegisterCreatedObjectUndo(go, $"Create Reflection Probe '{name}'");
                 MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
+                Undo.RegisterCreatedObjectUndo(go, $"Create Reflection Probe '{name}'");
                 var probe = go.AddComponent<ReflectionProbe>();
                 if (probe == null)
                     return new ErrorResponse("Could not add ReflectionProbe component.");

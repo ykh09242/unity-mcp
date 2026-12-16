@@ -220,6 +220,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         {
                             newGo.name = name;
                         }
+                        MCPForUnity.Editor.Helpers.SceneEditing.MoveToStage(newGo, transformOptions.Parent);
                         Undo.RegisterCreatedObjectUndo(newGo, $"Instantiate Prefab '{prefabAsset.name}' as '{newGo.name}'");
                         McpLog.Info($"[ManageGameObject.Create] Instantiated prefab '{prefabAsset.name}' from path '{prefabPath}' as '{newGo.name}'.");
                     }
@@ -278,6 +279,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
                 if (createdNewObject)
                 {
+                    MCPForUnity.Editor.Helpers.SceneEditing.MoveToStage(newGo, transformOptions.Parent);
                     Undo.RegisterCreatedObjectUndo(newGo, $"Create GameObject '{newGo.name}'");
                 }
             }

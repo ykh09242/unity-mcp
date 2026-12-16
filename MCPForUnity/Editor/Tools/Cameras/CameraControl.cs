@@ -131,7 +131,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
 
         internal static object GetBrainStatus(JObject @params)
         {
-            var brain = CameraHelpers.FindBrain();
+            var brain = CameraHelpers.FindBrain(@params);
             if (brain == null)
                 return new ErrorResponse("No CinemachineBrain found in the scene.");
 
@@ -173,7 +173,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
 
         internal static object SetBlend(JObject @params)
         {
-            var brain = CameraHelpers.FindBrain();
+            var brain = CameraHelpers.FindBrain(@params);
             if (brain == null)
                 return new ErrorResponse("No CinemachineBrain found. Use 'ensure_brain' first.");
 
@@ -231,7 +231,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
         internal static object ForceCamera(JObject @params)
         {
             ClearDestroyedOverride();
-            var brain = CameraHelpers.FindBrain();
+            var brain = CameraHelpers.FindBrain(@params);
             if (brain == null)
                 return new ErrorResponse("No CinemachineBrain found. Use 'ensure_brain' first.");
 
@@ -306,7 +306,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new { success = true, message = "The override owner was destroyed; override state cleared." };
             if (_overrideId < 0)
             {
-                if (CameraHelpers.FindBrain() == null)
+                if (!CameraHelpers.HasActiveBrain)
                     return new ErrorResponse("No CinemachineBrain found.");
                 return new { success = true, message = "No active camera override to release." };
             }

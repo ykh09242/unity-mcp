@@ -22,11 +22,22 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static GameObject CreationRoot => Application.isPlaying ? null : PrefabStageUtility.GetCurrentPrefabStage()?.prefabContentsRoot;
 
+        // A creation Undo captures the scene at registration. Move the fresh root
+        // first so neither creation nor undo touches the previously active scene.
+        internal static void MoveToStage(GameObject created, GameObject owner)
+        {
+            if (owner != null && created.scene != owner.scene && owner.scene == CreationRoot?.scene)
+                SceneManager.MoveGameObjectToScene(created, owner.scene);
+        }
+
         internal static void ParentInCurrentStage(GameObject created)
         {
             var root = CreationRoot;
             if (root != null && created != root && created.transform.parent == null)
-                Undo.SetTransformParent(created.transform, root.transform, "Parent created object in Prefab Mode");
+            {
+                MoveToStage(created, root);
+                created.transform.SetParent(root.transform, true);
+            }
         }
     }
 

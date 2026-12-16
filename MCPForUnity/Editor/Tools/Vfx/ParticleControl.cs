@@ -54,13 +54,13 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (go == null)
             {
                 go = new GameObject(target);
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
                 createdGameObject = true;
 
                 if (recordUndo)
                 {
                     Undo.RegisterCreatedObjectUndo(go, $"Create {target}");
                 }
-                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
             }
 
             if (recordUndo)

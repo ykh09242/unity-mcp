@@ -264,6 +264,37 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void CameraCreationTargetsTheOpenStageAndUndoLeavesTheSceneAlone()
+        {
+            CreatePrefabCamera(false);
+            Assert.IsTrue(EditorSceneManager.SaveScene(_ownedScene, _assetRoot + "/" + _ownedScene.name + ".unity"));
+            var stage = PrefabStageUtility.OpenPrefab(_assetRoot + "/Camera.prefab");
+            Assert.IsNotNull(stage);
+            try
+            {
+                Undo.IncrementCurrentGroup();
+                var response = JObject.FromObject(CameraCreate.CreateBasicCamera(new JObject { ["properties"] = new JObject { ["name"] = "NewStageCamera" } }));
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                var created = stage.prefabContentsRoot.transform.Find("NewStageCamera");
+                Assert.IsNotNull(created);
+                Assert.AreSame(created.gameObject, CameraHelpers.ResolveGameObjectRef(new JValue("NewStageCamera")));
+                Assert.IsTrue(stage.scene.isDirty);
+                Assert.IsFalse(_ownedScene.isDirty);
+                Undo.PerformUndo();
+                Assert.IsNull(stage.prefabContentsRoot.transform.Find("NewStageCamera"));
+                Assert.IsFalse(_ownedScene.isDirty);
+            }
+            finally
+            {
+                if (PrefabStageUtility.GetCurrentPrefabStage() == stage)
+                {
+                    stage.ClearDirtiness();
+                    StageUtility.GoToMainStage();
+                }
+            }
+        }
+
+        [Test]
         public void BasicCameraConfigurationDoesNotDirtyUnrelatedPrefabStage()
         {
             CreatePrefabCamera(false);

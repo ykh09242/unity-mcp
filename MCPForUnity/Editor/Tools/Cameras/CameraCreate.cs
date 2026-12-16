@@ -22,6 +22,21 @@ namespace MCPForUnity.Editor.Tools.Cameras
             ["side_scroller"] = ("CinemachinePositionComposer", null),
         };
 
+        private static ErrorResponse ResolveTargets(JObject props, out GameObject follow, out GameObject lookAt)
+        {
+            JToken followToken = props["follow"];
+            JToken lookToken = props["lookAt"];
+            if (lookToken == null || lookToken.Type == JTokenType.Null)
+                lookToken = props["look_at"];
+            follow = CameraHelpers.ResolveGameObjectRef(followToken);
+            lookAt = CameraHelpers.ResolveGameObjectRef(lookToken);
+            if (followToken != null && followToken.Type != JTokenType.Null && follow == null)
+                return new ErrorResponse($"Could not find follow target '{followToken}'.");
+            if (lookToken != null && lookToken.Type != JTokenType.Null && lookAt == null)
+                return new ErrorResponse($"Could not find lookAt target '{lookToken}'.");
+            return null;
+        }
+
         internal static object CreateBasicCamera(JObject @params)
         {
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
@@ -29,13 +44,15 @@ namespace MCPForUnity.Editor.Tools.Cameras
             float fov = ParamCoercion.CoerceFloat(props["fieldOfView"], 60f);
             float near = ParamCoercion.CoerceFloat(props["nearClipPlane"], 0.3f);
             float far = ParamCoercion.CoerceFloat(props["farClipPlane"], 1000f);
-            var follow = CameraHelpers.ResolveGameObjectRef(props["follow"]);
-            var lookAt = CameraHelpers.ResolveGameObjectRef(props["lookAt"] ?? props["look_at"]);
+            var targetError = ResolveTargets(props, out var follow, out var lookAt);
+            if (targetError != null)
+                return targetError;
 
             var go = new GameObject(name);
             bool completed = false;
             try
             {
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
                 Undo.RegisterCreatedObjectUndo(go, $"Create Camera '{name}'");
                 var cam = go.AddComponent<UnityEngine.Camera>();
                 if (cam == null)
@@ -93,13 +110,15 @@ namespace MCPForUnity.Editor.Tools.Cameras
             float? fieldOfView = ParamCoercion.CoerceFloatNullable(props["fieldOfView"]);
             float? nearClipPlane = ParamCoercion.CoerceFloatNullable(props["nearClipPlane"]);
             float? farClipPlane = ParamCoercion.CoerceFloatNullable(props["farClipPlane"]);
-            var follow = CameraHelpers.ResolveGameObjectRef(props["follow"]);
-            var lookAt = CameraHelpers.ResolveGameObjectRef(props["lookAt"] ?? props["look_at"]);
+            var targetError = ResolveTargets(props, out var follow, out var lookAt);
+            if (targetError != null)
+                return targetError;
 
             var go = new GameObject(name);
             bool completed = false;
             try
             {
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
                 Undo.RegisterCreatedObjectUndo(go, $"Create CinemachineCamera '{name}'");
                 var cmCamera = go.AddComponent(cmType);
                 if (cmCamera == null)

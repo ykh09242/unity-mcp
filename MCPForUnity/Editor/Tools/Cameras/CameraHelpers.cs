@@ -189,12 +189,37 @@ namespace MCPForUnity.Editor.Tools.Cameras
             return false;
         }
 
-        internal static Component FindBrain()
+        internal static bool HasActiveBrain =>
+            HasCinemachine && _cmBrainType != null && UnityFindObjectsCompat.FindAll(_cmBrainType).OfType<Behaviour>().Any(b => b.isActiveAndEnabled);
+
+        internal static Component FindBrain(JObject request = null)
         {
             if (!HasCinemachine || _cmBrainType == null)
                 return null;
-
-            return UnityFindObjectsCompat.FindAny(_cmBrainType) as Component;
+            var brains = UnityFindObjectsCompat
+                .FindAll(_cmBrainType)
+                .OfType<Component>()
+                .Where(brain => !(brain is Behaviour behaviour) || behaviour.isActiveAndEnabled)
+                .ToArray();
+            var props = request == null ? null : ExtractProperties(request);
+            JToken selector = props?["brain"] ?? props?["camera"];
+            if (selector != null && selector.Type != JTokenType.Null)
+            {
+                var go = ResolveGameObjectRef(selector);
+                var selected = brains.Where(brain => brain.gameObject == go).ToArray();
+                if (selected.Length == 1)
+                    return selected[0];
+                throw new TargetException($"No unique active CinemachineBrain on '{selector}'.");
+            }
+            if (brains.Length == 1)
+                return brains[0];
+            // list_cameras still returns each camera's hasBrain flag.
+            if (brains.Length == 0 || request == null)
+                return null;
+            var names = brains.Take(16).Select(brain => $"{brain.gameObject.name} ({brain.gameObject.GetInstanceIDCompat()})");
+            throw new TargetException(
+                $"Several CinemachineBrains are active. Select properties.brain by camera name or ID. Candidates: {string.Join(", ", names)}."
+            );
         }
 
         internal static UnityEngine.Camera FindMainCamera()
@@ -390,7 +415,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return;
             EditorUtility.SetDirty(go);
             if (go.scene.IsValid() && go.scene.isLoaded)
-                UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(go.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(go.scene);
         }
     }
 }

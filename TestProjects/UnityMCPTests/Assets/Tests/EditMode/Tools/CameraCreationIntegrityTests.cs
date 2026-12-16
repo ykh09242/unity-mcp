@@ -107,19 +107,27 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(response["data"].Value<bool>("cinemachine"));
         }
 
+        [TestCase("follow")]
+        [TestCase("lookAt")]
+        [TestCase("look_at")]
+        public void MissingTargetFailsBeforeCreation(string field)
+        {
+            string missing = UniqueName();
+            var request = new JObject { ["name"] = UniqueName(), [field] = missing };
+            var rejected = Send("create_camera", request);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains(missing, rejected.ToString());
+            Assert.IsEmpty(ownedObjects);
+            request[field] = JValue.CreateNull();
+            var accepted = Send("create_camera", request);
+            Assert.IsTrue(accepted.Value<bool>("success"), accepted.ToString());
+        }
+
         [Test]
-        public void BasicDefaultsAndMissingOptionalTargetsRemainAccepted()
+        public void BasicDefaultsAndNullOptionalTargetsRemainAccepted()
         {
             BasicMode();
-            var response = Send(
-                "create_camera",
-                new JObject
-                {
-                    ["name"] = UniqueName(),
-                    ["follow"] = UniqueName(),
-                    ["look_at"] = UniqueName(),
-                }
-            );
+            var response = Send("create_camera", new JObject { ["name"] = UniqueName(), ["follow"] = JValue.CreateNull() });
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());
             Camera camera = ReturnedObject(response).GetComponent<Camera>();
             Assert.AreEqual(60f, camera.fieldOfView);
@@ -559,6 +567,23 @@ namespace MCPForUnityTests.Editor.Tools
         private static string UniqueName() => "McpCameraCreation_" + Guid.NewGuid().ToString("N");
 
         private static FieldInfo Cache(string name) => typeof(CameraHelpers).GetField(name, CacheFlags);
+
+        [Test]
+        public void TwoBrainsRequireAnExplicitOwner()
+        {
+            SyntheticBrainMode();
+            var first = NewObject().AddComponent<CameraCreationTestBrain>();
+            var second = NewObject().AddComponent<CameraCreationTestBrain>();
+            var props = new JObject { ["duration"] = .5f };
+            var rejected = Send("set_blend", props);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains(first.gameObject.GetInstanceIDCompat().ToString(), rejected.ToString());
+            props["brain"] = second.gameObject.GetInstanceIDCompat();
+            var response = Send("set_blend", props);
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(2, first.DefaultBlend.Time);
+            Assert.AreEqual(.5f, second.DefaultBlend.Time);
+        }
 
         private static void BasicMode() => Cache("_hasCinemachine").SetValue(null, false);
 

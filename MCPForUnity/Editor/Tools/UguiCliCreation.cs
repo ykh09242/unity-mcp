@@ -122,6 +122,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 created = new GameObject(name);
                 var root = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
+                MCPForUnity.Editor.Helpers.SceneEditing.MoveToStage(created, root);
                 if (root != null)
                     created.transform.SetParent(root.transform, false);
                 var initial = new SuccessResponse(
