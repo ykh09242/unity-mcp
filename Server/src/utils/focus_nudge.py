@@ -219,7 +219,7 @@ def _get_frontmost_app_macos() -> _FrontmostAppInfo | None:
                 "        set bID to bundle identifier of frontProc\n"
                 "        if bID is not missing value then set bundleID to bID\n"
                 "    end try\n"
-                '    return (unix id of frontProc as text) & "|" & procName & "|" & bundleID\\n'
+                '    return (unix id of frontProc as text) & "|" & procName & "|" & bundleID\n'
                 "end tell",
             ],
             capture_output=True,
@@ -735,10 +735,10 @@ def _focus_app(
             # Validate the exact process just before acting, including when
             # another Editor with the same display name is now foreground.
             script = (
-                f'tell application "System Events"\\n'
-                f'if (unix id of first process whose frontmost is true) is not {source} then return "skipped"\\n'
-                f"set frontmost of first process whose unix id is {target} to true\\n"
-                'return "activated"\\nend tell'
+                f'tell application "System Events"\n'
+                f'if (unix id of first process whose frontmost is true) is not {source} then return "skipped"\n'
+                f"set frontmost of first process whose unix id is {target} to true\n"
+                'return "activated"\nend tell'
             )
             try:
                 result = _run_process(

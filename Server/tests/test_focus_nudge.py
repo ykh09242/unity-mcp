@@ -849,3 +849,27 @@ def test_partial_minimized_activation_keeps_guarded_restore(monkeypatch):
             assert "Get-Process -Id 456" in run.call_args.args[0][-1]
     finally:
         focus_nudge._attempt.reset(token)
+
+
+def test_macos_focus_scripts_use_physical_line_breaks(monkeypatch):
+    scripts = []
+
+    def run(args, **kwargs):
+        scripts.append(args[-1])
+        return subprocess.CompletedProcess(
+            args, 0, stdout="12|Editor|example.app" if len(scripts) == 1 else "activated"
+        )
+
+    monkeypatch.setattr(focus_nudge, "_run_process", run)
+    monkeypatch.setattr(focus_nudge.platform, "system", lambda: "Darwin")
+    original = focus_nudge._get_frontmost_app_macos()
+    token = focus_nudge._attempt.set(
+        focus_nudge._Attempt(focus_nudge.Event(), original=original, unity_pid=23, restoring=True)
+    )
+    try:
+        assert focus_nudge._focus_app(original)
+    finally:
+        focus_nudge._attempt.reset(token)
+    assert len(scripts) == 2
+    assert all("\\" not in script and script.splitlines()[-1] == "end tell" for script in scripts)
+    assert len(scripts[1].splitlines()) == 5
