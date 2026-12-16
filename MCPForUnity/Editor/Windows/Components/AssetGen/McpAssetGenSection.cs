@@ -838,19 +838,28 @@ namespace MCPForUnity.Editor.Windows.Components.AssetGen
             if (credentials == null)
                 return;
             credentials.value = true;
-            var key = Root.Q<TextField>("provider-key-" + id);
-            Root.schedule.Execute(() =>
+            int attempts = 0;
+            void Reveal()
             {
-                if (key?.panel == null)
+                // Rebuilding a provider row can replace the original field before layout.
+                var key = Root.Q<TextField>("provider-key-" + id);
+                if (key?.panel == null || !credentials.value)
                     return;
+                var scroll = key.GetFirstAncestorOfType<ScrollView>();
+                if (
+                    scroll != null
+                    && (key.parent.worldBound.height <= 0 || scroll.contentViewport.worldBound.height <= 0 || scroll.verticalScroller.highValue <= 0)
+                    && ++attempts < 3
+                )
+                {
+                    Root.schedule.Execute(Reveal);
+                    return;
+                }
                 key.Focus();
-                for (var parent = key.parent; parent != null; parent = parent.parent)
-                    if (parent is ScrollView scroll)
-                    {
-                        scroll.ScrollTo(Root.Q("provider-credential-" + id) ?? key);
-                        break;
-                    }
-            });
+                // The entire card can exceed the viewport. Keep the key and actions together.
+                scroll?.ScrollTo(key.parent);
+            }
+            Root.schedule.Execute(Reveal);
         }
 
         private static void UpdateKeyStatus(Label label, string id)

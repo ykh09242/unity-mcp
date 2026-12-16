@@ -1481,7 +1481,12 @@ namespace MCPForUnityTests.EditMode.Windows
                     }
                     var scroll = root.Q<ScrollView>("assetgen-panel");
                     var key = root.Q<TextField>("provider-key-fal");
-                    Assert.IsTrue(key.worldBound.Overlaps(scroll.contentViewport.worldBound));
+                    Assert.IsTrue(
+                        key.worldBound.Overlaps(scroll.contentViewport.worldBound),
+                        $"Theme {theme}, field {key.worldBound}, viewport {scroll.contentViewport.worldBound}, scroll {scroll.scrollOffset}, max {scroll.verticalScroller.highValue}"
+                    );
+                    Assert.GreaterOrEqual(key.worldBound.yMin, scroll.contentViewport.worldBound.yMin);
+                    Assert.LessOrEqual(key.worldBound.yMax, scroll.contentViewport.worldBound.yMax);
                     Assert.GreaterOrEqual(key.worldBound.width, key.parent.worldBound.width * 0.9f);
                     Assert.GreaterOrEqual(root.Q<Button>("provider-save-fal").worldBound.yMin, key.worldBound.yMax);
                     Assert.LessOrEqual(root.Q<Button>("provider-save-fal").worldBound.yMax, scroll.contentViewport.worldBound.yMax);
