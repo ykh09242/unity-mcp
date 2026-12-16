@@ -6,6 +6,8 @@ import json
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -289,13 +291,36 @@ def verify(root: Path, pwsh: str, source_revision: str | None) -> tuple[UUID, UU
     return guids[0], guids[1]
 
 
-def outcome(command: list[str], cwd: Path, timeout: int, description: str) -> int:
+@contextmanager
+def case_directory():
+    temp = tempfile.TemporaryDirectory(prefix="mcp-strip-")
     try:
-        return subprocess.run(command, cwd=cwd, timeout=timeout, check=False).returncode
+        yield temp.name
+    except BaseException as failure:
+        try:
+            temp.cleanup()
+        except OSError as cleanup:
+            failure.add_note(f"Could not remove fixture directory: {cleanup}")
+        raise
+    else:
+        temp.cleanup()
+
+
+def outcome(command: list[str], cwd: Path, timeout: int, description: str) -> int:
+    from player_e2e_process import stop_owned_tree
+
+    process = subprocess.Popen(command, cwd=cwd, start_new_session=os.name != "nt")
+    try:
+        return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        raise EvidenceError(
+        failure = EvidenceError(
             f"{description} exceeded {timeout} seconds. See the collected logs."
-        ) from error
+        )
+        try:
+            stop_owned_tree(process)
+        except (OSError, subprocess.SubprocessError) as cleanup:
+            failure.add_note(f"Process cleanup failed: {cleanup}")
+        raise failure from error
 
 
 def run_case(
@@ -384,7 +409,7 @@ def run(editor: Path, root: Path, source_revision: str, timeout: int) -> None:
         case_root = root / case
         case_root.mkdir()
         nonce = uuid4().hex
-        with tempfile.TemporaryDirectory(prefix="mcp-strip-") as temp:
+        with case_directory() as temp:
             project = Path(temp) / "project"
             player_dir = Path(temp) / "player"
             player_dir.mkdir()

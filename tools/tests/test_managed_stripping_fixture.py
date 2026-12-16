@@ -70,3 +70,25 @@ def test_rejects_output_missing_the_case_specific_linker_change(repaired, after)
     before = {"probe": True, "target": True, "method": True}
     with pytest.raises(EvidenceError, match="UnityLinker output"):
         check_metadata(before, after, repaired)
+
+
+def test_timeout_retains_original_failure_and_stops_tree(monkeypatch, tmp_path):
+    import run_managed_stripping_fixture as fixture
+    import player_e2e_process
+
+    class Process:
+        def wait(self, timeout):
+            raise fixture.subprocess.TimeoutExpired("test", timeout)
+
+    stopped = []
+    monkeypatch.setattr(fixture.subprocess, "Popen", lambda *args, **kwargs: Process())
+
+    def stop(process):
+        stopped.append(process)
+        raise OSError("fixture cleanup busy")
+
+    monkeypatch.setattr(player_e2e_process, "stop_owned_tree", stop)
+    with pytest.raises(EvidenceError, match="Editor exceeded 5") as error:
+        fixture.outcome(["fixture"], tmp_path, 5, "Editor")
+    assert len(stopped) == 1
+    assert "cleanup busy" in str(error.value.__notes__)
