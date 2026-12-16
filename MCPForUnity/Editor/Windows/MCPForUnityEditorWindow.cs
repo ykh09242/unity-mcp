@@ -987,8 +987,7 @@ namespace MCPForUnity.Editor.Windows
                     return;
                 RunDependencyAction(uninstallAllButton, "Removing...", "Uninstall All", done =>
                 {
-                    UninstallRoslyn();
-                    BatchUpmRemove(upmPackages, done);
+                    BatchUpmRemove(upmPackages, done, UninstallRoslyn);
                 });
             });
             uninstallAllButton.text = "Uninstall All";
@@ -1530,14 +1529,32 @@ namespace MCPForUnity.Editor.Windows
             EditorCoroutineUtility.StartCoroutineOwnerless(PollUpmRequest(request, "install", onComplete));
         }
 
-        private static void BatchUpmRemove(string[] packageIds, Action onComplete = null)
+        internal static string[] DirectRemovals(IEnumerable<string> packages, IDictionary<string, string> declared) =>
+            packages.Where(declared.ContainsKey).Distinct().ToArray();
+
+        private static void BatchUpmRemove(string[] packageIds, Action onComplete = null, Action onSuccess = null)
         {
+            packageIds = DirectRemovals(packageIds, GetDeclaredUpmVersions());
+            if (packageIds.Length == 0)
+            {
+                if (onSuccess != null)
+                    onSuccess();
+                else
+                    SetDependencyOperationStatus("This package is not a direct dependency. Check the manifest for its owner.");
+                onComplete?.Invoke();
+                return;
+            }
             var request = UnityEditor.PackageManager.Client.AddAndRemove(null, packageIds);
             EditorUtility.DisplayProgressBar("Removing Packages", $"Removing {packageIds.Length} package(s)...", 0.5f);
-            EditorCoroutineUtility.StartCoroutineOwnerless(PollUpmRequest(request, "remove", onComplete));
+            EditorCoroutineUtility.StartCoroutineOwnerless(PollUpmRequest(request, "remove", onComplete, onSuccess));
         }
 
-        private static IEnumerator PollUpmRequest(UnityEditor.PackageManager.Requests.AddAndRemoveRequest request, string verb, Action onComplete)
+        private static IEnumerator PollUpmRequest(
+            UnityEditor.PackageManager.Requests.AddAndRemoveRequest request,
+            string verb,
+            Action onComplete,
+            Action onSuccess = null
+        )
         {
             try
             {
@@ -1568,6 +1585,15 @@ namespace MCPForUnity.Editor.Windows
                     {
                         Debug.Log($"[MCP] Package {verb} succeeded.");
                         SetDependencyOperationStatus(string.Empty);
+                        try
+                        {
+                            onSuccess?.Invoke();
+                        }
+                        catch (Exception ex)
+                        {
+                            SetDependencyOperationStatus("Packages were removed. Roslyn cleanup failed. Retry Roslyn removal separately.");
+                            Debug.LogError($"[MCP] Roslyn cleanup failed: {ex.Message}");
+                        }
                         foreach (var window in OpenWindows.Where(window => window != null).ToArray())
                         {
                             var parent = window.dependencySection?.parent;

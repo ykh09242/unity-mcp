@@ -44,6 +44,18 @@ namespace MCPForUnityTests.Editor
             );
         }
 
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(4)]
+        public void BulkUninstallSelectsOnlyDirectDependencies(int count)
+        {
+            var names = new[] { "a", "b", "c", "d" };
+            var declared = new Dictionary<string, string> { ["unrelated"] = "1.0" };
+            for (int i = 0; i < count; i++)
+                declared.Add(names[i], "file:../local");
+            CollectionAssert.AreEqual(System.Array.FindAll(names, declared.ContainsKey), MCPForUnityEditorWindow.DirectRemovals(names, declared));
+        }
+
         [Test]
         public void ManifestParsingOnlyCountsDependenciesAndPreservesDeclaredSources()
         {
