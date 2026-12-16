@@ -97,7 +97,21 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             {
                 Task<IPAddress[]> lookup = _resolve(host);
                 await Task.WhenAny(lookup, canceled.Task).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                if (ct.IsCancellationRequested)
+                {
+                    // System DNS is not cancellable on this profile. Drain a late fault
+                    // without keeping the job, token or transport alive.
+                    _ = lookup.ContinueWith(
+                        t =>
+                        {
+                            _ = t.Exception;
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                    ct.ThrowIfCancellationRequested();
+                }
                 return await lookup.ConfigureAwait(false);
             }
         }

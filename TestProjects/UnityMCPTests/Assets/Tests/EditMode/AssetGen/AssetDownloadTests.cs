@@ -358,6 +358,8 @@ namespace MCPForUnityTests.Editor.AssetGen
             Task<HttpResult> download = downloader.DownloadAsync("meshy", MeshyUrl, cts.Token);
             cts.Cancel();
             Assert.ThrowsAsync(Is.InstanceOf<OperationCanceledException>(), async () => await download.ConfigureAwait(false));
+            pending.SetException(new System.Net.Sockets.SocketException());
+            Assert.That(download.IsCanceled, Is.True);
         }
 
         [Test]
