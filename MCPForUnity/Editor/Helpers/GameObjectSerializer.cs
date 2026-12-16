@@ -263,6 +263,30 @@ namespace MCPForUnity.Editor.Helpers
         [ThreadStatic]
         private static bool _includePrivateFields;
 
+        private static bool RequiresReadyComponent(Component component, string name)
+        {
+            if (component is Animator animator)
+            {
+                switch (name)
+                {
+                    case "bodyPosition":
+                    case "bodyRotation":
+                        return !animator.isInitialized || !animator.isHuman;
+                    case "layerCount":
+                    case "parameters":
+                    case "parameterCount":
+                        return animator.runtimeAnimatorController == null || !animator.isInitialized;
+                    case "playbackTime":
+                        return animator.recorderMode != AnimatorRecorderMode.Playback;
+                }
+            }
+#if MCP_FOR_UNITY_AI_MODULE
+            if (component is UnityEngine.AI.NavMeshAgent agent && (name == "remainingDistance" || name == "isStopped"))
+                return !agent.isActiveAndEnabled || !agent.isOnNavMesh;
+#endif
+            return false;
+        }
+
         public static object GetComponentData(Component c, bool includeNonPublicSerializedFields = true) =>
             GetComponentData(c, includeNonPublicSerializedFields, false);
 
@@ -589,6 +613,7 @@ namespace MCPForUnity.Editor.Helpers
             data["inspectionMode"] = _evaluateGetters ? "evaluate_getters" : "fields_and_safe_properties";
             if (!_evaluateGetters && cachedData.SkippedProperties.Length > 0)
                 data["skippedProperties"] = cachedData.SkippedProperties;
+            List<string> unavailable = null;
             foreach (var propInfo in _evaluateGetters ? cachedData.SerializableProperties : cachedData.SafeProperties)
             {
                 string propName = propInfo.Name;
@@ -665,6 +690,19 @@ namespace MCPForUnity.Editor.Helpers
                 }
 #endif
                 // --- End Skip Collider Properties ---
+
+                // These native getters emit warnings or errors without throwing.
+                // Availability belongs to this instance, never the cached type.
+                if (!_evaluateGetters && RequiresReadyComponent(c, propName))
+                {
+                    if (unavailable == null)
+                    {
+                        unavailable = new List<string>(cachedData.SkippedProperties);
+                        data["skippedProperties"] = unavailable;
+                    }
+                    unavailable.Add(propName);
+                    continue;
+                }
 
                 // Skip if flagged
                 if (skipProperty)

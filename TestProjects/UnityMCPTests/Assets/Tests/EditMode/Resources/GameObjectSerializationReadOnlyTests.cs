@@ -165,6 +165,79 @@ namespace MCPForUnityTests.Editor.Resources
             }
         }
 
+        [TestCase(typeof(Animator), "speed", new string[] { "bodyPosition", "bodyRotation", "layerCount", "parameters", "parameterCount", "playbackTime" })]
+#if MCP_FOR_UNITY_AI_MODULE
+        [TestCase(typeof(UnityEngine.AI.NavMeshAgent), "speed", new string[] { "remainingDistance", "isStopped" })]
+#endif
+        public void DefaultReadSkipsUnavailableNativeProperties(Type type, string safe, string[] skipped)
+        {
+            var go = new GameObject("Uninitialized");
+            var messages = new List<string>();
+            void OnLog(string message, string stack, LogType level)
+            {
+                if (level != LogType.Log)
+                    messages.Add(message);
+            }
+            try
+            {
+                var component = go.AddComponent(type);
+                Application.logMessageReceived += OnLog;
+                var data = JObject.FromObject(GameObjectSerializer.GetComponentData(component));
+                Assert.IsEmpty(messages);
+                Assert.NotNull(data["properties"][safe]);
+                foreach (string name in skipped)
+                {
+                    Assert.IsNull(data["properties"][name]);
+                    CollectionAssert.Contains(data["skippedProperties"].Values<string>().ToArray(), name);
+                }
+            }
+            finally
+            {
+                Application.logMessageReceived -= OnLog;
+                Object.DestroyImmediate(go);
+            }
+        }
+
+        public sealed class NativeValues : MonoBehaviour
+        {
+            public AnimationCurve curve = AnimationCurve.Linear(0, 1, 2, 3);
+            public Gradient gradient = new Gradient();
+            public LayerMask mask = 7;
+            public RectOffset offsets;
+            public Vector2Int pair = new Vector2Int(4, 5);
+            public Vector3Int vector = new Vector3Int(4, 5, 6);
+            public RectInt rect = new RectInt(-1, 2, 30, 40);
+            public BoundsInt bounds = new BoundsInt(1, 2, 3, 4, 5, 6);
+            public Vector2Int[] nested = { new Vector2Int(8, 9) };
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void DefaultInspectionPreservesUnityValueTypes(bool includePrivate)
+        {
+            var go = new GameObject("NativeValues");
+            try
+            {
+                var sample = go.AddComponent<NativeValues>();
+                sample.offsets = new RectOffset(1, 2, 3, 4);
+                sample.gradient.alphaKeys = new[] { new GradientAlphaKey(.25f, 0), new GradientAlphaKey(.8f, 1) };
+                var p = JObject.FromObject(GameObjectSerializer.GetComponentData(sample, includePrivate, false))["properties"];
+                Assert.AreEqual(sample.curve[1].value, (float)p["curve"]["keys"][1]["value"]);
+                Assert.AreEqual(sample.gradient.alphaKeys[0].alpha, (float)p["gradient"]["alphaKeys"][0]["alpha"]);
+                Assert.AreEqual(sample.mask.value, (int)p["mask"]["value"]);
+                Assert.AreEqual(sample.offsets.bottom, (int)p["offsets"]["bottom"]);
+                Assert.AreEqual(sample.pair.y, (int)p["pair"]["y"]);
+                Assert.AreEqual(sample.vector.z, (int)p["vector"]["z"]);
+                Assert.AreEqual(sample.rect.width, (int)p["rect"]["width"]);
+                Assert.AreEqual(sample.bounds.size.z, (int)p["bounds"]["size"]["z"]);
+                Assert.AreEqual(sample.nested[0].x, (int)p["nested"][0]["x"]);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ColliderInspectionPreservesEmptyAndAssignedMaterial(bool evaluateGetters)
@@ -194,31 +267,6 @@ namespace MCPForUnityTests.Editor.Resources
                     Object.DestroyImmediate(collider.sharedMaterial);
                 Object.DestroyImmediate(go);
                 Object.DestroyImmediate(assigned);
-            }
-        }
-
-        [Test]
-        public void GameObjectSummary_SkipsMissingComponentSlots()
-        {
-            var go = new GameObject("MissingSlotSerialization_" + System.Guid.NewGuid().ToString("N"));
-            try
-            {
-                using (var serialized = new SerializedObject(go))
-                {
-                    SerializedProperty components = serialized.FindProperty("m_Component");
-                    int index = components.arraySize;
-                    components.InsertArrayElementAtIndex(index);
-                    components.GetArrayElementAtIndex(index).FindPropertyRelative("component").objectReferenceValue = null;
-                    serialized.ApplyModifiedPropertiesWithoutUndo();
-                }
-                Assert.IsTrue(go.GetComponents<Component>().Any(component => component == null), "Fixture must contain a missing component slot.");
-
-                var summary = JObject.FromObject(GameObjectSerializer.GetGameObjectData(go));
-                CollectionAssert.AreEqual(new[] { typeof(Transform).FullName }, summary["componentNames"].Values<string>());
-            }
-            finally
-            {
-                Object.DestroyImmediate(go);
             }
         }
     }

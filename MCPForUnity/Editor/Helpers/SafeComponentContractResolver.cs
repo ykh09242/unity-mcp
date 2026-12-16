@@ -80,6 +80,116 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
+        // These exact Unity types store data behind native handles or private
+        // fields. The ordinary field contract cannot expose their values.
+        private sealed class UnityValueConverter : JsonConverter
+        {
+            internal static readonly UnityValueConverter Instance = new UnityValueConverter();
+            public override bool CanRead => false;
+
+            public override object ReadJson(JsonReader reader, Type type, object existing, JsonSerializer serializer) => throw new NotSupportedException();
+
+            public override bool CanConvert(Type type) =>
+                type == typeof(AnimationCurve)
+                || type == typeof(Gradient)
+                || type == typeof(LayerMask)
+                || type == typeof(RectOffset)
+                || type == typeof(Vector2Int)
+                || type == typeof(Vector3Int)
+                || type == typeof(RectInt)
+                || type == typeof(BoundsInt);
+
+            public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer)
+            {
+                void Field(string key, object item)
+                {
+                    writer.WritePropertyName(key);
+                    serializer.Serialize(writer, item);
+                }
+
+                writer.WriteStartObject();
+                switch (value)
+                {
+                    case Vector2Int pair:
+                        Field("x", pair.x);
+                        Field("y", pair.y);
+                        break;
+                    case Vector3Int vector:
+                        Field("x", vector.x);
+                        Field("y", vector.y);
+                        Field("z", vector.z);
+                        break;
+                    case LayerMask mask:
+                        Field("value", mask.value);
+                        break;
+                    case RectInt rect:
+                        Field("x", rect.x);
+                        Field("y", rect.y);
+                        Field("width", rect.width);
+                        Field("height", rect.height);
+                        break;
+                    case BoundsInt bounds:
+                        Field("position", bounds.position);
+                        Field("size", bounds.size);
+                        break;
+                    case RectOffset offset:
+                        Field("left", offset.left);
+                        Field("right", offset.right);
+                        Field("top", offset.top);
+                        Field("bottom", offset.bottom);
+                        break;
+                    case AnimationCurve curve:
+                        Field("preWrapMode", curve.preWrapMode);
+                        Field("postWrapMode", curve.postWrapMode);
+                        writer.WritePropertyName("keys");
+                        writer.WriteStartArray();
+                        // Stay inside the bounded writer without cloning every key.
+                        for (int index = 0; index < curve.length; index++)
+                        {
+                            var key = curve[index];
+                            writer.WriteStartObject();
+                            Field("time", key.time);
+                            Field("value", key.value);
+                            Field("inTangent", key.inTangent);
+                            Field("outTangent", key.outTangent);
+                            Field("inWeight", key.inWeight);
+                            Field("outWeight", key.outWeight);
+                            Field("weightedMode", key.weightedMode);
+                            writer.WriteEndObject();
+                        }
+                        writer.WriteEndArray();
+                        break;
+                    case Gradient gradient:
+                        Field("mode", gradient.mode);
+                        var colorSpace = typeof(Gradient).GetProperty("colorSpace");
+                        if (colorSpace?.CanRead == true)
+                            Field("colorSpace", colorSpace.GetValue(gradient));
+                        writer.WritePropertyName("colorKeys");
+                        writer.WriteStartArray();
+                        foreach (var key in gradient.colorKeys)
+                        {
+                            writer.WriteStartObject();
+                            Field("color", key.color);
+                            Field("time", key.time);
+                            writer.WriteEndObject();
+                        }
+                        writer.WriteEndArray();
+                        writer.WritePropertyName("alphaKeys");
+                        writer.WriteStartArray();
+                        foreach (var key in gradient.alphaKeys)
+                        {
+                            writer.WriteStartObject();
+                            Field("alpha", key.alpha);
+                            Field("time", key.time);
+                            writer.WriteEndObject();
+                        }
+                        writer.WriteEndArray();
+                        break;
+                }
+                writer.WriteEndObject();
+            }
+        }
+
         protected override JsonContract CreateContract(Type type)
         {
             // These exact runtime shapes have framework-owned serialization/enumeration.
@@ -87,6 +197,8 @@ namespace MCPForUnity.Editor.Helpers
             // The field contract deliberately uses object as its underlying type.
             // Select our trusted Unity converters here so their reference/value output
             // remains intact without constructing a contract from a user-derived type.
+            if (UnityValueConverter.Instance.CanConvert(type))
+                return new JsonObjectContract(typeof(object)) { Converter = UnityValueConverter.Instance };
             foreach (JsonConverter converter in frameworkConverters)
                 if (converter.CanConvert(type))
                     return new JsonObjectContract(typeof(object)) { Converter = converter };

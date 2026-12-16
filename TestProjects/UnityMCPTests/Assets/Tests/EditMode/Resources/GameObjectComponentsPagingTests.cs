@@ -199,6 +199,8 @@ namespace MCPForUnityTests.Editor.Resources
                 var snapshot = _target.GetComponents<Component>();
                 Assert.AreEqual(3, snapshot.Count(component => component == null), "The imported fixture must exercise actual native missing slots.");
                 CollectionAssert.AreEqual(new[] { false, true, false, true, false, true }, snapshot.Select(component => component == null));
+                var summary = JObject.FromObject(MCPForUnity.Editor.Helpers.GameObjectSerializer.GetGameObjectData(_target));
+                CollectionAssert.AreEqual(snapshot.Where(c => c != null).Select(c => c.GetType().FullName), summary["componentNames"].Values<string>());
                 CollectionAssert.AreEqual(
                     new[] { typeof(Transform), typeof(BoxCollider), typeof(SphereCollider) },
                     snapshot.Where(component => component != null).Select(component => component.GetType())
