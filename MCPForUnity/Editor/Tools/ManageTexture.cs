@@ -514,6 +514,10 @@ namespace MCPForUnity.Editor.Tools
                 if (hasImage)
                 {
                     string resolvedImagePath = ResolveImagePath(imagePath);
+                    if (string.Equals(resolvedImagePath, GetAbsolutePath(fullPath), StringComparison.OrdinalIgnoreCase))
+                        return new ErrorResponse(
+                            "Specify a different output path to avoid re-encoding the source. Use set_import_settings for importer-only changes."
+                        );
                     if (!File.Exists(resolvedImagePath))
                         return new ErrorResponse($"Image file not found at '{imagePath}'.");
 
@@ -685,6 +689,10 @@ namespace MCPForUnity.Editor.Tools
                     string absolutePath = GetAbsolutePath(fullPath);
                     byte[] fileData = ReadBoundedImage(absolutePath);
                     ReadImageDimensions(fileData, out int imageWidth, out int imageHeight);
+                    // The validated PNG IHDR stores bit depth at byte 24. Unity's
+                    // editable RGBA32 buffer cannot round-trip 16-bit channels.
+                    if (fileData[0] == 137 && fileData[24] == 16)
+                        return new ErrorResponse("Pixel edits would reduce 16-bit PNG data to 8 bits. Edit an 8-bit copy instead.");
                     Texture2D texture = AssetDatabase.LoadAssetAtPath<Texture2D>(fullPath);
                     if (texture == null)
                         return new ErrorResponse($"Failed to load texture at path: {fullPath}");
@@ -729,7 +737,7 @@ namespace MCPForUnity.Editor.Tools
 
                     editableTexture.Apply();
 
-                    byte[] imageData = TextureOps.EncodeTexture(editableTexture, fullPath);
+                    byte[] imageData = TextureOps.EncodeTexture(editableTexture, fullPath, pixelEdit: true);
                     if (imageData == null || imageData.Length == 0)
                     {
                         return new ErrorResponse($"Failed to encode texture for '{fullPath}'");
@@ -740,7 +748,7 @@ namespace MCPForUnity.Editor.Tools
                 }
 
                 var importReport = hasImportSettings ? ApplyPreparedImportSettings(fullPath, applySettings) : null;
-                return ImportSettingsResponse(fullPath, importReport, sourceSaved);
+                return ImportSettingsResponse(fullPath, importReport, sourceSaved, sourceSaved && TextureOps.OutputExtension(fullPath) != ".png");
             }
             catch (Exception e)
             {
@@ -1593,20 +1601,23 @@ namespace MCPForUnity.Editor.Tools
             return new ErrorResponse(message, new { path, source_saved = sourceSaved });
         }
 
-        private static object ImportSettingsResponse(string path, JObject report, bool sourceSaved)
+        private static object ImportSettingsResponse(string path, JObject report, bool sourceSaved, bool jpegEdit = false)
         {
             var data = new
             {
                 path,
                 source_saved = sourceSaved,
                 import_settings = report,
+                jpeg_quality = jpegEdit ? (int?)100 : null,
             };
             if (report?.Value<string>("error") is string error)
                 return new ErrorResponse($"Texture importer update failed: {error}", data);
             if (report?.Value<string>("status") == "rejected" && !sourceSaved && !(report.Value<bool?>("legacy_no_op") ?? false))
                 return new ErrorResponse("No requested importer settings were accepted.", data);
             return new SuccessResponse(
-                $"Texture processed: {path}" + (report?["rejected"]?.HasValues == true ? ". Some importer settings were rejected; see import_settings." : ""),
+                $"Texture processed: {path}"
+                    + (jpegEdit ? ". The entire JPEG was re-encoded at quality 100. Untouched pixels may also change." : "")
+                    + (report?["rejected"]?.HasValues == true ? ". Some importer settings were rejected; see import_settings." : ""),
                 data
             );
         }

@@ -20,6 +20,14 @@ namespace MCPForUnityTests.EditMode.Tools
             TextureOps.FillTexture(_texture, new Color32(20, 30, 40, 255));
         }
 
+        [Test]
+        public void PixelEditsUseHighestJpegQualityButKeepTheCreationDefault()
+        {
+            _texture.Apply();
+            CollectionAssert.AreEqual(_texture.EncodeToJPG(100), TextureOps.EncodeTexture(_texture, "Assets/Test.jpg", true));
+            CollectionAssert.AreEqual(_texture.EncodeToJPG(), TextureOps.EncodeTexture(_texture, "Assets/Test.jpeg"));
+        }
+
         [TearDown]
         public void TearDown()
         {
@@ -61,6 +69,33 @@ namespace MCPForUnityTests.EditMode.Tools
             var before = _texture.GetPixels32();
             Assert.Catch(() => TextureOps.ApplyPixelDataToRegion(_texture, JToken.Parse(json), 0, 0, 2, 1));
             CollectionAssert.AreEqual(before, _texture.GetPixels32());
+        }
+
+        [TestCase("modify")]
+        [TestCase("create")]
+        [TestCase("create_sprite")]
+        public void EditsNeverReencodeHighPrecisionSourcesInPlace(string action)
+        {
+            string path = "Assets/__McpPrecision_" + System.Guid.NewGuid().ToString("N") + ".png";
+            var png = System.Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACEAYAAAAiJtFnAAAAD0lEQVR4nGMQ0EaFDOgCAD36A7EwZrqHAAAAAElFTkSuQmCC");
+            try
+            {
+                System.IO.File.WriteAllBytes(path, png);
+                UnityEditor.AssetDatabase.ImportAsset(path, UnityEditor.ImportAssetOptions.ForceSynchronousImport);
+                var parameters = new JObject { ["action"] = action, ["path"] = path };
+                if (action == "modify")
+                    parameters["setPixels"] = JObject.Parse("{x:0,y:0,width:1,height:1,color:[255,0,0,255]}");
+                else
+                    parameters["imagePath"] = path;
+                var response = JObject.FromObject(ManageTexture.HandleCommand(parameters));
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains(action == "modify" ? "16-bit" : "different output path", response.ToString());
+                CollectionAssert.AreEqual(png, System.IO.File.ReadAllBytes(path));
+            }
+            finally
+            {
+                UnityEditor.AssetDatabase.DeleteAsset(path);
+            }
         }
 
         [TestCase("pixels", "[[1,2,3,255]]")]

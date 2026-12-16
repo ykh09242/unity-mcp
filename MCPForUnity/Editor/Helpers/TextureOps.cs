@@ -25,11 +25,13 @@ namespace MCPForUnity.Editor.Helpers
             return extension;
         }
 
-        public static byte[] EncodeTexture(Texture2D texture, string assetPath)
+        public static byte[] EncodeTexture(Texture2D texture, string assetPath, bool pixelEdit = false)
         {
             if (texture == null)
                 return null;
-            return OutputExtension(assetPath) == ".png" ? texture.EncodeToPNG() : texture.EncodeToJPG();
+            return OutputExtension(assetPath) == ".png" ? texture.EncodeToPNG()
+                : pixelEdit ? texture.EncodeToJPG(100)
+                : texture.EncodeToJPG();
         }
 
         public static void FillTexture(Texture2D texture, Color32 color)
