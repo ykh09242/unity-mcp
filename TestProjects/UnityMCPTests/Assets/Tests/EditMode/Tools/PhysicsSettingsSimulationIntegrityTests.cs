@@ -7,6 +7,7 @@ using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -166,6 +167,45 @@ namespace MCPForUnityTests.Editor.Tools
             finally
             {
                 UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        [TestCase("2d")]
+        [TestCase("3d")]
+        public void SimulationRecordsBodyPosesInOneUndoGroup(string dimension)
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            string path = "Assets/__Simulation_" + Guid.NewGuid().ToString("N") + ".unity";
+            var previous = Physics2D.simulationMode;
+            var a = new GameObject("Simulated A");
+            var b = new GameObject("Simulated B");
+            try
+            {
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(a, scene);
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(b, scene);
+                a.transform.position = new Vector3(450, 100, 0);
+                b.transform.position = new Vector3(460, 100, 0);
+                foreach (var go in new[] { a, b })
+                    if (dimension == "2d")
+                        go.AddComponent<Rigidbody2D>();
+                    else
+                        go.AddComponent<Rigidbody>();
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                Assert.IsFalse(scene.isDirty);
+                var result = Send("simulate_step", dimension, new JObject { ["steps"] = 10, ["step_size"] = .02f });
+                Assert.AreEqual(previous, Physics2D.simulationMode);
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.GreaterOrEqual(result["data"].Value<int>("moved_bodies"), 2);
+                Assert.Less(a.transform.position.y, 100);
+                Assert.IsTrue(a.scene.isDirty);
+                Undo.PerformUndo();
+                Assert.AreEqual(100, a.transform.position.y);
+                Assert.AreEqual(100, b.transform.position.y);
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(scene, true);
+                AssetDatabase.DeleteAsset(path);
             }
         }
 

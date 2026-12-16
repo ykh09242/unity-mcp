@@ -42,23 +42,37 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (hasTarget)
                 CollectTargetRigidbody(target, searchMethod, dimension);
 
+            using var poses = Application.isPlaying ? null : new SimulationPoses(dimension);
             int stepsExecuted = 0;
             if (dimension == "2d")
             {
-                Physics2D.SyncTransforms();
-                for (int i = 0; i < steps; i++)
+                var previous = Physics2D.simulationMode;
+                bool changeMode = !Application.isPlaying && previous != SimulationMode2D.Script;
+                using var restore = changeMode ? new SettingsDirtyState(LoadSettings("ProjectSettings/Physics2DSettings.asset")) : null;
+                try
                 {
-                    if (!Physics2D.Simulate(stepSize))
-                        return new ErrorResponse(
-                            "Physics2D simulation did not run.",
-                            new
-                            {
-                                steps_executed = stepsExecuted,
-                                step_size = stepSize,
-                                dimension,
-                            }
-                        );
-                    stepsExecuted++;
+                    if (changeMode)
+                        Physics2D.simulationMode = SimulationMode2D.Script;
+                    Physics2D.SyncTransforms();
+                    for (int i = 0; i < steps; i++)
+                    {
+                        if (!Physics2D.Simulate(stepSize))
+                            return new ErrorResponse(
+                                "Physics2D simulation did not run.",
+                                new
+                                {
+                                    steps_executed = stepsExecuted,
+                                    step_size = stepSize,
+                                    dimension,
+                                }
+                            );
+                        stepsExecuted++;
+                    }
+                }
+                finally
+                {
+                    if (changeMode)
+                        Physics2D.simulationMode = previous;
                 }
             }
             else
@@ -156,14 +170,75 @@ namespace MCPForUnity.Editor.Tools.Physics
                     steps_executed = steps,
                     step_size = stepSize,
                     dimension,
+                    moved_bodies = poses?.Finish(),
+                    undo = poses == null ? null : "Undo restores transforms, not velocities or other simulation state.",
                     rigidbodies,
                 },
             };
         }
 
-        private static UnityEngine.Object LoadSettings()
+        private sealed class SimulationPoses : IDisposable
         {
-            var assets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/DynamicsManager.asset");
+            private readonly List<(Transform transform, Vector3 position, Quaternion rotation)> before = new();
+            private readonly int group;
+            private bool finished;
+
+            internal SimulationPoses(string dimension)
+            {
+                if (dimension == "2d")
+                {
+                    foreach (var body in UnityFindObjectsCompat.FindAll<Rigidbody2D>())
+                        if (body.simulated && body.bodyType != RigidbodyType2D.Static)
+                            Capture(body.transform);
+                }
+                else
+                {
+                    foreach (var body in UnityFindObjectsCompat.FindAll<Rigidbody>())
+                        if (!body.isKinematic)
+                            Capture(body.transform);
+                    foreach (var body in UnityFindObjectsCompat.FindAll<ArticulationBody>())
+                        if (!body.isRoot || !body.immovable)
+                            Capture(body.transform);
+                }
+                Undo.IncrementCurrentGroup();
+                group = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("Simulate physics");
+                foreach (var pose in before)
+                    Undo.RecordObject(pose.transform, "Simulate physics");
+            }
+
+            private void Capture(Transform transform) => before.Add((transform, transform.position, transform.rotation));
+
+            internal int Finish()
+            {
+                finished = true;
+                int moved = 0;
+                foreach (var (transform, position, rotation) in before)
+                {
+                    if (transform == null || (position.Equals(transform.position) && rotation.Equals(transform.rotation)))
+                        continue;
+                    if (PrefabUtility.IsPartOfPrefabInstance(transform))
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(transform);
+                    SceneEditing.MarkDirty(transform.gameObject.scene);
+                    moved++;
+                }
+                Undo.FlushUndoRecordObjects();
+                Undo.CollapseUndoOperations(group);
+                Undo.IncrementCurrentGroup();
+                return moved;
+            }
+
+            public void Dispose()
+            {
+                // Capture partial movement even when simulation or readback fails.
+                if (!finished)
+                    Finish();
+            }
+        }
+
+        private static UnityEngine.Object LoadSettings(string path = "ProjectSettings/DynamicsManager.asset")
+        {
+            var assets = AssetDatabase.LoadAllAssetsAtPath(path);
             return assets.Length == 1 ? assets[0] : null;
         }
 
