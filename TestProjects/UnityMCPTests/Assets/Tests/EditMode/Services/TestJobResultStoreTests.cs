@@ -500,6 +500,19 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void EscapedControlCharactersDoNotDiscardTheEntireJob()
+        {
+            var text = new string('\u0001', 11000);
+            var summary = new TestRunSummary(1, 0, 1, 0, 0, "Failed");
+            var descriptor = Save(new TestRunResult(summary, new[] { new TestRunTestResult("case", "case", "Failed", 0, text, text, text) }));
+            var rows = ((TestJobResultStore)NewStore(root)).Results(JobId, descriptor);
+            JObject row = JObject.FromObject(rows.Single().ToSerializable());
+            Assert.AreEqual(11000, (int)row["original_field_bytes"]["output"]);
+            Assert.Contains("output", row["truncated_fields"].Values<string>().ToList());
+            Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(row.ToString(Newtonsoft.Json.Formatting.None)) + 1, 65536);
+        }
+
+        [Test]
         public void LongOptionalFieldsAreExplicitlyTruncatedAndByteBounded()
         {
             JObject descriptor = Save(Result(10, new string('한', 100000)));

@@ -238,6 +238,35 @@ namespace MCPForUnity.Editor.Services
                 row["durationSeconds"] = 0;
                 truncated.Add("durationSeconds");
             }
+            // A control character may take six UTF-8 bytes on the wire. Bound the actual
+            // JSON before publishing the row and preserve the original, unescaped sizes.
+            while (Utf8.GetByteCount(row.ToString(Formatting.None)) + 1 > 65536)
+            {
+                string largest = null;
+                int size = 0;
+                foreach (string key in new[] { "message", "stackTrace", "output", "name", "fullName" })
+                {
+                    string value = (string)row[key];
+                    if (string.IsNullOrEmpty(value))
+                        continue;
+                    int candidate = Utf8.GetByteCount(row[key].ToString(Formatting.None));
+                    if (candidate > size)
+                    {
+                        size = candidate;
+                        largest = key;
+                    }
+                }
+                if (largest == null)
+                    throw new InvalidDataException("quota_exceeded");
+                string source = (string)row[largest];
+                int length = Utf8.GetByteCount(source);
+                row[largest] = BoundedText(source, length / 2, out _);
+                if (original[largest] == null)
+                {
+                    original[largest] = length;
+                    truncated.Add(largest);
+                }
+            }
             return row;
         }
 
