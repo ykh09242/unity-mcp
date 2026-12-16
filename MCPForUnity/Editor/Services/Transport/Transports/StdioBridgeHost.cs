@@ -144,6 +144,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private static double nextStartAt = 0.0f;
         private static double nextHeartbeatAt = 0.0f;
         private static bool heartbeatPublicationFailed;
+        private static (string path, int port, string generation, int sequence, bool scoped) lastReadyHeartbeat;
+        private static double lastReadyPublication = double.NegativeInfinity;
 
         // EditorApplication.timeSinceStartup of the first AddressAlreadyInUse on the configured
         // port; 0 when the port binds cleanly. Drives the same-port retry window (#1173).
@@ -2396,8 +2398,21 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 {
                     dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unity-mcp");
                 }
-                Directory.CreateDirectory(dir);
                 string filePath = Path.Combine(dir, $"unity-mcp-status-{projectHash}.json");
+                bool projectScopedTools = EditorPrefKeys.ProjectScopedToolsEnabled;
+                var state = (filePath, currentUnityPort, authentication?.Generation, heartbeatSeq, projectScopedTools);
+                double now = EditorApplication.timeSinceStartup;
+                if (
+                    !reloading
+                    && reason == null
+                    && !heartbeatPublicationFailed
+                    && state.Equals(lastReadyHeartbeat)
+                    && now >= lastReadyPublication
+                    && now - lastReadyPublication < 5
+                    && File.Exists(filePath)
+                )
+                    return;
+                Directory.CreateDirectory(dir);
 
                 string projectName = "Unknown";
                 try
@@ -2419,8 +2434,6 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
                 catch { }
 
-                bool projectScopedTools = EditorPrefKeys.ProjectScopedToolsEnabled;
-
                 var payload = new
                 {
                     unity_port = currentUnityPort,
@@ -2435,6 +2448,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     project_scoped_tools = projectScopedTools,
                 };
                 HeartbeatFilePublication.Publish(filePath, JsonConvert.SerializeObject(payload));
+                lastReadyHeartbeat = state;
+                lastReadyPublication = !reloading && (reason == null || reason == "ready") ? now : double.NegativeInfinity;
                 if (heartbeatPublicationFailed)
                     McpLog.Info("Stdio heartbeat publication resumed.", always: false);
                 heartbeatPublicationFailed = false;

@@ -80,6 +80,29 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void RoutineHeartbeatReusesReadyFileButChangesAndExpiryPublishImmediately()
+        {
+            WithHeartbeatFile(path =>
+            {
+                StdioBridgeHost.WriteHeartbeat(false);
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-1));
+                var original = File.GetLastWriteTimeUtc(path);
+                StdioBridgeHost.WriteHeartbeat(false);
+                Assert.AreEqual(original, File.GetLastWriteTimeUtc(path));
+                typeof(StdioBridgeHost).GetField("lastReadyPublication", Static).SetValue(null, EditorApplication.timeSinceStartup - 6);
+                StdioBridgeHost.WriteHeartbeat(false);
+                Assert.AreNotEqual(original, File.GetLastWriteTimeUtc(path));
+                StdioBridgeHost.WriteHeartbeat(true);
+                StringAssert.Contains("reloading", File.ReadAllText(path));
+                StdioBridgeHost.WriteHeartbeat(false);
+                StringAssert.Contains("ready", File.ReadAllText(path));
+                File.Delete(path);
+                StdioBridgeHost.WriteHeartbeat(false);
+                Assert.IsTrue(File.Exists(path));
+            });
+        }
+
+        [Test]
         public void HeartbeatPublication_OpenReaderKeepsThePreviousSnapshot()
         {
             WithHeartbeatFile(path =>
