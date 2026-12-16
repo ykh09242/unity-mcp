@@ -119,16 +119,24 @@ namespace MCPForUnity.Editor.Helpers
         private static T Require<T>(T member, string name)
             where T : class => member ?? throw new NotSupportedException($"Unity {Application.unityVersion} does not expose required Game View member {name}.");
 
+        internal static void AppendRestore(JObject history, string token, JObject previous)
+        {
+            // JObject preserves the persisted V1 property order, even after
+            // removing a consumed token and appending its replacement.
+            while (history.Count >= 16)
+                history.Properties().First().Remove();
+            history[token] = previous;
+        }
+
         public static object Execute(string action, JObject parameters)
         {
             try
             {
                 // Validate untrusted input before reflection touches a window or preset.
                 Selection requested = action == "set_game_view_size" ? Parse(parameters) : null;
-                var restores = JsonConvert.DeserializeObject<Dictionary<string, Selection>>(SessionState.GetString(RestoreKey, "{}"))
-                    ?? new Dictionary<string, Selection>();
+                var restores = JObject.Parse(SessionState.GetString(RestoreKey, "{}"));
                 string token = parameters["restore_token"]?.ToString();
-                if (action == "restore_game_view_size" && (string.IsNullOrEmpty(token) || !restores.TryGetValue(token, out requested)))
+                if (action == "restore_game_view_size" && (string.IsNullOrEmpty(token) || (requested = restores[token]?.ToObject<Selection>()) == null))
                     return new ErrorResponse("game_view_restore_token_not_found");
                 var api = new Api(action == "restore_game_view_size" ? (int?)requested.view_instance_id : null);
                 Selection previous = api.Current;
@@ -217,9 +225,7 @@ namespace MCPForUnity.Editor.Helpers
                 }
                 // Persist before selecting, so a domain reload cannot lose the restoration route.
                 string restoreToken = Guid.NewGuid().ToString("N");
-                if (restores.Count >= 16)
-                    restores.Remove(restores.Keys.First());
-                restores[restoreToken] = previous;
+                AppendRestore(restores, restoreToken, JObject.FromObject(previous));
                 SessionState.SetString(RestoreKey, JsonConvert.SerializeObject(restores));
                 try
                 {

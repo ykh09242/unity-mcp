@@ -17,6 +17,20 @@ namespace MCPForUnityTests.EditMode.Tools
     {
         private static JObject Invoke(JObject parameters) => JObject.FromObject(ManageEditor.HandleCommand(parameters));
 
+        [Test]
+        public void SelectionsRetainTheMostRecentSixteenAcrossReloads()
+        {
+            JObject history = new JObject();
+            for (int i = 0; i < 40; i++)
+            {
+                MCPForUnity.Editor.Helpers.GameViewSizeControl.AppendRestore(history, i.ToString(), new JObject { ["index"] = i });
+                history = JObject.Parse(history.ToString());
+                if (i == 12)
+                    history.Remove("4");
+            }
+            CollectionAssert.AreEqual(Enumerable.Range(24, 16), history.Properties().Select(p => p.Value.Value<int>("index")));
+        }
+
         [TestCase(0, 720)]
         [TestCase(8193, 720)]
         [TestCase(8192, 8193)]
