@@ -25,6 +25,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     macConfigPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".qwen", "settings.json"),
                     linuxConfigPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".qwen", "settings.json"),
                     SupportsHttpTransport = true,
+                    HttpUrlProperty = "httpUrl",
                     // Default to stdio transport for Qwen Code (like Cursor)
                     // User can switch to HTTP in Unity: Window > MCP for Unity > Settings
                 }

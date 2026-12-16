@@ -211,7 +211,7 @@ namespace MCPForUnity.Editor.Services
                     proposal = source.Edit(root =>
                     {
                         if (client is OpenCodeConfigurator)
-                            OpenCodeConfigurator.ApplyConfiguration(root, inputs, bytes == null);
+                            OpenCodeConfigurator.ApplyConfiguration(root, inputs, bytes == null, target.Descriptor?.SchemaUrl);
                         else
                             ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, target.Descriptor, inputs, false);
                     });

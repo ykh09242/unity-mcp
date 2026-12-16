@@ -25,7 +25,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
         internal const string ManualSourceOnlyStatus = "Package source matches; executable launchability has not been verified.";
 
         public OpenCodeConfigurator()
-            : base(
+            : this(
                 new McpClient
                 {
                     name = "OpenCode",
@@ -35,6 +35,9 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     ServerContainerKey = "mcp",
                 }
             ) { }
+
+        protected OpenCodeConfigurator(McpClient descriptor)
+            : base(descriptor) { }
 
         private static string BuildConfigPath()
         {
@@ -168,6 +171,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
             if (
                 entry?["enabled"]?.Value<bool>() == false
                 || !string.Equals((string)entry?["type"], LocalType, StringComparison.OrdinalIgnoreCase)
+                || entry?["args"] != null
+                || entry?["env"] != null
                 || entry?["command"] is not JArray command
                 || command.Count == 0
                 || command.Any(token => token.Type != JTokenType.String)
@@ -207,7 +212,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                         }
                         automatic?.ValidateEntry(path, GeneratedStdioEntry(source.Root["mcp"]?[ServerName] as JObject));
                         var inputs = automatic?.MigrationOnly == true ? ClientConfigurationChangeService.CaptureStdioInputs() : null;
-                        string updated = source.Edit(config => ApplyConfiguration(config, inputs, document == null));
+                        string updated = source.Edit(config => ApplyConfiguration(config, inputs, document == null, client.SchemaUrl));
                         writtenEntry = (JObject)new JsonConfigSource(updated).Root["mcp"][ServerName];
                         return updated;
                     },
@@ -225,7 +230,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
             }
         }
 
-        internal static void ApplyConfiguration(JObject config, ClientConfigurationInputs inputs, bool addSchema)
+        internal static void ApplyConfiguration(JObject config, ClientConfigurationInputs inputs, bool addSchema, string schemaUrl = null)
         {
             if (config["mcp"] != null && config["mcp"] is not JObject)
                 throw new InvalidOperationException("OpenCode 'mcp' must be an object. The existing configuration was not changed.");
@@ -240,6 +245,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
 
             var generated = BuildServerEntry(inputs);
             var entry = existing?.DeepClone() as JObject ?? new JObject();
+            entry.Remove("args");
+            entry.Remove("env");
             bool remote = (string)generated["type"] == RemoteType;
             bool sameEndpoint =
                 remote
@@ -279,7 +286,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 config["mcp"] = servers = new JObject();
             servers[ServerName] = entry;
             if (addSchema)
-                config["$schema"] = SchemaUrl;
+                config["$schema"] = schemaUrl ?? SchemaUrl;
         }
 
         internal static string GeneratedStdioEntry(JObject entry)
@@ -301,6 +308,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
         public override string GetManualSnippet()
         {
             var snippet = new JObject { ["mcp"] = new JObject { [ServerName] = BuildServerEntry() } };
+            if (!string.IsNullOrEmpty(client.SchemaUrl))
+                snippet["$schema"] = client.SchemaUrl;
             return JsonConvert.SerializeObject(snippet, Formatting.Indented);
         }
 
@@ -324,11 +333,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     throw new InvalidOperationException("uvx not found. Install uv/uvx or set the override in Advanced Settings.");
                 }
 
-                var command = new JArray { uvxPath };
-                foreach (string value in inputs?.Args ?? ConfigJsonBuilder.BuildUvxArgs(uvxPath, null, parts.Item3).ToArray())
-                {
-                    command.Add(value);
-                }
+                var command = ConfigJsonBuilder.LocalCommand(uvxPath, inputs?.Args ?? ConfigJsonBuilder.BuildUvxArgs(uvxPath, null, parts.Item3).ToArray());
 
                 return new JObject
                 {

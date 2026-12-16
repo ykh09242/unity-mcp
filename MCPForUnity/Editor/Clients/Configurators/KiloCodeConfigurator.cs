@@ -5,7 +5,7 @@ using MCPForUnity.Editor.Models;
 
 namespace MCPForUnity.Editor.Clients.Configurators
 {
-    public class KiloCodeConfigurator : JsonFileMcpConfigurator
+    public class KiloCodeConfigurator : OpenCodeConfigurator
     {
         public KiloCodeConfigurator()
             : base(

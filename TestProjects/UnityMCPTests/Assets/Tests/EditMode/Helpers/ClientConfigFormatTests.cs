@@ -300,6 +300,51 @@ namespace MCPForUnityTests.Editor.Helpers
         }
 
         [Test]
+        public void QwenUsesStreamableHttpAndReplacesTheLegacySseUrl()
+        {
+            var client = new QwenCodeConfigurator().Client;
+            var root = JObject.Parse(ConfigJsonBuilder.BuildManualConfigJson(null, client));
+            var entry = (JObject)root["mcpServers"]["unityMCP"];
+            Assert.IsNotNull(entry["httpUrl"]);
+            entry["url"] = entry["httpUrl"];
+            entry.Remove("httpUrl");
+            entry = (JObject)ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, client)["mcpServers"]["unityMCP"];
+            Assert.IsNotNull(entry["httpUrl"]);
+            Assert.IsNull(entry["url"]);
+            EditorConfigCache.Instance.SetUseHttpTransport(false);
+            entry = (JObject)ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, null, client)["mcpServers"]["unityMCP"];
+            Assert.AreEqual(JTokenType.String, entry["command"].Type);
+            Assert.IsNull(entry["httpUrl"]);
+        }
+
+        [Test]
+        public void KiloWritesOneCommandArrayAndRejectsTheOldShape()
+        {
+            EditorConfigCache.Instance.SetUseHttpTransport(false);
+            var client = new KiloCodeConfigurator();
+            var old = new JObject
+            {
+                ["command"] = "uvx",
+                ["type"] = "local",
+                ["args"] = new JArray("stale"),
+                ["env"] = new JObject(),
+            };
+            Assert.AreEqual(McpStatus.IncorrectPath, OpenCodeConfigurator.ValidateManualStdio(old, "expected", out _));
+            var root = new JObject { ["mcp"] = new JObject { ["unityMCP"] = old } };
+            OpenCodeConfigurator.ApplyConfiguration(root, null, true, client.Client.SchemaUrl);
+            Assert.AreEqual("https://app.kilo.ai/config.json", (string)root["$schema"]);
+            var manual = JObject.Parse(client.GetManualSnippet());
+            foreach (var source in new[] { root, manual, JObject.Parse(ConfigJsonBuilder.BuildManualConfigJson(null, client.Client)) })
+            {
+                var entry = source["mcp"]["unityMCP"];
+                Assert.AreEqual("local", (string)entry["type"]);
+                Assert.IsTrue(entry["command"] is JArray command && command.Count > 1);
+                Assert.IsNull(entry["args"]);
+                Assert.IsNull(entry["env"]);
+            }
+        }
+
+        [Test]
         public void ApplyUnityServerToExistingConfig_ForKiloCode_RewritesStaleStdioToRemote()
         {
             var client = new KiloCodeConfigurator().Client;

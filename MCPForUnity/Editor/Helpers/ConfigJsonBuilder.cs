@@ -30,6 +30,8 @@ namespace MCPForUnity.Editor.Helpers
             return root.ToString(Formatting.Indented);
         }
 
+        internal static JArray LocalCommand(string executable, IEnumerable<string> arguments) => new JArray(new[] { executable }.Concat(arguments));
+
         public static JObject ApplyUnityServerToExistingConfig(JObject root, string uvPath, McpClient client) =>
             ApplyUnityServerToExistingConfig(root, uvPath, client, null, true);
 
@@ -179,8 +181,16 @@ namespace MCPForUnity.Editor.Helpers
                     toolArgs = BuildUvxArgs(parts.Item1, parts.Item2, parts.Item3);
                 }
 
-                unity["command"] = uvxPath;
-                unity["args"] = JArray.FromObject(toolArgs.ToArray());
+                if (client?.StdioTypeValue == "local")
+                {
+                    unity["command"] = LocalCommand(uvxPath, toolArgs);
+                    unity.Remove("args");
+                }
+                else
+                {
+                    unity["command"] = uvxPath;
+                    unity["args"] = JArray.FromObject(toolArgs.ToArray());
+                }
 
                 // Remove all supported HTTP endpoint aliases when switching to stdio.
                 if (unity["url"] != null)
@@ -197,7 +207,7 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             bool requiresEnv = client?.EnsureEnvObject == true;
-            bool stripEnv = client?.StripEnvWhenNotRequired == true;
+            bool stripEnv = client?.StripEnvWhenNotRequired == true || client?.StdioTypeValue == "local";
 
             if (requiresEnv)
             {

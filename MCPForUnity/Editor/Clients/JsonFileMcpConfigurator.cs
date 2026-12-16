@@ -85,10 +85,9 @@ namespace MCPForUnity.Editor.Clients
                             args = argsToken.ToObject<string[]>();
                         }
 
-                        // Clients diverge on the HTTP URL property name: "url" (Cursor/VSCode/Claude),
-                        // "serverUrl" (Antigravity/Windsurf), "httpUrl" (Gemini CLI). Accept all three
-                        // so CheckStatus matches what Configure() actually wrote.
-                        var urlToken = unityObj["url"] ?? unityObj["serverUrl"] ?? unityObj["httpUrl"];
+                        // Match the transport field the client actually consumes. For Qwen
+                        // "url" means SSE and cannot validate a streamable HTTP endpoint.
+                        var urlToken = unityObj[string.IsNullOrEmpty(client.HttpUrlProperty) ? "url" : client.HttpUrlProperty];
                         if (urlToken != null && urlToken.Type != JTokenType.Null)
                         {
                             configuredUrl = urlToken.ToString();
