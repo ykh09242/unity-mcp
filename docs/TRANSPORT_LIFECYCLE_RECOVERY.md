@@ -79,8 +79,9 @@ runtime owner has released can be reclaimed during a subsequent admission.
 
 `capacity` reports `occupied`, `active`, `terminal`, `unexpired`,
 `expired_active`, `reclaimable`, `available`, `last_persisted_bytes`, and both
-limits. `earliest_reclaim_unix_ms` and `retry_after_ms` consider only released
-records. They never promise when an active handler will settle.
+limits. Health publishes the absolute `earliest_reclaim_unix_ms` of released
+records. A capacity refusal also includes `retry_after_ms` at the time of that
+request. Neither value predicts when an active handler will settle.
 
 At saturation, `wait_for_expiry` identifies an expiring released fence;
 `wait_for_owner_settlement` means every retained record still has an owner.

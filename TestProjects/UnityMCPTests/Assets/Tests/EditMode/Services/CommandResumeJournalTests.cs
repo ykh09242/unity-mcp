@@ -408,6 +408,27 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void ReopeningEveryPhasePreservesUnchangedRowsAndStableHealthUntilExpiry()
+        {
+            var first = journal.Admit(Request(), "test", new JObject()).Ticket;
+            Assert.AreEqual("queued", Open().Admit(Request("status"), "test", new JObject()).State);
+            Assert.IsTrue(journal.TryStart(first));
+            Assert.AreEqual("unknown", Open().Admit(Request("status"), "test", new JObject()).State);
+            journal.Complete(first, new JObject { ["value"] = "kept" });
+            journal.Release(first);
+            string original = JObject.Parse(stored)["entries"][0].ToString(Formatting.None);
+            var health = journal.CaptureHealth();
+            now += 1000;
+            Assert.IsTrue(JToken.DeepEquals(health, journal.CaptureHealth()));
+            var next = journal.Admit(Request(id: new string('2', 32)), "test", new JObject()).Ticket;
+            Assert.IsTrue(journal.TryStart(next));
+            journal.Complete(next, new JValue("done"));
+            Assert.AreEqual(original, JObject.Parse(stored)["entries"][0].ToString(Formatting.None));
+            var reopened = Open();
+            Assert.AreEqual("kept", (string)reopened.Admit(Request("status"), "test", new JObject()).Payload["value"]);
+        }
+
+        [Test]
         public void SustainedMutationBurstsReportSaturationAndRecoverOnlyExpiredReleasedFences()
         {
             long snapshotBytes = 0;
@@ -440,7 +461,8 @@ namespace MCPForUnityTests.Editor.Services
                 var health = JournalHealth();
                 Assert.AreEqual(128, (int)health["capacity"]["terminal"]);
                 Assert.AreEqual(128, (int)health["capacity"]["unexpired"]);
-                Assert.AreEqual(10000, (long)health["capacity"]["retry_after_ms"]);
+                Assert.AreEqual(deadline, (long)health["capacity"]["earliest_reclaim_unix_ms"]);
+                Assert.IsNull(health["capacity"]["retry_after_ms"]);
                 var duplicate = journal.Admit(
                     Request(id: (burst * 160).ToString("x32"), deadline: deadline),
                     "manage_gameobject",

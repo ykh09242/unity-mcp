@@ -95,6 +95,9 @@ namespace MCPForUnity.Editor.Services.Transport
             public bool not_started;
             public string refusal_reason;
             public JToken result;
+
+            [JsonIgnore]
+            public string encoded;
         }
 
         internal CommandResumeJournal(Func<string> read, Action<string> write, Func<long> clock, Func<string, JObject, bool> continuationPolicy = null)
@@ -156,19 +159,27 @@ namespace MCPForUnity.Editor.Services.Transport
 
         internal static bool IsIdentity(string value) => value != null && value.Length == 32 && value.All(c => c >= '0' && c <= '9' || c >= 'a' && c <= 'f');
 
-        private bool Persist()
+        private bool Persist(Entry changed = null)
         {
             string writeStage = "snapshot_serialization_failed";
             try
             {
-                var snapshot = new JObject
+                // Invalidate before encoding. Recovery must never publish an earlier phase.
+                if (changed != null)
+                    changed.encoded = null;
+                var encoded = new StringBuilder();
+                encoded.Append('[');
+                foreach (var item in entries.Values)
                 {
-                    ["version"] = 1,
-                    ["session"] = SessionId,
-                    ["entries"] = JArray.FromObject(entries.Values),
-                };
-                snapshot["digest"] = Digest(SessionId + "\n" + snapshot["entries"].ToString(Formatting.None));
-                string text = snapshot.ToString(Formatting.None);
+                    if (encoded.Length > 1)
+                        encoded.Append(',');
+                    item.encoded ??= JObject.FromObject(item).ToString(Formatting.None);
+                    encoded.Append(item.encoded);
+                }
+                string rows = encoded.Append(']').ToString();
+                string digest = Digest(SessionId + "\n" + rows);
+                // SessionId and digest are fixed-length lowercase hex.
+                string text = "{\"version\":1,\"session\":\"" + SessionId + "\",\"entries\":" + rows + ",\"digest\":\"" + digest + "\"}";
                 int bytes = Encoding.UTF8.GetByteCount(text);
                 if (bytes > MaxSnapshotBytes)
                 {
@@ -215,7 +226,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     ["reason"] = failureReason,
                     ["recovery_allowed"] = unavailable && snapshotTrusted,
                     ["recovery_action"] = unavailable ? (snapshotTrusted ? "retry_persistence" : "inspect_storage_without_reset") : null,
-                    ["capacity"] = CapacityDiagnostics(),
+                    ["capacity"] = CapacityDiagnostics(includeDelay: false),
                 };
         }
 
@@ -305,7 +316,7 @@ namespace MCPForUnity.Editor.Services.Transport
                         volatile_targets = command.VolatileTargets || !continuationPolicy(name, parameters),
                     };
                     entries.Add(id, entry);
-                    if (!Persist())
+                    if (!Persist(entry))
                         return Reply(request, "unavailable");
                 }
                 if (action == "cancel")
@@ -313,7 +324,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     if (entry.phase != "completed" && entry.phase != "unavailable")
                     {
                         entry.phase = "canceled";
-                        bool persisted = Persist();
+                        bool persisted = Persist(entry);
                         if (active.TryGetValue(id, out Ticket owner))
                             owner.Cancel?.Invoke();
                         if (!persisted)
@@ -348,12 +359,12 @@ namespace MCPForUnity.Editor.Services.Transport
 
         // Caller holds gate. An active owner must release before its record can be
         // reclaimed, even after the original deadline; never promise that release time.
-        private JObject CapacityDiagnostics()
+        private JObject CapacityDiagnostics(bool includeDelay = true)
         {
             long now = clock();
             long? earliest = entries.Values.Where(entry => !active.ContainsKey(entry.id)).Select(entry => (long?)entry.deadline).Min();
             int reclaimable = entries.Values.Count(entry => entry.deadline <= now && !active.ContainsKey(entry.id));
-            return new JObject
+            var capacity = new JObject
             {
                 ["limit"] = MaxEntries,
                 ["occupied"] = entries.Count,
@@ -370,8 +381,10 @@ namespace MCPForUnity.Editor.Services.Transport
                     : earliest.HasValue ? "wait_for_expiry"
                     : "wait_for_owner_settlement",
                 ["earliest_reclaim_unix_ms"] = earliest,
-                ["retry_after_ms"] = earliest.HasValue ? Math.Max(0, earliest.Value - now) : (long?)null,
             };
+            if (includeDelay)
+                capacity["retry_after_ms"] = earliest.HasValue ? Math.Max(0, earliest.Value - now) : (long?)null;
+            return capacity;
         }
 
         internal bool TryStart(Ticket ticket)
@@ -383,12 +396,12 @@ namespace MCPForUnity.Editor.Services.Transport
                 if (ticket.Revalidate != null && !ticket.Revalidate())
                 {
                     entry.phase = "unavailable";
-                    Persist();
+                    Persist(entry);
                     return false;
                 }
                 entry.phase = "executing";
                 entry.domain = domain;
-                return Persist();
+                return Persist(entry);
             }
         }
 
@@ -426,7 +439,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     // Keep ownership until the transport's normal Release; bound the late receipt
                     // exactly like any other terminal result without changing the canceled state.
                     entry.result = RetainedResult(result);
-                    if (!Persist())
+                    if (!Persist(entry))
                         return Reply(ticket.Request, "unavailable");
                 }
                 if (entry.phase != "canceled")
@@ -448,7 +461,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     }
                     else
                         entry.phase = "completed";
-                    if (!Persist())
+                    if (!Persist(entry))
                         return Reply(ticket.Request, "unavailable");
                 }
                 // A durable terminal fence permits the original large response once. Only later
