@@ -202,6 +202,110 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator CooperativeCleanupProtectsConcurrentBuildsAndReturnsPartialCounts()
+        {
+            for (int i = 0; i < 600; i++)
+                File.WriteAllText(Path.Combine(_root, "Builds", "Fixture", "entry-" + i), "x");
+            bool active = false;
+            var task = BuildOutputCleaner.CleanAsync(_root, "Builds/Fixture", false, () => active, default, true);
+            Assert.IsTrue(BuildOutputCleaner.Busy);
+            Assert.IsTrue(MCPForUnity.Editor.Services.Transport.NativeOperationBarriers.TryGetBuildContinuationBlocker(null, null, out _));
+            Assert.IsFalse(JObject.FromObject(BuildOutputCleaner.Clean(_root, "Builds/Fixture", false)).Value<bool>("success"));
+            active = true;
+            while (!task.IsCompleted)
+                yield return null;
+            Assert.IsFalse(JObject.FromObject(task.Result).Value<bool>("success"));
+            Assert.IsTrue(File.Exists(Path.Combine(_root, "Builds", "Fixture", "Game.exe")));
+            Assert.IsFalse(BuildOutputCleaner.Busy);
+            using var cancel = new System.Threading.CancellationTokenSource();
+            task = BuildOutputCleaner.CleanAsync(_root, "Builds/Fixture", false, () => false, cancel.Token, true);
+            while (!task.IsCompleted && Directory.GetFiles(Path.Combine(_root, "Builds", "Fixture")).Length == 601)
+                yield return null;
+            cancel.Cancel();
+            while (!task.IsCompleted)
+                yield return null;
+            var failed = JObject.FromObject(task.Result);
+            Assert.IsFalse(failed.Value<bool>("success"));
+            Assert.IsTrue((bool)failed["data"]["partial"]);
+            Assert.AreEqual(
+                602 - (int)failed["data"]["deleted_entries"],
+                Directory.GetFiles(Path.Combine(_root, "Builds", "Fixture"), "*", SearchOption.AllDirectories).Length
+            );
+            Assert.IsFalse(BuildOutputCleaner.Busy);
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator CleanupRejectsReplacementDuringDirectoryEnumeration()
+        {
+            string dir = Path.Combine(_root, "Builds", "Fixture");
+            for (int i = 0; i < 600; i++)
+                File.WriteAllText(Path.Combine(dir, "entry-" + i), "x");
+            string path = Directory.GetFiles(dir)[0];
+            var task = BuildOutputCleaner.CleanAsync(_root, "Builds/Fixture", false, () => false, default, true);
+            Assert.IsFalse(task.IsCompleted);
+            string replacement = new string('y', (int)new FileInfo(path).Length);
+            var stamp = File.GetLastWriteTimeUtc(path);
+            File.Move(path, Path.Combine(_root, "old"));
+            File.WriteAllText(path, replacement);
+            File.SetLastWriteTimeUtc(path, stamp);
+            while (!task.IsCompleted)
+                yield return null;
+            var result = JObject.FromObject(task.Result);
+            Assert.IsFalse((bool)result["success"], result.ToString());
+            Assert.AreEqual(replacement, File.ReadAllText(path));
+            Assert.AreEqual(601, Directory.GetFiles(dir).Length);
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator CleanupPreservesReplacementOfEmptyDirectoryAfterDeletionStarts()
+        {
+            string dir = Path.Combine(_root, "Builds", "Fixture");
+            string empty = Path.Combine(dir, "Empty");
+            Directory.CreateDirectory(empty);
+            for (int i = 0; i < 600; i++)
+                File.WriteAllText(Path.Combine(dir, "entry-" + i), "x");
+            var task = BuildOutputCleaner.CleanAsync(_root, "Builds/Fixture", false, () => false, default, true);
+            while (!task.IsCompleted && Directory.GetFiles(dir).Length == 601)
+                yield return null;
+            Directory.Move(empty, Path.Combine(_root, "previous"));
+            Directory.CreateDirectory(empty);
+            while (!task.IsCompleted)
+                yield return null;
+            var result = JObject.FromObject(task.Result);
+            Assert.IsFalse((bool)result["success"], result.ToString());
+            Assert.IsTrue((bool)result["data"]["partial"]);
+            Assert.IsTrue(Directory.Exists(empty));
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator CleanupDoesNotDeleteReplacementsOfTheSameSizeAndTimestamp()
+        {
+            var dir = Path.Combine(_root, "Builds", "Fixture");
+            for (int i = 0; i < 600; i++)
+                File.WriteAllText(Path.Combine(dir, "entry-" + i), "x");
+            var task = BuildOutputCleaner.CleanAsync(_root, "Builds/Fixture", false, () => false, default, true);
+            while (!task.IsCompleted && Directory.GetFiles(dir).Length == 601)
+                yield return null;
+            var remaining = Directory.GetFiles(dir, "entry-*");
+            Assert.IsNotEmpty(remaining);
+            foreach (string path in remaining)
+            {
+                var stamp = File.GetLastWriteTimeUtc(path);
+                File.Delete(path);
+                File.WriteAllText(path, "y");
+                File.SetLastWriteTimeUtc(path, stamp);
+            }
+            while (!task.IsCompleted)
+                yield return null;
+            var result = JObject.FromObject(task.Result);
+            Assert.IsFalse((bool)result["success"]);
+            Assert.IsTrue((bool)result["data"]["partial"]);
+            foreach (string path in remaining)
+                Assert.AreEqual("y", File.ReadAllText(path));
+            Assert.IsFalse(BuildOutputCleaner.Busy);
+        }
+
         [TestCase("false")]
         [TestCase(0)]
         public void InvalidNativeDryRun_RefusesInsteadOfDeleting(object value)

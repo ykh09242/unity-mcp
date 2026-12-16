@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
 
@@ -14,12 +16,63 @@ namespace MCPForUnity.Editor.Tools.Build
         private const int MaxDepth = 64;
         private const int MaxPreviewEntries = 100;
         private const int MaxScanMilliseconds = 120000;
+        private const int SliceMilliseconds = 5;
+        internal static bool Busy { get; private set; }
 
-        internal static object Clean(string projectRoot, string outputPath, bool dryRun, bool buildActive = false, int maxEntries = MaxEntries)
+        // Task.Yield can wait for the next player-loop synchronization pass
+        // in edit mode. Use exactly one Editor update between slices.
+        private static Task NextUpdate()
+        {
+            var next = new TaskCompletionSource<bool>();
+            void Resume()
+            {
+                UnityEditor.EditorApplication.update -= Resume;
+                next.SetResult(true);
+            }
+            UnityEditor.EditorApplication.update += Resume;
+            UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+            return next.Task;
+        }
+
+        internal static object Clean(string projectRoot, string outputPath, bool dryRun, bool buildActive = false, int maxEntries = MaxEntries) =>
+            CleanAsync(projectRoot, outputPath, dryRun, () => buildActive, CancellationToken.None, false, maxEntries).GetAwaiter().GetResult();
+
+        internal static async Task<object> CleanAsync(
+            string projectRoot,
+            string outputPath,
+            bool dryRun,
+            Func<bool> buildActive,
+            CancellationToken token,
+            bool cooperative,
+            int maxEntries = MaxEntries
+        )
+        {
+            if (Busy)
+                return new ErrorResponse("Build-output cleanup is in progress.");
+            Busy = true;
+            try
+            {
+                return await Run(projectRoot, outputPath, dryRun, buildActive, token, cooperative, maxEntries);
+            }
+            finally
+            {
+                Busy = false;
+            }
+        }
+
+        private static async Task<object> Run(
+            string projectRoot,
+            string outputPath,
+            bool dryRun,
+            Func<bool> buildActive,
+            CancellationToken token,
+            bool cooperative,
+            int maxEntries
+        )
         {
             if (maxEntries < 1 || maxEntries > MaxEntries)
                 throw new ArgumentOutOfRangeException(nameof(maxEntries));
-            if (buildActive)
+            if (buildActive())
                 return new ErrorResponse("Cannot clean build outputs while a build is pending or running.");
             if (string.IsNullOrWhiteSpace(outputPath))
                 return new ErrorResponse("'output_path' is required for clean_output; choose an explicit descendant of Builds/.");
@@ -56,52 +109,87 @@ namespace MCPForUnity.Editor.Tools.Build
                 // parent cannot make a lexically contained selection escape its real location.
                 SafePathUtility.ResolveWithinRoot(Path.GetPathRoot(root), target);
 
-                var files = new List<string>();
-                var directories = new List<string>();
+                var files = new List<(string path, long length, DateTime modified, (ulong, ulong, long, long) identity)>();
+                string volume = Path.GetPathRoot(root);
+                var folders = new SafePathUtility.SearchFolders();
+                var slice = Stopwatch.StartNew();
+                void Resume()
+                {
+                    if (token.IsCancellationRequested)
+                        throw new InvalidOperationException("Build-output cleanup cancelled.");
+                    if (buildActive())
+                        throw new InvalidOperationException("A build started during output cleanup.");
+                    folders = new SafePathUtility.SearchFolders();
+                    slice.Restart();
+                }
+                Resume();
+                var directories = new List<(string path, int depth, (ulong, ulong, long, long) revision)>();
                 var preview = new List<string>();
-                var pending = new Stack<(string path, int depth)>();
-                pending.Push((target, 0));
                 long bytes = 0;
                 int entries = 0;
                 var timer = Stopwatch.StartNew();
-                bool exists = File.Exists(target) || Directory.Exists(target);
-                if (exists)
+                void CheckTime()
                 {
-                    while (pending.Count > 0)
+                    if (timer.ElapsedMilliseconds > MaxScanMilliseconds)
+                        throw new InvalidOperationException("Build-output scan exceeded the 120-second budget; select a smaller output subtree.");
+                }
+                void Observe(string path, int depth)
+                {
+                    CheckTime();
+                    if (depth > MaxDepth || ++entries > maxEntries)
+                        throw new InvalidOperationException(
+                            $"Build-output cleanup is limited to {maxEntries} entries and {MaxDepth} directory levels; select a smaller output subtree."
+                        );
+                    SafePathUtility.ResolveForRead(volume, path, folders);
+                    var attributes = File.GetAttributes(path);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidOperationException("Build outputs containing symbolic links or junctions cannot be cleaned.");
+                    if (preview.Count < MaxPreviewEntries)
+                        preview.Add(Relative(root, path));
+                    if ((attributes & FileAttributes.Directory) != 0)
+                        directories.Add((path, depth, dryRun ? default : FileRevision.Require(path, true)));
+                    else
                     {
-                        if (timer.ElapsedMilliseconds > MaxScanMilliseconds)
-                            throw new InvalidOperationException("Build-output scan exceeded the 120-second budget; select a smaller output subtree.");
-                        var current = pending.Pop();
-                        if (current.depth > MaxDepth || ++entries > maxEntries)
-                            throw new InvalidOperationException(
-                                $"Build-output cleanup is limited to {maxEntries} entries and {MaxDepth} directory levels; select a smaller output subtree."
-                            );
-                        SafePathUtility.ResolveWithinRoot(Path.GetPathRoot(root), current.path);
-                        var attributes = File.GetAttributes(current.path);
-                        if ((attributes & FileAttributes.ReparsePoint) != 0)
-                            throw new InvalidOperationException("Build outputs containing symbolic links or junctions cannot be cleaned.");
-                        if (preview.Count < MaxPreviewEntries)
-                            preview.Add(Relative(root, current.path));
-                        if ((attributes & FileAttributes.Directory) != 0)
-                        {
-                            directories.Add(current.path);
-                            foreach (string child in Directory.EnumerateFileSystemEntries(current.path))
-                            {
-                                // Bound even a single very wide directory before materializing it.
-                                if (pending.Count + entries >= maxEntries || timer.ElapsedMilliseconds > MaxScanMilliseconds)
-                                    throw new InvalidOperationException("Build-output scan limit reached; select a smaller output subtree.");
-                                pending.Push((child, current.depth + 1));
-                            }
-                        }
-                        else
-                        {
-                            if (!dryRun && (attributes & FileAttributes.ReadOnly) != 0)
-                                throw new InvalidOperationException("Build output contains read-only files; no files were deleted.");
-                            files.Add(current.path);
-                            bytes += new FileInfo(current.path).Length;
-                        }
+                        if (!dryRun && (attributes & FileAttributes.ReadOnly) != 0)
+                            throw new InvalidOperationException("Build output contains read-only files; no files were deleted.");
+                        var info = new FileInfo(path);
+                        files.Add((path, info.Length, info.LastWriteTimeUtc, dryRun ? default : FileRevision.Require(path)));
+                        bytes += info.Length;
                     }
                 }
+                bool exists = File.Exists(target) || Directory.Exists(target);
+                if (exists)
+                    Observe(target, 0);
+                for (int i = 0; i < directories.Count; i++)
+                {
+                    var current = directories[i];
+                    void CheckDirectory()
+                    {
+                        CheckTime();
+                        SafePathUtility.ResolveForRead(volume, current.path, folders);
+                        if (!dryRun && FileRevision.Require(current.path, true) != current.revision)
+                            throw new InvalidOperationException("Build output directory changed during the scan.");
+                    }
+                    CheckDirectory();
+                    // Capture identity on discovery. Do not queue an unverified path across a yield.
+                    foreach (string child in Directory.EnumerateFileSystemEntries(current.path))
+                    {
+                        Observe(child, current.depth + 1);
+                        if (cooperative && slice.ElapsedMilliseconds >= SliceMilliseconds)
+                        {
+                            await NextUpdate();
+                            Resume();
+                            CheckDirectory();
+                        }
+                    }
+                    if (cooperative && slice.ElapsedMilliseconds >= SliceMilliseconds)
+                    {
+                        await NextUpdate();
+                        Resume();
+                    }
+                    CheckDirectory();
+                }
+                CheckTime();
 
                 int deleted = 0;
                 if (!dryRun)
@@ -110,16 +198,33 @@ namespace MCPForUnity.Editor.Tools.Build
                     // newly added entries fail an empty-directory delete instead of being swept up.
                     try
                     {
-                        foreach (string file in files)
+                        foreach (var file in files)
                         {
-                            SafePathUtility.ResolveWithinRoot(Path.GetPathRoot(root), file);
-                            File.Delete(file);
+                            if (cooperative && slice.ElapsedMilliseconds >= SliceMilliseconds)
+                            {
+                                await NextUpdate();
+                                Resume();
+                            }
+                            SafePathUtility.ResolveWithinRoot(volume, file.path);
+                            var current = new FileInfo(file.path);
+                            if (current.Length != file.length || current.LastWriteTimeUtc != file.modified || FileRevision.Require(file.path) != file.identity)
+                                throw new InvalidOperationException("Build output changed after the scan.");
+                            File.Delete(file.path);
                             deleted++;
                         }
                         for (int i = directories.Count - 1; i >= 0; i--)
                         {
-                            SafePathUtility.ResolveWithinRoot(Path.GetPathRoot(root), directories[i]);
-                            Directory.Delete(directories[i], false);
+                            if (cooperative && slice.ElapsedMilliseconds >= SliceMilliseconds)
+                            {
+                                await NextUpdate();
+                                Resume();
+                            }
+                            var dir = directories[i];
+                            SafePathUtility.ResolveWithinRoot(volume, dir.path);
+                            // Removing children changes directory timestamps, never the directory ID.
+                            if (!FileRevision.SameObject(FileRevision.Require(dir.path, true), dir.revision))
+                                throw new InvalidOperationException("Build output directory changed after the scan.");
+                            Directory.Delete(dir.path, false);
                             deleted++;
                         }
                     }

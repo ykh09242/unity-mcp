@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools.Build;
 using Newtonsoft.Json.Linq;
@@ -63,7 +65,11 @@ namespace MCPForUnity.Editor.Tools
             return null;
         }
 
-        public static object HandleCommand(JObject @params)
+        public static object HandleCommand(JObject @params) => Handle(@params, CancellationToken.None, false).GetAwaiter().GetResult();
+
+        public static Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken) => Handle(@params, cancellationToken, true);
+
+        private static async Task<object> Handle(JObject @params, CancellationToken cancellationToken, bool cooperative)
         {
             if (@params == null)
                 return new ErrorResponse("Parameters cannot be null.");
@@ -114,6 +120,8 @@ namespace MCPForUnity.Editor.Tools
                     if (BuildQueueCheckpoint.IsStartReplay(buildId, requestHash))
                         return HandleStatus(new ToolParams(new JObject { ["job_id"] = buildId }));
                 }
+                if (BuildOutputCleaner.Busy && action is "build" or "build_from_plan" or "batch" or "platform" or "clean_output")
+                    return new ErrorResponse("Build-output cleanup is in progress.");
                 switch (action)
                 {
                     case "plan":
@@ -140,11 +148,13 @@ namespace MCPForUnity.Editor.Tools
                         var dryRunToken = p.GetRaw("dry_run");
                         if (dryRunToken != null && dryRunToken.Type != JTokenType.Null && dryRunToken.Type != JTokenType.Boolean)
                             return new ErrorResponse("'dry_run' must be a boolean.");
-                        return BuildOutputCleaner.Clean(
+                        return await BuildOutputCleaner.CleanAsync(
                             System.IO.Path.GetFullPath(System.IO.Path.Combine(UnityEngine.Application.dataPath, "..")),
                             p.Get("output_path"),
                             p.GetBool("dry_run", true),
-                            BuildPipeline.isBuildingPlayer || BuildJobStore.ActiveJobId != null
+                            () => BuildPipeline.isBuildingPlayer || BuildJobStore.ActiveJobId != null,
+                            cancellationToken,
+                            cooperative
                         );
                     default:
                         return new ErrorResponse($"Unknown action: '{action}'");

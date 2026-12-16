@@ -133,6 +133,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     )
                     || TestRunnerService.HasOwnedNativeRun
                     || (buildJobId == null ? BuildRunner.HasNativeOwner : BuildRunner.HasForeignNativeOwner(buildJobId, buildBatchId))
+                    || BuildOutputCleaner.Busy
                     || BuildPipeline.isBuildingPlayer
                     || PlayScenarioService.HasForeignNativeOwner(startingJobId)
                     || PlayScenarioSuiteService.HasForeignNativeOwner(suiteChildId)

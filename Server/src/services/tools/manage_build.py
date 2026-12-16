@@ -86,7 +86,7 @@ async def _send_build_command(
         "plan observes one ordinary build without applying settings; build_from_plan requires its expected_plan_sha256 and rejects drift. "
         "These actions do not support build profiles or batch targets. "
         "clean_output previews an explicit Builds/ descendant by default; dry_run=false deletes it. "
-        "Refuses links, active builds, project source paths, and scans over 5000 entries. "
+        "Refuses links, active builds, project source paths, and scans over 250,000 entries, 64 directory levels or 120 seconds. "
         "Read-only report_history/report/compare_reports retain bounded completed build summaries, "
         "paged steps/packed_assets and semantic comparisons across domain reload. "
         "Detailed build report summaries include observed Editor and Player target, define inputs and assembly filter differences when callbacks were available. "

@@ -2,11 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
 using UnityEditor;
 using UnityEngine;
@@ -127,7 +127,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                                 ? "Use the asynchronous Editor command for prefab source/dependency bytes above 1 MiB."
                                 : "Safe prefab source/dependency bytes exceed 256 MiB."
                         );
-                    var unixId = windows ? null : UnixFileIdentity.Read(file);
+                    var unixId = windows ? null : UnixFileIdentity.Read(file, Drift);
                     lacksChangeIdentity |= !windows && unixId == null;
                     FileStream stream;
                     lock (readers)
@@ -188,7 +188,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             {
                 if (entry.unixId.HasValue)
                 {
-                    if (UnixFileIdentity.Read(entry.stream.Name) != entry.unixId)
+                    if (UnixFileIdentity.Read(entry.stream.Name, Drift) != entry.unixId)
                         throw Drift();
                     continue;
                 }
@@ -208,45 +208,6 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 foreach (var entry in readers)
                     entry.stream.Dispose();
                 readers.Clear();
-            }
-        }
-
-        // Mono.Posix is optional in Editor profiles. Use the runtime's portable stat
-        // mapping rather than duplicating the different Darwin and Linux struct layouts.
-        private static class UnixFileIdentity
-        {
-            private static readonly Type Stat = Type.GetType("Mono.Unix.Native.Stat, Mono.Posix", false);
-            private static readonly MethodInfo ReadStat = Stat
-                ?.Assembly.GetType("Mono.Unix.Native.Syscall")
-                ?.GetMethod("stat", new[] { typeof(string), Stat.MakeByRefType() });
-            private static readonly FieldInfo Device = Stat?.GetField("st_dev");
-            private static readonly FieldInfo Inode = Stat?.GetField("st_ino");
-            private static readonly FieldInfo Changed = Stat?.GetField("st_ctime");
-            private static readonly FieldInfo Nanoseconds = Stat?.GetField("st_ctime_nsec");
-            private static volatile bool unavailable;
-
-            internal static (ulong, ulong, long, long)? Read(string file)
-            {
-                if (unavailable || ReadStat == null || Device == null || Inode == null || Changed == null || Nanoseconds == null)
-                    return null;
-                object[] args = { file, null };
-                try
-                {
-                    if ((int)ReadStat.Invoke(null, args) != 0)
-                        throw Drift();
-                }
-                catch (TargetInvocationException ex)
-                    when (ex.GetBaseException() is DllNotFoundException || ex.GetBaseException() is EntryPointNotFoundException)
-                {
-                    unavailable = true;
-                    return null;
-                }
-                object stat = args[1];
-                long nanoseconds = (long)Nanoseconds.GetValue(stat);
-                // A low-resolution filesystem may silently return whole seconds.
-                if (nanoseconds == 0)
-                    return null;
-                return ((ulong)Device.GetValue(stat), (ulong)Inode.GetValue(stat), (long)Changed.GetValue(stat), nanoseconds);
             }
         }
     }
