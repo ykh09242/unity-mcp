@@ -192,8 +192,10 @@ namespace MCPForUnityTests.Editor.Tools
                 }
                 if (mode == "terrain")
                     other.AddComponent<Terrain>().materialTemplate = clone;
+#pragma warning disable CS0618 // Legacy projectors still own their material on newer Editors.
                 if (mode == "projector")
                     other.AddComponent<Projector>().material = clone;
+#pragma warning restore CS0618
                 if (mode == "image")
                 {
                     other.SetActive(false);
@@ -208,8 +210,10 @@ namespace MCPForUnityTests.Editor.Tools
                 Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
                 if (mode == "terrain")
                     Assert.AreSame(clone, other.GetComponent<Terrain>().materialTemplate);
+#pragma warning disable CS0618
                 if (mode == "projector")
                     Assert.AreSame(clone, other.GetComponent<Projector>().material);
+#pragma warning restore CS0618
                 Assert.AreEqual(2502, renderer.sharedMaterials[1].renderQueue);
                 Assert.AreEqual(mode == "single" ? 2502 : 2501, clone.renderQueue);
             }

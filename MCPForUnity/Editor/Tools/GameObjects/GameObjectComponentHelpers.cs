@@ -924,17 +924,13 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     return true;
                 }
 
+                var nativeTarget = currentObject as UnityEngine.Object;
+                var referenceOwner = nativeTarget != null ? nativeTarget : undoOwner;
                 PropertyInfo finalPropInfo = currentType.GetProperty(finalPart, flags);
                 if (finalPropInfo != null && finalPropInfo.CanWrite)
                 {
                     object convertedValue = prepared ? preparedValue : ConvertJTokenToType(value, finalPropInfo.PropertyType, inputSerializer);
-                    convertedValue = PropertyConversion.MemberValue(
-                        currentObject,
-                        finalPropInfo,
-                        value,
-                        convertedValue,
-                        currentObject as UnityEngine.Object ?? undoOwner
-                    );
+                    convertedValue = PropertyConversion.MemberValue(currentObject, finalPropInfo, value, convertedValue, referenceOwner);
                     if (convertedValue != null || value.Type == JTokenType.Null)
                     {
                         undoOwner = ComponentOps.PropertyOwner(currentObject, finalPropInfo, undoOwner);
@@ -951,13 +947,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 if (finalFieldInfo != null && !finalFieldInfo.IsInitOnly)
                 {
                     object convertedValue = prepared ? preparedValue : ConvertJTokenToType(value, finalFieldInfo.FieldType, inputSerializer);
-                    convertedValue = PropertyConversion.MemberValue(
-                        currentObject,
-                        finalFieldInfo,
-                        value,
-                        convertedValue,
-                        currentObject as UnityEngine.Object ?? undoOwner
-                    );
+                    convertedValue = PropertyConversion.MemberValue(currentObject, finalFieldInfo, value, convertedValue, referenceOwner);
                     if (convertedValue != null || value.Type == JTokenType.Null)
                     {
                         RecordNestedUndo(undoOwner);
@@ -974,13 +964,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 if (serializedField != null && !serializedField.IsInitOnly)
                 {
                     object convertedValue = prepared ? preparedValue : ConvertJTokenToType(value, serializedField.FieldType, inputSerializer);
-                    convertedValue = PropertyConversion.MemberValue(
-                        currentObject,
-                        serializedField,
-                        value,
-                        convertedValue,
-                        currentObject as UnityEngine.Object ?? undoOwner
-                    );
+                    convertedValue = PropertyConversion.MemberValue(currentObject, serializedField, value, convertedValue, referenceOwner);
                     if (convertedValue != null || value.Type == JTokenType.Null)
                     {
                         RecordNestedUndo(undoOwner);

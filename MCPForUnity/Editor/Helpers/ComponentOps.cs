@@ -786,7 +786,7 @@ namespace MCPForUnity.Editor.Helpers
                         last,
                         value,
                         converted,
-                        owners[members.Count - 1] as UnityEngine.Object ?? component
+                        owners[members.Count - 1] is UnityEngine.Object native && native != null ? native : component
                     )
                 );
                 for (int i = members.Count - 2; i >= 0; i--)

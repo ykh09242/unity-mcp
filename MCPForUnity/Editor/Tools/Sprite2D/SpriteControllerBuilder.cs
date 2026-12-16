@@ -174,7 +174,9 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 diagnostics.AddError("CONTROLLER_EXISTS", $"Destination '{controllerPath}' became occupied.");
                 return default;
             }
-            var controller = original as AnimatorController ?? AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
+            var controller = original as AnimatorController;
+            if (controller == null)
+                controller = AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
             if (controller == null || AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath) != controller)
             {
                 diagnostics.AddError(

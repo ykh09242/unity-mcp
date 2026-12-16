@@ -235,8 +235,11 @@ namespace MCPForUnity.Editor.Helpers
                 remaining.Remove(texture.material);
                 remaining.Remove(texture.initializationMaterial);
             }
+            // Existing legacy projectors can still hold a material even where creation is obsolete.
+#pragma warning disable CS0618
             foreach (var projector in UnityEngine.Resources.FindObjectsOfTypeAll<Projector>())
                 remaining.Remove(projector.material);
+#pragma warning restore CS0618
             if (UnityEngine.SceneManagement.SceneManager.sceneCount > 1)
             {
                 foreach (var settings in UnityEngine.Resources.FindObjectsOfTypeAll<RenderSettings>())

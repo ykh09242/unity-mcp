@@ -53,7 +53,11 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 : newParent != null ? newParent.transform
                 : null;
             if (duplicateParent == null)
-                duplicateParent = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot?.transform;
+            {
+                var root = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
+                if (root != null)
+                    duplicateParent = root.transform;
+            }
             string originalName = sourceGo.name;
             int originalId = sourceGo.GetInstanceIDCompat();
             bool placementRequested = position.HasValue || offset.HasValue;

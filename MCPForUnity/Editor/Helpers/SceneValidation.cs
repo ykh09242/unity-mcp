@@ -20,13 +20,23 @@ namespace MCPForUnity.Editor.Helpers
                 EditorSceneManager.MarkSceneDirty(scene);
         }
 
-        internal static GameObject CreationRoot => Application.isPlaying ? null : PrefabStageUtility.GetCurrentPrefabStage()?.prefabContentsRoot;
+        internal static GameObject CreationRoot
+        {
+            get
+            {
+                var stage = Application.isPlaying ? null : PrefabStageUtility.GetCurrentPrefabStage();
+                return stage != null ? stage.prefabContentsRoot : null;
+            }
+        }
 
         // A creation Undo captures the scene at registration. Move the fresh root
         // first so neither creation nor undo touches the previously active scene.
         internal static void MoveToStage(GameObject created, GameObject owner)
         {
-            if (owner != null && created.scene != owner.scene && owner.scene == CreationRoot?.scene)
+            if (owner == null || created.scene == owner.scene)
+                return;
+            var root = CreationRoot;
+            if (root != null && owner.scene == root.scene)
                 SceneManager.MoveGameObjectToScene(created, owner.scene);
         }
 
