@@ -391,7 +391,7 @@ namespace MCPForUnity.Editor.Helpers
         }
 
         // Generated stdio arguments carry the startup profile; status compares it like the server source.
-        internal static bool MatchesSelection(IReadOnlyList<string> args)
+        internal static bool MatchesSelection(IReadOnlyList<string> args, string selection = null)
         {
             string option = null;
             string value = null;
@@ -415,7 +415,7 @@ namespace MCPForUnity.Editor.Helpers
                 if (value == null || (equals < 0 && value.StartsWith("--", StringComparison.Ordinal)) || (option == "--tool-profile" && !IsPreset(value)))
                     return false;
             }
-            var expected = Arguments(Selection);
+            var expected = Arguments(selection ?? Selection);
             if (option == null)
                 return expected.Length == 0;
             if (expected.Length != 2 || expected[0] != option)

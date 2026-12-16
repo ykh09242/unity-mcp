@@ -137,6 +137,30 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [UnityTest]
+        public IEnumerator NestedAndLinkedFoldersUseOneRegistrationForConfigureAndRemove()
+        {
+            string nested = Directory.CreateDirectory(Path.Combine(projectB, "Game")).FullName;
+            Assert.AreEqual(nested, ClaudeCliMcpConfigurator.LocalRegistrationRoot(nested));
+            Directory.CreateDirectory(Path.Combine(projectB, ".git"));
+            string linked = Directory.CreateDirectory(Path.Combine(root, "pointer")).FullName;
+            File.WriteAllText(Path.Combine(linked, ".git"), "gitdir: ../b/.git/worktrees/fixture");
+            string linkedChild = Directory.CreateDirectory(Path.Combine(linked, "Example")).FullName;
+            foreach (string dir in new[] { projectB, nested, linked, linkedChild })
+                Assert.AreEqual(projectB, ClaudeCliMcpConfigurator.LocalRegistrationRoot(dir));
+            SelectProject(nested);
+            var section = CreateSection();
+            yield return WaitFor(() => Label(section) == "Not Configured", "No registration at git root");
+            Invoke(section, "OnConfigureClicked");
+            yield return WaitFor(() => Label(section) == "Configured", "Nested project shares git-root registration");
+            SelectProject(linkedChild);
+            section.RefreshSelectedClient();
+            yield return WaitFor(() => Button(section) == "Unregister", "Linked subfolder can remove the shared registration");
+            Invoke(section, "OnConfigureClicked");
+            yield return WaitFor(() => Label(section) == "Not Configured", "Removal verified against the git root");
+            Assert.AreEqual(2, client.Calls.Count);
+        }
+
+        [UnityTest]
         public IEnumerator CliManagedConfigurationKeepsFileActionsDisabledBeforeAndAfterRegistration()
         {
             SelectProject(projectB);
@@ -515,6 +539,7 @@ namespace MCPForUnityTests.Editor.Windows
             )
             {
                 Calls.Add(directory + "|" + arguments);
+                directory = ClaudeCliMcpConfigurator.LocalRegistrationRoot(directory);
                 var document = JObject.Parse(File.ReadAllText(config));
                 var projects = (JObject)document["projects"];
                 const string prefix = "mcp add-json --scope local UnityMCP \"";

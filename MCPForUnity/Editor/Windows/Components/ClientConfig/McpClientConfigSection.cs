@@ -152,7 +152,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 Transport = HttpEndpointUtility.GetCurrentServerTransport(),
                 PackageSource = http ? null : GetExpectedPackageSourceForCurrentPackage(),
                 UvxPath = http ? null : MCPServiceLocator.Paths.GetUvxPath(),
-                StartupProfile = http ? null : StartupToolProfile.Selection,
+                StartupProfile = StartupToolProfile.Selection,
                 ForceRefresh = !http && AssetPathUtility.ShouldForceUvxRefresh(),
                 HttpUrl = http ? HttpEndpointUtility.GetMcpRpcUrl() : null,
                 UserConfigPath = ClaudeCliMcpConfigurator.GetUserConfigPath(),
@@ -211,7 +211,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 attemptAutoRewrite: false,
                 hasProjectDirOverride: context.HasProjectOverride,
                 expectedHttpUrl: context.HttpUrl,
-                expectedHttpHeaders: context.Headers
+                expectedHttpHeaders: context.Headers,
+                expectedStartupProfile: context.StartupProfile
             );
         }
 
@@ -542,6 +543,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             {
                 clientProjectDirRow.style.display = DisplayStyle.Flex;
                 string projectDir = ClaudeCliMcpConfigurator.GetClientProjectDir();
+                string registrationRoot = ClaudeCliMcpConfigurator.LocalRegistrationRoot(projectDir);
+                clientProjectDirField.tooltip = $"Claude Code local registration is shared by projects using {registrationRoot}.";
                 if (ClaudeCliMcpConfigurator.HasClientProjectDirOverride)
                 {
                     clientProjectDirField.value = projectDir + "  (override)";

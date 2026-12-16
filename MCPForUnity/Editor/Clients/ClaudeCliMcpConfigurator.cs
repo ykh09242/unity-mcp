@@ -185,7 +185,8 @@ namespace MCPForUnity.Editor.Clients
             bool hasProjectDirOverride = false,
             string expectedHttpUrl = null,
             IDictionary<string, string> expectedHttpHeaders = null,
-            Action admitMigration = null
+            Action admitMigration = null,
+            string expectedStartupProfile = null
         )
         {
             try
@@ -305,11 +306,13 @@ namespace MCPForUnity.Editor.Clients
                         }
                         else if (
                             serverConfig["args"] is JArray registeredArgs
-                            && !StartupToolProfile.MatchesSelection(registeredArgs.Select(arg => arg?.ToString()).ToArray())
+                            && !StartupToolProfile.MatchesSelection(registeredArgs.Select(arg => arg?.ToString()).ToArray(), expectedStartupProfile)
                         )
                         {
                             hasVersionMismatch = true;
-                            mismatchReason = StartupToolProfile.MismatchReasonFor("Claude", OwnershipPath(projectDir));
+                            mismatchReason = isMainThread
+                                ? StartupToolProfile.MismatchReasonFor("Claude", OwnershipPath(projectDir))
+                                : StartupToolProfile.MismatchReason;
                         }
                     }
                 }
@@ -414,7 +417,7 @@ namespace MCPForUnity.Editor.Clients
             Register(GetClientProjectDir(), MCPServiceLocator.Paths.GetClaudeCliPath(), HttpEndpointUtility.GetCurrentServerTransport());
         }
 
-        private string OwnershipPath(string projectDir) => (capturedUserConfigPath ?? GetUserConfigPath()) + "|" + Path.GetFullPath(projectDir);
+        private string OwnershipPath(string projectDir) => (capturedUserConfigPath ?? GetUserConfigPath()) + "|" + LocalRegistrationRoot(projectDir);
 
         // Captured CLI work may run off-thread. Publish its exact successful snapshot only
         // on the main thread, after verifying that no newer operation/manual edit replaced it.
@@ -928,7 +931,7 @@ namespace MCPForUnity.Editor.Clients
             var projects = JObject.Parse(File.ReadAllText(path))["projects"] as JObject;
             if (projects == null)
                 return result;
-            string selected = NormalizePath(Path.GetFullPath(projectDir));
+            string selected = NormalizePath(LocalRegistrationRoot(projectDir));
             var comparison = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             foreach (var project in projects.Properties())
             {
@@ -1226,7 +1229,9 @@ namespace MCPForUnity.Editor.Clients
                 // stale variant without mcpServers shadow a real registration
                 // and CheckStatus reports NotConfigured despite a working
                 // `claude mcp add --scope local` setup.
-                var normalizedProjects = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
+                var normalizedProjects = new Dictionary<string, JObject>(
+                    RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal
+                );
                 foreach (var project in projects.Properties())
                 {
                     string normalizedPath = NormalizePath(project.Name);
@@ -1237,26 +1242,13 @@ namespace MCPForUnity.Editor.Clients
                     }
                 }
 
-                // Walk up the directory tree to find a matching project config
-                // Claude Code may be configured at a parent directory (e.g., repo root)
-                // while Unity project is in a subdirectory (e.g., TestProjects/UnityMCPTests)
-                var fromProjectDir = FindUnityServerFromWalk(normalizedProjects, NormalizePath(projectDir));
-                if (fromProjectDir != null)
-                    return (fromProjectDir, null);
+                string selected = NormalizePath(LocalRegistrationRoot(projectDir));
+                if (normalizedProjects.TryGetValue(selected, out var owner) && FindUnityServer(owner?["mcpServers"]) is JObject registration)
+                    return (registration, null);
 
-                // `claude mcp add --scope local` keys the registration by the
-                // git MAIN repo root. When the Unity project lives in a linked
-                // worktree, that root is a sibling path the ancestor walk above
-                // can never reach — retry from the parsed main root.
-                string mainRoot = GetGitMainRepoRoot(projectDir);
-                if (!string.IsNullOrEmpty(mainRoot) && !string.Equals(mainRoot, NormalizePath(projectDir), StringComparison.OrdinalIgnoreCase))
-                {
-                    var fromMainRoot = FindUnityServerFromWalk(normalizedProjects, mainRoot);
-                    if (fromMainRoot != null)
-                        return (fromMainRoot, null);
-                }
-
-                return (null, null);
+                // Display older exact-folder/parent entries without authorizing a CLI removal
+                // or automatic refresh at a different scope.
+                return (FindUnityServerFromWalk(normalizedProjects, NormalizePath(Path.GetFullPath(projectDir))), null);
             }
             catch (Exception ex)
             {
@@ -1299,33 +1291,28 @@ namespace MCPForUnity.Editor.Clients
             return null;
         }
 
-        /// <summary>
-        /// For a linked git worktree, the main repo root parsed from the .git
-        /// pointer file ("gitdir: &lt;root&gt;/.git/worktrees/&lt;name&gt;"),
-        /// normalized. Null for a regular checkout (.git directory) or
-        /// anything unparseable.
-        /// </summary>
-        private static string GetGitMainRepoRoot(string dir)
+        internal static string LocalRegistrationRoot(string projectDir)
         {
-            try
+            var selected = new DirectoryInfo(Path.GetFullPath(projectDir));
+            for (var directory = selected; directory != null; directory = directory.Parent)
             {
-                string gitPath = Path.Combine(dir, ".git");
-                if (!File.Exists(gitPath))
-                    return null;
-                string line = File.ReadAllText(gitPath).Trim();
-                if (!line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
-                    return null;
-                string gitDir = line.Substring("gitdir:".Length).Trim();
-                if (!Path.IsPathRooted(gitDir))
-                    gitDir = Path.Combine(dir, gitDir);
-                gitDir = NormalizePath(Path.GetFullPath(gitDir));
-                int i = gitDir.LastIndexOf("/.git/", StringComparison.OrdinalIgnoreCase);
-                return i > 0 ? gitDir.Substring(0, i) : null;
+                string marker = Path.Combine(directory.FullName, ".git");
+                if (Directory.Exists(marker))
+                    return directory.FullName;
+                if (!File.Exists(marker))
+                    continue;
+                string line = File.ReadAllText(GuardedFileSystem.CheckPath(marker)).Trim();
+                if (line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string path = line.Substring("gitdir:".Length).Trim();
+                    var admin = new DirectoryInfo(Path.GetFullPath(Path.Combine(directory.FullName, path)));
+                    if (admin.Parent?.Name == "worktrees" && admin.Parent.Parent?.Name == ".git" && admin.Parent.Parent.Parent != null)
+                        return admin.Parent.Parent.Parent.FullName;
+                }
+                // A submodule or an unrelated gitdir pointer is its own boundary.
+                return directory.FullName;
             }
-            catch
-            {
-                return null;
-            }
+            return selected.FullName;
         }
 
         /// <summary>

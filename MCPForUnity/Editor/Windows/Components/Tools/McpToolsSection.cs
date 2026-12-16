@@ -855,9 +855,6 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 ReregisterToolsAsync();
 
                 // Reconfigure all already-configured clients.
-                // For CLI-based clients Configure() is a toggle (unregister if
-                // configured, register if not), so we call it twice: first to
-                // unregister, then to re-register with the updated tool set.
                 var clients = MCPServiceLocator.Client.GetAllClients();
                 int success = 0;
                 int skipped = 0;
@@ -875,17 +872,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                             continue;
                         }
 
-                        if (client is ClaudeCliMcpConfigurator)
-                        {
-                            // Toggle off (unregister), then toggle on (register)
-                            MCPServiceLocator.Client.ConfigureClient(client);
-                            MCPServiceLocator.Client.ConfigureClient(client);
-                        }
-                        else
-                        {
-                            // JSON-file clients: rewrite is idempotent
-                            MCPServiceLocator.Client.ConfigureClient(client);
-                        }
+                        MCPServiceLocator.Client.ConfigureClient(client);
 
                         success++;
                         messages.Add($"✓ {client.DisplayName}: Reconfigured");
