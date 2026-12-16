@@ -203,28 +203,52 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             );
         }
 
+        // Store each value once and keep every occurrence at its original assembly and field.
+        // Assign IDs after sorting so enumeration order cannot affect the context digest.
+        internal sealed class CompilerStrings
+        {
+            private readonly Dictionary<string, int> ids = new(StringComparer.Ordinal);
+            private int entries;
+            private long characters;
+
+            internal bool Admit(IEnumerable<string> values)
+            {
+                foreach (var value in values)
+                {
+                    if (++entries > 100000)
+                        return false;
+                    if (value != null && !ids.ContainsKey(value))
+                    {
+                        characters += value.Length;
+                        if (characters > 4 * 1024 * 1024)
+                            return false;
+                        ids.Add(value, 0);
+                    }
+                }
+                return true;
+            }
+
+            internal JArray EncodeTable()
+            {
+                var ordered = ids.Keys.OrderBy(key => key, StringComparer.Ordinal).ToArray();
+                for (int i = 0; i < ordered.Length; i++)
+                    ids[ordered[i]] = i;
+                return new JArray(ordered);
+            }
+
+            internal JArray Encode(IEnumerable<string> values) => new JArray(values.Select(value => value == null ? -1 : ids[value]).OrderBy(id => id));
+        }
+
         internal static SourceScope CaptureScope()
         {
             var reasons = new List<string>();
             var assemblies = CompilationPipeline.GetAssemblies(AssembliesType.Editor).OrderBy(a => a.name, StringComparer.Ordinal).ToArray();
             var packages = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages().OrderBy(p => p.name, StringComparer.Ordinal).ToArray();
-            long entries = 0,
-                characters = 0;
-            bool WithinBudget(IEnumerable<string> values)
-            {
-                foreach (string value in values)
-                {
-                    entries++;
-                    characters += value?.Length ?? 0;
-                    if (entries > 100000 || characters > 4 * 1024 * 1024)
-                        return false;
-                }
-                return true;
-            }
+            var strings = new CompilerStrings();
             if (
                 assemblies.Length > 512
                 || packages.Length > 4096
-                || assemblies.Any(a => !WithinBudget(a.sourceFiles.Concat(a.allReferences).Concat(a.defines)))
+                || assemblies.Any(a => !strings.Admit(a.sourceFiles.Concat(a.allReferences).Concat(a.defines)))
             )
             {
                 var limited = new SourceScope(ProjectRoot, Ledger.SessionId, "metadata_limit");
@@ -244,13 +268,14 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                         ["source"] = p.source.ToString(),
                     })
                 ),
+                ["compiler_strings"] = strings.EncodeTable(),
                 ["assemblies"] = new JArray(
                     assemblies.Select(a => new JObject
                     {
                         ["name"] = a.name,
-                        ["sources"] = new JArray(a.sourceFiles.OrderBy(p => p, StringComparer.Ordinal)),
-                        ["defines"] = new JArray(a.defines.OrderBy(p => p, StringComparer.Ordinal)),
-                        ["references"] = new JArray(a.allReferences.OrderBy(p => p, StringComparer.Ordinal)),
+                        ["sources"] = strings.Encode(a.sourceFiles),
+                        ["defines"] = strings.Encode(a.defines),
+                        ["references"] = strings.Encode(a.allReferences),
                         ["options"] = options[a.name],
                         ["flags"] = a.flags.ToString(),
                     })

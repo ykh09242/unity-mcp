@@ -54,6 +54,7 @@ namespace MCPForUnity.Editor.Services
         public string Error { get; set; }
         public TestRunResult Result { get; set; }
         public long InitTimeoutMs { get; set; }
+        internal bool CheckingSource;
         public TestRunSummary RetainedSummary { get; set; }
         public JObject ResultArtifact { get; set; }
         internal bool ExportMetadataPending;
@@ -729,6 +730,22 @@ namespace MCPForUnity.Editor.Services
         }
 
         internal static NativeTestRunControl ControlFor(string id) => id != null && Jobs.TryGetValue(id, out var job) ? job.Control : null;
+
+        internal static long InitializationRemainingMs(string id, out long timeout)
+        {
+            timeout = DefaultInitializationTimeoutMs;
+            if (id == null || !Jobs.TryGetValue(id, out var job))
+                return timeout;
+            if (job.InitTimeoutMs > 0)
+                timeout = job.InitTimeoutMs;
+            return timeout - Math.Max(0L, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - job.StartedUnixMs);
+        }
+
+        internal static void CheckingSource(string id, bool checking)
+        {
+            if (id != null && Jobs.TryGetValue(id, out var job))
+                job.CheckingSource = checking;
+        }
 
         internal static bool IsKnownUnstarted(string id)
         {
@@ -1556,7 +1573,9 @@ namespace MCPForUnity.Editor.Services
                     {
                         McpLog.Warn($"[TestJobManager] Job {jobId} failed to initialize within {initTimeout}ms, auto-failing");
                         job.Status = TestJobStatus.Failed;
-                        job.Error = "Test job failed to initialize (tests did not start within timeout)";
+                        job.Error = job.CheckingSource
+                            ? $"Test job failed to initialize during source freshness verification (initialization timeout {initTimeout}ms)"
+                            : "Test job failed to initialize (tests did not start within timeout)";
                         job.CompletionKind = "interrupted";
                         job.FinishedUnixMs = now;
                         job.LastUpdateUnixMs = now;
@@ -2034,7 +2053,9 @@ namespace MCPForUnity.Editor.Services
                     return;
                 }
 
-                if (existing.Control?.Requested == true && !existing.Control.Released)
+                // The control owns cancellation classification, even when the source check
+                // returns after release but before the next Editor update settles it.
+                if (existing.Control?.Requested == true && (bool?)existing.Control.State["settled"] != true)
                     return;
                 // If RunFinished already finalized the job, do nothing.
                 if (existing.Status != TestJobStatus.Running)

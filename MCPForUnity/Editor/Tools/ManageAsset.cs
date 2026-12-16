@@ -241,44 +241,6 @@ namespace MCPForUnity.Editor.Tools
             return null;
         }
 
-        // Unity's supported plug-in file/bundle types, plus C# assembly/compiler inputs.
-        private static readonly HashSet<string> CompilationAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
-        {
-            ".cs",
-            ".dll",
-            ".asmdef",
-            ".asmref",
-            ".rsp",
-            ".a",
-            ".aar",
-            ".bc",
-            ".c",
-            ".cc",
-            ".cpp",
-            ".def",
-            ".dylib",
-            ".h",
-            ".jar",
-            ".jslib",
-            ".jspre",
-            ".m",
-            ".mm",
-            ".prx",
-            ".rpl",
-            ".so",
-            ".sprx",
-            ".suprx",
-            ".swift",
-            ".winmd",
-            ".xcframework",
-            ".xex",
-            ".xib",
-            ".androidlib",
-            ".bundle",
-            ".framework",
-            ".plugin",
-        };
-
         private static bool AffectsCompilation(string path, ref int remaining, int depth, System.Diagnostics.Stopwatch inspection)
         {
             // An incomplete inspection cannot establish that a folder is inert.
@@ -287,7 +249,7 @@ namespace MCPForUnity.Editor.Tools
             string extension = Path.GetExtension(path);
             if (extension.Equals(".meta", StringComparison.OrdinalIgnoreCase))
                 extension = Path.GetExtension(path.Substring(0, path.Length - extension.Length));
-            if (CompilationAssetExtensions.Contains(extension))
+            if (MCPForUnity.Editor.Services.SourceFreshness.SourceSnapshotCollector.IsCompilationExtension(extension))
                 return true;
 
             string contained = AssetPathUtility.GetContainedAssetPath(path);

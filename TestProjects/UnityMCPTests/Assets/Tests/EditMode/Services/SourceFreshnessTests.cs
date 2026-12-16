@@ -150,6 +150,28 @@ namespace MCPForUnityTests.Editor.Services
             StringAssert.Contains("force_recompile", (string)response["error"]);
         }
 
+        [TestCase(25)]
+        [TestCase(135)]
+        [TestCase(150)]
+        public void CompilerStringsBoundDistinctCharactersAndPreserveOccurrences(int assemblies)
+        {
+            var table = new SourceFreshnessService.CompilerStrings();
+            var repeated = new string('x', 50000);
+            for (int i = 0; i < assemblies; i++)
+                Assert.IsTrue(table.Admit(new[] { repeated, "b", "a", repeated }));
+            CollectionAssert.AreEqual(new[] { "a", "b", repeated }, table.EncodeTable().ToObject<string[]>());
+            CollectionAssert.AreEqual(new[] { 0, 1, 2, 2 }, table.Encode(new[] { repeated, "a", repeated, "b" }).ToObject<int[]>());
+            Assert.IsFalse(table.Admit(new[] { new string('y', 4194304) }));
+        }
+
+        [Test]
+        public void CompilerStringsLimitRepeatedEntries()
+        {
+            var strings = new SourceFreshnessService.CompilerStrings();
+            Assert.IsTrue(strings.Admit(System.Linq.Enumerable.Repeat("SHARED", 100000)));
+            Assert.IsFalse(strings.Admit(new[] { "SHARED" }));
+        }
+
         [Test]
         public void UnityCompilationContextDoesNotInvokeUnsupportedCompilerOptionGetters()
         {
@@ -273,6 +295,96 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(SourceSnapshot.Hash(root.Replace('\\', '/')), snapshot.ProjectId);
             Assert.AreEqual("session", snapshot.SessionId);
             Assert.AreEqual(SourceSnapshot.Hash("metadata_limit"), snapshot.ContextDigest);
+        }
+
+        [Test]
+        public void OrdinarySidecarsDoNotConsumeTheInputBudgetButPluginMetadataDoes()
+        {
+            var root = Path.GetFullPath("synthetic-source-root");
+            var assets = Path.Combine(root, "Assets");
+            var scope = new SourceScope(root, "session", "context");
+            scope.Roots.Clear();
+            scope.Roots["Assets"] = assets;
+            byte import = 1;
+            int opens = 0;
+            System.Collections.Generic.IEnumerable<string> Entries(string parent)
+            {
+                for (int i = 0; i <= 100000; i++)
+                    yield return Path.Combine(parent, i + ".png.meta");
+                yield return Path.Combine(parent, "Example.dll.meta");
+                yield return Path.Combine(parent, "Example.androidlib.meta");
+            }
+            scope.FileSystem = new SourceFileSystem
+            {
+                DirectoryExists = path => path == assets,
+                FileExists = _ => false,
+                Entries = Entries,
+                Attributes = _ => FileAttributes.Normal,
+                Open = path =>
+                {
+                    opens++;
+                    return new MemoryStream(new[] { import });
+                },
+            };
+            SourceSnapshot Capture() => SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
+            var first = Capture();
+            import++;
+            var second = Capture();
+            Assert.IsTrue(first.Complete && second.Complete);
+            Assert.AreEqual(8, opens, "Two sidecars, two scans per observation, two observations.");
+            Assert.AreNotEqual(first.Token, second.Token);
+        }
+
+        [Test]
+        public void OnlyDiscoveredNativeBinariesAreExemptAndSameLengthChangesAreDetected()
+        {
+            var root = Path.GetFullPath("synthetic-source-root");
+            var assets = Path.Combine(root, "Assets");
+            var library = Path.Combine(assets, "Example.dll");
+            var scope = new SourceScope(root, "session", "context") { MaxBytes = 512 };
+            scope.Roots.Clear();
+            scope.Roots["Assets"] = assets;
+            var pe = new byte[4096];
+            void Write(int offset, int value) => BitConverter.GetBytes(value).CopyTo(pe, offset);
+            Write(0, 0x5a4d);
+            Write(60, 128);
+            Write(128, 0x4550);
+            Write(134, 1);
+            Write(148, 240 | (0x2000 << 16));
+            Write(152, 0x20b);
+            Write(260, 16);
+            int opens = 0;
+            scope.FileSystem = new SourceFileSystem
+            {
+                DirectoryExists = path => path == assets,
+                FileExists = _ => false,
+                Entries = _ => new[] { library },
+                Attributes = _ => FileAttributes.Normal,
+                Open = path => path == library ? new MemoryStream(pe) : new MemoryStream(new[] { (byte)++opens }),
+            };
+            SourceSnapshot Capture() => SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.IsTrue(Capture().Complete);
+            string script = Path.Combine(assets, "A.cs");
+            scope.MaxFiles = 1;
+            scope.FileSystem.Open = path => path == library ? new MemoryStream(pe) : new MemoryStream(new byte[] { 1 });
+            foreach (var paths in new[] { new[] { script, library }, new[] { library, script } })
+            {
+                scope.FileSystem.Entries = _ => paths;
+                var sample = Capture();
+                Assert.IsTrue(sample.Complete);
+                Assert.AreEqual(1, sample.FileCount);
+            }
+            scope.FileSystem.Entries = _ => new[] { library };
+            scope.FileSystem.Open = path => path == library ? new MemoryStream(pe) : new MemoryStream(new[] { (byte)++opens });
+            scope.MaxFiles = 100000;
+            scope.Inputs["compiler-input/native"] = library;
+            CollectionAssert.Contains(Capture().Reasons, "input_limit");
+            scope.Inputs.Clear();
+            Write(376, 1);
+            CollectionAssert.Contains(Capture().Reasons, "input_limit");
+            Write(376, 0);
+            scope.Inputs["compiler-input/script"] = Path.Combine(assets, "A.cs");
+            CollectionAssert.Contains(Capture().Reasons, "inputs_changed_during_scan");
         }
 
         [TestCase(0, 0, 0, true)]

@@ -359,6 +359,18 @@ namespace MCPForUnity.Editor.Services
             bool nativeInvoked = false;
             var nativeControl = TestJobManager.ControlFor(jobId);
             bool appliedNoThrottling = false;
+            using var freshnessDeadline =
+                filterOptions?.RequireSourceFreshness == true ? CancellationTokenSource.CreateLinkedTokenSource(admission.Cancellation.Token) : null;
+            double sourceBudget = Math.Min(
+                TestJobManager.InitializationRemainingMs(jobId, out long initializationMs),
+                nativeControl?.RemainingRunMs ?? double.PositiveInfinity
+            );
+            if (freshnessDeadline != null)
+                freshnessDeadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(sourceBudget))));
+            TimeoutException SourceTimeout() =>
+                new TimeoutException(
+                    $"Test job failed to initialize during source freshness verification (initialization timeout {initializationMs}ms, remaining admission budget {Math.Max(0, sourceBudget):F0}ms)."
+                );
             try
             {
                 void CheckAdmission()
@@ -368,6 +380,8 @@ namespace MCPForUnity.Editor.Services
                     nativeControl?.CheckAdmission();
                     if (admission.RetirementError != null || (jobId != null && TestJobManager.CurrentJobId != jobId))
                         throw new InvalidOperationException(admission.RetirementError ?? "Test job was retired before execution started.");
+                    if (freshnessDeadline != null && (freshnessDeadline.IsCancellationRequested || TestJobManager.InitializationRemainingMs(jobId, out _) <= 0))
+                        throw SourceTimeout();
                     if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
                         throw new InvalidOperationException(
                             "Cannot start a test run while the Editor is in or entering Play Mode. Stop Play Mode and try again."
@@ -395,15 +409,28 @@ namespace MCPForUnity.Editor.Services
                 };
                 var settings = new ExecutionSettings(filter);
 
-                using var freshnessDeadline =
-                    filterOptions?.RequireSourceFreshness == true ? CancellationTokenSource.CreateLinkedTokenSource(admission.Cancellation.Token) : null;
-                freshnessDeadline?.CancelAfter(TimeSpan.FromSeconds(30));
                 async Task CheckSourceAsync()
                 {
-                    var sourceCheck = SourceAdmissionForTests ?? SourceFreshness.SourceFreshnessService.CheckAdmissionAsync;
-                    if (!await sourceCheck(filterOptions.SourceToken, freshnessDeadline.Token))
-                        throw new InvalidOperationException("source_freshness_changed: obtain current source evidence before starting another test run.");
-                    CheckAdmission();
+                    TestJobManager.CheckingSource(jobId, true);
+                    try
+                    {
+                        var sourceCheck = SourceAdmissionForTests ?? SourceFreshness.SourceFreshnessService.CheckAdmissionAsync;
+                        bool current = await sourceCheck(filterOptions.SourceToken, freshnessDeadline.Token);
+                        CheckAdmission();
+                        if (!current)
+                            throw new InvalidOperationException("source_freshness_changed: obtain current source evidence before starting another test run.");
+                    }
+                    catch (OperationCanceledException) when (freshnessDeadline.IsCancellationRequested && !admission.Cancellation.IsCancellationRequested)
+                    {
+                        nativeControl?.Tick();
+                        if ((string)nativeControl?.State["reason"] == "deadline")
+                            throw new TimeoutException("Native test job deadline exceeded during source freshness verification.");
+                        throw SourceTimeout();
+                    }
+                    finally
+                    {
+                        TestJobManager.CheckingSource(jobId, false);
+                    }
                 }
                 if (freshnessDeadline != null)
                     await CheckSourceAsync();
@@ -424,6 +451,8 @@ namespace MCPForUnity.Editor.Services
                 }
                 // Untagged Unity callbacks can arrive during asynchronous source observation.
                 // Only the native invocation owns them and the temporary Editor preferences.
+                if (freshnessDeadline != null)
+                    CheckAdmission();
                 appliedNoThrottling = true;
                 TestRunnerNoThrottle.ApplyNoThrottlingPreemptive();
                 TestJobManager.MarkRunExecuting(jobId);

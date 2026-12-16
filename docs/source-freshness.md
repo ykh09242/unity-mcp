@@ -59,10 +59,20 @@ A path component starting with `.env` is rejected before filesystem inspection,
 including explicit compiler inputs and aliased roots. Encountering one leaves
 coverage incomplete. Application folder names never restrict discovery.
 
+Each observation compares two independent membership and content scans. Each
+scan checks directory ancestry once and has a 256 MiB budget, a 100,000 input
+limit and a 400,000 directory entry limit. Ordinary asset sidecars count only
+toward enumeration. Compilation and plugin sidecars participate in the digest.
+Discovery skips the body of native PE DLLs with no CLI directory. Unknown DLLs
+and all explicit compiler inputs still contribute their entire contents.
+Test admission shares the job initialization and run deadlines across the queue
+and any source checks before and after scene saves.
+
 Each content scan has a 256 MiB budget. A file contributes to the digest and
 file count once all its bytes have been read. The collector checks for EOF at
 the byte boundary. If the compiler metadata already exceeds the observation
-budget, the Editor returns `metadata_limit` with zero files and bytes scanned.
+budget (512 assemblies, 4096 packages, 100,000 entries or 4,194,304 distinct
+string characters across source paths, references and defines), the Editor returns `metadata_limit` with zero files and bytes scanned.
 The server also accepts the original byte counts from older Editors when an
 explicitly incomplete input-limit report includes up to one extra 64 KiB block.
 

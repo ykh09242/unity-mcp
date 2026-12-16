@@ -48,6 +48,19 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         {
             var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var content = new Dictionary<string, string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var directories = new HashSet<string>(content.Comparer);
+            var buffer = new byte[65536];
+
+            bool CheckDirectory(string path)
+            {
+                if (path == null || directories.Contains(path))
+                    return true;
+                if (!CheckDirectory(Path.GetDirectoryName(path)) || (scope.FileSystem.Attributes(path) & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                directories.Add(path);
+                return true;
+            }
+
             long total = 0;
             int entries = 0;
             bool limit = false;
@@ -55,8 +68,14 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             {
                 bool Blocked(string value)
                 {
-                    string normalized = "/" + value.Replace('\\', '/').Trim('/') + "/";
-                    return normalized.Split('/').Any(part => part.StartsWith(".env", StringComparison.OrdinalIgnoreCase));
+                    for (
+                        int index = value.IndexOf(".env", StringComparison.OrdinalIgnoreCase);
+                        index >= 0;
+                        index = value.IndexOf(".env", index + 4, StringComparison.OrdinalIgnoreCase)
+                    )
+                        if (index == 0 || value[index - 1] == '/' || value[index - 1] == '\\')
+                            return true;
+                    return false;
                 }
                 if (!Blocked(name) && !Blocked(Path.GetFullPath(path)))
                     return false;
@@ -68,27 +87,34 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 cancellation.ThrowIfCancellationRequested();
                 if (limit || Excluded(name, path, compilerInput) || files.ContainsKey(name))
                     return;
-                if (files.Count >= scope.MaxFiles)
+                bool possibleNative = !compilerInput && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+                bool FileBudgetExceeded()
                 {
+                    if (files.Count < scope.MaxFiles)
+                        return false;
                     limit = true;
                     reasons.Add("input_limit");
-                    return;
+                    return true;
                 }
+                if (!possibleNative && FileBudgetExceeded())
+                    return;
                 try
                 {
                     string absolute = Path.GetFullPath(path);
                     if (content.TryGetValue(absolute, out string existing))
                     {
-                        files[name] = existing;
+                        if (!FileBudgetExceeded())
+                            files[name] = existing;
                         return;
                     }
                     // Refuse links, including linked ancestors of explicitly supplied references.
-                    for (string item = absolute; item != null; item = Path.GetDirectoryName(item))
-                        if ((scope.FileSystem.Attributes(item) & FileAttributes.ReparsePoint) != 0)
-                            throw new IOException("Linked compiler input");
+                    if (!CheckDirectory(Path.GetDirectoryName(absolute)) || (scope.FileSystem.Attributes(absolute) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Linked compiler input");
                     using var input = scope.FileSystem.Open(path);
+                    // Explicit compiler inputs are always hashed, regardless of extension or header.
+                    if (possibleNative && (NativePlugin(input, buffer) || FileBudgetExceeded()))
+                        return;
                     using var hash = SHA256.Create();
-                    var buffer = new byte[65536];
                     while (true)
                     {
                         long remaining = scope.MaxBytes - total;
@@ -122,7 +148,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                     return;
                 try
                 {
-                    if ((scope.FileSystem.Attributes(path) & FileAttributes.ReparsePoint) != 0)
+                    if (!CheckDirectory(Path.GetFullPath(path)))
                     {
                         reasons.Add("linked_input_root");
                         return;
@@ -165,12 +191,97 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             return files;
         }
 
+        // A discovery-only PE DLL without a CLI directory cannot be a managed reference.
+        // Fall back to the full content digest for short, unknown or ambiguous headers.
+        private static bool NativePlugin(Stream input, byte[] buffer)
+        {
+            if (!input.CanSeek || input.Length < 512)
+                return false;
+            try
+            {
+                if (input.Read(buffer, 0, 64) != 64 || BitConverter.ToUInt16(buffer, 0) != 0x5a4d)
+                    return false;
+                int pe = BitConverter.ToInt32(buffer, 60);
+                if (pe < 64 || pe > input.Length - 264)
+                    return false;
+                input.Position = pe;
+                if (
+                    input.Read(buffer, 0, 264) != 264
+                    || BitConverter.ToUInt32(buffer, 0) != 0x4550
+                    || BitConverter.ToUInt16(buffer, 6) == 0
+                    || (BitConverter.ToUInt16(buffer, 22) & 0x2000) == 0
+                )
+                    return false;
+                int magic = BitConverter.ToUInt16(buffer, 24);
+                int directory =
+                    magic == 0x10b ? 96
+                    : magic == 0x20b ? 112
+                    : 0;
+                return directory != 0
+                    && BitConverter.ToUInt16(buffer, 20) >= directory + 128
+                    && BitConverter.ToUInt32(buffer, 24 + directory - 4) == 16
+                    && BitConverter.ToUInt64(buffer, 24 + directory + 14 * 8) == 0;
+            }
+            finally
+            {
+                input.Position = 0;
+            }
+        }
+
+        // Unity's supported plug-in file/bundle types, plus C# assembly/compiler inputs.
+        private static readonly HashSet<string> CompilationAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".cs",
+            ".dll",
+            ".asmdef",
+            ".asmref",
+            ".rsp",
+            ".a",
+            ".aar",
+            ".bc",
+            ".c",
+            ".cc",
+            ".cpp",
+            ".def",
+            ".dylib",
+            ".h",
+            ".jar",
+            ".jslib",
+            ".jspre",
+            ".m",
+            ".mm",
+            ".prx",
+            ".rpl",
+            ".lib",
+            ".wasm",
+            ".so",
+            ".sprx",
+            ".suprx",
+            ".swift",
+            ".winmd",
+            ".xcframework",
+            ".xex",
+            ".xib",
+            ".androidlib",
+            ".bundle",
+            ".framework",
+            ".plugin",
+        };
+
+        internal static bool IsCompilationExtension(string extension) => CompilationAssetExtensions.Contains(extension);
+
         private static bool Relevant(string path)
         {
             string name = Path.GetFileName(path);
             if (name.StartsWith(".env", StringComparison.OrdinalIgnoreCase))
                 return false;
             string extension = Path.GetExtension(path).ToLowerInvariant();
+            if (extension == ".meta")
+            {
+                string owner = path.Substring(0, path.Length - extension.Length);
+                string ownerExtension = Path.GetExtension(owner);
+                return IsCompilationExtension(ownerExtension) || (!ownerExtension.Equals(".meta", StringComparison.OrdinalIgnoreCase) && Relevant(owner));
+            }
             return extension == ".cs"
                 || extension == ".asmdef"
                 || extension == ".asmref"
@@ -178,7 +289,6 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 || extension == ".dll"
                 || extension == ".ruleset"
                 || extension == ".globalconfig"
-                || extension == ".meta"
                 || name == ".editorconfig"
                 || name == "manifest.json"
                 || name == "packages-lock.json"

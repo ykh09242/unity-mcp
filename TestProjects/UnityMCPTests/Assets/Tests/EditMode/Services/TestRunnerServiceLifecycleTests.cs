@@ -625,6 +625,85 @@ namespace MCPForUnityTests.Editor.Services
             await ExpectFailure(_runner.LastRun, "source_freshness_changed");
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task RunDeadlineWinsRegardlessOfSourceCompletionOrder(bool settleFirst)
+        {
+            var original = NativeTestRunControl.FactoryOverride;
+            double clock = 10;
+            var idle = new JObject
+            {
+                ["global_active"] = false,
+                ["registered"] = new JArray(),
+                ["active"] = new JArray(),
+                ["serialized_active"] = new JArray(),
+            };
+            var pending = new TaskCompletionSource<bool>();
+            try
+            {
+                NativeTestRunControl.DisableForTests = false;
+                NativeTestRunControl.FactoryOverride = (id, timeout) => new NativeTestRunControl(id, timeout, () => clock, () => idle, _ => true);
+                _service.SourceAdmissionForTests = (_, _) => pending.Task;
+                string id = TestJobManager.StartJob(
+                    TestMode.EditMode,
+                    new TestFilterOptions { RequireSourceFreshness = true, SourceToken = new string('a', 64) },
+                    runTimeoutMs: 1000
+                );
+                clock += 2;
+                TestJobManager.ControlFor(id).Tick();
+                if (settleFirst)
+                    InvokeJobManager("OnNativeControlEditorUpdate");
+                pending.TrySetResult(true);
+                try
+                {
+                    await _runner.LastRun;
+                }
+                catch (InvalidOperationException) { }
+                InvokeJobManager("OnNativeControlEditorUpdate");
+                Assert.AreEqual("deadline_exceeded", TestJobManager.GetJob(id).CompletionKind);
+            }
+            finally
+            {
+                pending.TrySetResult(false);
+                NativeTestRunControl.FactoryOverride = original;
+            }
+        }
+
+        [Test]
+        public async Task SourceAdmissionUsesJobDeadlineAndNamesTheTimedOutPhase()
+        {
+            int executions = 0;
+            _service.SourceAdmissionForTests = async (_, cancellation) =>
+            {
+                await Task.Delay(5000, cancellation);
+                return true;
+            };
+            SetSchedule(_ =>
+            {
+                executions++;
+                return "unexpected";
+            });
+            TestJobManager.StartJob(
+                TestMode.EditMode,
+                new TestFilterOptions { RequireSourceFreshness = true, SourceToken = new string('d', 64) },
+                initTimeoutMs: 200
+            );
+            var run = _runner.LastRun;
+            Assert.AreSame(run, await Task.WhenAny(run, Task.Delay(3000)));
+            try
+            {
+                await run;
+                Assert.Fail("Expected the source scan to hit the initialization deadline.");
+            }
+            catch (TimeoutException error)
+            {
+                StringAssert.Contains("source freshness verification", error.Message);
+                StringAssert.Contains("200ms", error.Message);
+            }
+            Assert.AreEqual(0, executions);
+            Assert.IsFalse(TestRunnerService.HasRetiredRun);
+        }
+
         [Test]
         public async Task ClearingDuringSourceObservationCancelsTheScanWithoutQuarantiningNativeExecution()
         {

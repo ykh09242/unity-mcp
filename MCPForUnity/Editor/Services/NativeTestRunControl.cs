@@ -307,6 +307,9 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        internal double RemainingRunMs =>
+            (double?)State["deadline_uptime"] is double deadline ? Math.Max(0, (deadline - clock()) * 1000) : double.PositiveInfinity;
+
         internal void CheckAdmission()
         {
             Tick();
