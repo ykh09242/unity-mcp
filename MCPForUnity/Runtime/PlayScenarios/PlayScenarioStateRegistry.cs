@@ -216,7 +216,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             new PlayScenarioException(
                 new PlayScenarioFailure
                 {
-                    Code = "state_provider_unavailable",
+                    Code = ScenarioFailureCode.StateProviderUnavailable,
                     Target = id,
                     Expected = "the original live registered state provider",
                     Actual = "missing, destroyed, released or replaced",
@@ -273,7 +273,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     throw new PlayScenarioException(
                         new PlayScenarioFailure
                         {
-                            Code = "state_provider_error",
+                            Code = ScenarioFailureCode.StateProviderError,
                             Target = _id,
                             Message = PlayScenarioEngine.Bounded("State provider read failed: " + error.GetType().Name + ": " + error.Message, 4096),
                         }
@@ -285,7 +285,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     throw new PlayScenarioException(
                         new PlayScenarioFailure
                         {
-                            Code = "state_provider_error",
+                            Code = ScenarioFailureCode.StateProviderError,
                             Target = _id,
                             Expected = "a valid bounded boolean, integer, finite number or string",
                             Actual = "invalid scalar",

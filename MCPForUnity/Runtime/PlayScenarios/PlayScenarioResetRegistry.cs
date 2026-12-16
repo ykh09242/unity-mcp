@@ -85,7 +85,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             new PlayScenarioException(
                 new PlayScenarioFailure
                 {
-                    Code = "reset_participant_unavailable",
+                    Code = ScenarioFailureCode.ResetParticipantUnavailable,
                     Target = id,
                     Expected = "the original live registered reset participant",
                     Actual = "missing, destroyed, released or replaced",

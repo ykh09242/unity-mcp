@@ -43,7 +43,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     throw new PlayScenarioException(
                         new PlayScenarioFailure
                         {
-                            Code = "target_ambiguous",
+                            Code = ScenarioFailureCode.TargetAmbiguous,
                             Target = identifier,
                             Expected = "one unique ID in the active scene",
                             Actual = "at least two matching markers, including inactive objects",

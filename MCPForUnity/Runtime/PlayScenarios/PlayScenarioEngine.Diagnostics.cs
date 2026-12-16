@@ -40,7 +40,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     var snapshot = _resetSnapshot;
                     if (snapshot == null)
                         throw new PlayScenarioException(
-                            Failure("reset_participant_unavailable", "A started reset cannot be resumed or replayed after losing its snapshot.")
+                            Failure(ScenarioFailureCode.ResetParticipantUnavailable, "A started reset cannot be resumed or replayed after losing its snapshot.")
                         );
                     bool ContinueDispatch() => Running && ReferenceEquals(_resetSnapshot, snapshot);
                     if (firstPoll)
@@ -71,7 +71,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
             var queryHost = _host as IPlayScenarioQueryHost;
             if (queryHost == null && State.Scenario.QueryBudget?.Enabled == true)
-                throw new PlayScenarioException(Failure("capability_unavailable", "Enabled query budgets require a host with actual query instrumentation."));
+                throw new PlayScenarioException(
+                    Failure(ScenarioFailureCode.CapabilityUnavailable, "Enabled query budgets require a host with actual query instrumentation.")
+                );
             PlayScenarioQueryCounts before = queryHost?.CaptureQueryCounts() ?? default;
             try
             {
@@ -112,7 +114,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 throw new PlayScenarioException(
                     new PlayScenarioFailure
                     {
-                        Code = "state_provider_unavailable",
+                        Code = ScenarioFailureCode.StateProviderUnavailable,
                         Target = step.StateId,
                         Message = "A started state probe cannot resume after losing its snapshot.",
                     }
@@ -129,7 +131,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     detail,
                     new PlayScenarioFailure
                     {
-                        Code = "condition_unmet",
+                        Code = ScenarioFailureCode.ConditionUnmet,
                         Target = step.StateId,
                         Expected = Bounded(expected, 2048),
                         Actual = providerMissing ? "provider not registered" : "value not ready",
@@ -147,7 +149,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     ? null
                     : new PlayScenarioFailure
                     {
-                        Code = "condition_unmet",
+                        Code = ScenarioFailureCode.ConditionUnmet,
                         Target = step.StateId,
                         Expected = Bounded(expected, 2048),
                         Actual = Bounded(actualText, 2048),
@@ -181,7 +183,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             _queryBudgetExceeded = true;
             var failure = new PlayScenarioFailure
             {
-                Code = "query_budget_exceeded",
+                Code = ScenarioFailureCode.QueryBudgetExceeded,
                 Expected = "target_searches <= " + budget.MaxTargetSearches + "; hierarchy_visits <= " + budget.MaxHierarchyVisits,
                 Actual = "target_searches=" + State.QueryCounts.TargetSearches + "; hierarchy_visits=" + State.QueryCounts.HierarchyVisits,
                 Message = "Scenario evaluation exceeded its configured query budget.",

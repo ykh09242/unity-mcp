@@ -162,7 +162,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         "Cleanup exceeded its wall-clock timeout.",
                         now,
                         true,
-                        Failure("cleanup_timeout", "Cleanup exceeded its wall-clock timeout.")
+                        Failure(ScenarioFailureCode.CleanupTimeout, "Cleanup exceeded its wall-clock timeout.")
                     );
                     return;
                 }
@@ -171,7 +171,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                         "timed_out",
                         "Run exceeded its wall-clock timeout during cleanup.",
                         now,
-                        Failure("run_timeout", "Run exceeded its wall-clock timeout during cleanup.")
+                        Failure(ScenarioFailureCode.RunTimeout, "Run exceeded its wall-clock timeout during cleanup.")
                     );
             }
             else if (now >= State.DeadlineUnixMs)
@@ -180,7 +180,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 string error = starting
                     ? "Play Mode startup exceeded the run wall-clock timeout before any scenario step executed."
                     : "Run exceeded its wall-clock timeout.";
-                RequestOutcome("timed_out", error, now, Failure(starting ? "play_start_timeout" : "run_timeout", error));
+                RequestOutcome("timed_out", error, now, Failure(starting ? ScenarioFailureCode.PlayStartTimeout : ScenarioFailureCode.RunTimeout, error));
                 return;
             }
             if (!Running || State.Phase == "starting")
@@ -200,9 +200,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 string error = "Step timed out: " + result.Name + ". Last observation: " + result.Detail;
                 if (State.Phase == "cleaning")
-                    CleanupFailure(error, now, false, _observationFailure ?? Failure("step_timeout", error), true);
+                    CleanupFailure(error, now, false, _observationFailure ?? Failure(ScenarioFailureCode.StepTimeout, error), true);
                 else
-                    RequestOutcome("timed_out", error, now, _observationFailure ?? Failure("step_timeout", error));
+                    RequestOutcome("timed_out", error, now, _observationFailure ?? Failure(ScenarioFailureCode.StepTimeout, error));
                 return;
             }
             if (_stepReady)
@@ -290,9 +290,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 if (!Running || State.Cursor != cursor || State.Phase != phase)
                     return;
                 if (State.Phase == "cleaning")
-                    CleanupFailure(error, now, false, (exception as PlayScenarioException)?.Failure ?? Failure("action_exception", error));
+                    CleanupFailure(error, now, false, (exception as PlayScenarioException)?.Failure ?? Failure(ScenarioFailureCode.ActionException, error));
                 else
-                    RequestOutcome("failed", error, now, (exception as PlayScenarioException)?.Failure ?? Failure("action_exception", error));
+                    RequestOutcome("failed", error, now, (exception as PlayScenarioException)?.Failure ?? Failure(ScenarioFailureCode.ActionException, error));
             }
         }
 
@@ -301,11 +301,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (!_stepObserver.Complete(now))
                 return;
             string error = result.Performance?.Passed == false ? result.Performance.Error : null;
-            string code = "performance_budget_failed";
+            string code = ScenarioFailureCode.PerformanceBudgetFailed;
             if (error == null && result.Screenshot != null && result.Screenshot.Status != "captured")
             {
                 error = error ?? result.Screenshot.Error ?? "Screenshot checkpoint was unavailable.";
-                code = "screenshot_checkpoint_failed";
+                code = ScenarioFailureCode.ScreenshotCheckpointFailed;
             }
             if (error != null)
             {
@@ -353,26 +353,26 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 "cancelled",
                 "Cancelled by caller. Play Mode and any in-flight scene operation are unchanged.",
                 now,
-                Failure("cancelled", "Cancelled by caller.")
+                Failure(ScenarioFailureCode.Cancelled, "Cancelled by caller.")
             );
 
         public void RequestFailure(string reason, long now)
         {
             if (Running && State.Phase == "cleaning")
             {
-                AddCleanupFailure(Failure("unexpected_log", reason));
+                AddCleanupFailure(Failure(ScenarioFailureCode.UnexpectedLog, reason));
                 AppendCleanupError(reason);
                 if (State.PendingStatus == null)
                 {
                     State.PendingStatus = "failed";
                     State.PendingError = Bounded(reason, 4096);
-                    State.Failure = Attribute(Failure("unexpected_log", reason));
+                    State.Failure = Attribute(Failure(ScenarioFailureCode.UnexpectedLog, reason));
                 }
                 CaptureFailure(now);
                 Revision++;
                 return;
             }
-            RequestOutcome("failed", reason, now, Failure("unexpected_log", reason));
+            RequestOutcome("failed", reason, now, Failure(ScenarioFailureCode.UnexpectedLog, reason));
         }
 
         /// <summary>Consumes final-evaluation logs before a terminal report is published.</summary>
@@ -383,7 +383,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             else if (State.Status == "succeeded")
             {
                 State.Error = Bounded(reason, 4096);
-                State.Failure = Attribute(Failure("unexpected_log", reason));
+                State.Failure = Attribute(Failure(ScenarioFailureCode.UnexpectedLog, reason));
                 CaptureFailure(now);
                 State.Status = "failed";
                 State.FinishedUnixMs = now;
@@ -398,7 +398,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             if (!Running)
                 return;
-            State.Failure = State.Failure ?? Attribute(Failure("interrupted", reason));
+            State.Failure = State.Failure ?? Attribute(Failure(ScenarioFailureCode.Interrupted, reason));
             State.PendingStatus = State.PendingStatus ?? "failed";
             State.PendingError = State.PendingError ?? Bounded(reason, 4096);
             if (_resetCallbackActive)
@@ -416,7 +416,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 )
             )
             {
-                AddCleanupFailure(Failure("interrupted", "Cleanup unavailable after interruption; effects were not replayed."));
+                AddCleanupFailure(Failure(ScenarioFailureCode.Interrupted, "Cleanup unavailable after interruption; effects were not replayed."));
                 AppendCleanupError("Cleanup unavailable after interruption; effects were not replayed.");
             }
             VerifyResources(now, "Resource verification unavailable after interruption.");
@@ -428,7 +428,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (!Running || State.PendingStatus != null)
                 return;
             // Releasing devices can synchronously cancel or interrupt through input callbacks.
-            State.Failure = State.Failure ?? Attribute(failure ?? Failure("action_exception", error));
+            State.Failure = State.Failure ?? Attribute(failure ?? Failure(ScenarioFailureCode.ActionException, error));
             State.PendingStatus = status;
             State.PendingError = Bounded(error, 4096);
             Timeline(now, "outcome_requested", status + ": " + State.PendingError);
@@ -508,7 +508,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private void CleanupFailure(string error, long now, bool all, PlayScenarioFailure failure = null, bool timedOut = false)
         {
-            failure = Attribute(failure ?? Failure("action_exception", error));
+            failure = Attribute(failure ?? Failure(ScenarioFailureCode.ActionException, error));
             AddCleanupFailure(failure);
             AppendCleanupError(error);
             if (State.PendingStatus == null)
@@ -560,7 +560,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         private void RecordInputReleaseFailure(Exception error)
         {
             string message = Bounded("Input release failed: " + error.GetType().Name + ": " + error.Message, 4096);
-            var failure = Failure("action_exception", message);
+            var failure = Failure(ScenarioFailureCode.ActionException, message);
             State.RunnerResourcesReleased = false;
             AddCleanupFailure(failure);
             AppendCleanupError(message);
@@ -651,7 +651,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private PlayScenarioFailure Attribute(PlayScenarioFailure failure)
         {
-            if (failure.Code == "play_start_timeout")
+            if (failure.Code == ScenarioFailureCode.PlayStartTimeout)
                 return new PlayScenarioFailure
                 {
                     Code = failure.Code,
@@ -665,14 +665,16 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 result = State.Steps[State.Cursor - 1];
             else if (result != null && result.Iteration != ActiveIteration)
                 result = State.Steps.LastOrDefault(entry => entry.Iteration == ActiveIteration);
-            bool resourceFailure = failure.Code == "resource_assertion_failed" || failure.Code == "resource_measurement_failed";
+            bool resourceFailure = failure.Code == ScenarioFailureCode.ResourceAssertionFailed || failure.Code == ScenarioFailureCode.ResourceMeasurementFailed;
             PlayScenarioStep step = result == null || resourceFailure ? null : DefinitionStep(result);
-            bool fallbackCondition = failure.Code == "step_timeout" || failure.Code == "action_exception";
+            bool fallbackCondition = failure.Code == ScenarioFailureCode.StepTimeout || failure.Code == ScenarioFailureCode.ActionException;
             string expected =
                 fallbackCondition && step != null
                     ? (step.Action == "load_scene" || step.Action == "wait_scene" ? step.Scene + " loaded and active" : step.Action + " completed successfully")
                     : null;
-            string actual = fallbackCondition ? (failure.Code == "action_exception" ? failure.Message : result?.Detail ?? failure.Message) : null;
+            string actual = fallbackCondition
+                ? (failure.Code == ScenarioFailureCode.ActionException ? failure.Message : result?.Detail ?? failure.Message)
+                : null;
             return new PlayScenarioFailure
             {
                 Code = Bounded(failure.Code, 64),
@@ -719,7 +721,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     }
                 );
                 _resourceBaseline = null;
-                RequestOutcome("failed", message, now, Failure("resource_measurement_failed", message));
+                RequestOutcome("failed", message, now, Failure(ScenarioFailureCode.ResourceMeasurementFailed, message));
                 return false;
             }
         }
@@ -815,7 +817,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return;
             var failure = new PlayScenarioFailure
             {
-                Code = check.NewScriptableObjects.HasValue ? "resource_assertion_failed" : "resource_measurement_failed",
+                Code = check.NewScriptableObjects.HasValue ? ScenarioFailureCode.ResourceAssertionFailed : ScenarioFailureCode.ResourceMeasurementFailed,
                 Stage = "cleanup",
                 Iteration = check.Iteration,
                 Message = check.Error,

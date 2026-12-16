@@ -63,7 +63,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             run.Status = "cancelled";
             run.Phase = "finished";
             run.Error = "Cancelled by caller before scenario execution.";
-            run.Failure = new PlayScenarioFailure { Code = "cancelled", Message = run.Error };
+            run.Failure = new PlayScenarioFailure { Code = ScenarioFailureCode.Cancelled, Message = run.Error };
             run.FinishedUnixMs = now;
             run.RunnerResourcesReleased = true;
             foreach (PlayScenarioStepResult step in run.Steps)

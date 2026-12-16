@@ -90,7 +90,7 @@ namespace MCPForUnity.Runtime.PlayScenarios.UIToolkit
                 return Pending("Waiting for the selected UIDocument root to attach to a panel.");
             VisualElement element = elementPath != null ? ResolvePath(root, elementPath, ref counts) : ResolveUniqueName(root, elementName, ref counts);
             if (element == null)
-                return Pending("Waiting for the selected visual element in the current document root.", "target_missing");
+                return Pending("Waiting for the selected visual element in the current document root.", ScenarioFailureCode.TargetMissing);
             if (elementName != null && element.name != elementName)
                 throw new ArgumentException("element_name does not match the element_path guard.");
             if (!(element is Button button))
@@ -192,7 +192,7 @@ namespace MCPForUnity.Runtime.PlayScenarios.UIToolkit
             return match;
         }
 
-        private static PlayScenarioObservation Pending(string detail, string code = "input_blocked") =>
+        private static PlayScenarioObservation Pending(string detail, string code = ScenarioFailureCode.InputBlocked) =>
             new PlayScenarioObservation(
                 false,
                 detail,
@@ -208,7 +208,7 @@ namespace MCPForUnity.Runtime.PlayScenarios.UIToolkit
             new PlayScenarioException(
                 new PlayScenarioFailure
                 {
-                    Code = "capability_unavailable",
+                    Code = ScenarioFailureCode.CapabilityUnavailable,
                     Message = message,
                     Expected = "direct UI Toolkit Button submit activation",
                     Actual = "unsupported backend or control",
@@ -216,6 +216,6 @@ namespace MCPForUnity.Runtime.PlayScenarios.UIToolkit
             );
 
         private static PlayScenarioException Ambiguous(string message) =>
-            new PlayScenarioException(new PlayScenarioFailure { Code = "target_ambiguous", Message = message });
+            new PlayScenarioException(new PlayScenarioFailure { Code = ScenarioFailureCode.TargetAmbiguous, Message = message });
     }
 }

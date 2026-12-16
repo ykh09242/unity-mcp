@@ -187,7 +187,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 throw new PlayScenarioException(
                     new PlayScenarioFailure
                     {
-                        Code = "target_ambiguous",
+                        Code = ScenarioFailureCode.TargetAmbiguous,
                         Target = step.Target,
                         Expected = "1",
                         Actual = matches.Count.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -211,7 +211,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     counts,
                     new PlayScenarioFailure
                     {
-                        Code = matches.Count == 0 ? "target_missing" : "condition_unmet",
+                        Code = matches.Count == 0 ? ScenarioFailureCode.TargetMissing : ScenarioFailureCode.ConditionUnmet,
                         Target = step.TargetId ?? step.Target,
                         Expected = expectedCount.ToString(System.Globalization.CultureInfo.InvariantCulture),
                         Actual = matches.Count.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -225,7 +225,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return Pending(
                     step,
                     counts + " Waiting for every match to be " + (expectedActive ? "active." : "inactive."),
-                    "condition_unmet",
+                    ScenarioFailureCode.ConditionUnmet,
                     expectedActive ? "all active" : "all inactive",
                     matches.ActiveCount + " active of " + matches.Count
                 );
@@ -233,7 +233,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return new PlayScenarioObservation(true, counts + " Every match has the required active state.");
             Component component = matches.Target.GetComponent(componentType);
             if (component == null)
-                return Pending(step, counts + " Waiting for component " + step.Component + ".", "condition_unmet", step.Component, "absent");
+                return Pending(step, counts + " Waiting for component " + step.Component + ".", ScenarioFailureCode.ConditionUnmet, step.Component, "absent");
             if (step.Property == null)
                 return new PlayScenarioObservation(true, counts + " Required component exists.");
             bool equal = ReadScalar(component, step.Property, out JToken actual);
@@ -242,7 +242,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             string detail = PlayScenarioEngine.Bounded(counts + propertyDetail, 2048);
             return equal
                 ? new PlayScenarioObservation(true, detail)
-                : Pending(step, detail, "property_mismatch", expectation, actual.ToString(Formatting.None));
+                : Pending(step, detail, ScenarioFailureCode.PropertyMismatch, expectation, actual.ToString(Formatting.None));
         }
 
         private static PlayScenarioObservation Pending(PlayScenarioStep step, string detail, string code, string expected, string actual) =>

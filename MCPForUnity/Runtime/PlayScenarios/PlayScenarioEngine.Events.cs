@@ -184,14 +184,18 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 if (firstPoll)
                     pendingEventMark = step.EventMark;
                 else if (pendingEventMark != step.EventMark)
-                    throw EventFailure("event_history_unavailable", step.EventId, "A started fence lost its transient ownership state.");
+                    throw EventFailure(ScenarioFailureCode.EventHistoryUnavailable, step.EventId, "A started fence lost its transient ownership state.");
                 if (!firstPoll && eventMarks.ContainsKey(step.EventMark))
-                    throw EventFailure("event_history_unavailable", step.EventId, "An event fence cannot be replayed after partial completion.");
+                    throw EventFailure(
+                        ScenarioFailureCode.EventHistoryUnavailable,
+                        step.EventId,
+                        "An event fence cannot be replayed after partial completion."
+                    );
                 PlayScenarioEventRegistry.Binding binding = PlayScenarioEventRegistry.Bind(step.EventId);
                 if (binding == null)
                     return EventWaiting(step.EventId, "Waiting for an explicitly registered event stream.");
                 if (eventMarks.Count >= 16 || eventMarks.ContainsKey(step.EventMark))
-                    throw EventFailure("event_history_unavailable", step.EventId, "Event fence capacity or identity is invalid.");
+                    throw EventFailure(ScenarioFailureCode.EventHistoryUnavailable, step.EventId, "Event fence capacity or identity is invalid.");
                 PlayScenarioEventRegistry.Page mark = binding.Capture();
                 eventMarks.Add(step.EventMark, new EventFence(binding, mark.Head));
                 // Every distinct consumed generation must correspond to one of at most sixteen marks.
@@ -204,7 +208,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 if (!eventMarks.TryGetValue(step.EventSince, out eventFence))
                     throw EventFailure(
-                        "event_history_unavailable",
+                        ScenarioFailureCode.EventHistoryUnavailable,
                         step.EventSince,
                         "The original stage's transient event fence is unavailable; it cannot be reconstructed or replayed."
                     );
@@ -215,13 +219,13 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 eventPositions = step.EventOrder == null ? null : new List<long>(16);
             }
             if (eventFence == null)
-                throw EventFailure("event_history_unavailable", step.EventSince, "A started event wait lost its transient accumulator.");
+                throw EventFailure(ScenarioFailureCode.EventHistoryUnavailable, step.EventSince, "A started event wait lost its transient accumulator.");
             PlayScenarioEventRegistry.Page page = eventFence.Binding.Read(eventScanned);
             if (page.Overflow)
             {
                 result.EventEvidence = Proof(page, eventSince, eventConsumed[page.Generation], eventMatches, eventFirst, eventLast, eventPositions);
                 throw EventFailure(
-                    "event_journal_overflow",
+                    ScenarioFailureCode.EventJournalOverflow,
                     step.EventSince,
                     "An unobserved sequence gap invalidates the event proof; oldest="
                         + page.Floor
@@ -264,7 +268,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 message,
                 new PlayScenarioFailure
                 {
-                    Code = "condition_unmet",
+                    Code = ScenarioFailureCode.ConditionUnmet,
                     Target = target,
                     Expected = "the authored bounded event evidence",
                     Actual = message,

@@ -196,7 +196,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     ? null
                     : new PlayScenarioFailure
                     {
-                        Code = "condition_unmet",
+                        Code = ScenarioFailureCode.ConditionUnmet,
                         Expected = expectedPath + "; loaded=true; active=true",
                         Actual = scene.IsValid() ? scene.path + "; loaded=" + (scene.isLoaded ? "true" : "false") + "; active=true" : "no valid active scene",
                         Message = detail,
@@ -233,7 +233,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             new PlayScenarioException(
                 new PlayScenarioFailure
                 {
-                    Code = "capability_unavailable",
+                    Code = ScenarioFailureCode.CapabilityUnavailable,
                     Target = step.TargetId ?? step.Target,
                     Expected = (step.ClickMode ?? "direct") + " uGUI click backend",
                     Actual = "unavailable",
@@ -277,7 +277,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     detail,
                     new PlayScenarioFailure
                     {
-                        Code = "input_blocked",
+                        Code = ScenarioFailureCode.InputBlocked,
                         Target = step.TargetId ?? step.Target,
                         Expected = step.ClickMode == "raycast" ? "eligible first uGUI raycast hit at target center" : "ready direct uGUI click handler",
                         Actual = detail,

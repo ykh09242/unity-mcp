@@ -399,6 +399,62 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.That(suites.GetReport(harness.Runner.State.Report.SuiteId).FinishedUnixMs, Is.EqualTo(childFinished));
         }
 
+        [TestCase("target_missing")]
+        [TestCase("target_ambiguous")]
+        [TestCase("condition_unmet")]
+        [TestCase("property_mismatch")]
+        [TestCase("input_blocked")]
+        [TestCase("capability_unavailable")]
+        [TestCase("action_exception")]
+        [TestCase("step_timeout")]
+        [TestCase("run_timeout")]
+        [TestCase("play_start_timeout")]
+        [TestCase("unexpected_log")]
+        [TestCase("cancelled")]
+        [TestCase("interrupted")]
+        [TestCase("cleanup_timeout")]
+        [TestCase("resource_assertion_failed")]
+        [TestCase("resource_measurement_failed")]
+        [TestCase("query_budget_exceeded")]
+        [TestCase("reset_participant_unavailable")]
+        [TestCase("state_provider_unavailable")]
+        [TestCase("state_provider_error")]
+        [TestCase("performance_budget_failed")]
+        [TestCase("screenshot_checkpoint_failed")]
+        [TestCase("event_stream_unavailable")]
+        [TestCase("event_sequence_exhausted")]
+        [TestCase("event_history_unavailable")]
+        [TestCase("event_journal_overflow")]
+        [TestCase("input_lease_expired")]
+        public void EngineFailuresDoNotInterruptContinueSuites(string code)
+        {
+            var harness = new Harness(Suite("continue"));
+            harness.Runner.Tick(1001, true);
+            harness.Complete("failed", "original failure");
+            harness.Snapshot["failure"] = JObject.FromObject(
+                new PlayScenarioFailure { Code = code, Stage = code == "play_start_timeout" ? "starting" : "main" }
+            );
+            var run = harness.Snapshot.ToObject<PlayScenarioRun>();
+            var image = scenarios.SaveFailureScreenshot(run.JobId, new byte[] { 1, 2, 3 });
+            run.FailureDiagnostics = new PlayScenarioFailureDiagnostics { ScreenshotPath = image };
+            scenarios.SaveReport(run);
+            harness.Snapshot = JObject.FromObject(run);
+            harness.Runner.Tick(1002, true);
+            harness.Runner.Tick(1003, true);
+            Assert.AreEqual(2, harness.Starts);
+            harness.Complete("succeeded", null, 1004);
+            harness.Runner.Tick(1005, true);
+            var report = harness.Runner.State.Report;
+            suites.SaveReport(report);
+            var saved = new PlayScenarioStore(root).Suites.GetReport(report.SuiteId);
+            Assert.AreEqual("failed", saved.Status);
+            var child = saved.Scenarios[0].Report.ToObject<PlayScenarioRun>();
+            Assert.AreEqual(code, child.Failure.Code);
+            Assert.AreEqual(image, child.FailureDiagnostics.ScreenshotPath);
+            Assert.AreEqual("succeeded", saved.Scenarios[1].Status);
+            CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(root, image)));
+        }
+
         [Test]
         public void LaterCancellationCannotMaskAnEarlierContinuedFailure()
         {

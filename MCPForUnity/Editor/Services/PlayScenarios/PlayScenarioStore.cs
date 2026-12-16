@@ -978,30 +978,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private static void ValidateFailure(JObject failure, int repeats)
         {
-            State(
-                (string)failure["code"],
-                "target_missing",
-                "target_ambiguous",
-                "condition_unmet",
-                "property_mismatch",
-                "input_blocked",
-                "capability_unavailable",
-                "action_exception",
-                "step_timeout",
-                "run_timeout",
-                "play_start_timeout",
-                "unexpected_log",
-                "cancelled",
-                "interrupted",
-                "cleanup_timeout",
-                "resource_assertion_failed",
-                "resource_measurement_failed",
-                "query_budget_exceeded",
-                "reset_participant_unavailable",
-                "state_provider_unavailable",
-                "state_provider_error"
-            );
-            if ((string)failure["code"] == "play_start_timeout")
+            if (!ScenarioFailureCode.IsKnown((string)failure["code"]))
+                throw new ArgumentException("Invalid report failure code.");
+            if ((string)failure["code"] == ScenarioFailureCode.PlayStartTimeout)
             {
                 if ((string)failure["stage"] != "starting" || failure["iteration"].Type != JTokenType.Null || failure["step_index"].Type != JTokenType.Null)
                     throw new ArgumentException("A Play Mode startup timeout cannot identify an executed iteration or step.");

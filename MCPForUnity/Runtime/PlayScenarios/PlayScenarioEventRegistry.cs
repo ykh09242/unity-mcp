@@ -121,7 +121,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     Code = code,
                     Target = id,
                     Message =
-                        code == "event_sequence_exhausted"
+                        code == ScenarioFailureCode.EventSequenceExhausted
                             ? "Event sequence is exhausted; register a fresh owned stream."
                             : "The original owned event stream is missing, released, destroyed or replaced.",
                 }
@@ -130,9 +130,9 @@ namespace MCPForUnity.Runtime.PlayScenarios
         private static void Require(Entry entry)
         {
             if (!Entries.TryGetValue(entry.Id, out Entry current) || !ReferenceEquals(current, entry) || !Live(entry))
-                throw Failure("event_stream_unavailable", entry.Id);
+                throw Failure(ScenarioFailureCode.EventStreamUnavailable, entry.Id);
             if (entry.Exhausted)
-                throw Failure("event_sequence_exhausted", entry.Id);
+                throw Failure(ScenarioFailureCode.EventSequenceExhausted, entry.Id);
         }
 
         internal static Binding Bind(string id)
@@ -158,7 +158,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 if (entry.Sequence == long.MaxValue)
                 {
                     entry.Exhausted = true;
-                    throw Failure("event_sequence_exhausted", entry.Id);
+                    throw Failure(ScenarioFailureCode.EventSequenceExhausted, entry.Id);
                 }
                 long sequence = ++entry.Sequence;
                 entry.Records[(int)((sequence - 1) % RecordLimit)] = new Record(sequence, name);
@@ -174,7 +174,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             {
                 Require(entry);
                 if (since < 0 || since > entry.Sequence)
-                    throw Failure("event_history_unavailable", entry.Id);
+                    throw Failure(ScenarioFailureCode.EventHistoryUnavailable, entry.Id);
                 var page = new Page
                 {
                     Generation = entry.Generation,

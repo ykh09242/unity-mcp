@@ -154,7 +154,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             PrepareCondition(step);
             Scene active = step.Scene == null ? SceneManager.GetActiveScene() : sceneScope.Resolve(step.Scene, firstPoll);
             if (step.Scene != null && (!active.IsValid() || !active.isLoaded))
-                return Pending(step, "Waiting for the selected scene to be loaded.", "condition_unmet");
+                return Pending(step, "Waiting for the selected scene to be loaded.", ScenarioFailureCode.ConditionUnmet);
             int inspected = 0;
             int matched = 0,
                 activeCount = 0;
@@ -202,7 +202,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                             throw new PlayScenarioException(
                                 new PlayScenarioFailure
                                 {
-                                    Code = "target_ambiguous",
+                                    Code = ScenarioFailureCode.TargetAmbiguous,
                                     Target = step.TargetId ?? step.Target,
                                     Message = "Target is ambiguous in the active Player scene, including inactive objects.",
                                 }
@@ -226,14 +226,14 @@ namespace MCPForUnity.Runtime.PlayScenarios
             int expected = step.Count ?? 1;
             string detail = "Exact Player matches: " + matched + "; expected: " + expected + "; active matches: " + activeCount + ".";
             if (matched != expected)
-                return Pending(step, detail, matched == 0 ? "target_missing" : "condition_unmet");
+                return Pending(step, detail, matched == 0 ? ScenarioFailureCode.TargetMissing : ScenarioFailureCode.ConditionUnmet);
             if (expected == 0)
                 return new PlayScenarioObservation(true, detail);
             bool expectedActive = step.Active ?? true;
             if (expectedActive ? activeCount != matched : activeCount != 0)
-                return Pending(step, detail + " Waiting for active state.", "condition_unmet");
+                return Pending(step, detail + " Waiting for active state.", ScenarioFailureCode.ConditionUnmet);
             if (step.Component != null && target.GetComponent(componentType) == null)
-                return Pending(step, detail + " Waiting for component " + step.Component + ".", "condition_unmet");
+                return Pending(step, detail + " Waiting for component " + step.Component + ".", ScenarioFailureCode.ConditionUnmet);
             if (step.Action == "wait_object")
                 return new PlayScenarioObservation(true, detail);
             if (step.Action == "wait_ui_focus")
@@ -245,7 +245,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 if (!(PlayScenarioPlayerInput.Backend is IUguiScenarioRaycastClickBackend raycast))
                     throw new InvalidOperationException("Runtime raycast backend is unavailable.");
                 if (!raycast.TryRaycastClick(target, out _, out string clickDetail))
-                    return Pending(step, clickDetail, "input_blocked", "eligible first uGUI raycast hit at target center");
+                    return Pending(step, clickDetail, ScenarioFailureCode.InputBlocked, "eligible first uGUI raycast hit at target center");
                 return new PlayScenarioObservation(true, clickDetail);
             }
             if (!(PlayScenarioPlayerInput.Backend is IUguiScenarioClickBackend click))

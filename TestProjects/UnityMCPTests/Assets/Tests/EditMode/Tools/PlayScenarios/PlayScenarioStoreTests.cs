@@ -131,6 +131,66 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             CollectionAssert.AreEqual(new[] { "menu-start" }, store.List());
         }
 
+        [TestCase("target_missing")]
+        [TestCase("target_ambiguous")]
+        [TestCase("condition_unmet")]
+        [TestCase("property_mismatch")]
+        [TestCase("input_blocked")]
+        [TestCase("capability_unavailable")]
+        [TestCase("action_exception")]
+        [TestCase("step_timeout")]
+        [TestCase("run_timeout")]
+        [TestCase("play_start_timeout")]
+        [TestCase("unexpected_log")]
+        [TestCase("cancelled")]
+        [TestCase("interrupted")]
+        [TestCase("cleanup_timeout")]
+        [TestCase("resource_assertion_failed")]
+        [TestCase("resource_measurement_failed")]
+        [TestCase("query_budget_exceeded")]
+        [TestCase("reset_participant_unavailable")]
+        [TestCase("state_provider_unavailable")]
+        [TestCase("state_provider_error")]
+        [TestCase("performance_budget_failed")]
+        [TestCase("screenshot_checkpoint_failed")]
+        [TestCase("event_stream_unavailable")]
+        [TestCase("event_sequence_exhausted")]
+        [TestCase("event_history_unavailable")]
+        [TestCase("event_journal_overflow")]
+        [TestCase("input_lease_expired")]
+        public void FailureEvidenceSurvivesNextSaveAndReopen(string code)
+        {
+            var definition = PlayScenarioDefinition.Parse(
+                JObject.Parse(
+                    "{'name':'capture','steps':[{'name':'load','action':'load_scene','scene':'Assets/Menu.unity','screenshot':{'name':'menu','width':1,'height':1}}]}"
+                )
+            );
+            var run = PlayScenarioEngine.Create(definition, Guid.NewGuid().ToString("N"), 1, 30, 1000);
+            var step = run.Steps[0];
+            step.Status = "failed";
+            step.Screenshot = new PlayScenarioScreenshotResult
+            {
+                Name = "menu",
+                Status = "captured",
+                RequestedWidth = 1,
+                RequestedHeight = 1,
+                Width = 1,
+                Height = 1,
+                Sha256 = PlayScenarioReportHistory.Digest(new byte[] { 1 }, 1),
+            };
+            step.Screenshot.Path = store.SaveCheckpointScreenshot(run.JobId, step, new byte[] { 1 });
+            run.Failure = new PlayScenarioFailure { Code = code, Stage = code == "play_start_timeout" ? "starting" : "main" };
+            run.CleanupFailures.Add(new PlayScenarioFailure { Code = code, Stage = code == "play_start_timeout" ? "starting" : "cleanup" });
+            store.SaveReport(run);
+            store.SaveReport(Run(Guid.NewGuid().ToString("N")));
+            var restored = new PlayScenarioStore(root).GetReport(run.JobId);
+            Assert.AreEqual(code, restored.Failure.Code);
+            Assert.AreEqual(code, restored.CleanupFailures.Single().Code);
+            CollectionAssert.AreEqual(new byte[] { 1 }, File.ReadAllBytes(Path.Combine(Reports, step.Screenshot.Path)));
+            run.Failure.Code = "unsupported";
+            Assert.Throws<ArgumentException>(() => store.SaveReport(run));
+        }
+
         [Test]
         public void ReportsRoundTripRetainTwentyAndRejectUnboundedPayloads()
         {

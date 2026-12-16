@@ -25,6 +25,67 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         public int MaxHandles;
     }
 
+    internal static class ScenarioFailureCode
+    {
+        internal const string TargetMissing = "target_missing";
+        internal const string TargetAmbiguous = "target_ambiguous";
+        internal const string ConditionUnmet = "condition_unmet";
+        internal const string PropertyMismatch = "property_mismatch";
+        internal const string InputBlocked = "input_blocked";
+        internal const string CapabilityUnavailable = "capability_unavailable";
+        internal const string ActionException = "action_exception";
+        internal const string StepTimeout = "step_timeout";
+        internal const string RunTimeout = "run_timeout";
+        internal const string PlayStartTimeout = "play_start_timeout";
+        internal const string UnexpectedLog = "unexpected_log";
+        internal const string Cancelled = "cancelled";
+        internal const string Interrupted = "interrupted";
+        internal const string CleanupTimeout = "cleanup_timeout";
+        internal const string ResourceAssertionFailed = "resource_assertion_failed";
+        internal const string ResourceMeasurementFailed = "resource_measurement_failed";
+        internal const string QueryBudgetExceeded = "query_budget_exceeded";
+        internal const string ResetParticipantUnavailable = "reset_participant_unavailable";
+        internal const string StateProviderUnavailable = "state_provider_unavailable";
+        internal const string StateProviderError = "state_provider_error";
+        internal const string PerformanceBudgetFailed = "performance_budget_failed";
+        internal const string ScreenshotCheckpointFailed = "screenshot_checkpoint_failed";
+        internal const string EventStreamUnavailable = "event_stream_unavailable";
+        internal const string EventSequenceExhausted = "event_sequence_exhausted";
+        internal const string EventHistoryUnavailable = "event_history_unavailable";
+        internal const string EventJournalOverflow = "event_journal_overflow";
+        internal const string InputLeaseExpired = "input_lease_expired";
+
+        internal static bool IsKnown(string code) =>
+            code
+                is TargetMissing
+                    or TargetAmbiguous
+                    or ConditionUnmet
+                    or PropertyMismatch
+                    or InputBlocked
+                    or CapabilityUnavailable
+                    or ActionException
+                    or StepTimeout
+                    or RunTimeout
+                    or PlayStartTimeout
+                    or UnexpectedLog
+                    or Cancelled
+                    or Interrupted
+                    or CleanupTimeout
+                    or ResourceAssertionFailed
+                    or ResourceMeasurementFailed
+                    or QueryBudgetExceeded
+                    or ResetParticipantUnavailable
+                    or StateProviderUnavailable
+                    or StateProviderError
+                    or PerformanceBudgetFailed
+                    or ScreenshotCheckpointFailed
+                    or EventStreamUnavailable
+                    or EventSequenceExhausted
+                    or EventHistoryUnavailable
+                    or EventJournalOverflow
+                    or InputLeaseExpired;
+    }
+
     public sealed class PlayScenarioFailure
     {
         [JsonProperty("code")]

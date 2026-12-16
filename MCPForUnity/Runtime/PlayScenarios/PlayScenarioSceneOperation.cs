@@ -224,7 +224,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     ? null
                     : new PlayScenarioFailure
                     {
-                        Code = "condition_unmet",
+                        Code = ScenarioFailureCode.ConditionUnmet,
                         Expected = path + "; state=" + state,
                         Actual = scene.IsValid() ? "present; loaded=" + scene.isLoaded : "absent",
                         Message = detail,

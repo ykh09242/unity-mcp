@@ -62,7 +62,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 throw new PlayScenarioException(
                     new PlayScenarioFailure
                     {
-                        Code = "capability_unavailable",
+                        Code = ScenarioFailureCode.CapabilityUnavailable,
                         Target = selector,
                         Message = capability,
                     }
@@ -87,7 +87,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     ? null
                     : new PlayScenarioFailure
                     {
-                        Code = "condition_unmet",
+                        Code = ScenarioFailureCode.ConditionUnmet,
                         Target = selector,
                         Expected = PlayScenarioEngine.Bounded(target.scene.path, 512) + " / " + PlayScenarioEngine.Bounded(selector, 500),
                         Actual = actual,
@@ -166,7 +166,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 throw new PlayScenarioException(
                     new PlayScenarioFailure
                     {
-                        Code = "input_lease_expired",
+                        Code = ScenarioFailureCode.InputLeaseExpired,
                         Message = "Scenario virtual devices were released before the input step completed.",
                     }
                 );
@@ -185,7 +185,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             string reason = backend?.UnavailableReason
                 ?? "Scenario raw replay requires an enabled com.unity.inputsystem backend, Input System Package/Both handling and an Input System consumer. Legacy raw replay into UnityEngine.Input is unavailable; changing handling alone does not redirect those reads. Review recorded-legacy-input drafts and use target-based click_ui for uGUI. A project-defined input adapter requires explicit project-code integration.";
             Release();
-            throw new PlayScenarioException(new PlayScenarioFailure { Code = "capability_unavailable", Message = reason });
+            throw new PlayScenarioException(new PlayScenarioFailure { Code = ScenarioFailureCode.CapabilityUnavailable, Message = reason });
         }
 
         public void Release()
