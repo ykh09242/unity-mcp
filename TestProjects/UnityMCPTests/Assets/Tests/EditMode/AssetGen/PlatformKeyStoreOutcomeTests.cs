@@ -66,6 +66,31 @@ namespace MCPForUnityTests.Editor.AssetGen
             CollectionAssert.AreEqual(new byte[temporary.Length], temporary);
         }
 
+        [Test]
+        public void MacReadsAndWritesUseSameNativeBackendAcrossInstances()
+        {
+            string saved = null;
+            MacKeychainKeyStore Create() =>
+                new MacKeychainKeyStore(
+                    null,
+                    _ => throw new InvalidOperationException("unexpected CLI"),
+                    null,
+                    (service, account, value) =>
+                    {
+                        saved = System.Text.Encoding.UTF8.GetString(value);
+                        return 0;
+                    },
+                    (service, account) => saved
+                );
+            Assert.IsFalse(Create().Has("fixture"));
+            Create().Set("fixture", "synthetic-Å ");
+            Assert.IsTrue(Create().TryGet("fixture", out var value));
+            Assert.AreEqual("synthetic-Å ", value);
+            var denied = new MacKeychainKeyStore(null, null, null, null, (_, __) => throw new InvalidOperationException("backend details"));
+            var error = Assert.Throws<InvalidOperationException>(() => denied.Has("fixture"));
+            StringAssert.DoesNotContain("backend details", error.Message);
+        }
+
         [TestCase("mac", 44, "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.")]
         [TestCase("linux", 1, "")]
         [TestCase("windows", 1168, "")]

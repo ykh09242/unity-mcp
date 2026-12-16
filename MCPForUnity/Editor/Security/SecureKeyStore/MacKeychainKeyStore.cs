@@ -6,7 +6,7 @@ using System.Text;
 namespace MCPForUnity.Editor.Security
 {
     /// <summary>
-    /// macOS Keychain-backed key store via /usr/bin/security generic passwords.
+    /// macOS Keychain-backed key store. Keep password reads and writes in the same process.
     /// Service = MCPForUnity.AssetGen, account = provider id.
     /// </summary>
     internal sealed class MacKeychainKeyStore : ISecureKeyStore
@@ -30,6 +30,7 @@ namespace MCPForUnity.Editor.Security
         );
         private readonly NativeLookup nativeLookup;
         private readonly Func<byte[], byte[], byte[], int> writePassword;
+        private readonly Func<byte[], byte[], string> readPassword;
 
         internal MacKeychainKeyStore(Func<string[], int> deleteCommand = null)
             : this(deleteCommand, null, null) { }
@@ -41,7 +42,8 @@ namespace MCPForUnity.Editor.Security
             Func<string[], int> deleteCommand,
             Func<string[], (int code, string stdout, string stderr)> runCommand,
             NativeLookup nativeLookup,
-            Func<byte[], byte[], byte[], int> writePassword = null
+            Func<byte[], byte[], byte[], int> writePassword = null,
+            Func<byte[], byte[], string> readPassword = null
         )
         {
             this.runCommand = runCommand ?? Run;
@@ -49,10 +51,12 @@ namespace MCPForUnity.Editor.Security
             this.nativeLookup = nativeLookup;
             // Injected command seams must never unexpectedly access a real Keychain.
             this.writePassword = writePassword;
-            if (nativeLookup == null && runCommand == null && deleteCommand == null && writePassword == null)
+            this.readPassword = readPassword;
+            if (nativeLookup == null && runCommand == null && deleteCommand == null && writePassword == null && readPassword == null)
             {
                 this.nativeLookup = SecKeychainFindGenericPassword;
                 this.writePassword = WritePassword;
+                this.readPassword = ReadPassword;
             }
         }
 
@@ -63,6 +67,18 @@ namespace MCPForUnity.Editor.Security
             apiKey = null;
             if (string.IsNullOrEmpty(providerId))
                 return false;
+            if (readPassword != null)
+            {
+                try
+                {
+                    apiKey = readPassword(Encoding.UTF8.GetBytes(Service), Encoding.UTF8.GetBytes(providerId));
+                    return !string.IsNullOrEmpty(apiKey);
+                }
+                catch
+                {
+                    throw new InvalidOperationException("Credential lookup could not be confirmed. Check Keychain access and retry.");
+                }
+            }
             var result = Execute(new[] { "find-generic-password", "-s", Service, "-a", providerId, "-w" });
             if (IsConfirmedAbsence(result, providerId))
                 return false;
@@ -99,6 +115,52 @@ namespace MCPForUnity.Editor.Security
         }
 
         private const string Framework = "/System/Library/Frameworks/Security.framework/Security";
+
+        [DllImport(Framework, EntryPoint = "SecKeychainFindGenericPassword")]
+        private static extern int FindPassword(
+            IntPtr keychain,
+            uint serviceSize,
+            byte[] service,
+            uint accountSize,
+            byte[] account,
+            out uint length,
+            out IntPtr data,
+            IntPtr item
+        );
+
+        [DllImport(Framework)]
+        private static extern int SecKeychainItemFreeContent(IntPtr attributes, IntPtr data);
+
+        private static string ReadPassword(byte[] service, byte[] account)
+        {
+            int status = FindPassword(IntPtr.Zero, (uint)service.Length, service, (uint)account.Length, account, out uint length, out var data, IntPtr.Zero);
+            if (status == -25300)
+                return null;
+            if (status != 0)
+                throw new InvalidOperationException();
+            try
+            {
+                if (data == IntPtr.Zero && length != 0)
+                    throw new InvalidOperationException();
+                if (length == 0)
+                    return null;
+                var bytes = new byte[checked((int)length)];
+                try
+                {
+                    Marshal.Copy(data, bytes, 0, bytes.Length);
+                    return new UTF8Encoding(false, true).GetString(bytes);
+                }
+                finally
+                {
+                    Array.Clear(bytes, 0, bytes.Length);
+                }
+            }
+            finally
+            {
+                if (data != IntPtr.Zero)
+                    SecKeychainItemFreeContent(IntPtr.Zero, data);
+            }
+        }
 
         [DllImport(Framework)]
         private static extern int SecKeychainAddGenericPassword(
