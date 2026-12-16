@@ -77,6 +77,37 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(1)]
+        [TestCase(5)]
+        [TestCase(20)]
+        public void LargeAssetFindsCallsForAnyMemberCount(int count)
+        {
+            var methods = new JArray(Members[1]);
+            for (int i = 1; i < count; i++)
+                methods.Add(
+                    new JObject
+                    {
+                        ["kind"] = "method",
+                        ["name"] = "Other" + i,
+                        ["container"] = "global::C",
+                    }
+                );
+            string text = Text + string.Concat(Enumerable.Repeat("  value: 0123456789\n", 50000));
+            var result = SerializedScriptImpact.InspectText(text, GuidValue, "C", methods);
+            Assert.AreEqual(1, result["members"].Count(), result.ToString());
+            Assert.IsEmpty((JArray)result["coverage_gaps"]);
+        }
+
+        [Test]
+        public void ExcessCallsKeepEarlierConfirmedObservations()
+        {
+            string text = Text + string.Concat(Enumerable.Repeat("      - m_Target: {fileID: 42}\n        m_MethodName: Click\n", 520));
+            var result = SerializedScriptImpact.InspectText(text, GuidValue, "C", Members);
+            Assert.AreEqual(512, result["members"].Count());
+            Assert.IsTrue(result["members"].All(m => (string)m["certainty"] == "confirmed_reference"));
+            CollectionAssert.Contains(result["coverage_gaps"].Values<string>().ToArray(), "impact_observation_limit");
+        }
+
         [Test]
         public void TextEvidenceConfirmsFieldAndLocallyBoundPersistentCall()
         {
@@ -209,6 +240,49 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 foreach (string path in new[] { scriptDisk, scriptDisk + ".meta", assetDisk, assetDisk + ".meta" })
                     File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void DenseImpactPageReturnsEvidenceForEveryRequestedAsset()
+        {
+            string stem = "MCPImpact_" + Guid.NewGuid().ToString("N");
+            string script = "Assets/" + stem + ".cs";
+            var assets = Enumerable.Range(0, 10).Select(i => "Assets/" + stem + i + ".prefab").ToArray();
+            try
+            {
+                File.WriteAllText(script, "class " + stem + " {}");
+                File.WriteAllText(script + ".meta", "fileFormatVersion: 2\nguid: " + GuidValue + "\n");
+                string text = Text + string.Concat(Enumerable.Repeat("      - m_Target: {fileID: 42}\n        m_MethodName: Click\n", 520));
+                foreach (string asset in assets)
+                    File.WriteAllText(asset, text);
+                var members = Members;
+                foreach (var member in members)
+                    member["container"] = "global::" + stem;
+                var request = new JObject
+                {
+                    ["action"] = "impact",
+                    ["script_path"] = script,
+                    ["script_guid"] = GuidValue,
+                    ["source_hash"] = ScriptSelection.Resolve(new JObject { ["paths"] = new JArray(script) }).Files.Single().Hash,
+                    ["assets"] = new JArray(assets),
+                    ["members"] = members,
+                };
+                var response = JObject.FromObject(ManageScriptQuality.HandleCommand(request));
+                Assert.IsTrue((bool)response["success"]);
+                var data = response["data"];
+                Assert.AreEqual(10, data["assets"].Count());
+                Assert.IsTrue(data["assets"].All(a => a["members"].Any(e => (string)e["certainty"] == "confirmed_reference")));
+                Assert.Contains("impact_page_limit", data["coverage_gaps"].Values<string>().ToArray());
+                Assert.LessOrEqual(Encoding.UTF8.GetByteCount(data.ToString(Newtonsoft.Json.Formatting.None)), 480 * 1024);
+            }
+            finally
+            {
+                foreach (string file in assets.Concat(new[] { script }))
+                {
+                    File.Delete(file);
+                    File.Delete(file + ".meta");
+                }
             }
         }
     }

@@ -297,6 +297,24 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
             "Reflection, custom serialization, nested prefab overrides and dynamic runtime calls are not fully discoverable.",
         ],
     }
+    if findings and encoded_size(result) > 500 * 1024:
+        # Multiple edges can repeat the same asset evidence. Keep representative
+        # confirmed observations on each edge and expose the loss of detail.
+        result["complete"] = False
+        result["coverage_gaps"] = sorted(set(gaps) | {"impact_page_limit"})
+        evidence = [row["member_evidence"] for row in findings]
+        for row in findings:
+            row["member_evidence"] = []
+        remaining = (500 * 1024 - encoded_size(result)) // len(findings)
+        for row, entries in zip(findings, evidence):
+            available = remaining
+            for entry in sorted(entries, key=lambda e: e.get("certainty") != "confirmed_reference"):
+                available -= encoded_size(entry) + 1
+                if available < 0:
+                    break
+                row["member_evidence"].append(entry)
+            if entries and not row["member_evidence"]:
+                raise ValueError("impact_page_limit")
     if encoded_size(result) > 500 * 1024 or next_cursor and len(next_cursor) > 4096:
         raise ValueError("impact_page_limit")
     return result

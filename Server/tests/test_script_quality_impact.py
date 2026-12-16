@@ -282,3 +282,35 @@ async def test_baseline_only_script_is_observed_before_classifying_deletion(iden
         assert not page["changes"]
         assert "baseline_script_deletion_unconfirmed" in page["coverage_gaps"]
         graph.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_edges_retain_confirmed_evidence_and_mark_truncation():
+    from services.script_quality.pages import encoded_size
+
+    graph_result = graph_page()
+    edges = graph_result["data"]["edges"]
+    edges.extend(dict(edges[0], id=str(i)) for i in range(9))
+    members = [{"name": "n" * 150, "certainty": "potential_reference"}] * 500 + [
+        {"name": "late", "certainty": "confirmed_reference"}
+    ]
+    page = await inspect_script_impact(
+        None,
+        result("newCount"),
+        result("oldCount"),
+        options={"analysis_id": "e" * 32},
+        owner=("u", "p"),
+        secret=b"test",
+        graph=SimpleNamespace(execute=AsyncMock(return_value=graph_result)),
+        native=AsyncMock(
+            return_value={
+                "success": True,
+                "data": {"assets": [{"path": "Assets/C.prefab", "members": members}]},
+            }
+        ),
+    )
+    assert not page["complete"] and "impact_page_limit" in page["coverage_gaps"]
+    assert encoded_size(page) <= 500 * 1024 and len(page["findings"]) == 10
+    for item in page["findings"]:
+        assert item["member_evidence"][0]["name"] == "late"
+        assert item["certainty"] == "confirmed_reference"

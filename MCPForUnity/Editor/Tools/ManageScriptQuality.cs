@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.ScriptQuality;
 using Newtonsoft.Json.Linq;
@@ -9,7 +11,11 @@ namespace MCPForUnity.Editor.Tools
     [McpForUnityTool("manage_script_quality", AutoRegister = false, Group = "testing")]
     public static class ManageScriptQuality
     {
-        public static object HandleCommand(JObject parameters)
+        public static object HandleCommand(JObject parameters) => Handle(parameters, CancellationToken.None, false).GetAwaiter().GetResult();
+
+        public static Task<object> HandleCommand(JObject parameters, CancellationToken cancellationToken) => Handle(parameters, cancellationToken, true);
+
+        private static async Task<object> Handle(JObject parameters, CancellationToken cancellationToken, bool background)
         {
             try
             {
@@ -34,7 +40,10 @@ namespace MCPForUnity.Editor.Tools
                         SerializedScriptImpact.ObserveIdentity(parameters)
                     );
                 if (action == "impact")
-                    return new SuccessResponse("Observed serialized script references without loading assets.", SerializedScriptImpact.Read(parameters));
+                    return new SuccessResponse(
+                        "Observed serialized script references without loading assets.",
+                        await SerializedScriptImpact.Read(parameters, cancellationToken, background)
+                    );
                 string id = parameters["job_id"]?.Type == JTokenType.String ? (string)parameters["job_id"] : null;
                 if (!ScriptDiagnosticJobs.ValidId(id))
                     throw new ArgumentException("invalid_analysis_job_id");

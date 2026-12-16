@@ -180,7 +180,7 @@ namespace MCPForUnityTests.Editor.Services
                 {
                     "get_compile_job" => await GetCompileJob.HandleCommand(parameters),
                     "refresh_unity" => await RefreshUnity.HandleCommand(parameters),
-                    "manage_script_quality" => ManageScriptQuality.HandleCommand(parameters),
+                    "manage_script_quality" => await ManageScriptQuality.HandleCommand(parameters, System.Threading.CancellationToken.None),
                     "manage_verification" => ManageVerification.HandleCommand(parameters),
                     "run_tests" => await RunTests.HandleCommand(parameters),
                     "get_test_job" => GetTestJob.HandleCommand(parameters),

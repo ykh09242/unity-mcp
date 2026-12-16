@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -68,7 +70,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             };
         }
 
-        internal static JObject Read(JObject request)
+        internal static async Task<JObject> Read(JObject request, CancellationToken cancellationToken, bool background)
         {
             if (
                 request["assets"] is not JArray assets
@@ -113,6 +115,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             long total = 0;
             foreach (string path in assets.Values<string>().Distinct(StringComparer.Ordinal))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var row = new JObject { ["path"] = path, ["members"] = new JArray() };
                 try
                 {
@@ -121,24 +124,51 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                     if (!new[] { ".unity", ".prefab", ".asset" }.Contains(Path.GetExtension(path).ToLowerInvariant()))
                         throw new InvalidOperationException("unsupported_serialized_asset");
                     string physical = ScriptSelection.Physical(path);
-                    byte[] bytes = ScriptSelection.Read(physical, 2 * 1024 * 1024);
-                    total += bytes.Length;
-                    if (total > 16 * 1024 * 1024)
-                        throw new InvalidOperationException("impact_asset_limit");
-                    string metaPath = SafePathUtility.ResolveWithinRoot(Path.GetDirectoryName(physical), physical + ".meta");
-                    byte[] meta = File.Exists(metaPath) ? ScriptSelection.Read(metaPath, 64 * 1024) : Array.Empty<byte>();
-                    row = InspectText(
-                        ScriptSelection.Utf8.GetString(bytes).TrimStart('\uFEFF'),
-                        source.Guid,
-                        Path.GetFileNameWithoutExtension(source.Path),
-                        members
-                    );
-                    row["path"] = path;
-                    row["bytes_sha256"] = ScriptSelection.Digest(bytes);
-                    if (
-                        !bytes.SequenceEqual(ScriptSelection.Read(physical, 2 * 1024 * 1024))
-                        || !meta.SequenceEqual(File.Exists(metaPath) ? ScriptSelection.Read(metaPath, 64 * 1024) : Array.Empty<byte>())
-                    )
+                    JObject Observe()
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        byte[] bytes = ScriptSelection.Read(physical, 2 * 1024 * 1024);
+                        total += bytes.Length;
+                        if (total > 16 * 1024 * 1024)
+                            throw new InvalidOperationException("impact_asset_limit");
+                        string metaPath = SafePathUtility.ResolveWithinRoot(Path.GetDirectoryName(physical), physical + ".meta");
+                        byte[] meta = File.Exists(metaPath) ? ScriptSelection.Read(metaPath, 64 * 1024) : Array.Empty<byte>();
+                        row = InspectText(
+                            ScriptSelection.Utf8.GetString(bytes).TrimStart('\uFEFF'),
+                            source.Guid,
+                            Path.GetFileNameWithoutExtension(source.Path),
+                            members,
+                            cancellationToken
+                        );
+                        row["path"] = path;
+                        row["bytes_sha256"] = ScriptSelection.Digest(bytes);
+                        if (
+                            !bytes.SequenceEqual(ScriptSelection.Read(physical, 2 * 1024 * 1024))
+                            || !meta.SequenceEqual(File.Exists(metaPath) ? ScriptSelection.Read(metaPath, 64 * 1024) : Array.Empty<byte>())
+                        )
+                            throw new InvalidOperationException("serialized_asset_changed");
+                        // Reserve space for every requested asset, including digests and gaps.
+                        // Do this on the same worker as the YAML scan.
+                        var evidence = (JArray)row["members"];
+                        int available = 440 * 1024 / assets.Count;
+                        if (Encoding.UTF8.GetByteCount(evidence.ToString(Formatting.None)) > available)
+                        {
+                            var retained = new JArray();
+                            foreach (var entry in evidence.OrderByDescending(e => (string)e["certainty"] == "confirmed_reference"))
+                            {
+                                available -= Encoding.UTF8.GetByteCount(entry.ToString(Formatting.None)) + 1;
+                                if (available < 2)
+                                    break;
+                                retained.Add(entry);
+                            }
+                            row["members"] = retained;
+                            ((JArray)row["coverage_gaps"]).Add("impact_page_limit");
+                        }
+                        return row;
+                    }
+                    row = background ? await Task.Run(Observe, cancellationToken) : Observe();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!string.Equals(physical, ScriptSelection.Physical(path), StringComparison.Ordinal))
                         throw new InvalidOperationException("serialized_asset_changed");
                     foreach (string gap in row["coverage_gaps"].Values<string>())
                         gaps.Add(gap);
@@ -186,15 +216,18 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             return result;
         }
 
-        internal static JObject InspectText(string text, string scriptGuid, string scriptClass, JArray members)
+        internal static JObject InspectText(string text, string scriptGuid, string scriptClass, JArray members, CancellationToken cancellationToken = default)
         {
             var found = new JArray();
             var gaps = new HashSet<string>(StringComparer.Ordinal);
             var timer = Stopwatch.StartNew();
-            void Budget()
+            bool Limited()
             {
-                if (found.Count > 512 || timer.ElapsedMilliseconds > 2000)
-                    throw new InvalidOperationException("impact_observation_limit");
+                cancellationToken.ThrowIfCancellationRequested();
+                if (timer.ElapsedMilliseconds <= 2000 && found.Count < 512)
+                    return false;
+                gaps.Add("impact_observation_limit");
+                return true;
             }
             JObject Result() => new JObject { ["members"] = found, ["coverage_gaps"] = new JArray(gaps) };
             if (!text.StartsWith("%YAML", StringComparison.Ordinal) || text.IndexOf('\0') >= 0)
@@ -203,7 +236,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 return Result();
             }
             string[] lines = text.Replace("\r\n", "\n").Split('\n');
-            if (lines.Length > 100000 || lines.Any(line => Match(line, @":\s*[|>][+-]?\s*$").Success))
+            if (lines.Length > 100000)
             {
                 gaps.Add("unsupported_yaml_structure");
                 return Result();
@@ -212,7 +245,16 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             var allIds = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < lines.Length; i++)
             {
-                Budget();
+                if ((i & 255) == 0 && Limited())
+                    return Result();
+                var raw = lines[i];
+                if ((raw.IndexOf('|') >= 0 || raw.IndexOf('>') >= 0) && Match(raw, @":\s*[|>][+-]?\s*$").Success)
+                {
+                    gaps.Add("unsupported_yaml_structure");
+                    return Result();
+                }
+                if (!raw.StartsWith("--- ", StringComparison.Ordinal))
+                    continue;
                 var anyHeader = Match(lines[i], @"^--- !u!\d+ &(-?\d+)(?: stripped)?$");
                 if (anyHeader.Success && !allIds.Add(anyHeader.Groups[1].Value))
                 {
@@ -231,83 +273,105 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 if (script != null && Match(script, @"^  m_Script:\s*\{fileID:\s*11500000,\s*guid:\s*" + scriptGuid + @",\s*type:\s*3\s*}$").Success)
                     documents.Add((header.Groups[1].Value, i + 1, end));
             }
-            if (documents.Select(d => d.id).Distinct().Count() != documents.Count)
-            {
-                gaps.Add("ambiguous_file_id");
-                return Result();
-            }
+            var ids = new HashSet<string>(documents.Select(document => document.id), StringComparer.Ordinal);
+            var methods = new HashSet<string>(StringComparer.Ordinal);
+            var fields = new HashSet<string>(StringComparer.Ordinal);
             foreach (var member in members)
             {
-                Budget();
-                string name = (string)member["name"],
-                    kind = (string)member["kind"],
-                    container = (string)member["container"];
-                // MonoScript class resolution is intentionally not executed; nested/generic/other classes are uncertain.
+                string container = (string)member["container"];
                 if (container != "global::" + scriptClass && !container.EndsWith("." + scriptClass, StringComparison.Ordinal))
                 {
                     gaps.Add("script_class_binding_unknown");
                     continue;
                 }
-                if (kind == "field")
+                ((string)member["kind"] == "field" ? fields : methods).Add((string)member["name"]);
+            }
+            if (fields.Count > 0)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var document in documents)
                 {
-                    foreach (var document in documents)
-                        if (
-                            lines
-                                .Skip(document.start)
-                                .Take(document.end - document.start)
-                                .Any(line => line.StartsWith("  " + name + ":", StringComparison.Ordinal))
-                        )
-                            found.Add(
-                                new JObject
-                                {
-                                    ["name"] = name,
-                                    ["kind"] = kind,
-                                    ["file_id"] = document.id,
-                                    ["certainty"] = "confirmed_reference",
-                                    ["basis"] = "serialized_top_level_field",
-                                }
-                            );
-                    continue;
-                }
-                // Only the standard persistent-call list and targets in this very file are confirmed.
-                for (int i = 0; i < lines.Length; i++)
-                {
-                    Budget();
-                    var persistent = Match(lines[i], @"^( +)m_PersistentCalls:\s*$");
-                    if (!persistent.Success || i + 1 >= lines.Length || lines[i + 1].Trim() != "m_Calls:")
-                        continue;
-                    int indent = persistent.Groups[1].Length;
-                    string target = null;
-                    for (int j = i + 2; j < lines.Length && lines[j].TakeWhile(c => c == ' ').Count() > indent; j++)
+                    seen.Clear();
+                    for (int i = document.start; i < document.end; i++)
                     {
-                        Budget();
-                        string line = lines[j].Trim();
-                        if (line.StartsWith("- m_Target:", StringComparison.Ordinal))
-                        {
-                            var local = Match(line, @"^- m_Target:\s*\{fileID:\s*(-?\d+)\s*}$");
-                            target = local.Success ? local.Groups[1].Value : null;
-                        }
-                        if (line == "m_MethodName: " + name)
-                        {
-                            bool confirmed = target != null && documents.Any(d => d.id == target);
-                            found.Add(
-                                new JObject
-                                {
-                                    ["name"] = name,
-                                    ["kind"] = kind,
-                                    ["file_id"] = target,
-                                    ["certainty"] = confirmed ? "confirmed_reference" : "unknown",
-                                    ["basis"] = confirmed ? "persistent_call_local_target" : "persistent_target_unresolved",
-                                }
-                            );
-                            if (!confirmed)
-                                gaps.Add("persistent_target_unresolved");
-                        }
+                        if ((i & 255) == 0 && Limited())
+                            return Result();
+                        string line = lines[i];
+                        if (line.Length < 4 || line[0] != ' ' || line[1] != ' ' || line[2] == ' ')
+                            continue;
+                        int colon = line.IndexOf(':', 2);
+                        if (colon < 3 || colon > 258)
+                            continue;
+                        string field = line.Substring(2, colon - 2);
+                        if (!fields.Contains(field) || !seen.Add(field))
+                            continue;
+                        if (Limited())
+                            return Result();
+                        found.Add(
+                            new JObject
+                            {
+                                ["name"] = field,
+                                ["kind"] = "field",
+                                ["file_id"] = document.id,
+                                ["certainty"] = "confirmed_reference",
+                                ["basis"] = "serialized_top_level_field",
+                            }
+                        );
                     }
                 }
             }
-            if (found.Count > 512)
-                throw new InvalidOperationException("impact_member_limit");
+            // Index local targets first so a call can also refer to a later document.
+            // Scan each persistent list once, independent of the number of methods.
+            const string prefix = "m_MethodName: ";
+            for (int i = 0; methods.Count != 0 && i + 1 < lines.Length; i++)
+            {
+                if ((i & 255) == 0 && Limited())
+                    return Result();
+                if (lines[i].IndexOf("m_PersistentCalls:", StringComparison.Ordinal) < 0)
+                    continue;
+                var persistent = Match(lines[i], @"^( +)m_PersistentCalls:\s*$");
+                if (!persistent.Success || lines[i + 1].Trim() != "m_Calls:")
+                    continue;
+                int indent = persistent.Groups[1].Length;
+                string target = null;
+                for (int j = i + 2; j < lines.Length; j++)
+                {
+                    if ((j & 255) == 0 && Limited())
+                        return Result();
+                    string raw = lines[j];
+                    int padding = 0;
+                    while (padding < raw.Length && raw[padding] == ' ')
+                        padding++;
+                    if (padding <= indent)
+                        break;
+                    string line = raw.Trim();
+                    if (line.StartsWith("- m_Target:", StringComparison.Ordinal))
+                    {
+                        var local = Match(line, @"^- m_Target:\s*\{fileID:\s*(-?\d+)\s*}$");
+                        target = local.Success ? local.Groups[1].Value : null;
+                    }
+                    if (!line.StartsWith(prefix, StringComparison.Ordinal))
+                        continue;
+                    string method = line.Substring(prefix.Length);
+                    if (!methods.Contains(method))
+                        continue;
+                    if (Limited())
+                        return Result();
+                    bool confirmed = target != null && ids.Contains(target);
+                    found.Add(
+                        new JObject
+                        {
+                            ["name"] = method,
+                            ["kind"] = "method",
+                            ["file_id"] = target,
+                            ["certainty"] = confirmed ? "confirmed_reference" : "unknown",
+                            ["basis"] = confirmed ? "persistent_call_local_target" : "persistent_target_unresolved",
+                        }
+                    );
+                    if (!confirmed)
+                        gaps.Add("persistent_target_unresolved");
+                }
+            }
             return Result();
         }
     }
