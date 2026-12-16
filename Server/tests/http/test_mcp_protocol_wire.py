@@ -411,3 +411,40 @@ def test_explicit_legacy_initialize_and_tool_listing_remain_compatible(protocol_
     assert "resultType" not in result
     assert "ttlMs" not in result
     assert "cacheScope" not in result
+
+
+@pytest.mark.parametrize("method", ["tools/list", "resources/list", "resources/templates/list"])
+@pytest.mark.parametrize("version", [LEGACY_VERSION, MODERN_VERSION])
+def test_explicit_missing_list_instance_is_a_selection_error(protocol_http, method, version):
+    request = _body(method, version=version)
+    request["params"]["_meta"]["unity_instance"] = "Unknown@dec16missing"
+    headers = {**_headers(method), "MCP-Protocol-Version": version}
+    if version == LEGACY_VERSION:
+        initialized = protocol_http.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "method": "initialize",
+                "id": "wire-request",
+                "params": {
+                    "protocolVersion": LEGACY_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "list-test", "version": "1"},
+                },
+            },
+        )
+        if session_id := initialized.headers.get("mcp-session-id"):
+            headers["Mcp-Session-Id"] = session_id
+        protocol_http.post(
+            "/mcp",
+            headers={
+                "MCP-Protocol-Version": version,
+                **{k: v for k, v in headers.items() if k == "Mcp-Session-Id"},
+            },
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        request["params"]["_meta"] = {"unity_instance": "Unknown@dec16missing"}
+    response = protocol_http.post("/mcp", headers=headers, json=request)
+    error = _message(response)["error"]
+    assert error["code"] == -32602, error
+    assert "instance" in error["message"].lower(), error

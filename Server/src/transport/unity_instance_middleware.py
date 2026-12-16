@@ -1444,16 +1444,25 @@ class UnityInstanceMiddleware(Middleware):
         finally:
             http_request_budget.reset(token)
 
+    async def _select_list_instance(self, context):
+        try:
+            await self._inject_unity_instance(context, allow_reconnect=False)
+        except _InstanceSelectionError as error:
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INVALID_PARAMS
+
+            raise MCPError(INVALID_PARAMS, str(error)) from None
+
     async def on_list_resources(self, context: MiddlewareContext, call_next):
         await authorize_remote_resource()
         if not is_internal_resource_list(context):
-            await self._inject_unity_instance(context, allow_reconnect=False)
+            await self._select_list_instance(context)
         return await call_next(context)
 
     async def on_list_resource_templates(self, context: MiddlewareContext, call_next):
         await authorize_remote_resource()
         if not is_internal_resource_list(context):
-            await self._inject_unity_instance(context, allow_reconnect=False)
+            await self._select_list_instance(context)
         return await call_next(context)
 
     async def on_list_tools(self, context: MiddlewareContext, call_next):
@@ -1461,7 +1470,7 @@ class UnityInstanceMiddleware(Middleware):
         await authorize_remote_resource()
         try:
             if not is_internal_catalog_list(context):
-                await self._inject_unity_instance(context, allow_reconnect=False)
+                await self._select_list_instance(context)
         except Exception as exc:
             if "unity_instance" in _request_target_metadata(context.fastmcp_context) or (
                 isinstance(exc, RuntimeError) and "authentication" in str(exc).lower()
