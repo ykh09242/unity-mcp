@@ -585,6 +585,7 @@ class Reconciler:
             self.worker,
             files,
             {"epoch": identity[0], "ignore_revision": identity[1], "snapshot": snapshot},
+            _cancel_event=self.stopped,
         )
         if changed:
             await drained_thread(self.clear_caches)

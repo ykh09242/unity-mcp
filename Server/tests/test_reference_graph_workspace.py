@@ -690,3 +690,60 @@ def test_policy_refresh_stages_only_exclusions_and_preserves_atomicity(workspace
     assert w.admitted("Assets/Public/7000.asset")
     with w.store._connect() as db:
         assert not db.execute("SELECT 1 FROM graph_excluded_nodes").fetchone()
+
+
+def test_static_reset_preserves_runtime_and_manual_rows_and_rolls_back_on_cancel(
+    workspace, monkeypatch
+):
+    from services.reference_graph import workspace as module
+
+    store = workspace.store
+
+    def rows(db):
+        return tuple(
+            [tuple(row) for row in db.execute(f"SELECT rowid,* FROM {table} ORDER BY rowid")]
+            for table in ("edges", "evidence_context")
+        )
+
+    with store._connect(write=True) as db:
+        for provider in ("manual", "runtime:retired", "unity"):
+            db.execute("INSERT INTO edges VALUES(?, 'x',?,'y','kind','{}')", (provider, provider))
+            db.execute("INSERT INTO evidence_context VALUES('x',?,1,'{}','{}')", (provider,))
+        before = rows(db)
+
+    def cancel_after_delete():
+        raise InterruptedError("cancel reset")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "check_graph_work", cancel_after_delete)
+        with pytest.raises(InterruptedError):
+            workspace.set_policy({"exclude": ["Assets/Ignore/**"]}, expected_version=0)
+    with store._connect() as db:
+        assert rows(db) == before
+    assert workspace.set_policy({"exclude": ["Assets/Ignore/**"]}, expected_version=0) == 1
+    with store._connect() as db:
+        assert rows(db) == tuple(group[:2] for group in before)
+
+
+def test_external_evidence_removed_on_delete_and_upgrade_but_pending_is_preserved(workspace):
+    store = workspace.store
+    with store._connect(write=True) as db:
+        for owner in ("deleted", "pending", "error", "ready"):
+            db.execute(
+                "INSERT INTO evidence_context VALUES(?,'external:data',1,'{}','{}')", (owner,)
+            )
+            db.execute(
+                "INSERT INTO observations VALUES(?,'external:data','f',1,?,NULL)", (owner, owner)
+            )
+        db.execute("DELETE FROM graph_state WHERE key='removed_external_evidence_pruned'")
+    restored = GraphWorkspace(store)
+    with store._connect() as db:
+        assert {r[0] for r in db.execute("SELECT owner FROM evidence_context")} == {
+            "pending",
+            "error",
+            "ready",
+        }
+    restored.remove_external("worker", "external:data", ["pending"])
+    store.delete("error")
+    with store._connect() as db:
+        assert [r[0] for r in db.execute("SELECT owner FROM evidence_context")] == ["ready"]

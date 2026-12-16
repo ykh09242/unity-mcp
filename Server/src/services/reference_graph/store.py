@@ -865,6 +865,12 @@ class GraphStore:
             self._bump(connection)
             return True
 
+    @staticmethod
+    def _delete_external_evidence(connection, owner):
+        connection.execute(
+            "DELETE FROM evidence_context WHERE owner=? AND provider GLOB 'external:*'", (owner,)
+        )
+
     def delete(self, owner: str) -> None:
         with self._connect(write=True) as connection:
             connection.execute(
@@ -872,6 +878,7 @@ class GraphStore:
                 (owner,),
             )
             connection.execute("DELETE FROM edges WHERE owner=? AND provider<>'manual'", (owner,))
+            self._delete_external_evidence(connection, owner)
             connection.execute(
                 "INSERT INTO nodes VALUES (?,'','unknown',0) ON CONFLICT(id) DO UPDATE SET present=0",
                 (owner,),

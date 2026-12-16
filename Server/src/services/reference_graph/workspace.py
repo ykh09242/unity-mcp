@@ -158,6 +158,13 @@ class GraphWorkspace:
                     "INSERT OR IGNORE INTO graph_external_paths SELECT provider,owner,path FROM graph_external"
                 )
                 connection.execute("UPDATE graph_workspace SET version=12")
+            if not self._state(connection, "removed_external_evidence_pruned"):
+                connection.execute(
+                    "DELETE FROM evidence_context WHERE provider GLOB 'external:*' AND NOT EXISTS ("
+                    "SELECT 1 FROM observations o WHERE o.owner=evidence_context.owner "
+                    "AND o.provider=evidence_context.provider AND o.state<>'deleted')"
+                )
+                self._set(connection, "removed_external_evidence_pruned", True)
             summary_clocks.initialize_workspace(connection)
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS graph_assets_csharp_dirty ON graph_assets(dirty,guid) "
@@ -637,12 +644,23 @@ class GraphWorkspace:
             "graph_collected_versions",
         ):
             connection.execute("DELETE FROM " + table)
-        connection.execute(
-            "DELETE FROM edges WHERE provider<>'manual' AND provider NOT LIKE 'runtime:%'"
-        )
-        connection.execute(
-            "DELETE FROM evidence_context WHERE provider<>'manual' AND provider NOT LIKE 'runtime:%'"
-        )
+        # Keep physical identities for retained manual and runtime rows, including
+        # inactive sessions waiting for bounded reclamation. The same transaction
+        # owns the policy, the reset and restoration of those rows.
+        for table, columns in (
+            ("edges", "rowid,id,owner,provider,target,kind,payload"),
+            ("evidence_context", "rowid,owner,provider,generation,pending,published"),
+        ):
+            connection.execute(
+                f"CREATE TEMP TABLE retained_{table} AS SELECT {columns} FROM {table} "
+                "WHERE provider='manual' OR provider LIKE 'runtime:%'"
+            )
+            connection.execute(f"DELETE FROM {table}")
+            check_graph_work()
+            connection.execute(
+                f"INSERT INTO {table}({columns}) SELECT {columns} FROM retained_{table}"
+            )
+            connection.execute(f"DROP TABLE retained_{table}")
         connection.execute(
             "UPDATE observations SET generation=generation+1,state='deleted',error=NULL WHERE provider<>'manual' AND provider NOT LIKE 'runtime:%'"
         )
@@ -1000,6 +1018,7 @@ class GraphWorkspace:
             f"UPDATE observations SET state='deleted' WHERE provider={target}", (provider,)
         )
         for table in (
+            "evidence_context",
             "graph_analysis",
             "graph_issues",
             "graph_external",
@@ -1294,6 +1313,7 @@ class GraphWorkspace:
             (owner,),
         )
         connection.execute("DELETE FROM edges WHERE owner=? AND provider<>'manual'", (owner,))
+        self.store._delete_external_evidence(connection, owner)
         connection.execute("UPDATE nodes SET present=0 WHERE id=?", (owner,))
         connection.execute("DELETE FROM graph_documents WHERE owner=?", (owner,))
         connection.execute("DELETE FROM graph_analysis WHERE owner=?", (owner,))

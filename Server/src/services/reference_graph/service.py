@@ -1740,7 +1740,7 @@ class ReferenceGraphService:
         elif action == "policy":
             data = await drained_thread(workspace.policy, bounded=True)
         elif action == "set_policy":
-            version, policy_changed = await drained_thread(
+            version, policy_changed = await cancellable_thread(
                 workspace._set_policy,
                 options.get("config", {}),
                 expected_version=options["expected_version"],
@@ -1750,7 +1750,7 @@ class ReferenceGraphService:
             if policy_changed:
                 await drained_thread(entry.engine.external_changes.close)
         elif action == "rebuild":
-            await drained_thread(workspace.rebuild)
+            await cancellable_thread(workspace.rebuild)
             data = {"scheduled": True}
         elif action == "watch":
             if type(options.get("enabled")) is not bool:
