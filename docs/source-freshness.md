@@ -55,9 +55,10 @@ change that snapshot, observation reports changed inputs so an authorized reques
 can import and compile the corrected source. Incomplete coverage cannot inherit
 the earlier failure as a verdict on the new source.
 
-A path component starting with `.env` is rejected before filesystem inspection,
-including explicit compiler inputs and aliased roots. Encountering one leaves
-coverage incomplete. Application folder names never restrict discovery.
+Discovery skips components starting with `.env` before inspecting them. Their
+This includes aliased discovery roots. Only an explicitly listed compiler
+input crossing that boundary leaves coverage incomplete.
+Application folder names never restrict discovery.
 
 Each observation compares two independent membership and content scans. Each
 scan checks directory ancestry once and has a 256 MiB budget, a 100,000 input
