@@ -316,3 +316,72 @@ def test_rotation_recovers_after_process_exit_between_rename_and_publish(entry, 
         assert not list(tmp_path.glob("*.lock"))
     finally:
         handler.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+def test_two_active_log_handlers_rotate_while_both_stay_alive(entry, tmp_path):
+    import logging
+
+    path = tmp_path / "shared.log"
+    handlers = [
+        entry.WindowsSafeRotatingFileHandler(
+            path, maxBytes=256, backupCount=2, encoding="utf-8", delay=True
+        )
+        for _ in range(2)
+    ]
+    try:
+        for i in range(150):
+            handlers[i % 2].emit(logging.makeLogRecord({"msg": f"server message {i}"}))
+        history = [(tmp_path / f"shared.log.{n}") for n in (2, 1)] + [path]
+        assert all(0 < p.stat().st_size <= 280 for p in history)
+        lines = [s for p in history for s in p.read_text(encoding="utf-8").splitlines()]
+        assert lines == [f"server message {n}" for n in range(150 - len(lines), 150)]
+    finally:
+        for handler in handlers:
+            handler.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+def test_overlapping_windows_log_processes_check_size_under_same_marker(tmp_path):
+    program = """
+import logging, pathlib, time, sys
+sys.path.insert(0, 'src')
+import main
+root = pathlib.Path(sys.argv[1])
+tag = sys.argv[2]
+handler = main.WindowsSafeRotatingFileHandler(root / 'writers.log', maxBytes=1024, backupCount=2, encoding='utf-8', delay=True)
+(root / tag).touch()
+until = time.monotonic() + 20
+while not all((root / name).exists() for name in ('a','b')):
+    if time.monotonic() > until:
+        raise TimeoutError()
+    time.sleep(0.01)
+for index in range(280):
+    handler.handle(logging.makeLogRecord({'msg':tag + str(index).zfill(4) + 'x'*40}))
+handler.close()
+"""
+    children = []
+    try:
+        for tag in ("a", "b"):
+            children.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", program, str(tmp_path), tag],
+                    env={
+                        **os.environ,
+                        "UNITY_MCP_LOG_DIR": str(tmp_path),
+                        "UNITY_MCP_DISABLE_TELEMETRY": "true",
+                    },
+                )
+            )
+        for child in children:
+            assert child.wait(timeout=60) == 0
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+    path = tmp_path / "writers.log"
+    for index in (1, 2):
+        assert 930 <= (tmp_path / f"writers.log.{index}").stat().st_size <= 1070
+    assert 0 < path.stat().st_size <= 1070
+    assert not (tmp_path / "writers.log.rotating.lock").exists()

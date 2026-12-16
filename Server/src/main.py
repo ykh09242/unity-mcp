@@ -142,6 +142,44 @@ class WindowsSafeRotatingFileHandler(RotatingFileHandler):
 
     _retry_after = 0.0
 
+    def emit(self, record):
+        if os.name != "nt" or self.backupCount < 1:
+            return super().emit(record)
+        # Share one short critical section across processes, including the size
+        # check. Otherwise a second writer can rotate the new file immediately.
+        marker = None
+        try:
+            try:
+                marker = self._acquire_marker()
+            except OSError:
+                # An older server or external program may hold the marker.
+                # Keep accepting log lines but leave history untouched.
+                self._retry_after = time.monotonic() + 0.25
+            self._owns_marker = marker is not None
+            super().emit(record)
+        finally:
+            self._owns_marker = False
+            try:
+                if self.stream is not None:
+                    self.stream.close()
+                    self.stream = None
+            finally:
+                if marker is not None:
+                    os.close(marker)
+
+    def _acquire_marker(self):
+        until = time.monotonic() + 0.05
+        while True:
+            try:
+                return os.open(
+                    self.baseFilename + ".rotating.lock",
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_TEMPORARY", 0),
+                )
+            except (FileExistsError, PermissionError):
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(0.001)
+
     def shouldRollover(self, record):
         return time.monotonic() >= self._retry_after and super().shouldRollover(record)
 
@@ -156,19 +194,17 @@ class WindowsSafeRotatingFileHandler(RotatingFileHandler):
             self.stream = None
         pending = self.baseFilename + ".rotating"
         try:
-            # The OS removes the exclusive marker even on process termination.
-            marker = os.open(
-                pending + ".lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_TEMPORARY
-            )
+            marker = None if getattr(self, "_owns_marker", False) else self._acquire_marker()
             try:
                 if os.path.exists(pending):
                     self._publish_rotation(pending)
                 os.rename(self.baseFilename, pending)
                 self._publish_rotation(pending)
             finally:
-                os.close(marker)
+                if marker is not None:
+                    os.close(marker)
         except OSError:
-            self._retry_after = time.monotonic() + 30
+            self._retry_after = time.monotonic() + 0.25
         finally:
             if not self.delay:
                 self.stream = self._open()
@@ -202,7 +238,7 @@ try:
     configure_file(_log_dir)
     _file_path = os.path.join(_log_dir, "unity_mcp_server.log")
     _fh = WindowsSafeRotatingFileHandler(
-        _file_path, maxBytes=512 * 1024, backupCount=2, encoding="utf-8"
+        _file_path, maxBytes=512 * 1024, backupCount=2, encoding="utf-8", delay=os.name == "nt"
     )
     _fh.setFormatter(logging.Formatter(config.log_format))
     _fh.setLevel(getattr(logging, config.log_level))
