@@ -1933,6 +1933,9 @@ async def test_cleanup_only_unclaimed_automatic_receipts_and_page_ids(service_gr
     assert not listed[explicit]["automatic"]
     assert {k for k, v in listed.items() if v["cleanup_after"]} == {first, second}
     assert (await call(service, ctx, "cleanup", before=0))["automatic_receipts_removed"] == 0
+    orphan = "0" * 32
+    with entry.workspace.store._connect(write=True) as db:
+        db.execute("INSERT INTO graph_automatic_receipts(id,settled) VALUES (?,1)", (orphan,))
     cutoff = time.time() + 1
     for _ in range(100):
         result = await call(service, ctx, "cleanup", before=cutoff, limit=1)
@@ -1941,6 +1944,10 @@ async def test_cleanup_only_unclaimed_automatic_receipts_and_page_ids(service_gr
             break
     else:
         pytest.fail("cleanup did not converge")
+    with entry.workspace.store._connect() as db:
+        assert not db.execute(
+            "SELECT id FROM graph_automatic_receipts WHERE id=?", (orphan,)
+        ).fetchone()
     reopened = MutationReceipts(entry.workspace)
     assert {r["id"] for r in reopened.page()["receipts"]} == {waiting, unknown, explicit}
 

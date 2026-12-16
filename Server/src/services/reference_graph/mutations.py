@@ -448,10 +448,15 @@ def cleanup_automatic(db, before, budget):
         return 0, False
     rows = list(
         db.execute(
-            "SELECT id FROM graph_automatic_receipts WHERE settled<? ORDER BY settled,id LIMIT ?",
+            "SELECT a.id,m.id FROM graph_automatic_receipts a LEFT JOIN graph_mutations m ON m.id=a.id "
+            "WHERE a.settled<? AND a.claimed=0 ORDER BY a.settled,a.id LIMIT ?",
             (before, budget + 1),
         )
     )
-    for (identity,) in rows[:budget]:
-        MutationReceipts.release_in(db, identity)
+    for identity, parent in rows[:budget]:
+        if parent is None:
+            # Older releases could remove the receipt but leave its expiry row.
+            db.execute("DELETE FROM graph_automatic_receipts WHERE id=?", (identity,))
+        else:
+            MutationReceipts.release_in(db, identity)
     return min(len(rows), budget), len(rows) > budget
