@@ -21,6 +21,18 @@ namespace MCPForUnity.Editor.Services
         private int _dropped;
         private bool _complete;
 
+        // The empty envelope includes both brackets and the longest flag
+        // spellings (false). Reserve the remaining digits for the drop count.
+        private readonly int _rowBudget;
+        private int _rowBytes;
+
+        internal ToolDiscoveryDiagnostics()
+        {
+            _rowBudget = 128 * 1024 - Bytes(Snapshot(null, 512)) - 9;
+        }
+
+        private static int Bytes(JObject row) => Encoding.UTF8.GetByteCount(row.ToString(Formatting.None));
+
         internal static bool ValidName(string name) =>
             name == null || (name.Length > 0 && name.Length <= 128 && name.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == '-'));
 
@@ -53,24 +65,29 @@ namespace MCPForUnity.Editor.Services
                 ["reason"] = reason,
                 ["next_action"] = action,
             };
-            _rows.Add(row);
-            if (Encoding.UTF8.GetByteCount(Snapshot(null, 512).ToString(Formatting.None)) > 128 * 1024)
+            int added = Bytes(row) + (_rows.Count > 0 ? 1 : 0);
+            if (_rowBytes + added > _rowBudget)
             {
-                _rows.RemoveAt(_rows.Count - 1);
                 _dropped++;
+                return;
             }
+            _rowBytes += added;
+            _rows.Add(row);
         }
 
         internal void Shadow(string name)
         {
             foreach (var row in _rows.Where(row => (string)row["tool_name"] == name && (string)row["reason"] != "duplicate_shadowed"))
             {
+                _rowBytes -= Bytes(row);
                 row["state"] = "rejected";
                 row["reason"] = "duplicate_shadowed";
                 row["next_action"] = "rename_duplicate_or_review_order";
+                _rowBytes += Bytes(row);
             }
-            while (_rows.Count > 0 && Encoding.UTF8.GetByteCount(Snapshot(null, 512).ToString(Formatting.None)) > 128 * 1024)
+            while (_rows.Count > 0 && _rowBytes > _rowBudget)
             {
+                _rowBytes -= Bytes(_rows[_rows.Count - 1]) + (_rows.Count > 1 ? 1 : 0);
                 _rows.RemoveAt(_rows.Count - 1);
                 _dropped++;
             }

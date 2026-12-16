@@ -212,6 +212,24 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
         }
 
         [Test]
+        public void Utf8BudgetTracksShadowRewritesDetachedSnapshotsAndDroppedRows()
+        {
+            var diagnostics = new ToolDiscoveryDiagnostics();
+            for (int i = 0; i < 600; i++)
+                diagnostics.Record(typeof(First), "repeat", "ok", "ok", i % 4 == 0 ? "\u2605\n\"" : "");
+            var before = diagnostics.Snapshot(null, 512);
+            diagnostics.Shadow("repeat");
+            diagnostics.Shadow("repeat");
+            diagnostics.Complete();
+            var snapshot = diagnostics.Snapshot(null, 512);
+            Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(snapshot.ToString(Newtonsoft.Json.Formatting.None)), 128 * 1024);
+            Assert.AreEqual(600, ((JArray)snapshot["rows"]).Count + (int)snapshot["dropped"]);
+            Assert.AreEqual("ok", (string)before["rows"][0]["state"]);
+            Assert.AreEqual("duplicate_shadowed", (string)snapshot["rows"][0]["reason"]);
+            Assert.Greater((int)snapshot["dropped"], (int)before["dropped"]);
+        }
+
+        [Test]
         public void SnapshotIsDetachedBoundedAndInvalidationDoesNotDiscover()
         {
             var service = OwnedService();
