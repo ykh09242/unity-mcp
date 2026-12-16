@@ -121,6 +121,12 @@ namespace MCPForUnity.Editor.Tools.Physics
                 }
             }
 
+            foreach (var field in new[] { "motor", "limits", "spring", "drive" })
+            {
+                var option = p.GetRaw(field);
+                if (option != null && option.Type != JTokenType.Null)
+                    return new ErrorResponse($"'{field}' requires configure_joint after add_joint.");
+            }
             var properties = p.GetRaw("properties") as JObject;
             var propertyChanges = PrepareProperties(jointComponentType, properties);
 

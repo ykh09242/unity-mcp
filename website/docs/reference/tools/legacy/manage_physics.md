@@ -20,7 +20,7 @@ Authoring writes include exact-target retained state and static findings capped 
 SETTINGS: ping, get_settings, set_settings
 COLLISION MATRIX: get_collision_matrix, set_collision_matrix
 MATERIALS: create_physics_material, configure_physics_material, assign_physics_material
-JOINTS: add_joint, configure_joint, remove_joint
+JOINTS: add_joint, configure_joint, remove_joint. Use motor, limits, spring and drive only with configure_joint.
 QUERIES: raycast, raycast_all, linecast, shapecast, overlap
 MULTI-HIT QUERIES: max_results (integer 1-1000, default 200) bounds native result buffers. buffer_saturated means completeness is unknown, including exact capacity. Ray hits are distance-sorted within the returned subset; saturated queries do not guarantee globally nearest hits. Overlap ordering is unspecified. This bounds allocation/materialization, not native traversal time.
 2D TRIGGERS: Collide requires Physics2D.queriesHitTriggers=true. Otherwise returns unsupported_2d_trigger_override without querying or changing settings.

@@ -146,6 +146,19 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(rb));
         }
 
+        [TestCase("motor")]
+        [TestCase("limits")]
+        [TestCase("spring")]
+        [TestCase("drive")]
+        public void AddJoint_RefusesConfigurationBeforeAddingComponent(string field)
+        {
+            var go = Body();
+            var response = Send(go, "add_joint", new JObject { ["joint_type"] = "hinge", [field] = new JObject() });
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("configure_joint", response.ToString());
+            Assert.IsEmpty(go.GetComponents<Joint>());
+        }
+
         [Test]
         public void AddJoint_InvalidKnownProperty_DoesNotCreateComponent()
         {

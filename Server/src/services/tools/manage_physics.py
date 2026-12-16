@@ -47,7 +47,7 @@ ALL_ACTIONS: list[str] = list(get_args(PhysicsAction))
         "SETTINGS: ping, get_settings, set_settings\n"
         "COLLISION MATRIX: get_collision_matrix, set_collision_matrix\n"
         "MATERIALS: create_physics_material, configure_physics_material, assign_physics_material\n"
-        "JOINTS: add_joint, configure_joint, remove_joint\n"
+        "JOINTS: add_joint, configure_joint, remove_joint. Use motor, limits, spring and drive only with configure_joint.\n"
         "QUERIES: raycast, raycast_all, linecast, shapecast, overlap\n"
         "MULTI-HIT QUERIES: max_results (integer 1-1000, default 200) bounds native result buffers. "
         "buffer_saturated means completeness is unknown, including exact capacity. "
