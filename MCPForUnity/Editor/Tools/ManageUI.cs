@@ -1866,6 +1866,9 @@ namespace MCPForUnity.Editor.Tools
             int width = texture.width;
             int height = texture.height;
             byte[] png;
+            byte[] inlinePng = null;
+            int inlineWidth = width,
+                inlineHeight = height;
             Dictionary<string, object> evidence;
             try
             {
@@ -1878,6 +1881,21 @@ namespace MCPForUnity.Editor.Tools
                     request.WarmupUpdatesObserved
                 );
                 png = texture.EncodeToPNG();
+                if (request.IncludeImage && (width > request.MaxResolution || height > request.MaxResolution))
+                {
+                    var smaller = ScreenshotUtility.DownscaleTexture(texture, request.MaxResolution);
+                    try
+                    {
+                        inlinePng = smaller.EncodeToPNG();
+                        inlineWidth = smaller.width;
+                        inlineHeight = smaller.height;
+                    }
+                    finally
+                    {
+                        if (smaller != null && smaller != texture)
+                            UnityEngine.Object.DestroyImmediate(smaller);
+                    }
+                }
             }
             finally
             {
@@ -1905,33 +1923,9 @@ namespace MCPForUnity.Editor.Tools
                 data["sourceAsset"] = request.SourceAsset;
             if (request.IncludeImage)
             {
-                Texture2D full = null;
-                Texture2D downscaled = null;
-                try
-                {
-                    if (width > request.MaxResolution || height > request.MaxResolution)
-                    {
-                        full = new Texture2D(width, height, TextureFormat.RGBA32, false);
-                        full.LoadImage(png);
-                        downscaled = ScreenshotUtility.DownscaleTexture(full, request.MaxResolution);
-                        data["imageBase64"] = Convert.ToBase64String(downscaled.EncodeToPNG());
-                        data["imageWidth"] = downscaled.width;
-                        data["imageHeight"] = downscaled.height;
-                    }
-                    else
-                    {
-                        data["imageBase64"] = Convert.ToBase64String(png);
-                        data["imageWidth"] = width;
-                        data["imageHeight"] = height;
-                    }
-                }
-                finally
-                {
-                    if (downscaled != null)
-                        UnityEngine.Object.DestroyImmediate(downscaled);
-                    if (full != null)
-                        UnityEngine.Object.DestroyImmediate(full);
-                }
+                data["imageBase64"] = Convert.ToBase64String(inlinePng ?? png);
+                data["imageWidth"] = inlineWidth;
+                data["imageHeight"] = inlineHeight;
             }
             return new SuccessResponse($"UI render saved to '{request.ProjectPath}'.", data);
         }

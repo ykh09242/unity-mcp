@@ -8,11 +8,23 @@ namespace MCPForUnity.Editor.Helpers
     {
         internal static Dictionary<string, object> Describe(Texture2D texture, string source, string readiness, int requested, int observed)
         {
-            var pixels = texture.GetPixels32(0);
             int nonzeroAlpha = 0;
-            for (int i = 0; i < pixels.Length; i++)
-                if (pixels[i].a != 0)
-                    nonzeroAlpha++;
+            int length = texture.width * texture.height;
+            if (texture.format == TextureFormat.RGBA32)
+            {
+                var pixels = texture.GetPixelData<Color32>(0);
+                for (int i = 0; i < pixels.Length; i++)
+                    if (pixels[i].a != 0)
+                        nonzeroAlpha++;
+            }
+            else if (texture.format == TextureFormat.RGB24)
+                nonzeroAlpha = length;
+            else
+            {
+                foreach (var pixel in texture.GetPixels32(0))
+                    if (pixel.a != 0)
+                        nonzeroAlpha++;
+            }
             return new Dictionary<string, object>
             {
                 { "capture_source", source },
@@ -29,9 +41,9 @@ namespace MCPForUnity.Editor.Helpers
                         { "method", "full_alpha_scan" },
                         { "meaning", "image_alpha_occupancy" },
                         { "pixel_basis", "full_resolution_saved_png" },
-                        { "pixels_examined", pixels.Length },
+                        { "pixels_examined", length },
                         { "nonzero_alpha_pixels", nonzeroAlpha },
-                        { "alpha_occupancy", pixels.Length == 0 ? 0d : (double)nonzeroAlpha / pixels.Length },
+                        { "alpha_occupancy", length == 0 ? 0d : (double)nonzeroAlpha / length },
                         { "ui_presence", "not_determined" },
                     }
                 },
