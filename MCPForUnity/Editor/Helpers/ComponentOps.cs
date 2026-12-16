@@ -249,7 +249,8 @@ namespace MCPForUnity.Editor.Helpers
                     return TryPrepareUnityEvent(property.PropertyType, propertyName, value, out apply, out error);
                 if (!TryPreparePropertyValue(property.PropertyType, value, out object converted, out error))
                     return false;
-                apply = component => ApplyPreparedProperty(component, property, converted);
+                apply = component =>
+                    ApplyPreparedProperty(component, property, PropertyConversion.MemberValue(component, property, value, converted, component));
                 return true;
             }
             FieldInfo field = componentType.GetField(propertyName, flags)
@@ -262,7 +263,7 @@ namespace MCPForUnity.Editor.Helpers
                     return TryPrepareUnityEvent(field.FieldType, propertyName, value, out apply, out error);
                 if (!TryPreparePropertyValue(field.FieldType, value, out object converted, out error))
                     return false;
-                apply = component => field.SetValue(component, converted);
+                apply = component => field.SetValue(component, PropertyConversion.MemberValue(component, field, value, converted, component));
                 return true;
             }
             error = $"Writable property or field '{propertyName}' not found on '{componentType.Name}'.";
@@ -632,6 +633,8 @@ namespace MCPForUnity.Editor.Helpers
             var before = Bindings();
             if (before == null)
                 return property.GetValue(receiver);
+            if (PropertyConversion.RequiresSavedReferences(receiver as UnityEngine.Object))
+                throw new ArgumentException("Cannot instantiate a temporary binding inside a prefab. Use a saved asset.");
             var owner = (UnityEngine.Object)receiver;
             Undo.RecordObject(owner, "Set Component Binding");
             try
@@ -776,7 +779,16 @@ namespace MCPForUnity.Editor.Helpers
                     else
                         ((FieldInfo)members[i]).SetValue(owners[i], writeValue);
                 }
-                Set(members.Count - 1, converted);
+                Set(
+                    members.Count - 1,
+                    PropertyConversion.MemberValue(
+                        owners[members.Count - 1],
+                        last,
+                        value,
+                        converted,
+                        owners[members.Count - 1] as UnityEngine.Object ?? component
+                    )
+                );
                 for (int i = members.Count - 2; i >= 0; i--)
                     if (owners[i + 1].GetType().IsValueType)
                         Set(i, owners[i + 1]);
@@ -844,7 +856,7 @@ namespace MCPForUnity.Editor.Helpers
                     converted = prepared;
                     return true;
                 }
-                converted = PropertyConversion.ConvertToType(value, expectedType);
+                converted = PropertyConversion.PrepareValue(value, expectedType);
                 if (converted != null || value == null || value.Type == JTokenType.Null)
                     return true;
                 error = $"Failed to convert value to '{expectedType.Name}'.";
@@ -886,7 +898,13 @@ namespace MCPForUnity.Editor.Helpers
 
                 try
                 {
-                    object convertedValue = PropertyConversion.ConvertToType(value, propInfo.PropertyType);
+                    object convertedValue = PropertyConversion.MemberValue(
+                        component,
+                        propInfo,
+                        value,
+                        PropertyConversion.IsPatch(value, propInfo.PropertyType) ? null : PropertyConversion.ConvertToType(value, propInfo.PropertyType),
+                        component as UnityEngine.Object
+                    );
                     if (convertedValue == null && value.Type != JTokenType.Null)
                     {
                         rejectedValue = true;
@@ -916,7 +934,13 @@ namespace MCPForUnity.Editor.Helpers
 
                 try
                 {
-                    object convertedValue = PropertyConversion.ConvertToType(value, fieldInfo.FieldType);
+                    object convertedValue = PropertyConversion.MemberValue(
+                        component,
+                        fieldInfo,
+                        value,
+                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.ConvertToType(value, fieldInfo.FieldType),
+                        component as UnityEngine.Object
+                    );
                     if (convertedValue == null && value.Type != JTokenType.Null)
                     {
                         rejectedValue = true;
@@ -946,7 +970,13 @@ namespace MCPForUnity.Editor.Helpers
 
                 try
                 {
-                    object convertedValue = PropertyConversion.ConvertToType(value, fieldInfo.FieldType);
+                    object convertedValue = PropertyConversion.MemberValue(
+                        component,
+                        fieldInfo,
+                        value,
+                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.ConvertToType(value, fieldInfo.FieldType),
+                        component as UnityEngine.Object
+                    );
                     if (convertedValue == null && value.Type != JTokenType.Null)
                     {
                         rejectedValue = true;
@@ -1305,6 +1335,15 @@ namespace MCPForUnity.Editor.Helpers
                     assignmentError = null;
                     return true;
                 }
+                try
+                {
+                    PropertyConversion.CheckReferences(prop.serializedObject.targetObject, resolved);
+                }
+                catch (ArgumentException ex)
+                {
+                    assignmentError = ex.Message;
+                    return false;
+                }
                 var original = prop.objectReferenceValue;
                 bool assigned = AssignObjectReference(prop, resolved, filter, out assignmentError);
                 if (!assigned)
@@ -1313,6 +1352,15 @@ namespace MCPForUnity.Editor.Helpers
             }
             bool AssignExact(UnityEngine.Object resolved, string filter, out string assignmentError)
             {
+                try
+                {
+                    PropertyConversion.CheckReferences(prop.serializedObject.targetObject, resolved);
+                }
+                catch (ArgumentException ex)
+                {
+                    assignmentError = ex.Message;
+                    return false;
+                }
                 var original = prop.objectReferenceValue;
                 prop.objectReferenceValue = resolved;
                 if (prop.objectReferenceValue != null)
@@ -1383,45 +1431,10 @@ namespace MCPForUnity.Editor.Helpers
                         return false;
                     }
 
-                    var spriteNameToken = jObj["spriteName"];
-                    if (spriteNameToken != null)
+                    if (jObj["spriteName"] != null || jObj["fileID"] != null)
                     {
-                        string spriteName = spriteNameToken.ToString();
-                        var allAssets = AssetDatabase.LoadAllAssetsAtPath(path);
-                        foreach (var asset in allAssets)
-                        {
-                            if (asset is Sprite sprite && sprite.name == spriteName)
-                            {
-                                return (assignExact ?? assign)(sprite, null, out error);
-                            }
-                        }
-
-                        error = $"Sprite '{spriteName}' not found in atlas '{path}'.";
-                        return false;
-                    }
-
-                    var fileIdToken = jObj["fileID"];
-                    if (fileIdToken != null)
-                    {
-                        long targetFileId = fileIdToken.ReadScalar<long>();
-                        if (targetFileId != 0)
-                        {
-                            var allAssets = AssetDatabase.LoadAllAssetsAtPath(path);
-                            foreach (var asset in allAssets)
-                            {
-                                if (asset is Sprite sprite)
-                                {
-                                    long spriteFileId = GetSpriteFileId(sprite);
-                                    if (spriteFileId == targetFileId)
-                                    {
-                                        return (assignExact ?? assign)(sprite, null, out error);
-                                    }
-                                }
-                            }
-                        }
-
-                        error = $"Sprite with fileID '{targetFileId}' not found in atlas '{path}'.";
-                        return false;
+                        var selected = MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter.SelectedSprite(jObj, path, out error);
+                        return selected != null && (assignExact ?? assign)(selected, null, out error);
                     }
 
                     var loaded = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path);
@@ -1825,23 +1838,6 @@ namespace MCPForUnity.Editor.Helpers
             }
             error = $"Unknown enum name '{s}'.";
             return false;
-        }
-
-        private static long GetSpriteFileId(Sprite sprite)
-        {
-            if (sprite == null)
-                return 0;
-
-            try
-            {
-                var globalId = GlobalObjectId.GetGlobalObjectIdSlow(sprite);
-                return unchecked((long)globalId.targetObjectId);
-            }
-            catch (Exception ex)
-            {
-                McpLog.Warn($"Failed to get fileID for sprite '{sprite.name}' (instanceID={sprite.GetInstanceIDCompat()}): {ex.Message}");
-                return 0;
-            }
         }
 
         private static bool IsHexString(string str)

@@ -1216,6 +1216,7 @@ namespace MCPForUnity.Editor.Tools
                 previous = get();
                 if (!TryConvertMemberValue(entry.Value, memberType, out object next))
                     throw new ArgumentException($"Could not convert value for member '{entry.Name}' on {type.Name}.");
+                next = PropertyConversion.MemberValue(target, (System.Reflection.MemberInfo)property ?? field, entry.Value, next, target);
                 assignments.Add((entry.Name, get, set, previous, next));
             }
         }

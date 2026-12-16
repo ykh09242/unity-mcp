@@ -475,10 +475,17 @@ namespace MCPForUnity.Runtime.Serialization
                     string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guid);
                     if (!string.IsNullOrEmpty(path))
                     {
-                        var asset = UnityEditor.AssetDatabase.LoadAssetAtPath(
-                            MCPForUnity.Runtime.Helpers.UnityAssetPath.Resolve(path, allowPackages: true, allowBuiltIn: true),
-                            objectType
-                        );
+                        path = MCPForUnity.Runtime.Helpers.UnityAssetPath.Resolve(path, allowPackages: true, allowBuiltIn: true);
+                        if (jo["spriteName"] != null || jo["fileID"] != null)
+                        {
+                            var selected = SelectedSprite(jo, path, out string error);
+                            if (selected == null)
+                                return RejectReference(error);
+                            if (!objectType.IsInstanceOfType(selected))
+                                return RejectReference($"Sprite is not a '{objectType.Name}'.");
+                            return selected;
+                        }
+                        var asset = UnityEditor.AssetDatabase.LoadAssetAtPath(path, objectType);
                         if (asset != null)
                             return asset;
                     }
@@ -607,6 +614,33 @@ namespace MCPForUnity.Runtime.Serialization
             return existingValue;
 #endif
         }
+
+#if UNITY_EDITOR
+        internal static Sprite SelectedSprite(JObject selector, string path, out string error)
+        {
+            string name = selector["spriteName"]?.ToString();
+            long id = selector["fileID"] == null ? 0 : (long)JsonScalarConversion.Read(selector["fileID"], typeof(long));
+            Sprite match = null;
+            foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
+            {
+                if (asset is not Sprite sprite || (name != null && sprite.name != name))
+                    continue;
+                if (selector["fileID"] != null && (id == 0 || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out _, out long local) || local != id))
+                    continue;
+                if (match != null)
+                {
+                    error = $"Sprite '{name}' is ambiguous in atlas '{path}'. Specify fileID.";
+                    return null;
+                }
+                match = sprite;
+            }
+            error =
+                match != null ? null
+                : name != null ? $"Sprite '{name}' not found in atlas '{path}'."
+                : $"Sprite with fileID '{id}' not found in atlas '{path}'.";
+            return match;
+        }
+#endif
 
         private UnityEngine.Object RejectReference(string message)
         {

@@ -20,6 +20,9 @@ namespace MCPForUnityTests.Editor.Tools
         public int count;
         public Light[] lightReferences;
         public ObjectReferenceData data;
+        public Sprite icon;
+        public List<Sprite> icons;
+        public Sprite[] frames;
 
         [SerializeField]
         private Light privateLight = null;
@@ -34,6 +37,12 @@ namespace MCPForUnityTests.Editor.Tools
     [System.Serializable]
     public class ObjectReferenceData
     {
+        [SerializeField]
+        private int hiddenCount = 27;
+        public int HiddenCount => hiddenCount;
+        public RectOffset padding = new RectOffset(10, 20, 30, 40);
+        public Sprite icon;
+        public List<Sprite> frames;
         public Light first;
         public List<Light> references;
     }
@@ -65,6 +74,56 @@ namespace MCPForUnityTests.Editor.Tools
         {
             int id = value.GetInstanceIDCompat();
             return objectForm ? new JObject { ["instanceID"] = id } : new JValue(id);
+        }
+
+        [Test]
+        public void PatchMembersPreserveTemplatesAndRejectUnknownFieldsAtomically()
+        {
+            var before = probe.data = new ObjectReferenceData { first = light };
+            var patch = new JObject
+            {
+                ["hiddenCount"] = 33,
+                ["padding"] = new JObject { ["left"] = 5 },
+            };
+            Assert.IsTrue(ComponentOps.SetProperty(probe, "data", patch, out string error), error);
+            Assert.AreEqual(33, probe.data.HiddenCount);
+            Assert.AreSame(light, probe.data.first);
+            Assert.AreEqual(10, before.padding.left);
+            Assert.AreEqual(5, probe.data.padding.left);
+            Assert.AreEqual(20, probe.data.padding.right);
+            Assert.AreEqual(40, probe.data.padding.bottom);
+            var prior = probe.data;
+            patch["padding"]["left"] = 9;
+            patch["misspelled"] = 1;
+            Assert.IsFalse(ComponentOps.SetProperty(probe, "data", patch, out error));
+            Assert.IsFalse(ComponentOps.TryPrepareProperty(typeof(ObjectReferenceProbe), "data", patch, out _, out error));
+            Assert.AreSame(prior, probe.data);
+            Assert.AreEqual(5, prior.padding.left);
+            patch.Remove("misspelled");
+            Assert.IsTrue(ComponentOps.TryPrepareProperty(typeof(ObjectReferenceProbe), "data", patch, out var apply, out error), error);
+            prior.padding.bottom = 73;
+            apply(probe);
+            Assert.AreEqual(73, probe.data.padding.bottom);
+            Assert.AreEqual(9, probe.data.padding.left);
+        }
+
+        [Test]
+        public void PrefabOwnerRefusesSceneReferencesAtAnyDepth()
+        {
+            string path = UnityEditor.AssetDatabase.GenerateUniqueAssetPath("Assets/RefOwner.prefab");
+            try
+            {
+                var saved = UnityEditor.PrefabUtility.SaveAsPrefabAsset(source, path);
+                var sceneLight = owner.AddComponent<Light>();
+                Assert.Throws<System.ArgumentException>(() =>
+                    PropertyConversion.CheckReferences(saved, new ObjectReferenceData { references = new List<Light> { sceneLight } })
+                );
+                Assert.DoesNotThrow(() => PropertyConversion.CheckReferences(saved, new ObjectReferenceData { first = saved.GetComponent<Light>() }));
+            }
+            finally
+            {
+                UnityEditor.AssetDatabase.DeleteAsset(path);
+            }
         }
 
         [TestCase(false, false)]

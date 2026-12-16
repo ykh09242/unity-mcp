@@ -1399,6 +1399,39 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.That(ErrorText(result), Does.Contain("slice_sheet"));
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SubassetSelectionIsExactForScalarsListsArraysAndNestedData(bool byName)
+        {
+            string path = CreateSheet("icons", 4, 1);
+            Slice(path, 4, 1);
+            var last = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Sprite>().Last();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(last, out string guid, out long id));
+            var selector = new JObject { ["guid"] = guid, [byName ? "spriteName" : "fileID"] = byName ? new JValue(last.name) : new JValue(id) };
+            var go = new GameObject("selector");
+            try
+            {
+                var probe = go.AddComponent<ObjectReferenceProbe>();
+                Assert.IsTrue(ComponentOps.SetProperty(probe, "icon", selector, out string error), error);
+                Assert.IsTrue(ComponentOps.SetProperty(probe, "icons", new JArray(selector, JValue.CreateNull()), out error), error);
+                Assert.IsTrue(ComponentOps.SetProperty(probe, "frames", new JArray(selector), out error), error);
+                Assert.IsTrue(
+                    ComponentOps.SetProperty(probe, "data", new JObject { ["icon"] = selector, ["frames"] = new JArray(selector) }, out error),
+                    error
+                );
+                Assert.IsNull(probe.icons[1]);
+                foreach (var loaded in new[] { probe.icon, probe.icons[0], probe.frames[0], probe.data.icon, probe.data.frames[0] })
+                    Assert.AreEqual(last, loaded);
+                selector["spriteName"] = "absent";
+                Assert.IsFalse(ComponentOps.SetProperty(probe, "frames", new JArray(selector), out error));
+                Assert.AreEqual(last, probe.frames[0]);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
         [Test]
         public void SetupClips_WritesAClipAssetWithOneKeyPerFrame()
         {
