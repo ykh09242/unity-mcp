@@ -30,6 +30,7 @@ class ScanCursor:
         self.pending_names = 0
         self._stopped: Callable[[], bool] | None = None
         self._remaining = 0
+        self._new_names_remaining = 0
         self.byte_budget = CHUNK_BYTES
         self.iterator = self._walk_roots(tuple(roots))
 
@@ -57,6 +58,7 @@ class ScanCursor:
         self.bytes_read = 0
         self.byte_budget = byte_budget
         self._remaining = entries
+        self._new_names_remaining = entries
         self._stopped = stopped
         try:
             while self._remaining > 0 and not stopped() and self.bytes_read < byte_budget:
@@ -112,10 +114,15 @@ class ScanCursor:
             while True:
                 paused = False
                 previous = len(names)
+                if self._new_names_remaining == 0:
+                    self._remaining = 0
+                    yield None, None
+                    continue
                 with os.scandir(root) as children:
                     for index, entry in enumerate(children):
                         if index < previous:
                             if names[index] != entry.name:
+                                self.limit_reason = "directory_changed"
                                 raise OSError("directory changed during enumeration")
                             continue
                         if self.pending_names + len(names) >= MAX_PENDING_NAMES:
@@ -123,7 +130,11 @@ class ScanCursor:
                             self.limit_reason = "directory_inventory_limit"
                             break
                         names.append(entry.name)
-                        if (len(names) - previous) % 128 == 0 and self._stopped and self._stopped():
+                        self._new_names_remaining -= 1
+                        if self._new_names_remaining == 0 or (
+                            (len(names) - previous) % 128 == 0 and self._stopped and self._stopped()
+                        ):
+                            self._remaining = 0
                             paused = True
                             break
                 if not paused:
@@ -133,6 +144,7 @@ class ScanCursor:
                 yield None, None
                 current = root.stat(follow_symlinks=False)
                 if self._linked(current) or self._stamp(info) != self._stamp(current):
+                    self.limit_reason = "directory_changed"
                     raise OSError("directory changed while paused")
         except FileNotFoundError:
             if names:

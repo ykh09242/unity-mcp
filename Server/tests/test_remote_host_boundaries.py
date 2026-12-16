@@ -324,6 +324,15 @@ def test_scanner_enumeration_budget_counts_hidden_entries(monkeypatch, tmp_path)
     monkeypatch.setattr(module.os, "scandir", Counted)
     scanner.update_and_get("selected")
     assert 0 < len(seen) <= 5
+    for _ in range(20):
+        previous = set(seen)
+        scanner.update_and_get("selected")
+        # A closed scandir has to revalidate the old prefix on resume.
+        assert len(set(seen) - previous) <= 5
+        if len(set(seen)) == 12:
+            break
+    assert len(set(seen)) == 12
+    scanner.close()
 
 
 @pytest.mark.asyncio
