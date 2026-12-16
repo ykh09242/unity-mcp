@@ -352,6 +352,10 @@ class _Route:
             raise ScopeChanged("A newer request resolved a replacement Editor; retry the request")
 
 
+# Set only by the write wrapper. Native tool options cannot opt in.
+automatic_preparation = contextvars.ContextVar("automatic_preparation", default=None)
+
+
 class ReferenceGraphService:
     POLL_SECONDS = 5
     RETRY_SECONDS = 30
@@ -1322,9 +1326,9 @@ class ReferenceGraphService:
                     self._schedule_idle_check(entry)
 
     async def _execute(self, entry: Entry, editor: dict, action: str, options: dict) -> dict:
-        created_queries = []
+        undelivered = []
         try:
-            result = await self._execute_owned(entry, editor, action, options, created_queries)
+            result = await self._execute_owned(entry, editor, action, options, undelivered)
             try:
                 await drained_thread(require_response, result)
             except GraphResponseTooLarge:
@@ -1344,13 +1348,16 @@ class ReferenceGraphService:
                     },
                 )
                 await drained_thread(require_response, result)
+            batch = automatic_preparation.get()
+            if batch is not None and action == "begin_mutation":
+                batch.extend(undelivered)
             return result
         except BaseException:
             # A failed first delivery leaves no ID with which the client can
             # release its scratch. Continuations remain replayable. drained_thread
             # joins the actual producer before this marker, including cancellation.
-            for queries, identity in created_queries:
-                await drained_thread(queries.abandon, identity)
+            for discard, identity in undelivered:
+                await drained_thread(discard, identity)
             raise
 
     async def _execute_owned(
@@ -1359,7 +1366,7 @@ class ReferenceGraphService:
         editor: dict,
         action: str,
         options: dict,
-        created_queries: list,
+        undelivered: list,
     ) -> dict:
         workspace, store = entry.workspace, entry.workspace.store
         if action == "import_config":
@@ -1379,6 +1386,15 @@ class ReferenceGraphService:
             await drained_thread(workspace.require_restart_policy)
 
         consistency = options.get("consistency", "cached")
+        automatic = (
+            action in {"begin_mutation", "add_mutation_targets"}
+            and automatic_preparation.get() is not None
+        )
+        if automatic and not (await drained_thread(workspace.progress, bounded=True)).get(
+            "completed_at"
+        ):
+            self.start(entry, wake=True)
+            raise RevisionConflict("Initial reference collection has not finished")
         cached_query = action == "query" and consistency == "cached"
 
         def read_page(*, partial_static=False, withhold_edges=False):
@@ -1530,6 +1546,9 @@ class ReferenceGraphService:
             entry.combined_ignore_needed = bool(fallback and admission_current and ignore_verified)
         admission_pending = False
         if protected and (not admission_current or fallback and not ignore_verified):
+            if automatic:
+                self.start(entry, wake=True)
+                raise RevisionConflict("Reference collection is catching up")
             if cached_query:
                 # A cached page never runs the full collection under its
                 # Editor operation. The worker will reopen admission first.
@@ -1633,7 +1652,9 @@ class ReferenceGraphService:
                 if source["enabled"] and source["provider"].startswith("external:")
             }
             await drained_thread(self._validate_receipt_sources, workspace, source_fence)
-            data = await execute_mutation(self, entry, editor, action, options)
+            data = await execute_mutation(
+                self, entry, editor, action, options, undelivered=undelivered, automatic=automatic
+            )
             await drained_thread(self._validate_receipt_sources, workspace, source_fence)
             editor = await entry.collect("status")
             if action == "mutation_diff":
@@ -1695,7 +1716,7 @@ class ReferenceGraphService:
                         and not options.get("cursor")
                         and "query_id" in result
                     ):
-                        created_queries.append((queries, result["query_id"]))
+                        undelivered.append((queries.abandon, result["query_id"]))
                     return result
 
                 data = await cancellable_thread(produce_page)
@@ -1934,6 +1955,7 @@ class ReferenceGraphService:
             raise RevisionConflict(
                 "Runtime collection policy changed before delivery; restart the page"
             )
+        receipt_metadata = action in {"begin_mutation", "add_mutation_targets", "await_mutation"}
         if protected:
             if "commit" in options:
                 data["commit_evidence"] = await commit_evidence.capture(
@@ -2019,6 +2041,8 @@ class ReferenceGraphService:
 
                 def final_snapshot():
                     with store.read_snapshot():
+                        if receipt_metadata:
+                            self._validate_receipt_sources(workspace, source_fence)
                         require_same_ignore_snapshot()
                         return (
                             workspace.ignore_current(latest, bounded=True),
@@ -2031,7 +2055,11 @@ class ReferenceGraphService:
                     raise RevisionConflict("Ignore rules changed before delivery; retry collection")
             else:
                 final_fence = await drained_thread(workspace.delivery_fence)
-            if final_fence != produced_fence:
+            # Receipt metadata is bound to its saved snapshots, not the live
+            # edge set. Policy, ignore and source grants must still match.
+            if final_fence[1:] != produced_fence[1:] or (
+                not receipt_metadata and final_fence[0] != produced_fence[0]
+            ):
                 raise RevisionConflict(
                     "Graph admission changed before delivery; restart the request"
                 )

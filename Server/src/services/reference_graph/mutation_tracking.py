@@ -10,7 +10,11 @@ from core.config import config
 from services.credential_lease import CredentialLeaseError, current_credential_lease
 from services.operation_permissions import OperationPermissionError
 from services.reference_graph.reconcile import drained_task, drained_thread
-from services.reference_graph.service import ReferenceGraphService, local_user
+from services.reference_graph.service import (
+    ReferenceGraphService,
+    local_user,
+    automatic_preparation,
+)
 from services.reference_graph.store import RevisionConflict
 from utils.script_paths import script_source_candidates
 
@@ -183,6 +187,8 @@ async def tracked_mutation(
     receipt = None
     scope = None
     diagnostic = None
+    unpublished = []
+    batch = automatic_preparation.set(unpublished)
     try:
         result = await service.execute(ctx, "begin_mutation", {"paths": targets[:1000]})
         scope, receipt = result["data"]["scope"], result["data"]["receipt"]
@@ -192,15 +198,18 @@ async def tracked_mutation(
                 "add_mutation_targets",
                 {"id": receipt["id"], "paths": targets[offset : offset + 1000]},
             )
+        unpublished.clear()
     except CredentialLeaseError:
         raise
     except (OperationPermissionError, ValueError, OSError, RuntimeError, sqlite3.Error) as error:
         # Derived diagnostics must not turn an otherwise-authorized write into
         # a retry that could duplicate side effects. Do not echo native paths.
         diagnostic = {"state": "unavailable", "reason": type(error).__name__}
-        if receipt is not None:
-            diagnostic.update(id=receipt["id"], scope=scope, state="preparation_failed")
-            receipt = None
+        receipt = None
+    finally:
+        automatic_preparation.reset(batch)
+        for release, identity in unpublished:
+            await drained_thread(release, identity)
 
     async def finish(result):
         entry, _ = await service.resolve(ctx, "finish_mutation")

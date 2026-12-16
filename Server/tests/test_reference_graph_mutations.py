@@ -505,8 +505,9 @@ async def test_receipt_metadata_survives_unrelated_graph_progress(service_graph,
     sources = store.sources
 
     def progressing_sources(*, bounded=False):
-        with store._connect(write=True) as connection:
-            store._bump(connection)
+        if getattr(store._read_local, "snapshot", None) is None:
+            with store._connect(write=True) as connection:
+                store._bump(connection)
         return sources(bounded=bounded)
 
     monkeypatch.setattr(store, "sources", progressing_sources)
@@ -1824,3 +1825,69 @@ def test_delayed_import_page_cannot_change_newer_checkpoint_or_finished_receipt(
     with pytest.raises(RevisionConflict):
         receipts.events(identity, [], "epoch", 6, expected=latest)
     assert receipts.read(identity)["checkpoint"] == latest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["first_collection", "admission_pending"])
+async def test_automatic_receipt_wakes_worker_without_collecting_inline(
+    service_graph, monkeypatch, phase
+):
+    service, _, ctx, entry = service_graph
+    calls = []
+    if phase == "first_collection":
+        monkeypatch.setattr(entry.workspace, "progress", lambda **_: {})
+    else:
+        monkeypatch.setattr(entry.workspace, "ignore_current", lambda *_, **__: False)
+    monkeypatch.setattr(service, "start", lambda *_, **__: calls.append("wake"))
+
+    async def unexpected(**_):
+        pytest.fail("tracked write attempted inline reconciliation")
+
+    monkeypatch.setattr(entry.engine, "reconcile", unexpected)
+
+    async def invoke():
+        calls.append("write")
+        return {"success": True}
+
+    response = await tracked_mutation(
+        ctx, ctx.instance, "manage_asset", {"action": "modify", "path": PATH}, invoke
+    )
+    assert calls == ["wake", "write"]
+    assert response["data"]["reference_graph"]["state"] == "unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RevisionConflict, asyncio.CancelledError])
+async def test_undelivered_receipt_released_after_commit_and_retry(
+    service_graph, monkeypatch, failure
+):
+    import services.reference_graph.service as api
+
+    service, _, ctx, entry = service_graph
+
+    def lost(_):
+        raise failure()
+
+    with monkeypatch.context() as m:
+        m.setattr(api, "require_response", lost)
+        with pytest.raises(failure):
+            await call(service, ctx, "begin_mutation", paths=[PATH])
+    with entry.workspace.store._connect() as db:
+        assert db.execute("SELECT count(*) FROM graph_mutations").fetchone()[0] == 0
+    assert (await call(service, ctx, "begin_mutation", paths=[PATH]))["receipt"]["state"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_receipt_delivery_ignores_only_watcher_revision(service_graph, monkeypatch):
+    service, _, ctx, entry = service_graph
+    workspace = entry.workspace
+    fence = workspace.delivery_fence
+
+    def progressing():
+        if getattr(workspace.store._read_local, "snapshot", None) is None:
+            with workspace.store._connect(write=True) as db:
+                workspace.store._bump(db)
+        return fence()
+
+    monkeypatch.setattr(workspace, "delivery_fence", progressing)
+    assert (await call(service, ctx, "begin_mutation", paths=[PATH]))["receipt"]["state"] == "open"

@@ -128,7 +128,7 @@ async def step(entry, receipts, identity):
     return await drained_thread(receipts.read, identity), None
 
 
-async def execute(service, entry, editor, action, options):
+async def execute(service, entry, editor, action, options, *, undelivered=None, automatic=False):
     receipts = await drained_thread(entry.workspace.mutations)
     identity = options.get("id")
     if action in {"begin_mutation", "add_mutation_targets"}:
@@ -151,7 +151,16 @@ async def execute(service, entry, editor, action, options):
         if "guids" in options and [row.get("guid") for row in rows] != options["guids"]:
             raise RevisionConflict("GUID paths changed; synchronize and retry target preparation")
         if action == "begin_mutation":
-            data = await cancellable_thread(receipts.begin, rows, observed, token=token)
+
+            def create():
+                result = receipts.begin(rows, observed, token=token)
+                # Record ownership on the producer thread. Cancellation can
+                # win the race between COMMIT and the caller resuming.
+                if undelivered is not None:
+                    undelivered.append((receipts.release, result["id"]))
+                return result
+
+            data = await cancellable_thread(create)
         else:
             data = await cancellable_thread(receipts.add, identity, rows, observed, token=token)
         return {"receipt": data}
