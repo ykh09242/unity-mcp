@@ -141,8 +141,13 @@ def admit_soak_run(
             or report.runner_resources_released != row.runner_resources_released
         ):
             raise SoakContractError("Soak retained native report disagrees with its journal row")
+        # The native runner attaches loader evidence only after choosing the
+        # retained iteration. It is independent of that iteration's assertions.
         if row.iteration == selected and {
-            key: value for key, value in raw.items() if key not in {"soak", "exit_code"}
+            key: value
+            for key, value in raw.items()
+            if key not in {"soak", "exit_code"}
+            and not (key == "loader_capture" and key not in full)
         } != {key: value for key, value in full.items() if key not in {"soak", "exit_code"}}:
             raise SoakContractError("Soak selected report is not the preserved actual native run")
     if (

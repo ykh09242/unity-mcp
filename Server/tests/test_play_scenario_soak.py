@@ -163,6 +163,7 @@ if mode == 'boundary-timeout': summary['status']='timed_out';summary['error']='O
 (root / 'iterations.jsonl').write_bytes(journal)
 (root / 'soak.json').write_text(json.dumps(summary))
 projection = dict(reports[selected - 1], soak=summary, exit_code=code)
+if mode == 'loader': projection['loader_capture'] = {'job_id': projection['job_id']}
 if mode == 'selected': projection['started_unix_ms'] += 1
 if mode == 'retained':
     retained_report = json.loads((root / retained[0]).read_text())
@@ -201,11 +202,14 @@ sys.exit(code)
     return modes, owned
 
 
+@pytest.mark.parametrize("loader", [False, True])
 def test_soak_cli_launches_one_owned_process_for_more_than_ten_iterations(
-    verified_bundle, soak_child
+    verified_bundle, soak_child, loader
 ):
     # Given: a verified bundle and a child that emits twenty actual local-1 runs.
     build, output, _manifest = verified_bundle
+    if loader:
+        soak_child[0][0] = "loader"
     # When: the public CLI invokes the explicit same-process mode.
     result = CliRunner().invoke(
         cli,
@@ -235,6 +239,7 @@ def test_soak_cli_launches_one_owned_process_for_more_than_ten_iterations(
     native = json.loads((directory / "run.json").read_bytes())
     assert native["repeat_count"] == 1 and native["iteration_results"][0]["iteration"] == 1
     assert native["soak"]["selected_iteration"] == 20
+    assert ("loader_capture" in native) == loader
     xml = ElementTree.parse(directory / "junit.xml").getroot()
     assert xml.attrib["tests"] == "20" and xml.attrib["errors"] == "0"
 
