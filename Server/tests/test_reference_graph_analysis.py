@@ -1068,3 +1068,37 @@ def test_verbatim_escaped_quote_does_not_hide_later_load():
     )
     result = AnalysisIndex([facts], catalog()).analyze("script")
     assert {edge.key for edge in result.edges} == {"UI/Menu"}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "new Holder(CALL) {};",
+        "new Holder<int>(Wrap(CALL)) {};",
+        "Holder h = new(CALL) {};",
+        "try {} catch (Exception e) when (Test(CALL)) {}",
+        "var r = x switch { _ when (Test(CALL)) => 1, _ => 2 };",
+        "new Outer(new Inner(CALL) {}) {};",
+        "new global::Example.Holder(CALL) {};",
+        "void Local<T>() where T : new() { CALL; }",
+        "object Method() => CALL;",
+        'object f = new Holder(Wrap(Wrap(CALL))) { Name = "ok" };',
+    ],
+)
+def test_expression_arguments_are_not_method_parameters(expression):
+    result = analyze(
+        "using UnityEngine; class Use { void Go() { "
+        + expression.replace("CALL", 'Resources.Load("UI/Menu")')
+        + " } }"
+    )
+    assert [edge.key for edge in result.edges] == ["UI/Menu"]
+
+
+@pytest.mark.parametrize("initializer", ["this", "base"])
+def test_constructor_initializer_keeps_loader(initializer):
+    result = analyze(
+        "using UnityEngine; class Parent {} class Use : Parent { Use() : "
+        + initializer
+        + '(Resources.Load("UI/Menu")) {} }'
+    )
+    assert [edge.key for edge in result.edges] == ["UI/Menu"]

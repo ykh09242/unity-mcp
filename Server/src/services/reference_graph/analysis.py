@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 39
+ANALYSIS_VERSION = 40
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -1083,7 +1083,11 @@ def parse_csharp(
             for part in _split(tokens[start_constraint:after], ",", check):
                 constraints.append((variable, "".join(token.text for token in part)))
         is_definition = (
-            after < len(tokens) and tokens[after].text in ("{", "=>") and "." not in name
+            after < len(tokens)
+            and tokens[after].text in ("{", "=>")
+            and "." not in name
+            and name not in {"new", "this", "base", "when"}
+            and not (start > 0 and tokens[start - 1].text == "new")
         )
         if is_definition:
             for position in range(i, end + 1):
