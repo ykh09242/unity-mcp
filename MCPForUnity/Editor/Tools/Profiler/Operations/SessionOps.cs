@@ -22,6 +22,8 @@ namespace MCPForUnity.Editor.Tools.Profiler
 
             if (!string.IsNullOrEmpty(logFile))
             {
+                if (File.Exists(logFile))
+                    return new ErrorResponse("The log_file already exists. Choose a new destination.");
                 string dir = Path.GetDirectoryName(logFile);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     return new ErrorResponse($"Log file directory does not exist: {dir}");

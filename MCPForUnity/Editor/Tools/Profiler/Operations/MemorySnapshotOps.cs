@@ -55,6 +55,11 @@ namespace MCPForUnity.Editor.Tools.Profiler
             else if (!Directory.Exists(Path.GetDirectoryName(snapshotPath)))
                 return new ErrorResponse("Invalid 'snapshot_path': parent directory does not exist.");
 
+            if (!string.Equals(Path.GetExtension(snapshotPath), ".snap", StringComparison.OrdinalIgnoreCase))
+                return new ErrorResponse("The snapshot_path must end in .snap.");
+            if (File.Exists(snapshotPath))
+                return new ErrorResponse("The snapshot_path already exists. Choose a new destination.");
+
             if (!HasPackage)
                 return PackageMissingError();
 
@@ -117,6 +122,8 @@ namespace MCPForUnity.Editor.Tools.Profiler
                     folders.EnsureParentDirectory(snapshotPath);
                 }
                 snapshotPath = ProfilerPathUtility.Resolve(snapshotPath);
+                if (File.Exists(snapshotPath))
+                    throw new IOException("The snapshot_path already exists. Choose a new destination.");
                 Action<string, bool> callback = (path, result) =>
                 {
                     if (result)

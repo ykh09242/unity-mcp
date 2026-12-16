@@ -221,6 +221,27 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(JObject.FromObject(completion.Task.Result).Value<bool>("success"));
         }
 
+        [Test]
+        public async Task CaptureNeverReplacesAnExistingSnapshotOrLog()
+        {
+            string path = Path.Combine(Application.temporaryCachePath, Guid.NewGuid().ToString("N") + ".snap");
+            File.WriteAllText(path, "previous");
+            try
+            {
+                var response = JObject.FromObject(await MemorySnapshotOps.TakeSnapshotAsync(new JObject { ["snapshot_path"] = path }));
+                StringAssert.Contains("already exists", response.ToString());
+                var start = JObject.FromObject(SessionOps.Start(new JObject { ["log_file"] = path }));
+                StringAssert.Contains("already exists", start.ToString());
+                Assert.AreEqual("previous", File.ReadAllText(path));
+                var invalid = JObject.FromObject(await MemorySnapshotOps.TakeSnapshotAsync(new JObject { ["snapshot_path"] = path + ".txt" }));
+                StringAssert.Contains("end in .snap", invalid.ToString());
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
         [TestCase("profiler_start", "log_file")]
         [TestCase("memory_take_snapshot", "snapshot_path")]
         public void InvalidProfilerWritePathsFailBeforeNativeWork(string action, string key) => AssertInvalidProfilerPaths(action, key);
