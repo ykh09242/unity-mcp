@@ -115,7 +115,7 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("invalid_target", new { message = "Diagnose requires a uGUI RectTransform target." });
             if (maxNodes < 1 || maxNodes > 1000)
                 return new ErrorResponse("invalid_max_nodes", new { message = "max_nodes must be between 1 and 1000 (default 200)." });
-            var canvas = root.GetComponentInParent<Canvas>(true);
+            var canvas = FindActiveCanvas(root.transform, allowInactive: !root.activeInHierarchy);
             if (canvas == null)
                 return new ErrorResponse("missing_canvas", new { message = "The target must belong to a Canvas." });
             canvas = canvas.rootCanvas;
@@ -209,7 +209,7 @@ namespace MCPForUnity.Editor.Tools
                     if (source.parent != null)
                         maskChains.TryGetValue(source.parent, out inheritedMasks);
                     var sourceCanvasBoundary = source.GetComponent<Canvas>();
-                    if (sourceCanvasBoundary != null && sourceCanvasBoundary.overrideSorting)
+                    if (sourceCanvasBoundary != null && sourceCanvasBoundary.isActiveAndEnabled && sourceCanvasBoundary.overrideSorting)
                         inheritedMasks = null;
                     MaskChain pointerMasks = inheritedMasks;
                     GameObject clone;
@@ -858,17 +858,19 @@ namespace MCPForUnity.Editor.Tools
             return graphic == null || Enabled(graphic);
         }
 
-        private static Canvas FindActiveCanvas(Transform source)
+        private static Canvas FindActiveCanvas(Transform source, bool allowInactive = false)
         {
+            Canvas fallback = null;
             // Graphic.CacheCanvas skips disabled nested Canvases and falls back to an enabled ancestor.
             for (Transform t = source; t != null; t = t.parent)
             {
                 var canvas = t.GetComponent<Canvas>();
                 if (canvas != null && canvas.isActiveAndEnabled)
                     return canvas;
+                if (allowInactive && fallback == null && canvas != null && canvas.enabled)
+                    fallback = canvas;
             }
-
-            return null;
+            return fallback;
         }
 
         private static bool IsVisible(RectTransform rect, Dictionary<string, Type> componentTypes)

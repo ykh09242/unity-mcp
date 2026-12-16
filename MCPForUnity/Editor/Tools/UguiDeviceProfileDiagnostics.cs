@@ -75,6 +75,19 @@ namespace MCPForUnity.Editor.Tools
             internal JObject UnsupportedComponent;
             internal readonly HashSet<string> Reasons = new HashSet<string>(StringComparer.Ordinal);
 
+            private readonly Dictionary<string, Type> types = new Dictionary<string, Type>(StringComparer.Ordinal);
+            private readonly Assembly ui = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "UnityEngine.UI");
+            private readonly Assembly tmp = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Unity.TextMeshPro");
+
+            internal Type Builtin(string name)
+            {
+                if (!types.TryGetValue(name, out Type resolved))
+                    types[name] = resolved = ui?.GetType(name, false);
+                return resolved;
+            }
+
+            internal Type NativeTmp(string name = "TMPro.TextMeshProUGUI") => tmp?.GetType(name, false);
+
             internal Budget(Options options) => Options = options;
 
             internal bool Charge(string kind, int count = 1)
@@ -138,7 +151,7 @@ namespace MCPForUnity.Editor.Tools
             }
             if (!(target.transform is RectTransform))
                 return new ErrorResponse("invalid_device_profile_target");
-            Canvas canvas = null;
+            Canvas canvas = null, inactiveCanvas = null;
             for (Transform ancestor = target.transform; ancestor != null; ancestor = ancestor.parent)
             {
                 if (!budget.Charge("ancestors") || budget.Counts["ancestors"].Value<int>() > 128)
@@ -147,9 +160,13 @@ namespace MCPForUnity.Editor.Tools
                     return Finish(options, budget, reports, projection);
                 }
                 var candidate = ancestor.GetComponent<Canvas>();
-                if (canvas == null && candidate != null)
+                if (canvas == null && candidate != null && candidate.isActiveAndEnabled)
                     canvas = candidate;
+                if(inactiveCanvas==null && candidate!=null && candidate.enabled)
+                    inactiveCanvas=candidate;
             }
+            if (canvas == null && !target.activeInHierarchy)
+                canvas=inactiveCanvas;
             if (canvas == null)
                 return new ErrorResponse("device_profile_canvas_unavailable");
             canvas = canvas.rootCanvas;
@@ -391,23 +408,6 @@ namespace MCPForUnity.Editor.Tools
                 p.Dpi = 0;
         }
 
-        private static Type Builtin(string name)
-        {
-            // Resolve the installed optional package, then require the engine-owned uGUI assembly.
-            return AppDomain
-                .CurrentDomain.GetAssemblies()
-                .Where(a => a.GetName().Name == "UnityEngine.UI")
-                .Select(a => a.GetType(name, false))
-                .FirstOrDefault(t => t != null);
-        }
-
-        private static Type NativeTmp(string name = "TMPro.TextMeshProUGUI") =>
-            AppDomain
-                .CurrentDomain.GetAssemblies()
-                .Where(a => a.GetName().Name == "Unity.TextMeshPro")
-                .Select(a => a.GetType(name, false))
-                .FirstOrDefault(t => t != null);
-
         private static bool ReadNativeTmp(Component component, Type nativeType, string member)
         {
             if (component.GetType() != nativeType)
@@ -551,9 +551,9 @@ namespace MCPForUnity.Editor.Tools
                 var nodes = new List<Node>();
                 var stack = new Stack<(Transform source, Node parent, int depth)>();
                 stack.Push((canvas.transform, null, 0));
-                var scalerType = Builtin("UnityEngine.UI.CanvasScaler");
-                var tmpType = NativeTmp();
-                var tmpInputType = NativeTmp("TMPro.TMP_InputField");
+                var scalerType = b.Builtin("UnityEngine.UI.CanvasScaler");
+                var tmpType = b.NativeTmp();
+                var tmpInputType = b.NativeTmp("TMPro.TMP_InputField");
                 Component scaler = null;
                 bool unsupported = false,
                     targetFound = false;
@@ -611,7 +611,7 @@ namespace MCPForUnity.Editor.Tools
                         }
                         Type type = component.GetType();
                         string name = type.FullName;
-                        bool builtin = type == Builtin(name);
+                        bool builtin = type == b.Builtin(name);
                         if (type == tmpType)
                         {
                             // No TMP clone, text parsing, preferred-size getter, font lookup or callback.
@@ -647,6 +647,8 @@ namespace MCPForUnity.Editor.Tools
                         }
                         else if (component is Canvas sourceCanvas)
                         {
+                            if (!sourceCanvas.enabled)
+                                continue;
                             var copy = clone.AddComponent<Canvas>();
                             copy.renderMode = RenderMode.WorldSpace;
                             copy.enabled = sourceCanvas.enabled;
@@ -728,7 +730,8 @@ namespace MCPForUnity.Editor.Tools
                 rootRect.localRotation = Quaternion.identity;
                 rootRect.localScale = Vector3.one;
                 var previewCanvas = root.GetComponent<Canvas>();
-                var rebuilder = Builtin("UnityEngine.UI.LayoutRebuilder")?.GetMethod("ForceRebuildLayoutImmediate", BindingFlags.Public | BindingFlags.Static);
+                var rebuilder = b.Builtin("UnityEngine.UI.LayoutRebuilder")
+                    ?.GetMethod("ForceRebuildLayoutImmediate", BindingFlags.Public | BindingFlags.Static);
                 if (previewCanvas == null || rebuilder == null)
                     throw new ArgumentException();
                 foreach (var p in options.Profiles)
@@ -920,7 +923,7 @@ namespace MCPForUnity.Editor.Tools
                         {
                             if (!b.Charge("components"))
                                 break;
-                            Type type = Builtin(name);
+                            Type type = b.Builtin(name);
                             Component graphic = type == null ? null : source.GetComponent(type);
                             if (
                                 graphic != null
