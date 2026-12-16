@@ -108,12 +108,14 @@ namespace MCPForUnity.Editor.Helpers
             string expiresAtUtc = DateTime.UtcNow.AddSeconds(LifetimeSeconds).ToString("o", CultureInfo.InvariantCulture);
             Observe("find_assets");
             string[] guids = AssetDatabase.FindAssets(query, scope);
+            var folders = new MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders();
             foreach (string guid in guids)
             {
-                string path;
+                string path,
+                    physical;
                 try
                 {
-                    path = AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: true);
+                    path = AssetPathUtility.ResolveSearchRow(guid, folders, out physical);
                 }
                 catch (ArgumentException)
                 {
@@ -128,7 +130,7 @@ namespace MCPForUnity.Editor.Helpers
                 if (path.Length > MaximumStringCharacters || guid.Length > MaximumStringCharacters)
                     return LimitError();
                 Observe("read_write_time");
-                DateTime? written = AssetPathUtility.GetLastWriteTimeUtc(path);
+                DateTime? written = AssetPathUtility.ReadSearchTimestamp(physical);
                 if (cutoff.HasValue && (!written.HasValue || written.Value <= cutoff.Value))
                     continue;
                 // Refuse before allocating or appending the next metadata row.

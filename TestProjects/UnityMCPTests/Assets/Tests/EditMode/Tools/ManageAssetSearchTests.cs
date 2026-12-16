@@ -35,6 +35,31 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void DiscoverySharesOnlyExistingParentsWithinOneRequest()
+        {
+            var folders = new MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders();
+            int firstCount = 0;
+            for (int i = 0; i < 5; i++)
+            {
+                string path = _folder + "/item" + i + ".txt";
+                string resolved = MCPForUnity.Editor.Helpers.AssetPathUtility.ResolveSearchRow(
+                    AssetDatabase.AssetPathToGUID(path),
+                    folders,
+                    out string physical
+                );
+                Assert.AreEqual(path, resolved);
+                Assert.AreEqual(File.GetLastWriteTimeUtc(physical), MCPForUnity.Editor.Helpers.AssetPathUtility.ReadSearchTimestamp(physical));
+                Assert.IsFalse(folders.Verified.Contains(physical));
+                if (i == 0)
+                    firstCount = folders.Verified.Count;
+                Assert.AreEqual(firstCount, folders.Verified.Count);
+                Assert.AreEqual(firstCount + i + 1, folders.Inspections);
+            }
+            Assert.Greater(firstCount, 0);
+            Assert.IsEmpty(new MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders().Verified);
+        }
+
+        [Test]
         public void Search_ReturnsRequestedPageWithTotalMatchingCount()
         {
             var expectedPaths = AssetDatabase.FindAssets("t:TextAsset", new[] { _folder }).Select(AssetDatabase.GUIDToAssetPath).Skip(2).Take(2).ToArray();

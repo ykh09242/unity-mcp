@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace MCPForUnity.Runtime.Helpers
@@ -6,7 +7,17 @@ namespace MCPForUnity.Runtime.Helpers
     /// <summary>Checks filesystem boundaries before tools read or write caller-selected paths.</summary>
     public static class SafePathUtility
     {
-        public static string ResolveWithinRoot(string root, string path)
+        public static string ResolveWithinRoot(string root, string path) => ResolveForRead(root, path, null);
+
+        // One synchronous discovery only. Never reuse a folder proof across
+        // requests, while loading assets or for writes. Always probe each leaf.
+        internal sealed class SearchFolders
+        {
+            internal readonly HashSet<string> Verified = new HashSet<string>(StringComparer.Ordinal);
+            internal int Inspections;
+        }
+
+        internal static string ResolveForRead(string root, string path, SearchFolders folders)
         {
             string fullRoot = Path.GetFullPath(root);
             string volumeRoot = Path.GetPathRoot(fullRoot);
@@ -27,7 +38,7 @@ namespace MCPForUnity.Runtime.Helpers
             // Inspect parents before children: even the dangling-entry fallback must not enumerate
             // a directory behind a link while waiting to reject that ancestor.
             string current = fullRoot;
-            InspectEntry(current, comparison);
+            InspectEntry(current, comparison, folders, fullPath);
             foreach (
                 string part in fullPath
                     .Substring(fullRoot.Length)
@@ -35,17 +46,25 @@ namespace MCPForUnity.Runtime.Helpers
             )
             {
                 current = Path.Combine(current, part);
-                InspectEntry(current, comparison);
+                InspectEntry(current, comparison, folders, fullPath);
             }
             return fullPath;
         }
 
-        private static void InspectEntry(string path, StringComparison comparison)
+        private static void InspectEntry(string path, StringComparison comparison, SearchFolders folders, string leaf)
         {
+            bool parent = folders != null && !path.Equals(leaf, comparison);
+            if (parent && folders.Verified.Contains(path))
+                return;
             try
             {
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                if (folders != null)
+                    folders.Inspections++;
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidOperationException("Paths through symbolic links or junctions are not permitted.");
+                if (parent && (attributes & FileAttributes.Directory) != 0)
+                    folders.Verified.Add(path);
             }
             catch (FileNotFoundException)
             {

@@ -833,15 +833,17 @@ namespace MCPForUnity.Editor.Tools
                     );
                 AssetSearchSnapshots.Observe("find_assets");
                 string[] guids = AssetDatabase.FindAssets(string.Join(" ", searchFilters), folderScope);
-                List<object> results = new List<object>();
+                var pagePaths = new List<string>();
                 int totalFound = 0;
 
+                var folders = new MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders();
                 foreach (string guid in guids)
                 {
-                    string assetPath;
+                    string assetPath,
+                        physical;
                     try
                     {
-                        assetPath = AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: true);
+                        assetPath = AssetPathUtility.ResolveSearchRow(guid, folders, out physical);
                     }
                     catch (ArgumentException)
                     {
@@ -857,18 +859,23 @@ namespace MCPForUnity.Editor.Tools
                     // Apply date filter if present
                     if (filterDateAfter.HasValue)
                     {
-                        DateTime? lastWriteTime = AssetPathUtility.GetLastWriteTimeUtc(assetPath);
+                        DateTime? lastWriteTime = AssetPathUtility.ReadSearchTimestamp(physical);
                         if (!lastWriteTime.HasValue || lastWriteTime.Value <= filterDateAfter.Value)
                         {
                             continue; // Skip assets older than or equal to the filter date
                         }
                     }
 
-                    // Only load assets and generate previews for the requested page.
-                    if (totalFound >= startIndex && results.Count < pageSize)
-                        results.Add(GetAssetData(assetPath, generatePreview, previewBudget));
+                    if (totalFound >= startIndex && pagePaths.Count < pageSize)
+                        pagePaths.Add(assetPath);
                     totalFound++;
                 }
+
+                // Loading and preview generation can invoke arbitrary Editor callbacks.
+                // Finish discovery first, then revalidate each row before loading.
+                var results = new List<object>(pagePaths.Count);
+                foreach (string assetPath in pagePaths)
+                    results.Add(GetAssetData(assetPath, generatePreview, previewBudget));
 
                 return new SuccessResponse(
                     $"Found {totalFound} asset(s). Returning page {pageNumber} ({results.Count} assets).",

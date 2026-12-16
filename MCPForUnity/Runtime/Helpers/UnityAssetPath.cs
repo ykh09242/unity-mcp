@@ -6,8 +6,12 @@ namespace MCPForUnity.Runtime.Helpers
     /// <summary>Physical containment for caller-selected Unity asset reads and references.</summary>
     public static class UnityAssetPath
     {
-        public static string Resolve(string path, bool allowPackages = false, bool allowBuiltIn = false)
+        public static string Resolve(string path, bool allowPackages = false, bool allowBuiltIn = false) =>
+            ResolveRead(path, allowPackages, allowBuiltIn, null, out _);
+
+        internal static string ResolveRead(string path, bool allowPackages, bool allowBuiltIn, SafePathUtility.SearchFolders folders, out string physical)
         {
+            physical = null;
             if (string.IsNullOrWhiteSpace(path))
                 throw new ArgumentException("An asset path is required.");
             string normalized = path.Replace('\\', '/');
@@ -45,8 +49,8 @@ namespace MCPForUnity.Runtime.Helpers
                     throw new ArgumentException("Asset path must identify a registered package asset.");
                 // A registered package is an explicit read root, but its ancestry may not hide a link.
                 string packageRoot = System.IO.Path.GetFullPath(package.resolvedPath);
-                SafePathUtility.ResolveWithinRoot(System.IO.Path.GetPathRoot(packageRoot), packageRoot);
-                SafePathUtility.ResolveWithinRoot(package.resolvedPath, normalized.Substring(package.assetPath.Length + 1));
+                SafePathUtility.ResolveForRead(System.IO.Path.GetPathRoot(packageRoot), packageRoot, folders);
+                physical = SafePathUtility.ResolveForRead(package.resolvedPath, normalized.Substring(package.assetPath.Length + 1), folders);
                 return normalized;
 #else
                 throw new ArgumentException("Package asset resolution requires the Editor.");
@@ -58,7 +62,7 @@ namespace MCPForUnity.Runtime.Helpers
                 normalized = "Assets/" + normalized.Substring(7);
             else
                 normalized = "Assets/" + normalized;
-            SafePathUtility.ResolveWithinRoot(Application.dataPath, normalized.Length == 6 ? "." : normalized.Substring(7));
+            physical = SafePathUtility.ResolveForRead(Application.dataPath, normalized.Length == 6 ? "." : normalized.Substring(7), folders);
             return normalized;
         }
     }

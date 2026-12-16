@@ -25,22 +25,32 @@ namespace MCPForUnity.Editor.Helpers
         public static string GetAssetReferencePath(string path, bool allowPackages = false, bool allowBuiltIn = false) =>
             UnityAssetPath.Resolve(path, allowPackages, allowBuiltIn);
 
+        internal static string ResolveSearchRow(string guid, SafePathUtility.SearchFolders folders, out string physical)
+        {
+            physical = null;
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            return string.IsNullOrEmpty(path) ? path : UnityAssetPath.ResolveRead(path, true, false, folders, out physical);
+        }
+
         /// <summary>Returns the physical modification time, or null when no checked file/folder is available.</summary>
         internal static DateTime? GetLastWriteTimeUtc(string path)
         {
             try
             {
-                path = GetAssetReferencePath(path, allowPackages: true);
-                string physical;
-                if (path.StartsWith("Packages/", StringComparison.Ordinal))
-                {
-                    var package = PackageInfo.FindForAssetPath(path);
-                    if (package == null)
-                        return null;
-                    physical = ResolvePackageFilePath(path, package.assetPath, package.resolvedPath);
-                }
-                else
-                    physical = GetFullAssetPath(path);
+                UnityAssetPath.ResolveRead(path, true, false, null, out string physical);
+                return ReadSearchTimestamp(physical);
+            }
+            catch (Exception error)
+                when (error is IOException || error is UnauthorizedAccessException || error is ArgumentException || error is InvalidOperationException)
+            {
+                return null;
+            }
+        }
+
+        internal static DateTime? ReadSearchTimestamp(string physical)
+        {
+            try
+            {
                 FileSystemInfo entry = Directory.Exists(physical) ? (FileSystemInfo)new DirectoryInfo(physical) : new FileInfo(physical);
                 entry.Refresh();
                 return entry.Exists ? entry.LastWriteTimeUtc : (DateTime?)null;
