@@ -1255,6 +1255,16 @@ class PluginHub(WebSocketEndpoint):
             cls._shutdown_requested = False
             return "runner_unavailable"
 
+    @staticmethod
+    async def _deny_socket_capacity(websocket: WebSocket) -> bool:
+        scope = getattr(websocket, "scope", None)
+        if not isinstance(scope, dict) or "websocket.http.response" not in scope.get(
+            "extensions", {}
+        ):
+            return False
+        await RemoteControlAuthMiddleware.reject_socket_capacity(scope, websocket.send)
+        return True
+
     async def on_connect(self, websocket: WebSocket) -> None:
         cls = type(self)
         lock = cls._lock
@@ -1273,6 +1283,8 @@ class PluginHub(WebSocketEndpoint):
             if accepted:
                 cls._admitted[id(websocket)] = (websocket, None)
         if not accepted:
+            if not unavailable and await self._deny_socket_capacity(websocket):
+                return
             await websocket.close(
                 code=1013 if unavailable else 4429,
                 reason="Plugin server closing"
@@ -1309,13 +1321,8 @@ class PluginHub(WebSocketEndpoint):
                 del keys
                 if not result.valid or result.lease is None:
                     if (
-                        (result.overloaded or not result.cacheable)
-                        and isinstance(getattr(websocket, "scope", None), dict)
-                        and "websocket.http.response" in websocket.scope.get("extensions", {})
-                    ):
-                        await RemoteControlAuthMiddleware.reject_socket_capacity(
-                            websocket.scope, websocket.send
-                        )
+                        result.overloaded or not result.cacheable
+                    ) and await self._deny_socket_capacity(websocket):
                         return
                     await websocket.close(
                         code=1013 if result.overloaded or not result.cacheable else 4403,
@@ -1351,6 +1358,8 @@ class PluginHub(WebSocketEndpoint):
             if accepted:
                 cls._admitted[id(websocket)] = (websocket, user_id)
         if not accepted:
+            if await self._deny_socket_capacity(websocket):
+                return
             await websocket.close(code=4429, reason="Plugin user connection limit reached")
             return
         lease = cls._socket_lease(websocket)

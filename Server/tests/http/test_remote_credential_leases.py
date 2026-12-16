@@ -706,3 +706,21 @@ async def test_websocket_capacity_response_precedes_accept_and_includes_retry_he
             "websocket.http.response.body",
         ]
         assert messages[0]["status"] == 429 and dict(messages[0]["headers"])[b"retry-after"] == b"1"
+
+
+@pytest.mark.asyncio
+async def test_plugin_socket_capacity_uses_the_same_retry_response(monkeypatch):
+    from types import SimpleNamespace
+    from transport.plugin_hub import PluginHub
+
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(PluginHub, "_registry", SimpleNamespace(MAX_SESSIONS=0))
+    monkeypatch.setattr(PluginHub, "_shutdown_requested", False)
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    socket = SimpleNamespace(scope={"extensions": {"websocket.http.response": {}}}, send=send)
+    await object.__new__(PluginHub).on_connect(socket)
+    assert messages[0]["status"] == 429 and dict(messages[0]["headers"])[b"retry-after"] == b"1"
