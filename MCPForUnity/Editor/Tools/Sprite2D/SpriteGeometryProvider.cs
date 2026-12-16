@@ -145,6 +145,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             Sprite[] sprites = AssetDatabase.LoadAllAssetsAtPath(Importer.assetPath).OfType<Sprite>().ToArray();
             if (sprites.Length != Rects.Length || sprites.Select(x => x.name).Distinct().Count() != sprites.Length)
                 throw new ArgumentException("Sprite subassets must map one-to-one to unique provider names.");
+            var byName = sprites.ToDictionary(sprite => sprite.name, StringComparer.Ordinal);
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var rows = new JArray();
             int bytes = 0;
@@ -153,14 +154,15 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 string id = SpriteId(rect);
                 if (!ids.Add(id) || id.Length != 32 || id.All(x => x == '0'))
                     throw new ArgumentException("Sprite IDs must be unique, nonempty persistent identities.");
-                Sprite sprite = sprites.SingleOrDefault(x => x.name == Name(rect));
+                string name = Name(rect);
+                byName.TryGetValue(name, out Sprite sprite);
                 if (sprite == null || nativeSpriteId.Invoke(null, new object[] { sprite }).ToString() != id)
                     throw new ArgumentException("Sprite provider ID does not match the existing native Sprite subasset identity.");
                 var row = new JObject
                 {
                     ["sprite_id"] = id,
                     ["file_id"] = FileId(sprite),
-                    ["name"] = Name(rect),
+                    ["name"] = name,
                     ["alignment"] = Field(rect, "alignment").ToString(),
                     ["geometry"] = Geometry(rect),
                 };
