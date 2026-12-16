@@ -189,6 +189,10 @@ class _MissingLocalEditor(ValueError):
     """The exact local selector was absent from the completed discovery result."""
 
 
+class _InstanceSelectionError(ValueError):
+    """Selection failure containing only the caller-visible HTTP inventory."""
+
+
 def resolve_discovered_instance(value: str | int, instances: list, transport: str) -> str:
     """Resolve against the caller-visible catalog, retaining stdio port shorthand."""
     if type(value) is int:
@@ -455,9 +459,13 @@ class UnityInstanceMiddleware(Middleware):
                 pass  # Preserve the current inventory's selection error below.
             # Recheck the full Name@hash and tenant-visible catalog after waiting.
             instances = await self._discover_instances(ctx)
-        return await self._remember_endpoint(
-            ctx, resolve_discovered_instance(value, instances, transport), instances
-        )
+        try:
+            selected = resolve_discovered_instance(value, instances, transport)
+        except ValueError as error:
+            if transport != "http":
+                raise
+            raise _InstanceSelectionError(str(error)) from error
+        return await self._remember_endpoint(ctx, selected, instances)
 
     async def _maybe_autoselect_instance(self, ctx) -> str | None:
         """
@@ -761,6 +769,8 @@ class UnityInstanceMiddleware(Middleware):
         try:
             async with foreground_progress(context.fastmcp_context):
                 return await self._call_tool_with_receipts(context, call_next)
+        except _InstanceSelectionError as error:
+            raise ToolError(str(error)) from None
         except _MissingLocalEditor:
             # Keep other projects and the submitted selector out of the public failure.
             raise ToolError(_TARGET_UNAVAILABLE) from None

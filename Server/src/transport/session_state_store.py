@@ -72,6 +72,13 @@ class SessionStateStore(BaseDestroyStore, BaseEnumerateKeysStore):
             self._next_expiry = float("inf")
         return True
 
+    def release_session(self, session_id: str) -> None:
+        """Drop FastMCP's connection-prefixed values, preserving project-scoped preferences."""
+        prefix = session_id + ":"
+        for key in tuple(self._entries):
+            if key.startswith(prefix):
+                self._remove(key)
+
     def expire(self) -> int:
         """Reclaim elapsed entries using the same Unix clock as their deadlines."""
         now = self._clock()

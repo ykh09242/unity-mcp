@@ -59,6 +59,9 @@ def routed_server(monkeypatch):
 
     server = FastMCP("routing-lifetime", session_state_store=store, lifespan=lifespan)
     server._unity_session_state_store = store
+    from transport.plugin_hub import _install_session_tracking
+
+    _install_session_tracking(server)
     middleware = UnityInstanceMiddleware()
     server.add_middleware(middleware)
     register_all_tools(server)
@@ -304,3 +307,39 @@ async def test_rich_root_constraints_apply_to_native_arguments_not_routing(
     assert all(
         selected == "Second@second" and "unity_instance" not in args for selected, args in calls
     )
+
+
+@pytest.mark.asyncio
+async def test_legacy_teardown_recovers_capacity_without_evicting_other_connections(routed_server):
+    server, store, _, _ = routed_server
+    store._max_entries = 3
+    async with Client(server, mode="legacy") as anchor:
+        await anchor.call_tool("inspect_probe", {})
+        baseline = store.retained_bytes
+        assert baseline > 0
+        for _ in range(12):
+            async with Client(server, mode="legacy") as peer:
+                await peer.call_tool("inspect_probe", {})
+                await peer.call_tool("manage_tools", {"action": "activate", "group": "vfx"})
+                assert store.retained_entries == 3
+            assert store.retained_entries == 1 and store.retained_bytes == baseline
+        assert (await anchor.call_tool("inspect_probe", {})).structured_content[
+            "selected"
+        ] == "First@first"
+    assert store.retained_bytes == store.retained_entries == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [None, "legacy"])
+async def test_unknown_http_editor_reports_available_projects(routed_server, mode):
+    server, _, _, _ = routed_server
+    async with Client(server, **({"mode": mode} if mode else {})) as client:
+        for missing in ("Closed", "Closed@missing"):
+            result = await client.call_tool(
+                "inspect_probe", {"unity_instance": missing}, raise_on_error=False
+            )
+            assert result.is_error and "Available: First@first" in result.content[0].text
+            assert "mcpforunity://instances" in result.content[0].text
+        assert (await client.call_tool("inspect_probe", {})).structured_content[
+            "selected"
+        ] == "First@first"

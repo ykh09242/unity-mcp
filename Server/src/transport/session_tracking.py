@@ -33,4 +33,9 @@ class SessionTrackingMiddleware(Middleware):
                 if connection not in self._connections:
                     self._connections.add(connection)
                     connection.exit_stack.callback(self._connections.discard, connection)
+                    store = getattr(ctx.fastmcp, "_unity_session_state_store", None)
+                    if store is not None:
+                        # Connection teardown covers DELETE and idle expiry. An SSE
+                        # response ending does not mean the session has ended.
+                        connection.exit_stack.callback(store.release_session, ctx.session_id)
         return await call_next(context)
