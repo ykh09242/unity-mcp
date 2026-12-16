@@ -264,6 +264,14 @@ class TestBlenderCli:
         result, mock_run = cli_runner(["run-python", "--file", str(script)])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.args[1] == {"action": "run_python", "code": "print(2)"}
+        script.write_text("print(2)", encoding="utf-8-sig")
+        result, mock_run = cli_runner(["run-python", "--file", str(script)])
+        assert result.exit_code == 0, result.output
+        assert mock_run.call_args.args[1]["code"] == "print(2)"
+        script.write_bytes(b"\xff\xfeprivate")
+        result, mock_run = cli_runner(["run-python", "--file", str(script)])
+        assert result.exit_code != 0 and "UTF-8" in result.output and "private" not in result.output
+        mock_run.assert_not_called()
 
     def test_sync_addon_without_force_omits_the_flag(self, cli_runner):
         result, mock_run = cli_runner(["sync-addon"])
@@ -652,3 +660,11 @@ class TestBlenderLegacyTimeouts:
         )
         assert result == {"success": False, "error": "reload addon"}
         assert sock.sendall.call_count == 1
+
+
+def test_literal_dash_is_a_source_file_for_blender(cli_runner, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-").write_text("print(3)", encoding="utf8")
+    result, call = cli_runner(["run-python", "--file", "-"])
+    assert result.exit_code == 0, result.output
+    assert call.call_args.args[1]["code"] == "print(3)"

@@ -11,6 +11,7 @@ import click
 from cli.utils.config import get_config
 from cli.utils.connection import handle_unity_errors, run_command
 from cli.utils.output import format_output
+from cli.utils.source_input import read_source_input
 from transport.blender_timeout import (
     blender_command_timeout,
     SERVER_RESPONSE_GRACE,
@@ -87,8 +88,7 @@ def run_python(code: Optional[str], file_path: Optional[str]):
     if not code and not file_path:
         raise click.UsageError("Pass --code or --file.")
     if file_path:
-        with open(file_path, encoding="utf-8") as fh:
-            code = fh.read()
+        code = read_source_input("./-" if file_path == "-" else file_path)
     _run("run_python", {"code": code})
 
 
