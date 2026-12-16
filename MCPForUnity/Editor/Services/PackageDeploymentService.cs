@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using MCPForUnity.Editor.Constants;
@@ -17,6 +18,7 @@ namespace MCPForUnity.Editor.Services
     public class PackageDeploymentService : IPackageDeploymentService
     {
         private const string BackupRootFolderName = "MCPForUnityDeployBackups";
+        internal Action BeforePackageReplacementForTests;
         private readonly string projectRoot;
         private readonly Func<string> targetOverride;
         private readonly Func<string, string> readPreference;
@@ -167,6 +169,17 @@ namespace MCPForUnity.Editor.Services
                 if (GuardedFileSystem.ContainsPath(sourcePath, backupRoot))
                     throw new IOException("The backup folder overlaps the deployment source.");
                 string backupPath = CreateBackup(targetPath, backupRoot);
+                try
+                {
+                    using var witness = new FileStream(backupPath + ".inventory", FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    using var output = new StreamWriter(witness, new UTF8Encoding(false));
+                    output.Write(BackupInventory(backupPath, targetPath).ToString(Newtonsoft.Json.Formatting.None));
+                }
+                catch
+                {
+                    GuardedFileSystem.CleanupOwnedDirectory(backupPath);
+                    throw;
+                }
 
                 // Publish the completed backup before any destructive replacement, so a failed copy can be recovered.
                 Write(EditorPrefKeys.PackageDeployLastBackupPath, backupPath);
@@ -174,7 +187,10 @@ namespace MCPForUnity.Editor.Services
                 Write(EditorPrefKeys.PackageDeployLastSourcePath, sourcePath);
 
                 EditorUtility.DisplayProgressBar("Deploy MCP for Unity", "Replacing package contents...", 0.7f);
+                BeforePackageReplacementForTests?.Invoke();
                 RunPackageReplacement(() => CopyCoreFolders(sourcePath, targetPath));
+                if (SamePath(GetLastBackupPath(), backupPath))
+                    RetireBackups(backupRoot, sourcePath, targetPath, backupPath);
 
                 AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
                 return Success("Deployment completed.", sourcePath, targetPath, backupPath);
@@ -270,6 +286,85 @@ namespace MCPForUnity.Editor.Services
             GuardedFileSystem.ReplaceDirectory(destination, stage => GuardedFileSystem.CopyDirectory(source, stage));
         }
 
+        private static void RetireBackups(string root, string source, string target, string latest)
+        {
+            try
+            {
+                foreach (string receipt in Directory.GetFiles(GuardedFileSystem.CheckPath(root), "backup_*.inventory"))
+                {
+                    string previous = receipt.Substring(0, receipt.Length - ".inventory".Length);
+                    if (
+                        !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(previous), @"\Abackup_[0-9]{8}_[0-9]{6}_[0-9a-f]{32}\z")
+                        || PathsOverlap(previous, source)
+                        || PathsOverlap(previous, target)
+                        || PathsOverlap(previous, latest)
+                    )
+                        continue;
+                    try
+                    {
+                        if (new FileInfo(GuardedFileSystem.CheckPath(receipt)).Length > 16 * 1024 * 1024)
+                            continue;
+                        var saved = JObject.Parse(File.ReadAllText(receipt));
+                        if ((string)saved["backup"] != previous || (string)saved["target"] != CanonicalPath(target) || !(saved["entries"] is JObject entries))
+                            continue;
+                        bool retiring = (bool?)saved["retiring"] == true;
+                        if (Directory.Exists(GuardedFileSystem.CheckPath(previous)))
+                        {
+                            var remaining = (JObject)BackupInventory(previous, target)["entries"];
+                            // Only our own interrupted retirement can account for missing files.
+                            // New or changed files always preserve the directory.
+                            if (
+                                (!retiring && entries.Count != remaining.Count) || remaining.Properties().Any(p => !JToken.DeepEquals(entries[p.Name], p.Value))
+                            )
+                                continue;
+                            if (!retiring)
+                            {
+                                saved["retiring"] = true;
+                                GuardedFileSystem.WriteAllTextAtomic(receipt, saved.ToString(Newtonsoft.Json.Formatting.None));
+                                retiring = true;
+                            }
+                            GuardedFileSystem.CleanupOwnedDirectory(previous);
+                        }
+                        if (retiring && !Directory.Exists(previous))
+                            File.Delete(receipt);
+                    }
+                    catch (Exception ex)
+                    {
+                        McpLog.Warn($"Earlier backup retained: {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                McpLog.Warn($"Could not inventory earlier backups: {ex.Message}");
+            }
+        }
+
+        private static JObject BackupInventory(string root, string target)
+        {
+            root = GuardedFileSystem.CheckPath(root);
+            GuardedFileSystem.CheckTree(root);
+            using var hash = SHA256.Create();
+            var entries = new JObject();
+            foreach (var entry in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories))
+            {
+                string relative = entry.Substring(root.Length);
+                if (Directory.Exists(entry))
+                    entries[relative] = "directory";
+                else
+                {
+                    using var input = File.OpenRead(entry);
+                    entries[relative] = Convert.ToBase64String(hash.ComputeHash(input));
+                }
+            }
+            return new JObject
+            {
+                ["target"] = CanonicalPath(target),
+                ["backup"] = root,
+                ["entries"] = entries,
+            };
+        }
+
         private string CreateBackup(string targetPath, string backupRoot)
         {
             GuardedFileSystem.CheckTree(targetPath);
@@ -280,8 +375,16 @@ namespace MCPForUnity.Editor.Services
             string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
             string backupPath = Path.Combine(backupRoot, $"backup_{stamp}_{Guid.NewGuid():N}");
 
-            GuardedFileSystem.CopyDirectory(targetPath, backupPath);
-            return backupPath;
+            try
+            {
+                GuardedFileSystem.CopyDirectory(targetPath, backupPath);
+                return backupPath;
+            }
+            catch
+            {
+                GuardedFileSystem.CleanupOwnedDirectory(backupPath);
+                throw;
+            }
         }
 
         private static string ValidateSource(string sourcePath, bool throwOnError = true, bool scanTree = true)

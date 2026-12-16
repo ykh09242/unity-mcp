@@ -123,6 +123,78 @@ namespace MCPForUnityTests.Editor.Services
             Assert.That(File.ReadAllText(OwnedRelative(a, "Editor/marker.txt")), Is.EqualTo("a-old"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SuccessfulRedeploymentRetiresOnlyAnUnchangedPreviousBackup(bool modified)
+        {
+            var target = MakePackage("A/Package", "old");
+            var service = Service("A", () => target, new Dictionary<string, string>());
+            service.SetStoredSourcePath(MakePackage("New", "new"));
+            var first = service.DeployFromStoredSource();
+            Assert.IsTrue(first.Success, first.Message);
+            if (modified)
+                File.WriteAllText(OwnedRelative(first.BackupPath, "unrelated.txt"), "keep");
+            service.SetStoredSourcePath(MakePackage("Next", "next"));
+            var second = service.DeployFromStoredSource();
+            Assert.IsTrue(second.Success, second.Message);
+            Assert.AreEqual(modified, Directory.Exists(first.BackupPath));
+            Assert.IsTrue(Directory.Exists(second.BackupPath));
+            Assert.IsTrue(service.RestoreLastBackup().Success);
+            Assert.AreEqual("new", File.ReadAllText(OwnedRelative(target, "Editor/marker.txt")));
+        }
+
+#if UNITY_EDITOR_WIN
+        [TestCase(false)]
+        [TestCase(true)]
+        public void InterruptedRetirementRechecksTheRemainingBackup(bool changed)
+        {
+            var target = MakePackage("Retry/Package", "old");
+            var service = Service("Retry", () => target, new Dictionary<string, string>());
+            service.SetStoredSourcePath(MakePackage("Source", "next"));
+            var first = service.DeployFromStoredSource();
+            Assert.IsTrue(first.Success, first.Message);
+            string lockedPath = OwnedRelative(first.BackupPath, "Runtime/marker.txt");
+            string receipt = first.BackupPath + ".inventory";
+            using (File.Open(lockedPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var second = service.DeployFromStoredSource();
+                Assert.IsTrue(second.Success, second.Message);
+                Assert.IsTrue(File.Exists(lockedPath));
+                StringAssert.Contains("\"retiring\":true", File.ReadAllText(receipt));
+            }
+            // Directory.Delete can stop at different entries on different runtimes.
+            File.Delete(OwnedRelative(first.BackupPath, "package.json"));
+            if (changed)
+                File.WriteAllText(lockedPath, "keep");
+            var third = service.DeployFromStoredSource();
+            Assert.IsTrue(third.Success, third.Message);
+            Assert.AreEqual(changed, Directory.Exists(first.BackupPath));
+            Assert.AreEqual(changed, File.Exists(receipt));
+            Assert.IsTrue(Directory.Exists(third.BackupPath));
+        }
+#endif
+
+        [Test]
+        public void RepeatedFailedReplacementsRetainRecoveryUntilTheNextSuccessfulSwitch()
+        {
+            var target = MakePackage("Retry/Package", "old");
+            var service = Service("Retry", () => target, new Dictionary<string, string>());
+            service.SetStoredSourcePath(MakePackage("Source", "next"));
+            service.BeforePackageReplacementForTests = () => throw new IOException("interrupted");
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Error, new System.Text.RegularExpressions.Regex("Deployment failed: interrupted"));
+                Assert.IsFalse(service.DeployFromStoredSource().Success);
+                Assert.IsTrue(Directory.Exists(service.GetLastBackupPath()));
+            }
+            service.BeforePackageReplacementForTests = null;
+            var result = service.DeployFromStoredSource();
+            Assert.IsTrue(result.Success, result.Message);
+            CollectionAssert.AreEqual(new[] { result.BackupPath }, Directory.GetDirectories(Path.GetDirectoryName(result.BackupPath)));
+            Assert.IsTrue(service.RestoreLastBackup().Success);
+            Assert.AreEqual("old", File.ReadAllText(OwnedRelative(target, "Editor/marker.txt")));
+        }
+
         [Test]
         public void RestoreRejectsBackupAfterInstalledPackageLocationChanges()
         {

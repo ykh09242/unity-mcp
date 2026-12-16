@@ -108,7 +108,7 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
-        private static void CleanupOwnedDirectory(string path)
+        internal static void CleanupOwnedDirectory(string path)
         {
             try
             {
