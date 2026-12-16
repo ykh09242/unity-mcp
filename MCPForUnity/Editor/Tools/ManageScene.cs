@@ -982,9 +982,6 @@ namespace MCPForUnity.Editor.Tools
 
                 if (targetCamera != null)
                 {
-                    if (!Application.isBatchMode)
-                        EnsureGameView();
-
                     string folderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
                     ScreenshotCaptureResult result = ScreenshotUtility.CaptureFromCameraToProjectFolder(
                         targetCamera,
