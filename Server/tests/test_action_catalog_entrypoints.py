@@ -98,7 +98,7 @@ async def test_catalog_card_keeps_selected_editor_after_disconnect(server, monke
     from unittest.mock import AsyncMock
 
     from core.config import config
-    from mcp.shared.exceptions import MCPError
+    from fastmcp.exceptions import ToolError
     from transport.unity_instance_middleware import UnityInstanceMiddleware
 
     monkeypatch.setattr(config, "transport_mode", "http")
@@ -133,7 +133,7 @@ async def test_catalog_card_keeps_selected_editor_after_disconnect(server, monke
         editors.pop(0)
         send.reset_mock()
         for call in calls:
-            with pytest.raises(MCPError):
+            with pytest.raises(ToolError, match="Alpha@alpha.*not found.*Available: Beta@beta"):
                 await client.call_tool(call["tool"], call["arguments"])
         send.assert_not_awaited()
 

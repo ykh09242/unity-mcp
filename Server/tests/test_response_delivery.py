@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastmcp import Client, Context, FastMCP
 from fastmcp.tools import ToolResult
-from mcp.shared.exceptions import MCPError
+from fastmcp.exceptions import ToolError
 from mcp_types import TextContent
 
 from services.response_delivery import ResponseAuthority, ResponseScope, ResponseStore
@@ -233,7 +233,7 @@ async def test_exact_artifact_selector_recovers_after_disconnect_without_routing
             await assemble_response(client.call_tool, handle, unity_instance="0123456789a")
             == original
         )
-        with pytest.raises(MCPError):
+        with pytest.raises(ToolError, match="Port-based targeting is not supported"):
             await client.call_tool("read_response", {**response, "unity_instance": 6401})
         with monkeypatch.context() as stdio:
             stdio.setattr(config, "transport_mode", "stdio")
@@ -263,7 +263,7 @@ async def test_exact_artifact_selector_recovers_after_disconnect_without_routing
         )
         absent = await client.call_tool("read_response", response, raise_on_error=False)
         assert absent.structured_content["error"] == "response_not_found"
-        with pytest.raises(MCPError):
+        with pytest.raises(ToolError, match="No running Unity instance.*Available: Second@"):
             await client.call_tool("read_response", {**response, "unity_instance": "0123456789a"})
         assert len(discoveries) > before
         editors.clear()

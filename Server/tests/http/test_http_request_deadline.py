@@ -196,7 +196,7 @@ async def test_explicit_test_job_poll_spends_original_wait_on_registry_gap(
 async def test_test_job_selection_refuses_without_wait(
     command_hub, monkeypatch, selector, wait, error
 ):
-    from mcp.shared.exceptions import MCPError
+    from fastmcp.exceptions import ToolError
     from unittest.mock import AsyncMock
 
     await command_hub.registry.register("one", "One", "1234aaaaaaaaaaaa", "6000")
@@ -205,7 +205,7 @@ async def test_test_job_selection_refuses_without_wait(
     monkeypatch.setattr(command_hub.registry, "wait_for_change", wait_for_change)
     monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "30")
     async with Client(request_server(), mode="legacy") as client:
-        with pytest.raises(MCPError, match=error):
+        with pytest.raises(ToolError, match=error):
             await client.call_tool(
                 "get_test_job",
                 {"unity_instance": selector, "job_id": "same-job", "wait_timeout": wait},
@@ -392,14 +392,14 @@ async def test_sdk_explicit_reconnect_preserves_selector_validation(
     command_hub, monkeypatch, selector, error
 ):
     from unittest.mock import AsyncMock
-    from mcp.shared.exceptions import MCPError
+    from fastmcp.exceptions import ToolError
 
     await command_hub.registry.register("session", "Main", "99a6a4da94b65b84", "6000")
     await command_hub.registry.register("other", "Other", "99a6000000000000", "6000")
     wait = AsyncMock(side_effect=AssertionError("Invalid selectors must not wait"))
     monkeypatch.setattr(command_hub.registry, "wait_for_change", wait)
     async with Client(request_server(), mode="legacy") as client:
-        with pytest.raises(MCPError, match=error):
+        with pytest.raises(ToolError, match=error):
             await client.call_tool(
                 "get_compile_job", {"compile_id": "a" * 32, "unity_instance": selector}
             )
@@ -506,7 +506,7 @@ async def test_explicit_reconnect_keeps_discovery_bounds_and_exact_name(
 async def test_sdk_explicit_nonretrying_tool_does_not_acquire_compile_reconnect_wait(
     command_hub, monkeypatch, protocol
 ):
-    from mcp.shared.exceptions import MCPError
+    from fastmcp.exceptions import ToolError
 
     await command_hub.registry.unregister("session")
     monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "30")
@@ -519,10 +519,8 @@ async def test_sdk_explicit_nonretrying_tool_does_not_acquire_compile_reconnect_
 
     monkeypatch.setattr(command_hub.registry, "wait_for_change", reconnect)
     async with Client(request_server(), mode=protocol) as client:
-        # Modern SDK responses mask selection ValueErrors; both protocols must
-        # still reject this request without acquiring or dispatching a new route.
-        error = "not found" if protocol == "legacy" else "Internal server error"
-        with pytest.raises(MCPError, match=error):
+        # Both protocols preserve the selection error without a wait or a new route.
+        with pytest.raises(ToolError, match="not found.*Available: none"):
             await client.call_tool(
                 "manage_scene",
                 {"unity_instance": "Main@99a6a4da94b65b84", "retry_on_reload": False},
