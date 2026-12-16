@@ -206,3 +206,55 @@ def test_seeded_player_preserves_verified_cancellation_during_delay(verified_bun
     child[1].clear()
     with pytest.raises(PlayerLaunchError, match="player_report_invalid"):
         run_player(options)
+
+
+@pytest.mark.parametrize("command", ["reduce-replay", "trial-replay"])
+def test_late_launch_failure_keeps_accepted_evidence_and_exits_unsuccessfully(
+    tmp_path, replay_controls, command
+):
+    pair, simulate, launches = replay_controls
+    full = definition()
+    short = {**full, "steps": [full["steps"][0], full["steps"][-1]]}
+    output = tmp_path / "results"
+    args = [command, "--broken", *pair("full", full)]
+    args.insert(3, "--repaired")
+    args += ["--output", str(output)]
+    if command == "reduce-replay":
+        args += ["--candidate-pair", *pair("short", short)]
+    else:
+        plan = tmp_path / "plan.json"
+        plan.write_text(
+            json.dumps(
+                {
+                    "checkpoint_index": len(full["steps"]) - 1,
+                    "seed": 7,
+                    "attempts": 2,
+                    "variants": [{"axis": "seed", "value": 8}],
+                }
+            )
+        )
+        args += ["--plan", str(plan)]
+
+    def observation(manifest, _options):
+        if len(launches) == 2:
+            raise ValueError("later Player failed")
+        return observe(manifest["definition"], manifest["build_source_revision"] == "broken")
+
+    simulate(observation)
+    cli = CliRunner().invoke(play_scenario, args)
+    assert cli.exit_code != 0 and len(launches) == 2, (cli.output, cli.exception)
+    if command == "reduce-replay":
+        report = json.loads((output / "reduction.json").read_bytes())
+        assert report["before"] == report["after"] == report["trials"][0]
+        assert len(json.loads((output / "reduced.json").read_bytes())["steps"]) == len(
+            full["steps"]
+        )
+        assert report["failure"]["reason"] == "later Player failed"
+    else:
+        report = json.loads((output / "replay-trials.json").read_bytes())
+        first = report["measurements"]["before"][0]
+        assert first["denominator"] == 1
+        assert first["status"] == "incomplete"
+        assert report["measurements"]["before"][1]["status"] == "not_run"
+        assert first["failure"]["reason"] == "later Player failed"
+    assert report["status"] == "incomplete"

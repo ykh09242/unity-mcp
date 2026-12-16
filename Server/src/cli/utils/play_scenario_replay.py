@@ -365,68 +365,76 @@ def reduce_replay(
     before = chosen = trials[-1]
     stop = "group_deletion_fixed_point" if grouped or groups else "single_deletion_fixed_point"
     missing = set()
-    while True:
-        changed = False
-        incomplete = False
-        candidates = (
-            deletion_candidates(definition, kept, pinned, groups)
-            if grouped or groups
-            else (tuple(i for i in kept if i != index) for index in kept if index not in pinned)
-        )
-        for indices in candidates:
-            if indices in missing:
-                incomplete = True
-            if indices in tested:
-                continue
-            tested.add(indices)
-            raw = definition.model_dump(mode="json", exclude_none=True)
-            raw["steps"] = [raw["steps"][i] for i in indices]
-            try:
-                candidate = PlayScenario.model_validate(raw)
-            except ValidationError:
-                continue
-            if len(trials) >= max_trials:
-                stop = "trial_limit"
-                break
-            key = _definition_key(candidate)
-            pair = sources.get(key)
-            if pair is None and builder:
-                request = output / f"candidate-{len(trials)}"
-                path = write_new(request / "definition.json", key.encode("utf-8"))
-                paths = (request / "broken", request / "repaired")
-                subprocess.run(
-                    [str(builder), str(path), *map(str, paths)],
-                    check=True,
-                    timeout=1800,
-                    shell=False,
-                )
-                pair = _read_pair(paths, full)
-                if _definition_key(pair[0].manifest.definition) != key:
-                    raise ValueError("Builder returned a different replay definition")
-            if pair is None:
-                incomplete = True
-                missing.add(indices)
-                unavailable.append(list(indices))
-                continue
-            for _ in range(attempts):
+    failure = None
+    indices = ()
+    try:
+        while True:
+            changed = False
+            incomplete = False
+            candidates = (
+                deletion_candidates(definition, kept, pinned, groups)
+                if grouped or groups
+                else (tuple(i for i in kept if i != index) for index in kept if index not in pinned)
+            )
+            for indices in candidates:
+                if indices in missing:
+                    incomplete = True
+                if indices in tested:
+                    continue
+                tested.add(indices)
+                raw = definition.model_dump(mode="json", exclude_none=True)
+                raw["steps"] = [raw["steps"][i] for i in indices]
+                try:
+                    candidate = PlayScenario.model_validate(raw)
+                except ValidationError:
+                    continue
                 if len(trials) >= max_trials:
                     stop = "trial_limit"
                     break
-                result = trial(pair, indices)
-                if (
-                    result
-                    and indices[result[0]] == failing_index
-                    and same_state_checkpoint(result[1], identity)
-                ):
-                    kept, chosen = list(indices), trials[-1]
-                    changed = True
+                key = _definition_key(candidate)
+                pair = sources.get(key)
+                if pair is None and builder:
+                    request = output / f"candidate-{len(trials)}"
+                    path = write_new(request / "definition.json", key.encode("utf-8"))
+                    paths = (request / "broken", request / "repaired")
+                    subprocess.run(
+                        [str(builder), str(path), *map(str, paths)],
+                        check=True,
+                        timeout=1800,
+                        shell=False,
+                    )
+                    pair = _read_pair(paths, full)
+                    if _definition_key(pair[0].manifest.definition) != key:
+                        raise ValueError("Builder returned a different replay definition")
+                if pair is None:
+                    incomplete = True
+                    missing.add(indices)
+                    unavailable.append(list(indices))
+                    continue
+                for _ in range(attempts):
+                    if len(trials) >= max_trials:
+                        stop = "trial_limit"
+                        break
+                    result = trial(pair, indices)
+                    if (
+                        result
+                        and indices[result[0]] == failing_index
+                        and same_state_checkpoint(result[1], identity)
+                    ):
+                        kept, chosen = list(indices), trials[-1]
+                        changed = True
+                        break
+                if changed or stop == "trial_limit":
                     break
-            if changed or stop == "trial_limit":
+            if not changed:
                 break
-        if not changed:
-            break
-    if incomplete and stop != "trial_limit":
-        stop = "candidate_builds_unavailable"
+        if incomplete and stop != "trial_limit":
+            stop = "candidate_builds_unavailable"
+    except Exception as exc:
+        # Preserve the last accepted pair. Failed or unverified candidates
+        # never become evidence, and the CLI must still exit unsuccessfully.
+        failure = exc
+        stop = "incomplete"
     report = {
         "schema_version": 1,
         "status": "reduced" if len(kept) < len(definition.steps) else "unchanged",
@@ -445,8 +453,15 @@ def reduce_replay(
         "after": chosen,
         "trials": trials,
     }
+    if failure is not None:
+        report["status"] = "incomplete"
+        report["failure"] = dict(
+            kept_indices=list(indices), kind=type(failure).__name__, reason=str(failure)[:1024]
+        )
     write_new(output / "reduction.json", json.dumps(report, indent=2).encode("utf-8"))
     source = definition.model_dump(mode="json", exclude_none=True)
     source["steps"] = [source["steps"][i] for i in kept]
     write_new(output / "reduced.json", json.dumps(source, indent=2).encode("utf-8"))
+    if failure is not None:
+        raise failure
     return report

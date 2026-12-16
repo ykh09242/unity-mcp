@@ -157,7 +157,7 @@ def _trial_conditions(plan, base, kept, variants):
                 "seed": seed,
                 "start_delay_frames": delay,
                 "kept_indices": kept,
-                "status": "observed" if pair else "candidate_builds_unavailable",
+                "status": "not_run" if pair else "candidate_builds_unavailable",
                 "runs": [],
             },
             pair,
@@ -259,21 +259,33 @@ def run_replay_trials(
     output.mkdir(parents=True, exist_ok=False)
     environment = None
     signature = None
-    measurements = {}
-    for phase, cells in conditions.items():
-        measurements[phase] = [cell for cell, _ in cells]
-        for cell, pair in cells:
-            if not pair:
-                continue
-            index = cell["kept_indices"].index(plan.checkpoint_index)
-            for _ in range(plan.attempts):
-                observed_env, trial = _measure_pair(pair, cell, output, index, graphical, timeout)
-                if environment not in (None, observed_env):
-                    raise ValueError("Observed runtime environment changed between replay trials")
-                environment = observed_env
-                cell["runs"].append(trial)
-                if phase == "before" and signature is None:
-                    signature = trial["checkpoint"]
+    measurements = {phase: [cell for cell, _ in cells] for phase, cells in conditions.items()}
+    failure = None
+    try:
+        for phase, cells in conditions.items():
+            for cell, pair in cells:
+                if not pair:
+                    continue
+                index = cell["kept_indices"].index(plan.checkpoint_index)
+                for _ in range(plan.attempts):
+                    observed_env, trial = _measure_pair(
+                        pair, cell, output, index, graphical, timeout
+                    )
+                    if environment not in (None, observed_env):
+                        raise ValueError(
+                            "Observed runtime environment changed between replay trials"
+                        )
+                    environment = observed_env
+                    cell["runs"].append(trial)
+                    if phase == "before" and signature is None:
+                        signature = trial["checkpoint"]
+                cell["status"] = "observed"
+    except Exception as exc:
+        if environment is None:
+            raise
+        failure = exc
+        cell["status"] = "incomplete"
+        cell["failure"] = {"kind": type(exc).__name__, "reason": str(exc)[:1024]}
     for cells in measurements.values():
         for cell in cells:
             _summarize_cell(cell, signature)
@@ -283,7 +295,9 @@ def run_replay_trials(
         for i, (before, shorter) in enumerate(zip(measurements["before"], after))
         if before["matching_failures"] and shorter["matching_failures"]
     ]
-    complete = all(cell["runs"] for cells in measurements.values() for cell in cells)
+    complete = failure is None and all(
+        len(cell["runs"]) == plan.attempts for cells in measurements.values() for cell in cells
+    )
     if not after:
         after_status = "unmeasured"
     elif preserved:
@@ -308,5 +322,9 @@ def run_replay_trials(
         if complete and signature and (not after or preserved)
         else "inconclusive",
     }
+    if failure is not None:
+        report.update(status="incomplete", post_reduction="inconclusive" if after else "unmeasured")
     write_new(output / "replay-trials.json", json.dumps(report, indent=2).encode("utf-8"))
+    if failure is not None:
+        raise failure
     return report
