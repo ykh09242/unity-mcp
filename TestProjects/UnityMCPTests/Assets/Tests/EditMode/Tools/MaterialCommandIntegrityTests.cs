@@ -653,6 +653,51 @@ namespace MCPForUnityTests.EditMode.Tools
                 ["texture"] = new JObject { ["name"] = "_MainTex", ["path"] = _root + "/Missing.png" },
             };
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CreateRejectsUnsavedTexture(bool viaAsset)
+        {
+            string path = _root + "/Transient.mat";
+            var texture = new Texture2D(1, 1);
+            try
+            {
+                var props = new JObject
+                {
+                    ["shader"] = "Unlit/Texture",
+                    ["_MainTex"] = new JObject { ["instanceID"] = texture.GetInstanceIDCompat() },
+                };
+                var request = new JObject
+                {
+                    ["action"] = "create",
+                    ["assetType"] = "Material",
+                    ["path"] = path,
+                    ["materialPath"] = path,
+                    ["properties"] = props,
+                };
+                var response = viaAsset ? JObject.FromObject(ManageAsset.HandleCommand(request)) : Call(request);
+                Assert.IsFalse((bool)response["success"], response.ToString());
+                Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath(path)));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(texture);
+            }
+        }
+
+        [TestCase(" ")]
+        [TestCase("Unlit/Color")]
+        public void AmbiguousCreateShaderFailsBeforePublication(string shader)
+        {
+            string path = _root + "/Conflict.mat";
+            var request = Create(path);
+            request["shader"] = shader;
+            request["properties"] = new JObject { ["shader"] = "Unlit/Texture" };
+            request["color"] = new JArray(1, 0, 0, 1);
+            Assert.IsFalse((bool)Call(request)["success"]);
+            Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath(path)));
+            Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath(path) + ".meta"));
+        }
+
         [TestCase(true, false)]
         [TestCase(false, false)]
         [TestCase(true, true)]

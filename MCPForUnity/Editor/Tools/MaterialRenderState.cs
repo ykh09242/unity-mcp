@@ -182,7 +182,7 @@ namespace MCPForUnity.Editor.Tools
                 GameObject gameObject;
                 if (edit || AssetPathUtility.NormalizeSeparators(parameters.Value<string>("target")).StartsWith("Assets/", StringComparison.Ordinal))
                 {
-                    var error = ManageMaterial.ResolveRendererMutationTarget(parameters.Value<string>("target"), method?.Value<string>(), out gameObject);
+                    var error = ManageMaterial.ResolveRendererMutationTarget(parameters.Value<string>("target"), method?.Value<string>(), out gameObject, edit);
                     if (error != null)
                         return error;
                 }

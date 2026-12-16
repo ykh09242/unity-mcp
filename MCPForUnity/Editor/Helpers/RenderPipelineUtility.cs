@@ -282,7 +282,7 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             string shaderName = shader.name ?? string.Empty;
-            return shaderName.IndexOf("InternalErrorShader", StringComparison.OrdinalIgnoreCase) >= 0;
+            return string.Equals(shaderName, "Hidden/InternalErrorShader", StringComparison.OrdinalIgnoreCase);
         }
 
         internal static Material GetOrCreateDefaultVFXMaterial(VFXComponentType componentType)

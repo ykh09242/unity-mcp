@@ -248,7 +248,7 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        internal static ErrorResponse ResolveRendererMutationTarget(string target, string searchMethod, out GameObject go)
+        internal static ErrorResponse ResolveRendererMutationTarget(string target, string searchMethod, out GameObject go, bool edit = true)
         {
             // Only implicit lookup addresses a prefab asset. Explicit methods describe scene objects.
             if (AssetPathUtility.NormalizeSeparators(target).StartsWith("Assets/", StringComparison.Ordinal))
@@ -259,6 +259,10 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse("Omit searchMethod to address a prefab asset. Use a scene object ID for scene lookup.");
                 }
                 go = ObjectResolver.Resolve<GameObject>(new JObject { ["find"] = target });
+                if (edit && go != null && EditorUtility.IsPersistent(go) && Prefabs.ManagePrefabs.IsDirtyStageForAsset(AssetDatabase.GetAssetPath(go)))
+                    return new ErrorResponse("Save or discard changes in the open Prefab Stage before changing this asset.");
+                if (edit && go != null && EditorUtility.IsPersistent(go) && PrefabUtility.IsPartOfModelPrefab(go))
+                    return new ErrorResponse("Importer-owned renderers cannot be changed directly. Use a scene instance or a native prefab.");
                 return go != null ? null : new ErrorResponse($"Could not find target GameObject: {target}");
             }
             if (string.Equals(searchMethod, "by_id_or_name_or_path", StringComparison.OrdinalIgnoreCase))
@@ -904,6 +908,17 @@ namespace MCPForUnity.Editor.Tools
             if (shaderToken != null && shaderToken.Type != JTokenType.Null && shaderToken.Type != JTokenType.String)
                 return new ErrorResponse("'shader' must be a string or null.");
 
+            if (shaderToken?.Type == JTokenType.String && string.IsNullOrWhiteSpace(shaderName))
+                return new ErrorResponse("A requested shader name cannot be blank.");
+            var nestedShader = properties?.GetValue("shader", StringComparison.OrdinalIgnoreCase);
+            if (nestedShader != null)
+            {
+                if (nestedShader.Type != JTokenType.String || string.IsNullOrWhiteSpace(nestedShader.ToString()))
+                    return new ErrorResponse("properties.shader must name a shader.");
+                if (!string.IsNullOrEmpty(shaderName) && shaderName != nestedShader.ToString())
+                    return new ErrorResponse("shader and properties.shader must agree.");
+                shaderName = nestedShader.ToString();
+            }
             Shader shader = string.IsNullOrWhiteSpace(shaderName)
                 ? RenderPipelineUtility.ResolveShader(null)
                 : RenderPipelineUtility.ResolveRequestedShader(shaderName);

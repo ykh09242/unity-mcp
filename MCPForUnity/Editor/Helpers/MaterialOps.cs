@@ -132,6 +132,14 @@ namespace MCPForUnity.Editor.Helpers
                     if (!TryPrepareShaderProperty(probe, target, value, serializer, out Action apply))
                         throw new ArgumentException($"Invalid material property '{entry.Name}' or value.");
                     apply();
+                    int savedPropertyIndex = probe.shader.FindPropertyIndex(target);
+                    if (
+                        savedPropertyIndex >= 0
+                        && probe.shader.GetPropertyType(savedPropertyIndex) == UnityEngine.Rendering.ShaderPropertyType.Texture
+                        && probe.GetTexture(target) is Texture textureValue
+                        && !EditorUtility.IsPersistent(textureValue)
+                    )
+                        throw new ArgumentException($"Texture '{entry.Name}' must be saved as an asset before it can be stored in a material.");
                 }
                 if (before == EditorJsonUtility.ToJson(probe))
                     return false;
