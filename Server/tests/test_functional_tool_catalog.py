@@ -104,3 +104,10 @@ def test_explicit_group_selection_preserves_narrow_schemas_and_session_isolation
                     assert "preview_token" in legacy["manage_gameobject"].inputSchema["properties"]
         asyncio.run(scenario())
     """)
+
+
+def test_capabilities_keep_action_specific_guidance():
+    from services.registry.capability_catalog import CAPABILITY_DESCRIPTIONS
+
+    assert "only with configure_joint" in CAPABILITY_DESCRIPTIONS["manage_physics_joints"]
+    assert "properties.brain" in CAPABILITY_DESCRIPTIONS["manage_cinemachine"]

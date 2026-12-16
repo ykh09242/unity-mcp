@@ -472,10 +472,13 @@ CAMERA_INVENTORY_READ = (
 )
 
 
+JOINT_GUIDANCE = "Use motor, limits, spring and drive only with configure_joint."
+BRAIN_GUIDANCE = "For force_camera, set_blend and get_brain_status, use properties.brain (camera name, path or ID) when several Brains are active."
+
 CAPABILITY_DESCRIPTIONS = {
     "manage_physics_settings": "Inspect or change 2D/3D physics settings and layer collision rules.",
     "manage_physics_materials": "Create, configure and assign physics materials.",
-    "manage_physics_joints": "Add, configure or remove 2D/3D joints.",
+    "manage_physics_joints": "Add, configure or remove 2D/3D joints. " + JOINT_GUIDANCE,
     "query_physics": (
         "Run ray, shape and overlap queries in 2D or 3D. "
         "overlap/raycast_all use bounded native buffers: max_results is an integer 1-1000 (default 200). "
@@ -499,7 +502,8 @@ CAPABILITY_DESCRIPTIONS = {
     "manage_render_reflections": "Configure environment reflection mode, intensity, bounces and resolution.",
     "manage_cameras": "Create or list cameras, select targets and configure lenses or priority. "
     + CAMERA_INVENTORY_READ,
-    "manage_cinemachine": "Configure Cinemachine brains, tracking, extensions and camera blends.",
+    "manage_cinemachine": "Configure Cinemachine brains, tracking, extensions and camera blends. "
+    + BRAIN_GUIDANCE,
     "capture_camera": "Capture Game or Scene views, including surround and orbit batches.",
     "gameobject_create": (
         "Create a named GameObject with transform, components and optional prefab output. "

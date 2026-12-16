@@ -6,7 +6,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from services.registry.capability_adapter import capability_command
-from services.registry.capability_catalog import CAMERA_INVENTORY_READ
+from services.registry.capability_catalog import CAMERA_INVENTORY_READ, BRAIN_GUIDANCE
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.rendering_limits import orbit_limits_error, screenshot_limits_error
@@ -133,7 +133,7 @@ def _ignored_capture_inputs(action: str, **inputs: Any) -> str | None:
         "- remove_extension: Remove extension by type\n\n"
         "CAMERA CONTROL:\n"
         "- set_blend: Configure default blend (style: Cut/EaseInOut/Linear/etc., duration)\n"
-        "- force_camera: Override Brain to use specific camera. For force_camera, set_blend and get_brain_status, use properties.brain (camera name, path or ID) when several Brains are active.\n"
+        f"- force_camera: Override Brain to use specific camera. {BRAIN_GUIDANCE}\n"
         "- release_override: Release camera override\n"
         "- list_cameras: List all cameras with status\n\n"
         "CAPTURE:\n"
