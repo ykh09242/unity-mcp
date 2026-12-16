@@ -129,19 +129,24 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 // Never advertise settled cancellation or admit more work while the owned process is alive.
                 if (entered && ScriptAnalysisHost.Owner.HasActiveChild(job.Id))
                 {
+                    string finalState = job.State,
+                        finalReason = job.Reason;
                     job.State = "unsettled";
                     job.Reason = "analysis_process_unsettled";
+                    // The process owner retains its permit until it confirms exit. Keep
+                    // this outer queue position too, then settle on the Editor context.
+                    while (ScriptAnalysisHost.Owner.HasActiveChild(job.Id))
+                        await Task.Delay(250);
+                    job.State = finalState;
+                    job.Reason = finalReason;
                 }
-                else
-                {
-                    job.Terminal = true;
-                    job.CompletedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    job.Cancellation.Dispose();
-                    _active--;
-                    if (entered)
-                        Execution.Release();
-                    Trim();
-                }
+                job.Terminal = true;
+                job.CompletedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                job.Cancellation.Dispose();
+                _active--;
+                if (entered)
+                    Execution.Release();
+                Trim();
             }
         }
 
@@ -253,7 +258,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
         {
             if (!Jobs.TryGetValue(id, out var job))
                 return Status(id, 100, null);
-            if (!job.Terminal)
+            if (!job.Terminal && job.State != "unsettled")
             {
                 job.State = "canceling";
                 job.Cancellation.Cancel();

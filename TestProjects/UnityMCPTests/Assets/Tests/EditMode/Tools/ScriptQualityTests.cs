@@ -176,6 +176,43 @@ namespace MCPForUnityTests.Editor.Tools
                     await update;
                 }
                 Assert.That((string)update.Result["directory"], Is.Not.EqualTo((string)installed["directory"]));
+                // Simulate an unconfirmed reap of a real analysis child, then
+                // confirm both the host slot and the outer diagnostic queue recover.
+                string late = Guid.NewGuid().ToString("N");
+                try
+                {
+                    ScriptAnalysisHost.Owner.ReapOverride = process =>
+                    {
+                        if (!process.HasExited)
+                            process.Kill();
+                        return false;
+                    };
+                    ScriptDiagnosticJobs.Start(late, options);
+                    var limit = System.Diagnostics.Stopwatch.StartNew();
+                    while (
+                        !ScriptAnalysisHost.Owner.HasActiveChild(late)
+                        && limit.Elapsed.TotalSeconds < 90
+                        && !(bool)ScriptDiagnosticJobs.Status(late, 1, null)["terminal"]
+                    )
+                        await Task.Delay(10);
+                    Assert.IsTrue(ScriptAnalysisHost.Owner.HasActiveChild(late));
+                    ScriptDiagnosticJobs.Cancel(late);
+                    var pending = await WaitForAnalysis(late);
+                    Assert.AreEqual("unsettled", (string)pending["state"], pending.ToString());
+                    Assert.IsFalse((bool)pending["terminal"]);
+                    for (int i = 0; i < 250 && !(bool)pending["terminal"]; i++)
+                    {
+                        await Task.Delay(20);
+                        pending = ScriptDiagnosticJobs.Status(late, 1, null);
+                    }
+                    Assert.IsTrue((bool)pending["terminal"]);
+                    Assert.AreEqual("canceled", (string)pending["state"]);
+                }
+                finally
+                {
+                    ScriptAnalysisHost.Owner.ReapOverride = null;
+                    ScriptDiagnosticJobs.Cancel(late);
+                }
                 ScriptDiagnosticJobs.Start(next, options);
                 var completed = await WaitForAnalysis(next);
                 Assert.That((string)completed["state"], Is.EqualTo("completed"), completed.ToString());
