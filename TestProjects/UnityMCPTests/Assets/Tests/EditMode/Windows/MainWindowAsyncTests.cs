@@ -29,7 +29,7 @@ namespace MCPForUnityTests.Editor.Windows
             IEnumerator routine = null;
             RunAction(button, "Installing...", "Install", done =>
                 routine = (IEnumerator)
-                    typeof(MCPForUnityEditorWindow).GetMethod("PollUpmRequest", StaticFlags).Invoke(null, new object[] { null, "install", done })
+                    typeof(MCPForUnityEditorWindow).GetMethod("PollUpmRequest", StaticFlags).Invoke(null, new object[] { null, "install", done, null })
             );
             try
             {
