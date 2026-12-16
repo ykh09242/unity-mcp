@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using MCPForUnity.Editor.Helpers;
 using UnityEditor;
 
@@ -59,8 +58,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             {
                 FingerprintReadForTests?.Invoke();
                 using var stream = File.OpenRead(fullPath);
-                using var hash = SHA256.Create();
-                fingerprint = Convert.ToBase64String(hash.ComputeHash(stream));
+                using var hash = new ArtifactDigest();
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    hash.Append(buffer, count);
+                fingerprint = Convert.ToBase64String(hash.Finish());
             }
             return Entries.TryGetValue(path, out var entry)
                 && entry.Hash == fingerprint

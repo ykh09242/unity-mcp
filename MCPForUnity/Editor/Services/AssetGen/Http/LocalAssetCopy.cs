@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using System.Threading;
 
 namespace MCPForUnity.Editor.Services.AssetGen.Http
@@ -31,7 +30,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                 throw new IOException("Local asset changed length after inspection.");
             using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             created.Add(destination);
-            using var hash = expectedHash == null ? null : SHA256.Create();
+            using var hash = expectedHash == null ? null : new ArtifactDigest();
             var buffer = new byte[81920];
             long written = 0;
             int count;
@@ -46,19 +45,19 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     throw new IOException("Local asset grew beyond its inspected byte budget.");
                 output.Write(buffer, 0, count);
                 lease.RecordWritten(count);
-                hash?.TransformBlock(buffer, 0, count, buffer, 0);
+                hash?.Append(buffer, count);
                 written += count;
                 progress?.Invoke(count);
             }
             token.ThrowIfCancellationRequested();
             if (written != expectedBytes)
                 throw new IOException("Local asset ended before its inspected byte length.");
-            hash?.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
             if (hash != null)
             {
-                bool equal = hash.Hash.Length == expectedHash.Length;
+                byte[] actual = hash.Finish();
+                bool equal = actual.Length == expectedHash.Length;
                 for (int i = 0; equal && i < expectedHash.Length; i++)
-                    equal = expectedHash[i] == hash.Hash[i];
+                    equal = expectedHash[i] == actual[i];
                 if (!equal)
                     throw new IOException("Local model metadata changed after dependency inspection.");
             }

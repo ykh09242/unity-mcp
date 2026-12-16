@@ -739,7 +739,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
 
         private static byte[] HashBounded(BundlePlan plan, Stream stream, BundleEntry entry)
         {
-            using var hash = SHA256.Create();
+            using var hash = new ArtifactDigest();
             byte[] buffer = new byte[81920];
             long total = 0;
             int count;
@@ -752,13 +752,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     break;
                 if (count > entry.Length - total)
                     throw Error(plan, "dependency_source_changed", "Model grew beyond its inspected byte budget.", entry.RelativePath);
-                hash.TransformBlock(buffer, 0, count, buffer, 0);
+                hash.Append(buffer, count);
                 total += count;
             }
             if (total != entry.Length)
                 throw Error(plan, "dependency_source_changed", "Model changed while being inspected.", entry.RelativePath);
-            hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            return hash.Hash;
+            return hash.Finish();
         }
     }
 }

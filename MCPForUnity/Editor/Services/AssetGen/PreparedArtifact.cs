@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services.AssetGen.Http;
@@ -88,7 +87,10 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 result.Length = source.Length;
                 if (result.Length <= 0 || result.Length > AssetDownloadTransport.MaxDownloadBytes)
                     throw new IOException("Provider artifact exceeds the 8 GiB limit or has changed length.");
-                result.Extension = DetectExtension(source, kind, provider, extension, declaredExtension, token);
+                // Mutable byte-array inputs cannot lend admission to a later copy.
+                bool inspectCopy = kind == "model" && memory != null;
+                if (!inspectCopy)
+                    result.Extension = DetectExtension(source, kind, provider, extension, declaredExtension, token);
                 string directory = SafePathUtility.ResolveWithinRoot(root, "Temp/McpAssetPublication");
                 Directory.CreateDirectory(directory);
                 result.path = SafePathUtility.ResolveWithinRoot(root, Path.Combine(directory, Guid.NewGuid().ToString("N") + ".part"));
@@ -98,7 +100,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 // The download owns an exclusive handle and exposes only read access.
                 // Carry its digest through the byte-for-byte copy; mutable Body inputs still hash here.
                 string ownedHash = input.DownloadedFile?.Sha256;
-                using var sha = ownedHash == null ? SHA256.Create() : null;
+                using var sha = ownedHash == null ? new ArtifactDigest() : null;
                 long copied = 0;
                 int read;
                 source.Position = 0;
@@ -109,14 +111,15 @@ namespace MCPForUnity.Editor.Services.AssetGen
                         throw new IOException("Provider artifact changed length during preparation.");
                     result.stream.Write(buffer, 0, read);
                     reservation.RecordWritten(read);
-                    sha?.TransformBlock(buffer, 0, read, null, 0);
+                    sha?.Append(buffer, read);
                     copied += read;
                 }
                 if (copied != result.Length)
                     throw new IOException("Provider artifact ended during preparation.");
-                sha?.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                result.Hash = ownedHash ?? BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+                result.Hash = ownedHash ?? sha.FinishHex();
                 result.stream.Flush();
+                if (inspectCopy)
+                    result.Extension = DetectExtension(result.stream, kind, provider, extension, declaredExtension, token);
                 token.ThrowIfCancellationRequested();
                 reservation.CompleteTransfer();
                 return result;

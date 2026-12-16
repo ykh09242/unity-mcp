@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Security;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Runtime.Helpers;
@@ -312,7 +311,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     FileOptions.Asynchronous | FileOptions.DeleteOnClose
                 );
                 SafePathUtility.ResolveWithinRoot(projectRoot, path);
-                using var sha = SHA256.Create();
+                using var sha = new ArtifactDigest();
                 var buffer = new byte[64 * 1024];
                 long length = 0;
                 long reserved = Math.Max(0, contentLength);
@@ -334,7 +333,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     }
                     await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
                     lease.RecordWritten(read);
-                    sha.TransformBlock(buffer, 0, read, null, 0);
+                    sha.Append(buffer, read);
                     length += read;
                     progress?.ReportBytes(length, contentLength);
                 }
@@ -343,8 +342,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                 await output.FlushAsync(ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 lease.TrimToWritten();
-                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                var artifact = new DownloadedArtifact(output, path, BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant(), lease);
+                var artifact = new DownloadedArtifact(output, path, sha.FinishHex(), lease);
                 output = null;
                 lease.CompleteTransfer();
                 lease = null;

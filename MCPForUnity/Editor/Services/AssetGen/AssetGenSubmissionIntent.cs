@@ -220,7 +220,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (length < 0 || length > LocalImage.MaxImageBytes || stream.Length != length)
                 throw new InvalidDataException("submission_input_changed");
-            using var sha = SHA256.Create();
+            using var sha = new ArtifactDigest();
             byte[] buffer = new byte[64 * 1024];
             long remaining = length;
             while (remaining > 0)
@@ -228,13 +228,12 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 int count = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
                 if (count == 0)
                     throw new InvalidDataException("submission_input_changed");
-                sha.TransformBlock(buffer, 0, count, buffer, 0);
+                sha.Append(buffer, count);
                 remaining -= count;
             }
             if (stream.ReadByte() != -1)
                 throw new InvalidDataException("submission_input_changed");
-            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+            return sha.FinishHex();
         }
 
         private static string Hash(byte[] bytes)

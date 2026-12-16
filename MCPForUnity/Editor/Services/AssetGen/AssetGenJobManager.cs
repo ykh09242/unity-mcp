@@ -1969,7 +1969,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             using var stream = new FileStream(abs, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024);
             if (stream.Length != expected)
                 throw new RecoveryAbort("saved_asset_identity_changed");
-            using var sha = SHA256.Create();
+            using var sha = new ArtifactDigest();
             byte[] buffer = new byte[64 * 1024];
             long length = 0;
             int read;
@@ -1978,12 +1978,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 length += read;
                 if (length > expected)
                     throw new RecoveryAbort("saved_asset_identity_changed");
-                sha.TransformBlock(buffer, 0, read, buffer, 0);
+                sha.Append(buffer, read);
             }
             if (length != expected)
                 throw new RecoveryAbort("saved_asset_identity_changed");
-            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+            return sha.FinishHex();
         }
 
         private static void CaptureMetadata(AssetGenJobCheckpoint cp)
@@ -2159,7 +2158,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
             private string Digest(FileStream stream, long expectedLength, out string fingerprint)
             {
-                using var sha = SHA256.Create();
+                using var sha = new ArtifactDigest();
                 var buffer = new byte[64 * 1024];
                 long readLength = 0;
                 while (true)
@@ -2171,15 +2170,15 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     readLength += read;
                     if (readLength > expectedLength)
                         throw new RecoveryAbort("saved_asset_identity_changed");
-                    sha.TransformBlock(buffer, 0, read, buffer, 0);
+                    sha.Append(buffer, read);
                     chunk?.Invoke(readLength, token);
                     Check();
                 }
                 if (readLength != expectedLength)
                     throw new RecoveryAbort("saved_asset_identity_changed");
-                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                fingerprint = Convert.ToBase64String(sha.Hash);
-                return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+                var digest = sha.Finish();
+                fingerprint = Convert.ToBase64String(digest);
+                return BitConverter.ToString(digest).Replace("-", "").ToLowerInvariant();
             }
 
             internal void ValidateIdentity(AssetGenJobCheckpoint cp, string absolute, string meta)

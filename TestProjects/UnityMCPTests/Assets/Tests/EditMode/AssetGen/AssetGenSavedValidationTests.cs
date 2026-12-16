@@ -524,6 +524,35 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
             using var writableMeta = new FileStream(path + ".meta", FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ArtifactDigestMatchesStandardSha256AtPartialBlockBoundaries(bool portable)
+        {
+            var data = new byte[262157];
+            new Random(184).NextBytes(data);
+            foreach (int size in new[] { 0, 1, 63, 64, 65, 81920, data.Length })
+            {
+                using var sha = SHA256.Create();
+                using var hash = new ArtifactDigest(portable);
+                byte[] chunk = new byte[81920];
+                for (int offset = 0; offset < size; offset += chunk.Length)
+                {
+                    int count = Math.Min(chunk.Length, size - offset);
+                    Buffer.BlockCopy(data, offset, chunk, 0, count);
+                    hash.Append(chunk, count);
+                }
+                CollectionAssert.AreEqual(sha.ComputeHash(data, 0, size), hash.Finish());
+                Assert.Throws<ObjectDisposedException>(() => hash.Append(data, 1));
+                Assert.Throws<ObjectDisposedException>(() => hash.Finish());
+            }
+            using var interrupted = new ArtifactDigest(portable);
+            Assert.Throws<ArgumentOutOfRangeException>(() => interrupted.Append(data, data.Length + 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => interrupted.Append(data, -1));
+            interrupted.Append(data, 17);
+            interrupted.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => interrupted.Finish());
+        }
+
         [UnityTest]
         public IEnumerator LargePublication_ImportsWithNativeAudioPipelineAfterValidation()
         {
