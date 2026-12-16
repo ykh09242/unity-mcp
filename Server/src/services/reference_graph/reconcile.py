@@ -141,6 +141,7 @@ class Reconciler:
         self.workspace = workspace
         self.store = workspace.store
         self._collector = collect
+        self._native_pending = 0
         self.limits = limits or CollectionLimits.from_environment()
         self._budget = CollectionBudget(self.limits)
         self.check = check
@@ -169,9 +170,16 @@ class Reconciler:
         version = editor.get("asset_guard_version")
         return type(version) is int and version == 1
 
+    async def _native(self, action, **params):
+        self._native_pending += 1
+        try:
+            return await self._collector(action, **params)
+        finally:
+            self._native_pending -= 1
+
     async def collect(self, action: str, **params) -> dict:
         self._budget.request()
-        pending = asyncio.ensure_future(self._collector(action, **params))
+        pending = asyncio.ensure_future(self._native(action, **params))
         try:
             page = await asyncio.shield(pending)
         except asyncio.CancelledError:
@@ -252,7 +260,7 @@ class Reconciler:
                 text(status.get("epoch"), "epoch")
                 integer(status.get("revision"), "revision")
                 integer(status.get("ignore_revision"), "ignore_revision")
-            page = await self._collector(
+            page = await self._native(
                 "ignore_rules", snapshot=known["snapshot"], offset=0, page_size=1, validate=True
             )
             if (
@@ -284,6 +292,59 @@ class Reconciler:
         except Exception:
             self.stopped.set()
             parent.cancel()
+
+    async def renew_ignore_snapshot(self, status: dict, timeout: float, renewal_fence) -> bool:
+        """Renew the rule token after reload without collecting assets under a write operation."""
+        from services.registry.operation_context import active_operation
+
+        if status.get("ignore_state") != "available" or timeout <= 0:
+            return False
+        deadline = asyncio.get_running_loop().time() + min(timeout, self.limits.max_seconds)
+        # While holding the Editor operation, join only DB/CPU work. A native
+        # page may be queued behind us, so yield the operation instead of
+        # waiting on that cycle. Recheck while waiting for a local phase.
+        try:
+            async with asyncio.timeout_at(deadline):
+                if active_operation() is not None:
+                    while self._gate.locked():
+                        if self._native_pending:
+                            return False
+                        await asyncio.sleep(0.01)
+                    async with asyncio.timeout(0):
+                        await self._gate.acquire()
+                else:
+                    await self._gate.acquire()
+        except TimeoutError:
+            return False
+        try:
+            if await drained_thread(self.workspace.ignore_current, status, bounded=True):
+                return await self.validate_ignore(status)
+            known = await drained_thread(self.workspace.ignore_status, bounded=True)
+            if not known.get("snapshot") or (known.get("epoch"), known.get("ignore_revision")) == (
+                status.get("epoch"),
+                status.get("ignore_revision"),
+            ):
+                return False
+            await self.check()
+            self._budget = CollectionBudget(self.limits)
+            self.stopped.clear()
+            try:
+                async with asyncio.timeout_at(deadline):
+                    if not await drained_thread(self.workspace.acquire, self.worker):
+                        return False
+                    self.progress = await drained_thread(self.workspace.progress)
+                    if not self.progress.get("completed_at"):
+                        return False
+                    await self._ignore_rules(status, renewal_fence=renewal_fence)
+                    if not await drained_thread(
+                        self.workspace.ignore_current, status, bounded=True
+                    ):
+                        return False
+                    return await self.validate_ignore(status)
+            finally:
+                await drained_task(asyncio.create_task(self._release(None)))
+        finally:
+            self._gate.release()
 
     async def reconcile(
         self, *, force_external: bool = False, wait: bool = True, external_mode: str = "full"
@@ -507,7 +568,7 @@ class Reconciler:
             await self._phase(phase, editor=status, completed_at=time.time())
         return caught_up
 
-    async def _ignore_rules(self, status: dict) -> str | None:
+    async def _ignore_rules(self, status: dict, *, renewal_fence=None) -> str | None:
         """Read only collector-admitted rule files and verify the complete byte stream."""
         if not (await drained_thread(self.workspace.policy))["respect_gitignore"]:
             return None
@@ -597,6 +658,7 @@ class Reconciler:
             self.worker,
             files,
             {"epoch": identity[0], "ignore_revision": identity[1], "snapshot": snapshot},
+            renewal_fence=renewal_fence,
             _cancel_event=self.stopped,
         )
         if changed:

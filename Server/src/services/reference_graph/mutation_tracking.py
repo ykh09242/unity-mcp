@@ -13,6 +13,7 @@ from services.reference_graph.reconcile import drained_task, drained_thread
 from services.reference_graph.service import (
     ReferenceGraphService,
     local_user,
+    automatic_admission_seconds,
     automatic_preparation,
 )
 from services.reference_graph.store import RevisionConflict
@@ -189,6 +190,9 @@ async def tracked_mutation(
     diagnostic = None
     unpublished = []
     batch = automatic_preparation.set(unpublished)
+    renewal = automatic_admission_seconds.set(
+        1.0 if await_graph_seconds is None else max(0.0, await_graph_seconds)
+    )
     try:
         result = await service.execute(ctx, "begin_mutation", {"paths": targets[:1000]})
         scope, receipt = result["data"]["scope"], result["data"]["receipt"]
@@ -207,6 +211,7 @@ async def tracked_mutation(
         diagnostic = {"state": "unavailable", "reason": type(error).__name__}
         receipt = None
     finally:
+        automatic_admission_seconds.reset(renewal)
         automatic_preparation.reset(batch)
         for release, identity in unpublished:
             try:

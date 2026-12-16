@@ -898,7 +898,9 @@ class GraphWorkspace:
         finally:
             connection.execute("DROP TABLE runtime_admission_stage")
 
-    def set_ignore_rules(self, worker: str, files: list[tuple[str, str]], status: dict) -> bool:
+    def set_ignore_rules(
+        self, worker: str, files: list[tuple[str, str]], status: dict, *, renewal_fence=None
+    ) -> bool:
         """Commit verified native rules and retire every generated pre-policy publication."""
         key = _hash(files)
         with ExitStack() as guard, self._write(worker) as connection:
@@ -917,10 +919,11 @@ class GraphWorkspace:
                 )
             elif (
                 not self._has_runtime_evidence(connection)
-                and connection.execute(
-                    "UPDATE graph_admission SET ready=1 WHERE id=1 AND ready=0 AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='folder_scan')"
-                ).rowcount
-            ):
+                or renewal_fence is not None
+                and renewal_fence == self._import_fence(connection)
+            ) and connection.execute(
+                "UPDATE graph_admission SET ready=1 WHERE id=1 AND ready=0 AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='folder_scan')"
+            ).rowcount:
                 # Restored visibility must not reuse a revision captured while
                 # admission was blocked, even when the rules themselves match.
                 self.store._bump(connection)

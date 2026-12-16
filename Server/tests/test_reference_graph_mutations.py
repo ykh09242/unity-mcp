@@ -281,11 +281,11 @@ class Native:
         response = {
             "instance_id": instance,
             "project_id": "project",
-            "epoch": "epoch",
+            "epoch": getattr(self, "epoch", "epoch"),
             "revision": self.revision,
             "compilation_failed": self.failed,
             "ignore_state": "available",
-            "ignore_revision": 0,
+            "ignore_revision": getattr(self, "ignore_revision", 0),
         }
         action = params["action"]
         if action == "ignore_rules":
@@ -1839,6 +1839,57 @@ def test_delayed_import_page_cannot_change_newer_checkpoint_or_finished_receipt(
     with pytest.raises(RevisionConflict):
         receipts.events(identity, [], "epoch", 6, expected=latest)
     assert receipts.read(identity)["checkpoint"] == latest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [None, 5])
+async def test_warm_reload_renews_admission_before_the_first_write(
+    service_graph, monkeypatch, wait
+):
+    service, native, ctx, entry = service_graph
+    if wait:
+        from tests.test_reference_graph_runtime import RuntimeObservations, event, page
+
+        runtime = RuntimeObservations(entry.workspace)
+        identity = runtime.begin()["id"]
+        runtime.ingest(identity, 0, page([event()]))
+    native.ignore_revision = 2
+    calls = []
+    if wait:
+        await entry.engine._gate.acquire()
+        asyncio.get_running_loop().call_later(0.1, entry.engine._gate.release)
+
+    async def record(instance, params):
+        calls.append(params["action"])
+        if wait and params["action"] == "ignore_rules" and "snapshot" not in params:
+            calls.append("delayed_rules")
+            await asyncio.sleep(2.1)
+        return await native(instance, params)
+
+    monkeypatch.setattr(service, "send", record)
+
+    async def write():
+        calls.append("write")
+        assert "probe" in calls and "inventory" not in calls
+        return {"success": True}
+
+    from services.registry import operation_invocation as invocation
+    from services.registry.operation_scheduler import OperationScope, OperationAdmission
+
+    scope = OperationScope("local", "receipt-editor", "generation")
+    async with invocation.operation_session(OperationAdmission(scope, "exclusive", lambda: True)):
+        response = await tracked_mutation(
+            ctx,
+            ctx.instance,
+            "manage_asset",
+            {"action": "modify", "path": PATH},
+            write,
+            await_graph_seconds=wait,
+        )
+    if wait:
+        assert "delayed_rules" in calls
+    assert response["data"]["reference_graph"]["id"]
+    assert calls.count("write") == 1
 
 
 @pytest.mark.asyncio

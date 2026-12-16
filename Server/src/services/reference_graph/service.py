@@ -355,6 +355,7 @@ class _Route:
 
 # Set only by the write wrapper. Native tool options cannot opt in.
 automatic_preparation = contextvars.ContextVar("automatic_preparation", default=None)
+automatic_admission_seconds = contextvars.ContextVar("automatic_admission_seconds", default=1.0)
 
 
 class ReferenceGraphService:
@@ -1489,6 +1490,7 @@ class ReferenceGraphService:
         configuration_unchanged = False
         fallback = admission_current = False
         fallback_policy_version = opening = known_ignore = None
+        renewal_fence = None
         if not replacing_policy:
             (
                 fallback,
@@ -1498,7 +1500,12 @@ class ReferenceGraphService:
                 known_ignore,
             ) = await cancellable_thread(admission_snapshot)
             if not admission_current:
-                await drained_thread(workspace.block_admission)
+                if automatic and action == "begin_mutation":
+                    renewal_fence = await drained_thread(
+                        workspace.block_admission, provisional=True
+                    )
+                else:
+                    await drained_thread(workspace.block_admission)
         external_changed = False
         local_query_page = False
         if action in {"declare", "remove_declaration", "set_source", "set_rule", "set_policy"}:
@@ -1568,6 +1575,21 @@ class ReferenceGraphService:
         if cached_query:
             # This is only a transport hint; admission and proof are checked again.
             entry.combined_ignore_needed = bool(fallback and admission_current and ignore_verified)
+        if automatic and action == "begin_mutation" and not admission_current:
+            if await entry.engine.renew_ignore_snapshot(
+                editor, automatic_admission_seconds.get(), renewal_fence
+            ):
+                editor = await entry.collect("status")
+                (
+                    fallback,
+                    admission_current,
+                    fallback_policy_version,
+                    opening,
+                    known_ignore,
+                ) = await drained_thread(admission_snapshot)
+                ignore_verified = admission_current and (
+                    not fallback or await verify_ignore(editor)
+                )
         admission_pending = False
         if protected and (not admission_current or fallback and not ignore_verified):
             if automatic:
