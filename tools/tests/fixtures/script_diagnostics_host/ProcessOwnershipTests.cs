@@ -37,6 +37,37 @@ public class ProcessOwnershipTests
     }
 
     [Test]
+    public async Task LateExitReleasesTheSlotOnce()
+    {
+        using var owner = new AnalysisHostProcess { ReapOverride = _ => false };
+        using var cancellation = new CancellationTokenSource();
+        var run = owner.RunAsync(
+            "dotnet",
+            [typeof(AnalysisRequest).Assembly.Location],
+            AppContext.BaseDirectory,
+            new BlockingInput(),
+            true,
+            cancellation.Token,
+            jobId: "late"
+        );
+        int pid = owner.ActiveProcessId;
+        Assert.That(pid, Is.GreaterThan(0));
+        cancellation.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await run);
+        Assert.That(owner.Occupied, Is.EqualTo(1));
+        Assert.That(owner.HasActiveChild("late"), Is.True);
+        using (Process child = Process.GetProcessById(pid))
+            child.Kill();
+        for (int i = 0; i < 100 && owner.Occupied != 0; i++)
+            await Task.Delay(50);
+        Assert.That(owner.Occupied, Is.Zero);
+        Assert.That(owner.ActiveProcessId, Is.Zero);
+        owner.ReapOverride = null;
+        await owner.RunAsync("dotnet", ["--version"], AppContext.BaseDirectory, null, false, CancellationToken.None);
+        Assert.That(owner.Occupied, Is.Zero);
+    }
+
+    [Test]
     public async Task ShutdownCancelsQueuedJobsAndReapsOwnedHost()
     {
         using var owner = new AnalysisHostProcess();

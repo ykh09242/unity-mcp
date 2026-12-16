@@ -30,26 +30,11 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
 
         private static void Shutdown()
         {
-            int pid = Owner.ActiveProcessId;
-            string identity = "";
-            if (pid != 0)
-            {
-                try
-                {
-                    using var process = Process.GetProcessById(pid);
-                    identity = pid + ":" + process.StartTime.ToUniversalTime().Ticks;
-                }
-                catch (Exception)
-                {
-                    identity = "unknown";
-                }
-            }
-            SessionState.SetString(UnsettledKey, identity);
-            if (Owner.Stop())
-                SessionState.EraseString(UnsettledKey);
+            if (!Owner.Stop(out string identity))
+                SessionState.SetString(UnsettledKey, identity);
         }
 
-        private static bool HasUnsettledProcess()
+        internal static bool HasUnsettledProcess()
         {
             string identity = SessionState.GetString(UnsettledKey, "");
             if (identity.Length == 0)

@@ -52,6 +52,8 @@ namespace MCPForUnity.Editor.Setup
 
         internal static async Task<JObject> InstallAsync(CancellationToken cancellation)
         {
+            if (ScriptAnalysisHost.HasUnsettledProcess())
+                throw new InvalidOperationException("analysis_process_unsettled");
             if (_installing)
                 throw new InvalidOperationException("host_setup_already_running");
             _installing = true;

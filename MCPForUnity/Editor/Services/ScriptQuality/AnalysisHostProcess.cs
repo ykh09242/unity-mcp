@@ -19,6 +19,9 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
         private readonly object _gate = new object();
         private Process? _active;
         private string? _activeJobId;
+
+        // Tests can leave an actual child alive to exercise asynchronous reclamation.
+        internal Func<Process, bool>? ReapOverride;
         private int _occupied;
         internal int Occupied => Volatile.Read(ref _occupied);
         internal int ActiveProcessId
@@ -151,29 +154,65 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             {
                 linked.Cancel();
                 if (started)
-                    reaped = TerminateAndReap(process!);
+                    reaped = (ReapOverride ?? TerminateAndReap)(process!);
                 if (reaped)
-                {
-                    lock (_gate)
-                        if (_active == process)
-                        {
-                            _active = null;
-                            _activeJobId = null;
-                        }
-                    process?.Dispose();
-                    if (acquired)
-                        _slot.Release();
-                    Interlocked.Decrement(ref _occupied);
-                }
-                // An unconfirmed exit deliberately retains capacity and the process handle.
+                    ReleaseSlot(process, acquired);
+                else
+                    _ = ObserveExitAsync(process!);
             }
         }
 
-        internal bool Stop()
+        private async Task ObserveExitAsync(Process process)
+        {
+            for (; ; )
+            {
+                await Task.Delay(250).ConfigureAwait(false);
+                try
+                {
+                    if (process.HasExited)
+                        break;
+                }
+                catch (Exception) { /* Retain capacity until exit is certain. */ }
+            }
+            ReleaseSlot(process, true);
+        }
+
+        private void ReleaseSlot(Process? process, bool acquired)
+        {
+            lock (_gate)
+            {
+                if (_active == process)
+                {
+                    _active = null;
+                    _activeJobId = null;
+                }
+            }
+            process?.Dispose();
+            if (acquired)
+                _slot.Release();
+            Interlocked.Decrement(ref _occupied);
+        }
+
+        internal bool Stop() => Stop(out _);
+
+        internal bool Stop(out string survivor)
         {
             _shutdown.Cancel();
+            survivor = "";
             lock (_gate)
-                return _active == null || TerminateAndReap(_active);
+            {
+                if (_active == null || TerminateAndReap(_active))
+                    return true;
+                try
+                {
+                    survivor = _active.Id + ":" + _active.StartTime.ToUniversalTime().Ticks;
+                }
+                catch (Exception)
+                {
+                    survivor = "unknown";
+                }
+                return false;
+            }
         }
 
         private static bool TerminateAndReap(Process process)
