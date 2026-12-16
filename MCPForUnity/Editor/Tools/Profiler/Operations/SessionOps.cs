@@ -24,6 +24,20 @@ namespace MCPForUnity.Editor.Tools.Profiler
             {
                 if (File.Exists(logFile))
                     return new ErrorResponse("The log_file already exists. Choose a new destination.");
+                // Unity appends the suffix even for .RAW and other extensions.
+                if (!logFile.EndsWith(".raw", StringComparison.Ordinal))
+                {
+                    try
+                    {
+                        logFile = ProfilerPathUtility.Resolve(logFile + ".raw");
+                    }
+                    catch (Exception ex)
+                    {
+                        return new ErrorResponse($"Invalid 'log_file': {ex.Message}");
+                    }
+                    if (File.Exists(logFile) || Directory.Exists(logFile))
+                        return new ErrorResponse("The effective log_file already exists. Choose a new destination.");
+                }
                 string dir = Path.GetDirectoryName(logFile);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     return new ErrorResponse($"Log file directory does not exist: {dir}");

@@ -221,6 +221,30 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(JObject.FromObject(completion.Task.Result).Value<bool>("success"));
         }
 
+        [TestCase("")]
+        [TestCase(".data")]
+        [TestCase(".RAW")]
+        [TestCase(".raw")]
+        public void ProfilerRefusesEffectiveBinaryLogBeforeChangingState(string suffix)
+        {
+            string path = Path.Combine(Application.temporaryCachePath, Guid.NewGuid().ToString("N") + suffix);
+            string actual = suffix == ".raw" ? path : path + ".raw";
+            File.WriteAllText(actual, "prior");
+            try
+            {
+                bool enabled = UnityEngine.Profiling.Profiler.enabled;
+                var result = JObject.FromObject(SessionOps.Start(new JObject { ["log_file"] = path }));
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("already exists", result.ToString());
+                Assert.AreEqual(enabled, UnityEngine.Profiling.Profiler.enabled);
+                Assert.AreEqual("prior", File.ReadAllText(actual));
+            }
+            finally
+            {
+                File.Delete(actual);
+            }
+        }
+
         [Test]
         public async Task CaptureNeverReplacesAnExistingSnapshotOrLog()
         {
