@@ -363,8 +363,9 @@ namespace MCPForUnity.Editor.Tools
             Shader shader = null;
             if (lowerAssetType == "material")
             {
-                var requested = properties?["shader"]?.ToString();
-                shader = RenderPipelineUtility.ResolveShader(requested);
+                var request = properties?.GetValue("shader", StringComparison.OrdinalIgnoreCase);
+                string requested = request?.Type == JTokenType.String ? request.ToString() : null;
+                shader = request == null ? RenderPipelineUtility.ResolveShader(null) : RenderPipelineUtility.ResolveRequestedShader(requested);
                 if (shader == null)
                     return new ErrorResponse(
                         $"Could not find a project-compatible shader (requested: '{requested ?? "none"}'). Consider installing URP/HDRP or provide an explicit shader path."
@@ -375,7 +376,12 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 if (lowerAssetType == "material")
-                    MaterialOps.ValidateReferences(properties, UnityJsonSerializer.Instance);
+                {
+                    var material = new Material(shader);
+                    newAsset = material;
+                    if (properties != null)
+                        MaterialOps.ApplyModification(material, properties, UnityJsonSerializer.Instance);
+                }
 #if MCP_FOR_UNITY_PHYSICS
                 else
                     ValidatePhysicsMaterialProperties(properties);
@@ -386,22 +392,7 @@ namespace MCPForUnity.Editor.Tools
                 // Handle common asset types
                 if (lowerAssetType == "material")
                 {
-                    var mat = new Material(shader);
-                    newAsset = mat;
-                    if (properties != null)
-                    {
-                        JObject propertiesForApply = properties;
-                        if (propertiesForApply["shader"] != null)
-                        {
-                            propertiesForApply = (JObject)properties.DeepClone();
-                            propertiesForApply.Remove("shader");
-                        }
-
-                        if (propertiesForApply.HasValues)
-                        {
-                            MaterialOps.ApplyProperties(mat, propertiesForApply, UnityJsonSerializer.Instance);
-                        }
-                    }
+                    var mat = (Material)newAsset;
                     if (AssetPathUtility.IsAssetDestinationOccupied(fullPath))
                         return new ErrorResponse($"Asset already exists at path: {fullPath}");
                     AssetSearchSnapshots.Invalidate();

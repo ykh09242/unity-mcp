@@ -986,7 +986,7 @@ namespace MCPForUnity.Editor.Tools
 
                 if (properties != null)
                 {
-                    MaterialOps.ApplyProperties(material, properties, UnityJsonSerializer.Instance);
+                    MaterialOps.ApplyModification(material, properties, UnityJsonSerializer.Instance);
                 }
 
                 if (AssetPathUtility.IsAssetDestinationOccupied(materialPath))

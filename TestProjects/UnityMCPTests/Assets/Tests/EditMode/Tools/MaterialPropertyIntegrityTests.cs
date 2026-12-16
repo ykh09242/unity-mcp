@@ -168,7 +168,7 @@ namespace MCPForUnityTests.EditMode.Tools
             _material.SetVector("_Vector", new Vector4(2, 3, 4, originalW));
             int dirty = EditorUtility.GetDirtyCount(_material);
             Assert.That(
-                MaterialOps.ApplyProperties(_material, JObject.Parse("{\"color\":{\"name\":\"_Vector\",\"value\":[2,3,4]}}"), UnityJsonSerializer.Instance),
+                MaterialOps.ApplyModification(_material, JObject.Parse("{\"color\":{\"name\":\"_Vector\",\"value\":[2,3,4]}}"), UnityJsonSerializer.Instance),
                 Is.EqualTo(expectedChange)
             );
             Assert.That(_material.GetVector("_Vector"), Is.EqualTo(new Vector4(2, 3, 4, 1)));
@@ -178,16 +178,14 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
-        public void BulkPropertiesRemainBestEffortAndSetStructuredIntegerZero()
+        public void MixedInvalidPropertiesAreAtomicAndValidIntegerZeroIsApplied()
         {
-            Assert.That(
-                MaterialOps.ApplyProperties(
-                    _material,
-                    JObject.Parse("{\"_Unknown\":3,\"float\":{\"name\":\"_Int\",\"value\":0},\"metallic\":0.5}"),
-                    UnityJsonSerializer.Instance
-                ),
-                Is.True
-            );
+            var patch = JObject.Parse("{\"_Unknown\":3,\"float\":{\"name\":\"_Int\",\"value\":0},\"metallic\":0.5}");
+            string before = EditorJsonUtility.ToJson(_material);
+            Assert.Throws<ArgumentException>(() => MaterialOps.ApplyModification(_material, patch, UnityJsonSerializer.Instance));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(_material));
+            patch.Remove("_Unknown");
+            Assert.IsTrue(MaterialOps.ApplyModification(_material, patch, UnityJsonSerializer.Instance));
             Assert.That(_material.GetInteger("_Int"), Is.Zero);
             Assert.That(_material.GetFloat("_Metallic"), Is.EqualTo(0.5f));
             Assert.That(_material.GetTexture("_MainTex"), Is.SameAs(_texture));

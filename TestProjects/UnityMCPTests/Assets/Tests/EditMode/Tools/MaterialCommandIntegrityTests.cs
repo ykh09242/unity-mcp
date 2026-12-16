@@ -653,6 +653,37 @@ namespace MCPForUnityTests.EditMode.Tools
                 ["texture"] = new JObject { ["name"] = "_MainTex", ["path"] = _root + "/Missing.png" },
             };
 
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        public void InvalidCreateNeverPublishesAMaterial(bool viaAsset, bool invalidShader)
+        {
+            string path = _root + "/Invalid.mat";
+            var properties = new JObject { ["_Color"] = new JArray(1, 0, 0, 1) };
+            if (!invalidShader)
+                properties["_Misspelled"] = 12;
+            string shader = invalidShader ? "Missing/NoSuchRequestedShader" : _shader.name;
+            var request = Create(path);
+            request["properties"] = properties;
+            request["shader"] = shader;
+            if (viaAsset)
+            {
+                properties["shader"] = shader;
+                request = new JObject
+                {
+                    ["action"] = "create",
+                    ["assetType"] = "Material",
+                    ["path"] = path,
+                    ["properties"] = properties,
+                };
+            }
+            var reply = viaAsset ? JObject.FromObject(ManageAsset.HandleCommand(request)) : Call(request);
+            Assert.IsFalse((bool)reply["success"], reply.ToString());
+            Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath(path)));
+            Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath(path) + ".meta"));
+        }
+
         [Test]
         public void AssetModifyMissingStructuredTexturePreservesEarlierProperties()
         {

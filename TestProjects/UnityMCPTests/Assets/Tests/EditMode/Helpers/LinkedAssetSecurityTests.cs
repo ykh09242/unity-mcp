@@ -76,7 +76,7 @@ namespace MCPForUnityTests.Editor.Helpers
                     ["float"] = new JObject { ["name"] = "_Glossiness", ["value"] = original == 1f ? 0f : 1f },
                     ["_MainTex"] = referenceToken,
                 };
-                Assert.Catch<Exception>(() => MaterialOps.ApplyProperties(material, properties, serializer));
+                Assert.Catch<Exception>(() => MaterialOps.ApplyModification(material, properties, serializer));
                 Assert.AreEqual(original, material.GetFloat("_Glossiness"), "Rejected reference partially changed the material.");
                 Assert.Catch<Exception>(() => reference.ToObject<Texture>(serializer));
             }

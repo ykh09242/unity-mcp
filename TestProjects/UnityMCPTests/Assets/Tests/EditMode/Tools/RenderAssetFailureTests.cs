@@ -598,14 +598,14 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 ["texture"] = new JObject { ["name"] = property, ["path"] = _texturePath },
             };
-            Assert.IsTrue(MaterialOps.ApplyProperties(_material, properties, UnityJsonSerializer.Instance));
+            Assert.IsTrue(MaterialOps.ApplyModification(_material, properties, UnityJsonSerializer.Instance));
             Texture assigned = _material.GetTexture(property);
             Assert.AreSame(AssetDatabase.LoadAssetAtPath<Texture>(_texturePath), assigned);
 
             properties["texture"]["path"] = "";
-            Assert.IsFalse(MaterialOps.ApplyProperties(_material, properties, UnityJsonSerializer.Instance));
+            Assert.IsFalse(MaterialOps.ApplyModification(_material, properties, UnityJsonSerializer.Instance));
             Assert.AreSame(assigned, _material.GetTexture(property));
-            Assert.IsFalse(MaterialOps.ApplyProperties(_material, new JObject(), UnityJsonSerializer.Instance));
+            Assert.IsFalse(MaterialOps.ApplyModification(_material, new JObject(), UnityJsonSerializer.Instance));
             Assert.AreSame(assigned, _material.GetTexture(property));
         }
     }
