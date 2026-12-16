@@ -63,7 +63,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 detail.Observation = PlayScenarioEngine.Bounded(state.Steps[state.Cursor].Detail ?? detail.Observation, 2048);
             try
             {
-                detail.TargetDetail = step?.Target == null ? "The failed operation has no object target." : UnityPlayScenarioHost.DescribeTarget(step);
+                detail.TargetDetail =
+                    step?.Target == null && step?.TargetId == null ? "The failed operation has no object target." : UnityPlayScenarioHost.DescribeTarget(step);
             }
             catch (Exception exception)
             {

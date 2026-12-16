@@ -30,6 +30,20 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
                 Directory.Delete(root, true);
         }
 
+        [Test]
+        public void InvalidCopyNamesDoNotHideDefinitionsOrPreventSaves()
+        {
+            Directory.CreateDirectory(Definitions);
+            File.WriteAllText(Path.Combine(Definitions, "menu - Copy.json"), "unrelated");
+            string suites = Path.Combine(root, "ProjectSettings/MCPForUnity/PlayScenarioSuites");
+            Directory.CreateDirectory(suites);
+            File.WriteAllText(Path.Combine(suites, "suite - Copy.json"), "unrelated");
+            store.Save(Definition());
+            CollectionAssert.AreEqual(new[] { "menu-start" }, store.List());
+            Assert.IsEmpty(store.Suites.List());
+            Assert.AreEqual("unrelated", File.ReadAllText(Path.Combine(Definitions, "menu - Copy.json")));
+        }
+
         private static PlayScenarioDefinition Definition(string name = "menu-start") => PlayScenarioDefinition.Parse(PlayScenarioDefinitionTests.Valid(name));
 
         private static PlayScenarioRun Run(string jobId) =>

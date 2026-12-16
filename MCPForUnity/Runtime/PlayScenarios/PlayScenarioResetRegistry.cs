@@ -19,6 +19,13 @@ namespace MCPForUnity.Runtime.PlayScenarios
         private static readonly object Gate = new object();
         private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ClearRegistrations()
+        {
+            lock (Gate)
+                Entries.Clear();
+        }
+
         private sealed class Entry
         {
             internal readonly WeakReference Participant;

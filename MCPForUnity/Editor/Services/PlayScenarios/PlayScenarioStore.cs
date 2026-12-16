@@ -495,6 +495,20 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private string Checked(string path) => SafePathUtility.ResolveWithinRoot(root, path);
 
+        internal static bool IsDefinitionFile(string file)
+        {
+            try
+            {
+                PlayScenarioDefinition.ValidateName(Path.GetFileNameWithoutExtension(file));
+                return true;
+            }
+            catch (ArgumentException)
+            {
+                MCPForUnity.Editor.Helpers.McpLog.Warn($"Ignoring file with invalid definition name: {Path.GetFileName(file)}");
+                return false;
+            }
+        }
+
         private string[] Files(string directory, int maximum)
         {
             string path = Checked(directory);
@@ -503,6 +517,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             var files = new List<string>();
             foreach (string file in Directory.EnumerateFiles(path, "*.json", SearchOption.TopDirectoryOnly))
             {
+                if (directory == Definitions && !IsDefinitionFile(file))
+                    continue;
                 files.Add(Checked(file));
                 if (files.Count > maximum)
                     throw new InvalidDataException("Stored file count exceeds the limit.");

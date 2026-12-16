@@ -649,6 +649,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             var files = new List<string>();
             foreach (string file in Directory.EnumerateFiles(path, "*.json", SearchOption.TopDirectoryOnly))
             {
+                if (directory == Definitions && !PlayScenarioStore.IsDefinitionFile(file))
+                    continue;
                 files.Add(Checked(file));
                 if (files.Count > maximum)
                     throw new InvalidDataException("Stored suite file count exceeds its limit.");
