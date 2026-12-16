@@ -2,6 +2,12 @@
 
 Changes in the ykh09242 fork of Unity MCP. Open a version heading for its installation URL, downloads, and verification results. [GitHub Releases](https://github.com/ykh09242/unity-mcp/releases)
 
+## Unreleased
+
+- HTTP Local now leaves project-defined tools off when the Editor preference is unset, matching stdio and the Tools panel. To register them, enable **Register project-defined tools** in the Tools panel and restart the connection. An explicit preference is preserved.
+- Build cleanup previews and deletes explicit output subtrees in short Editor updates. Deletion stops when a selected file or directory has changed or its identity cannot be checked. Inspect the reported deletion count before retrying a partial cleanup.
+- Local model imports and Blender exports keep the published asset path if cancellation arrives after the write. Check that path before retrying. The archive inspection limit includes image data traversed during inspection and can be reached below the extraction limit.
+
 ## [2.7.0 — Find the right Unity action and verify saved edits](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0)
 
 An assistant can now look up exactly which actions the connected Editor offers, check the inputs for the action it chose, and read back the result. This helps with small requests where a detail matters, such as changing a tooltip while keeping its visible label intact.
