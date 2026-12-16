@@ -32,7 +32,13 @@ def gameobject_input_error(action, target, name, removals) -> str | None:
         return "components_to_remove requires modify."
     if action == "delete":
         selector = target if target is not None else name
-        if not (isinstance(selector, str) and selector.strip() or type(target) is int and target):
+        if not (
+            isinstance(selector, str)
+            and selector.strip()
+            or type(target) is int
+            and -(2**31) <= target < 2**31
+            and target != 0
+        ):
             return "Action 'delete' requires parameter 'target' or its nonempty 'name' alias."
     return None
 

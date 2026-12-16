@@ -789,3 +789,40 @@ async def test_create_admits_only_empty_removals_in_raw_and_batch(
         )
     await batch_module.batch_execute(Context("A@hash-a"), [{"tool": tool, "params": params}])
     assert sends[-1][1] == "batch_execute"
+
+
+@pytest.mark.parametrize(
+    "target", [0, False, -(2**31) - 1, 2**31, -(2**31), 2**31 - 1, "2147483648"]
+)
+def test_delete_id_validation_matches_native_selector_contract(target):
+    from services.batch_member_checks import refused_member_input
+
+    error = refused_member_input(
+        "manage_gameobject", {"action": "delete", "target": target, "name": "other"}
+    )
+    assert (error is None) == (target in (-(2**31), 2**31 - 1, "2147483648"))
+
+
+def test_native_gameobject_refusal_is_a_recognized_validation_result():
+    from services.batch_preview_receipt import preview_reply_is_exact
+
+    commands = [{"tool": "manage_gameobject", "params": {"action": "delete", "target": 2**31}}]
+    item = {
+        "index": 0,
+        "tool": "manage_gameobject",
+        "toolTruncated": False,
+        "status": "rejected",
+        "reason": "invalid_gameobject_input",
+    }
+    validation = {
+        "contractVersion": 1,
+        "validateOnly": True,
+        "scope": "action_names",
+        "complete": True,
+        "valid": False,
+        "items": [item],
+    }
+    reply = {"success": False, "data": {"validation": validation}}
+    assert preview_reply_is_exact(reply, commands)
+    item["reason"] = "made_up"
+    assert not preview_reply_is_exact(reply, commands)

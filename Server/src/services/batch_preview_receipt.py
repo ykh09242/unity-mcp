@@ -146,6 +146,7 @@ def preview_reply_is_exact(
             "missing_action",
             "unsupported_action",
             "action_moved",
+            "invalid_gameobject_input",
         },
     }
     if scope == "targets":
