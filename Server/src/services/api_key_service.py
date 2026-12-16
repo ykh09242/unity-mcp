@@ -55,6 +55,8 @@ class _LeaseRecord:
     deadline: float
     owners: dict[object, asyncio.Task] = field(default_factory=dict, repr=False)
     owner_refs: dict[object, int] = field(default_factory=dict, repr=False)
+    connections: set[object] = field(default_factory=set, repr=False)
+    request_groups: dict[object, object] = field(default_factory=dict, repr=False)
     retired: bool = False
     renewal: asyncio.Task[None] | None = field(default=None, repr=False)
     renewal_deadline: float | None = None
@@ -77,6 +79,7 @@ class ApiKeyService:
 
     _instance: "ApiKeyService | None" = None
     _global_lease_owners: int = 0
+    _global_connections: int = 0
     _global_leases: int = 0
     _global_validations: int = 0
     _global_validation_waiters: int = 0
@@ -93,6 +96,8 @@ class ApiKeyService:
     MAX_ACTIVE_LEASES: int = 1024
     MAX_LEASE_OWNERS: int = 128
     MAX_OWNERS_PER_LEASE: int = 16
+    MAX_CONNECTIONS: int = 128
+    MAX_CONNECTIONS_PER_LEASE: int = 16
     # Absolute budget shared by cold validation flights and lease renewals.
     REVALIDATION_TIMEOUT: float = 11.0
     MAX_CACHE_ENTRIES: int = 1024
@@ -603,28 +608,67 @@ class ApiKeyService:
             await record.changed.wait()
         self.check_lease_now(lease)
 
-    def acquire_lease_owner(self, lease: CredentialLease) -> object:
+    def acquire_lease_owner(
+        self, lease: CredentialLease, *, connection: bool = False, parent: object | None = None
+    ) -> object:
         record = self._record(lease)
         task = asyncio.current_task()
         if task is None:
             raise CredentialLeaseError()
         for owner, existing in record.owners.items():
-            if existing is task:
+            if existing is task and connection == (owner in record.connections):
                 record.owner_refs[owner] += 1
                 return owner
-        if (
-            ApiKeyService._global_lease_owners >= self.MAX_LEASE_OWNERS
-            or len(record.owners) >= self.MAX_OWNERS_PER_LEASE
-        ):
-            raise CredentialLeaseError(overloaded=True)
         owner = object()
+        group = record.request_groups.get(parent)
+        if connection:
+            if (
+                ApiKeyService._global_connections >= self.MAX_CONNECTIONS
+                or len(record.connections) >= self.MAX_CONNECTIONS_PER_LEASE
+            ):
+                raise CredentialLeaseError(overloaded=True)
+            record.connections.add(owner)
+            ApiKeyService._global_connections += 1
+        elif group is not None:
+            # A shielded read is still individually cancellable. The request
+            # remains billed until the last participant actually exits.
+            record.request_groups[owner] = group
+        else:
+            if (
+                ApiKeyService._global_lease_owners >= self.MAX_LEASE_OWNERS
+                or len(set(record.request_groups.values())) >= self.MAX_OWNERS_PER_LEASE
+            ):
+                raise CredentialLeaseError(overloaded=True)
+            record.request_groups[owner] = owner
+            ApiKeyService._global_lease_owners += 1
         record.owners[owner] = task
         record.owner_refs[owner] = 1
-        self._lease_owners += 1
-        ApiKeyService._global_lease_owners += 1
+        if group is None or connection:
+            self._lease_owners += 1
         if record.monitor is None or record.monitor.done() or record.monitor.cancelling():
             record.monitor = asyncio.create_task(self._monitor_lease(record), context=Context())
         return owner
+
+    def promote_connection(self, lease: CredentialLease, owner: object) -> None:
+        """Transfer a validated listen POST to connection capacity without a gap."""
+        record = self._record(lease)
+        if owner in record.connections:
+            return
+        group = record.request_groups.get(owner)
+        if group is None:
+            raise CredentialLeaseError()
+        if (
+            ApiKeyService._global_connections >= self.MAX_CONNECTIONS
+            or len(record.connections) >= self.MAX_CONNECTIONS_PER_LEASE
+        ):
+            raise CredentialLeaseError(overloaded=True)
+        del record.request_groups[owner]
+        record.connections.add(owner)
+        ApiKeyService._global_connections += 1
+        if group not in record.request_groups.values():
+            ApiKeyService._global_lease_owners -= 1
+        else:
+            self._lease_owners += 1
 
     def release_lease_owner(self, lease: CredentialLease, owner: object) -> None:
         record = self._lease_records.get(lease.generation)
@@ -634,8 +678,13 @@ class ApiKeyService:
                 return
             del record.owner_refs[owner]
             del record.owners[owner]
-            self._lease_owners -= 1
-            ApiKeyService._global_lease_owners -= 1
+            if owner in record.connections:
+                record.connections.remove(owner)
+                self._lease_owners -= 1
+                ApiKeyService._global_connections -= 1
+            elif record.request_groups.pop(owner) not in record.request_groups.values():
+                self._lease_owners -= 1
+                ApiKeyService._global_lease_owners -= 1
             if not record.owners and record.monitor is not None:
                 record.monitor.cancel()
         self._collect_leases()

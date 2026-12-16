@@ -42,25 +42,36 @@ class CredentialLease:
     def retired(self) -> bool:
         return self.service.lease_retired(self)
 
+    def promote_connection(self) -> None:
+        self.service.promote_connection(self, _current_owner.get())
+
     @asynccontextmanager
-    async def owner_lifetime(self):
+    async def owner_lifetime(self, *, connection: bool = False, reuse_request: bool = False):
         """Charge through actual cleanup; the enclosing boundary supplies I/O checks."""
-        owner = self.service.acquire_lease_owner(self)
+        parent = _current_owner.get() if reuse_request and _current_lease.get() is self else None
+        owner = (
+            self.service.acquire_lease_owner(self, connection=connection, parent=parent)
+            if connection or parent is not None
+            else self.service.acquire_lease_owner(self)
+        )
+        ownership = _current_owner.set(owner)
         token = _current_lease.set(self)
         try:
             yield self
         finally:
+            _current_owner.reset(ownership)
             _current_lease.reset(token)
             self.service.release_lease_owner(self, owner)
 
     @asynccontextmanager
-    async def own(self):
+    async def own(self, *, connection: bool = False, reuse_request: bool = False):
         """Own an ordinary guarded operation, retaining the existing entry check."""
-        async with self.owner_lifetime():
+        async with self.owner_lifetime(connection=connection, reuse_request=reuse_request):
             await self.check()
             yield self
 
 
+_current_owner: ContextVar[object | None] = ContextVar("unity_remote_lease_owner", default=None)
 _current_lease: ContextVar[CredentialLease | None] = ContextVar(
     "unity_remote_credential_lease", default=None
 )

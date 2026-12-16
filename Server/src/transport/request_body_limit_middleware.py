@@ -23,6 +23,7 @@ HTTP_BODY_UPLOAD_SECONDS: Final = 30.0
 class _PrincipalUsage:
     requests: int = 0
     bytes: int = 0
+    streams: int = 0
 
 
 class _RequestBodyTooLarge(HTTPException):
@@ -194,6 +195,26 @@ class RequestBodyLimitMiddleware:
                 response_started = True
             await send(message)
 
+        promoted = False
+
+        def accepted_subscription():
+            nonlocal promoted
+            if retained is not None and complete and not promoted:
+                # The subscription owns a connection slot. Retain the bytes
+                # until ASGI exits, without holding an upload/request slot.
+                retained.requests -= 1
+                retained.streams += 1
+                promoted = True
+
+        if principal is not None:
+            scope = {
+                **scope,
+                "state": {
+                    **scope.get("state", {}),
+                    "unity_subscription_admitted": accepted_subscription,
+                },
+            }
+
         try:
             with upload_scope:
                 try:
@@ -217,8 +238,11 @@ class RequestBodyLimitMiddleware:
             self.retained_bytes -= total_size
             if retained is not None:
                 retained.bytes -= total_size
-                retained.requests -= 1
-                if not retained.requests:
+                if promoted:
+                    retained.streams -= 1
+                else:
+                    retained.requests -= 1
+                if not retained.requests and not retained.streams:
                     del self._principals[principal]
         if rejected and response_started:
             raise _RequestBodyTooLarge()

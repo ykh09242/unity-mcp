@@ -81,8 +81,11 @@ capacity refusal, shutdown or service replacement retires it. Invalidation/clear
 fence in-progress cache writes and validation results; they require fresh authentication,
 without claiming permanent provider revocation or a provider-specific expiry field.
 
-Process-wide limits retain at most 1,024 lease generations, 128 actual lease owners,
-16 owners per generation, 16 outbound validations and 128 validation waiters. Existing
+Process-wide limits retain at most 1,024 lease generations, 16 outbound validations
+and 128 validation waiters. Editor sockets and GET event streams share a connection
+limit of 128 overall and 16 per generation. Requests have their own limits of 128
+overall and 16 per generation. A shared read keeps its initiating request charged
+until both have exited. Capacity failures are retryable. Existing
 per-key and peer validation budgets still apply. Retired work keeps its charges until
 its actual exit, including a writer or validator that resists cancellation. A new
 connection can receive a capacity refusal while old work drains. Different credentials

@@ -77,7 +77,7 @@ class _ReadFlight(Generic[T]):
                 if (config.http_remote_hosted and config.transport_mode.lower() == "http")
                 else None
             )
-            async with lease.own() if lease is not None else nullcontext():
+            async with lease.own(reuse_request=True) if lease is not None else nullcontext():
                 value = await factory()
                 if lease is not None:
                     await lease.check()

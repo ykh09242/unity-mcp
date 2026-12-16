@@ -1413,3 +1413,31 @@ async def test_nonpush_editor_replacement_and_disconnect_invalidate_polling_reso
             await wait(stream.done)
         assert not runtime._resource_dirty
         assert not runtime._resource_stamps
+
+
+@pytest.mark.asyncio
+async def test_idle_catalog_posts_leave_request_slots_available(hosted_catalog):
+    app, _ = hosted_catalog
+    async with app.router.lifespan_context(app):
+        await register_scopes()
+        streams = [
+            ListenStream(app, str(i), instance="A@a" if i < 8 else "Other@other") for i in range(16)
+        ]
+        async with anyio.create_task_group() as group:
+            try:
+                for stream in streams:
+                    group.start_soon(stream.run)
+                    await wait(stream.acknowledged)
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+                ) as http:
+                    response = await http.post(
+                        "/mcp",
+                        headers={**_headers("tools/list"), "x-api-key": "alice-key"},
+                        json=_body("tools/list"),
+                    )
+                    assert response.status_code == 200, response.text
+                    assert "tools" in response.json()["result"]
+            finally:
+                for stream in streams:
+                    stream.disconnect.set()

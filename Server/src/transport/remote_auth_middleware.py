@@ -185,7 +185,8 @@ class RemoteSessionTerminationGuard:
 
 
 class RemoteControlAuthMiddleware:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, stream_path: str = "/mcp") -> None:
+        self.stream_path = stream_path
         self.app = app
         self._trusted_proxy_networks = config.http_trusted_proxy_networks
 
@@ -291,7 +292,10 @@ class RemoteControlAuthMiddleware:
         # cancellation-resistant writer after the guarded app has stopped.
         async with AsyncExitStack() as lifetime:
             try:
-                await lifetime.enter_async_context(lease.owner_lifetime())
+                connection = scope["type"] == "websocket" or (
+                    scope.get("method") == "GET" and get_route_path(scope) == self.stream_path
+                )
+                await lifetime.enter_async_context(lease.owner_lifetime(connection=connection))
                 await lease.check()
                 await self.app(authenticated_scope, guarded_receive, guarded_send)
                 await lease.check()
@@ -320,17 +324,41 @@ class RemoteControlAuthMiddleware:
                     )
 
     @staticmethod
-    async def _reject(scope, receive, send, overloaded):
-        if scope["type"] == "websocket":
+    async def reject_socket_capacity(scope, send):
+        if "websocket.http.response" in scope.get("extensions", {}):
+            # A websocket.close before accept normally becomes HTTP 403.
+            await send(
+                {
+                    "type": "websocket.http.response.start",
+                    "status": 429,
+                    "headers": [(b"retry-after", b"1")],
+                }
+            )
+            await send(
+                {"type": "websocket.http.response.body", "body": b"Connection capacity reached"}
+            )
+        else:
             await send(
                 {
                     "type": "websocket.close",
-                    "code": 1013 if overloaded else 1008,
-                    "reason": "Authentication temporarily busy"
-                    if overloaded
-                    else "API key authentication required",
+                    "code": 1013,
+                    "reason": "Authentication temporarily busy",
                 }
             )
+
+    @staticmethod
+    async def _reject(scope, receive, send, overloaded):
+        if scope["type"] == "websocket":
+            if overloaded:
+                await RemoteControlAuthMiddleware.reject_socket_capacity(scope, send)
+            else:
+                await send(
+                    {
+                        "type": "websocket.close",
+                        "code": 1008,
+                        "reason": "API key authentication required",
+                    }
+                )
         else:
             await JSONResponse(
                 {

@@ -458,6 +458,7 @@ async def test_retired_asgi_owner_remains_charged_through_held_policy_send(monke
     # Given: an authenticated app that has not started a protocol response.
     async with credential_service(monkeypatch) as fixture:
         fixture.service.MAX_LEASE_OWNERS = 1
+        fixture.service.MAX_CONNECTIONS = 1
         fixture.service.MAX_OWNERS_PER_LEASE = 1
         first = (await fixture.service.validate("first-key")).lease
         second = (await fixture.service.validate("second-key")).lease
@@ -496,7 +497,7 @@ async def test_retired_asgi_owner_remains_charged_through_held_policy_send(monke
             assert fixture.service._lease_owners == 1
             assert list(record.owners.values()) == [task]
             with pytest.raises(CredentialLeaseError) as refused:
-                async with second.own():
+                async with second.own(connection=protocol == "websocket"):
                     pytest.fail("The original ASGI task still owns capacity")
             assert refused.value.overloaded
         finally:
@@ -511,7 +512,7 @@ async def test_retired_asgi_owner_remains_charged_through_held_policy_send(monke
         assert messages[0].get("status", messages[0].get("code")) == (
             401 if protocol == "http" else 1008
         )
-        async with second.own():
+        async with second.own(connection=protocol == "websocket"):
             assert fixture.service._lease_owners == 1
 
 
@@ -600,3 +601,108 @@ async def test_live_asgi_stream_parks_and_resumes_after_successful_renewal(monke
         assert [message["status"] for message in messages if "status" in message] == [200]
         assert [message.get("body") for message in messages] == [None, b"initial", b"renewed", b""]
         assert messages[-1]["more_body"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["http", "websocket"])
+async def test_idle_connections_do_not_block_requests_and_have_own_capacity(monkeypatch, protocol):
+    async with credential_service(monkeypatch) as fixture:
+        fixture.service.MAX_CONNECTIONS_PER_LEASE = 2
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        calls, messages = [], []
+
+        async def app(scope, receive, send):
+            calls.append(scope["type"])
+            if scope.get("method") == "GET":
+                if len(calls) == 2:
+                    entered.set()
+                await release.wait()
+            else:
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        async def send(message):
+            messages.append(message)
+
+        middleware = RemoteControlAuthMiddleware(app, stream_path="/custom")
+        stream = dict(request_scope("stream-key"), type=protocol, method="GET", path="/custom")
+        held = [asyncio.create_task(middleware(stream, None, send)) for _ in range(2)]
+        try:
+            await asyncio.wait_for(entered.wait(), watchdog_timeout())
+            await middleware(stream, None, send)
+            assert messages[0].get("status", messages[0].get("code")) == (
+                429 if protocol == "http" else 1013
+            )
+            await middleware(request_scope("stream-key"), None, send)
+            assert messages[-1]["status"] == 200
+            await fixture.service.invalidate_cache("stream-key")
+            await asyncio.gather(*held)
+            assert fixture.service._lease_owners == 0
+        finally:
+            release.set()
+            await asyncio.gather(*held, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_shared_read_borrows_request_and_outlives_cancelled_caller(monkeypatch):
+    from core.config import config
+    from services.tools.shared_tool_reads import SharedRead
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setattr(config, "http_remote_hosted", True)
+    async with credential_service(monkeypatch) as fixture:
+        fixture.service.MAX_OWNERS_PER_LEASE = 1
+        lease = (await fixture.service.validate("shared-read")).lease
+        shared = SharedRead(1)
+        entered, release = asyncio.Event(), asyncio.Event()
+        flights = []
+
+        async def fetch():
+            entered.set()
+            await release.wait()
+            return {"ok": True}
+
+        async def run():
+            async with lease.own():
+                return await shared.fetch(fetch, on_flight=flights.append)
+
+        caller = asyncio.create_task(run())
+        try:
+            await asyncio.wait_for(entered.wait(), watchdog_timeout())
+            assert fixture.service._lease_owners == 1
+            caller.cancel()
+            await asyncio.gather(caller, return_exceptions=True)
+            assert not flights[0].done()
+            with pytest.raises(CredentialLeaseError) as full:
+                async with lease.own():
+                    pytest.fail("Detached read released capacity before exiting")
+            assert full.value.overloaded
+            await fixture.service.invalidate_cache("shared-read")
+            await asyncio.gather(*flights, return_exceptions=True)
+            assert flights[0].cancelled() and fixture.service._lease_owners == 0
+        finally:
+            release.set()
+            await shared.close()
+            await asyncio.gather(caller, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_websocket_capacity_response_precedes_accept_and_includes_retry_header(monkeypatch):
+    async with credential_service(monkeypatch) as fixture:
+        fixture.service.MAX_CONNECTIONS = 0
+        messages = []
+
+        async def send(message):
+            messages.append(message)
+
+        scope = dict(
+            request_scope("stream-key"),
+            type="websocket",
+            extensions={"websocket.http.response": {}},
+        )
+        await RemoteControlAuthMiddleware(None)(scope, None, send)
+        assert [m["type"] for m in messages] == [
+            "websocket.http.response.start",
+            "websocket.http.response.body",
+        ]
+        assert messages[0]["status"] == 429 and dict(messages[0]["headers"])[b"retry-after"] == b"1"

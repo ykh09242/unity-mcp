@@ -284,7 +284,7 @@ class CatalogSubscriptions:
         self, ctx: ServerRequestContext, params: SubscriptionsListenRequestParams
     ) -> SubscriptionsListenResult:
         from services.operation_permissions import OperationPermissionError, authorize_resource
-        from services.credential_lease import require_credential_lease
+        from services.credential_lease import CredentialLeaseError, require_credential_lease
 
         if self.remote_hosted:
             credential = await require_credential_lease()
@@ -313,6 +313,20 @@ class CatalogSubscriptions:
         bound = _watch_scope.set(scope)
         resource_bound = _watch_resources.set(resources)
         try:
+            if self.remote_hosted and owner is not None:
+                try:
+                    credential.promote_connection()
+                except CredentialLeaseError as exc:
+                    if not exc.overloaded:
+                        raise
+                    raise MCPError(
+                        INTERNAL_ERROR,
+                        "Catalog connection capacity reached",
+                        {"reason": "credential_capacity", "retryable": True},
+                    ) from None
+                notify = request.scope.get("state", {}).get("unity_subscription_admitted")
+                if notify is not None:
+                    notify()
             narrowed = params.model_copy(
                 update={
                     "notifications": SubscriptionFilter(

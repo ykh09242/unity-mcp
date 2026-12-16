@@ -402,8 +402,8 @@ async def test_standalone_plugin_retains_owner_through_cancel_resistant_disconne
 
     monkeypatch.setattr(PluginHub, "on_disconnect", held_disconnect)
     async with credential_service(monkeypatch) as fixture:
-        fixture.service.MAX_LEASE_OWNERS = 1
-        fixture.service.MAX_OWNERS_PER_LEASE = 1
+        fixture.service.MAX_CONNECTIONS = 1
+        fixture.service.MAX_CONNECTIONS_PER_LEASE = 1
         second = (await fixture.service.validate("second-key")).lease
         try:
             async with connected_plugin(app, "standalone-key", "same") as peer:
@@ -427,15 +427,15 @@ async def test_standalone_plugin_retains_owner_through_cancel_resistant_disconne
                     assert fixture.service._lease_owners == 1
                     assert len(record.owners) == 1 and next(iter(record.owners.values())) is task
                     with pytest.raises(CredentialLeaseError) as refused:
-                        async with second.own():
+                        async with second.own(connection=True):
                             pytest.fail("Actual standalone cleanup still owns global capacity")
                     assert refused.value.overloaded
                     if ending == "disconnect":
                         # Leave global room to distinguish the exact generation cap.
                         with pytest.MonkeyPatch.context() as capacity:
-                            capacity.setattr(fixture.service, "MAX_LEASE_OWNERS", 2)
+                            capacity.setattr(fixture.service, "MAX_CONNECTIONS", 2)
                             with pytest.raises(CredentialLeaseError) as per_lease:
-                                async with first.own():
+                                async with first.own(connection=True):
                                     pytest.fail("The old task still owns per-lease capacity")
                             assert per_lease.value.overloaded
                 finally:
@@ -448,9 +448,9 @@ async def test_standalone_plugin_retains_owner_through_cancel_resistant_disconne
                 assert await registry.list_sessions(user_id=first.user_id) == {}
                 assert not PluginHub._admitted and not PluginHub._pending
                 if ending == "disconnect":
-                    async with first.own():
+                    async with first.own(connection=True):
                         assert fixture.service._lease_owners == 1
-                async with second.own():
+                async with second.own(connection=True):
                     assert fixture.service._lease_owners == 1
         finally:
             release.set()
@@ -511,8 +511,8 @@ async def test_standalone_failed_welcome_keeps_actual_owner_through_cleanup(monk
         "subprotocols": [],
     }
     async with credential_service(monkeypatch) as fixture:
-        fixture.service.MAX_LEASE_OWNERS = 1
-        fixture.service.MAX_OWNERS_PER_LEASE = 1
+        fixture.service.MAX_CONNECTIONS = 1
+        fixture.service.MAX_CONNECTIONS_PER_LEASE = 1
         first = (await fixture.service.validate("welcome-key")).lease
         second = (await fixture.service.validate("second-key")).lease
         record = fixture.service._lease_records[first.generation]
@@ -536,14 +536,14 @@ async def test_standalone_failed_welcome_keeps_actual_owner_through_cleanup(monk
             assert list(record.owners.values()) == [task]
             assert fixture.service._lease_owners == 1
             with pytest.raises(CredentialLeaseError) as refused:
-                async with second.own():
+                async with second.own(connection=True):
                     pytest.fail("Failed welcome cleanup still owns global capacity")
             assert refused.value.overloaded
             if ending == "welcome_error":
                 with pytest.MonkeyPatch.context() as capacity:
-                    capacity.setattr(fixture.service, "MAX_LEASE_OWNERS", 2)
+                    capacity.setattr(fixture.service, "MAX_CONNECTIONS", 2)
                     with pytest.raises(CredentialLeaseError) as per_lease:
-                        async with first.own():
+                        async with first.own(connection=True):
                             pytest.fail("Failed welcome cleanup still owns generation capacity")
                     assert per_lease.value.overloaded
         finally:
@@ -555,5 +555,5 @@ async def test_standalone_failed_welcome_keeps_actual_owner_through_cleanup(monk
         assert not record.owners and fixture.service._lease_owners == 0
         assert not PluginHub._admitted and not PluginHub._connections and not PluginHub._pending
         assert await registry.list_sessions(user_id=first.user_id) == {}
-        async with second.own():
+        async with second.own(connection=True):
             assert fixture.service._lease_owners == 1

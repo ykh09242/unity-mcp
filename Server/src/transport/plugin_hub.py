@@ -127,7 +127,7 @@ from services.credential_lease import (
     CredentialLeaseError,
     require_credential_lease,
 )
-from transport.remote_auth_middleware import AUTHENTICATED_LEASE_STATE
+from transport.remote_auth_middleware import AUTHENTICATED_LEASE_STATE, RemoteControlAuthMiddleware
 from transport.socket_write_guard import (
     SOCKET_SEND_BOUNDARY_STATE,
     SocketSendBoundary,
@@ -781,11 +781,22 @@ class PluginHub(WebSocketEndpoint):
                         if frame.work is not None:
                             frame.work.release()
                         _ingress_scope.reset(frame_token)
-            except CredentialLeaseError:
-                close_code = 4403
-                if websocket.application_state == WebSocketState.CONNECTED:
+            except CredentialLeaseError as error:
+                close_code = 1013 if error.overloaded else 4403
+                if websocket.application_state in (
+                    WebSocketState.CONNECTING,
+                    WebSocketState.CONNECTED,
+                ):
                     with anyio.move_on_after(self.CLOSE_TIMEOUT, shield=True):
-                        await self.send({"type": "websocket.close", "code": close_code})
+                        if (
+                            error.overloaded
+                            and websocket.application_state == WebSocketState.CONNECTING
+                        ):
+                            await RemoteControlAuthMiddleware.reject_socket_capacity(
+                                self.scope, self.send
+                            )
+                        else:
+                            await self.send({"type": "websocket.close", "code": close_code})
             except asyncio.CancelledError:
                 lease = getattr(websocket.state, AUTHENTICATED_LEASE_STATE, None)
                 if not (isinstance(lease, CredentialLease) and lease.retired) and not getattr(
@@ -1297,6 +1308,15 @@ class PluginHub(WebSocketEndpoint):
                 result = await service.validate(keys[0], source_id=source_id)
                 del keys
                 if not result.valid or result.lease is None:
+                    if (
+                        (result.overloaded or not result.cacheable)
+                        and isinstance(getattr(websocket, "scope", None), dict)
+                        and "websocket.http.response" in websocket.scope.get("extensions", {})
+                    ):
+                        await RemoteControlAuthMiddleware.reject_socket_capacity(
+                            websocket.scope, websocket.send
+                        )
+                        return
                     await websocket.close(
                         code=1013 if result.overloaded or not result.cacheable else 4403,
                         reason="Try again later"
@@ -1311,7 +1331,7 @@ class PluginHub(WebSocketEndpoint):
             if lifetime is not None:
                 # Acquire at the authenticated boundary, before any suspended check
                 # or welcome I/O. Dispatch releases only after captured cleanup exits.
-                await lifetime.enter_async_context(lease.owner_lifetime())
+                await lifetime.enter_async_context(lease.owner_lifetime(connection=True))
             await lease.check()
 
         cls = type(self)
@@ -1334,7 +1354,7 @@ class PluginHub(WebSocketEndpoint):
             await websocket.close(code=4429, reason="Plugin user connection limit reached")
             return
         lease = cls._socket_lease(websocket)
-        async with lease.own() if lease is not None else nullcontext():
+        async with lease.own(connection=True) if lease is not None else nullcontext():
             websocket.state.plugin_before_accept = time.monotonic()
             await websocket.accept()
             msg = WelcomeMessage(
@@ -1886,7 +1906,14 @@ class PluginHub(WebSocketEndpoint):
     @classmethod
     async def _readiness_probe(
         cls, session_id: str, identity: _ConnectionReadIdentity | None
-    ) -> Literal["ready", "retry", "command_capacity", "result_capacity", "read_invalidated"]:
+    ) -> Literal[
+        "ready",
+        "retry",
+        "command_capacity",
+        "credential_capacity",
+        "result_capacity",
+        "read_invalidated",
+    ]:
         """Share a pending ping, reducing its charged copy before returning."""
         owner = ResponseOwner()
         token = response_owner.set(owner)
@@ -1903,6 +1930,7 @@ class PluginHub(WebSocketEndpoint):
                 reason = data.get("reason")
                 if isinstance(reason, str) and reason in {
                     "command_capacity",
+                    "credential_capacity",
                     "result_capacity",
                     "read_invalidated",
                 }:
@@ -1989,11 +2017,17 @@ class PluginHub(WebSocketEndpoint):
             if _budget is None or not _budget.execution_evidence().dispatched:
                 result = VerifiedNotDispatched(result)
         except (CredentialLeaseError, OperationPermissionError) as error:
-            reason = (
-                "auth_required" if isinstance(error, CredentialLeaseError) else "permission_denied"
-            )
+            reason = "permission_denied"
+            if isinstance(error, CredentialLeaseError):
+                reason = "credential_capacity" if error.overloaded else "auth_required"
             result = MCPResponse(
-                success=False, error=reason, data={"reason": reason, "dispatch": "not_dispatched"}
+                success=False,
+                error=reason,
+                data={
+                    "reason": reason,
+                    "dispatch": "not_dispatched",
+                    **({"retryable": True} if reason == "credential_capacity" else {}),
+                },
             ).model_dump()
             if _budget is None or not _budget.execution_evidence().dispatched:
                 result = VerifiedNotDispatched(result)
@@ -2259,7 +2293,7 @@ class PluginHub(WebSocketEndpoint):
         ):
             raise CommandResumeProtocolError()
         try:
-            async with lease.own() if lease is not None else nullcontext():
+            async with lease.own(reuse_request=True) if lease is not None else nullcontext():
                 while True:
                     try:
                         return await cls._send_command(
@@ -2334,7 +2368,7 @@ class PluginHub(WebSocketEndpoint):
                     cause="permission_ended",
                 )
             return MCPResponse(success=False, error="permission_denied").model_dump()
-        except CredentialLeaseError:
+        except CredentialLeaseError as error:
             if budget.dispatched:
                 return command_outcome_unknown(
                     command_type,
@@ -2343,6 +2377,18 @@ class PluginHub(WebSocketEndpoint):
                     command_id=budget.command_id,
                     phase=budget.phase,
                     cause="authentication_ended",
+                )
+            if error.overloaded:
+                return VerifiedNotDispatched(
+                    MCPResponse(
+                        success=False,
+                        error="credential_capacity",
+                        data={
+                            "reason": "credential_capacity",
+                            "retryable": True,
+                            "dispatch": "not_dispatched",
+                        },
+                    ).model_dump()
                 )
             return MCPResponse(success=False, error="auth_required").model_dump()
         except TimeoutError:
@@ -4867,7 +4913,7 @@ class PluginHub(WebSocketEndpoint):
                 else:
                     result = MCPResponse(success=False, error="permission_denied").model_dump()
                     result = VerifiedNotDispatched(result)
-            except CredentialLeaseError:
+            except CredentialLeaseError as error:
                 if budget.execution_evidence().dispatched:
                     result = command_outcome_unknown(
                         command_type,
@@ -4878,7 +4924,19 @@ class PluginHub(WebSocketEndpoint):
                         cause="authentication_ended",
                     )
                 else:
-                    result = MCPResponse(success=False, error="auth_required").model_dump()
+                    result = (
+                        MCPResponse(
+                            success=False,
+                            error="credential_capacity",
+                            data={
+                                "retryable": True,
+                                "reason": "credential_capacity",
+                                "dispatch": "not_dispatched",
+                            },
+                        ).model_dump()
+                        if error.overloaded
+                        else MCPResponse(success=False, error="auth_required").model_dump()
+                    )
                     result = VerifiedNotDispatched(result)
             except TimeoutError:
                 result = budget.timeout_response(command_type)
@@ -5054,6 +5112,8 @@ class PluginHub(WebSocketEndpoint):
                         while loop.time() < deadline:
                             try:
                                 outcome = await cls._readiness_probe(session_id, identity)
+                            except CredentialLeaseError:
+                                raise
                             except Exception:
                                 outcome = "retry"
                             if outcome != "retry":
@@ -5080,6 +5140,8 @@ class PluginHub(WebSocketEndpoint):
                         hint="retry",
                     ).model_dump()
                 # Capacity refusal must stay cheap for readiness-gated tools too.
+                if outcome == "credential_capacity":
+                    raise CredentialLeaseError(overloaded=True)
                 if outcome == "command_capacity":
                     return cls._command_capacity_response()
                 if outcome == "result_capacity":

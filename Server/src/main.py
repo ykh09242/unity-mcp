@@ -727,7 +727,7 @@ class UnityMCP(ServerRuntimeOwner, FastMCP):
                     stream_path=app.state.path,
                     message_path=fastmcp.settings.message_path,
                 )
-            app.add_middleware(RemoteControlAuthMiddleware)
+            app.add_middleware(RemoteControlAuthMiddleware, stream_path=app.state.path)
         return app
 
 
