@@ -155,7 +155,7 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
 def _pristine(db):
     # A migration marker is independent of Editor ownership and policy history.
     return not db.execute(
-        "SELECT 1 FROM graph_state WHERE key<>'asset_history_fenced' LIMIT 1"
+        "SELECT 1 FROM graph_state WHERE key NOT IN ('asset_history_fenced','removed_external_evidence_pruned') LIMIT 1"
     ).fetchone()
 
 
