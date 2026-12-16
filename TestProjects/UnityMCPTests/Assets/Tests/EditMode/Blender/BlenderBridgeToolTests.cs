@@ -373,7 +373,10 @@ namespace MCPForUnityTests.Editor.Blender
             try
             {
                 File.WriteAllBytes(source, new byte[] { 1, 2, 3 });
-                staged = BlenderBridgeTool.StageExportForImport(source);
+                staged = BlenderBridgeTool
+                    .StageExportForImportAsync(source, Path.GetDirectoryName(UnityEngine.Application.dataPath), CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
                 Assert.IsTrue(MCPForUnity.Editor.Helpers.AssetGenPaths.TryGetAssetsRelativePath(staged.Path, out string relative));
                 StringAssert.StartsWith("Assets/.BlenderBridge/", relative);
                 CollectionAssert.AreEqual(File.ReadAllBytes(source), File.ReadAllBytes(staged.Path));
@@ -395,7 +398,12 @@ namespace MCPForUnityTests.Editor.Blender
             AssetDatabase.DisallowAutoRefresh();
             try
             {
-                Assert.Throws<FileNotFoundException>(() => BlenderBridgeTool.StageExportForImport(missing));
+                Assert.Throws<FileNotFoundException>(() =>
+                    BlenderBridgeTool
+                        .StageExportForImportAsync(missing, Path.GetDirectoryName(UnityEngine.Application.dataPath), CancellationToken.None)
+                        .GetAwaiter()
+                        .GetResult()
+                );
                 Assert.IsFalse(Directory.Exists(root));
                 Assert.IsFalse(File.Exists(root + ".meta"));
             }
@@ -419,7 +427,12 @@ namespace MCPForUnityTests.Editor.Blender
                 File.WriteAllText(sibling, "Keep existing staging data.");
                 string[] before = Directory.GetFileSystemEntries(root);
 
-                Assert.Throws<FileNotFoundException>(() => BlenderBridgeTool.StageExportForImport(missing));
+                Assert.Throws<FileNotFoundException>(() =>
+                    BlenderBridgeTool
+                        .StageExportForImportAsync(missing, Path.GetDirectoryName(UnityEngine.Application.dataPath), CancellationToken.None)
+                        .GetAwaiter()
+                        .GetResult()
+                );
 
                 CollectionAssert.AreEquivalent(before, Directory.GetFileSystemEntries(root));
                 Assert.AreEqual("Keep existing staging data.", File.ReadAllText(sibling));
@@ -570,6 +583,44 @@ namespace MCPForUnityTests.Editor.Blender
         }
 
         [Test]
+        public async Task CancellationBeforeAdmissionNeverCreatesStagingDirectories()
+        {
+            var source = Path.Combine(project, "source.fbx");
+            File.WriteAllBytes(source, new byte[5]);
+            using var first = await AssetDiskBudget.ReserveDownloadAsync(project, 0, CancellationToken.None);
+            using var second = await AssetDiskBudget.ReserveDownloadAsync(project, 0, CancellationToken.None);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var stage = BlenderBridgeTool.StageExportForImportAsync(source, project, cts.Token);
+            await Task.Delay(50);
+            Assert.IsFalse(stage.IsCompleted);
+            cts.Cancel();
+            try
+            {
+                using var unexpected = await stage;
+                Assert.Fail("Cancelled import was admitted");
+            }
+            catch (OperationCanceledException) { }
+            Assert.IsFalse(Directory.Exists(Path.Combine(project, "Assets", ".BlenderBridge")));
+        }
+
+        [Test]
+        public void OnlyExpiredBridgeExportsAreRetired()
+        {
+            var old = Path.Combine(project, "Model_20220102_003040_deadbeef.fbx");
+            var recent = Path.Combine(project, "Scene_20220102_003040_deadbeef.glb");
+            var unrelated = Path.Combine(project, "Important.fbx");
+            foreach (var file in new[] { old, recent, unrelated })
+                File.WriteAllText(file, "fixture");
+            var now = DateTime.UtcNow;
+            File.SetLastWriteTimeUtc(old, now.AddDays(-8));
+            File.SetLastWriteTimeUtc(unrelated, now.AddDays(-8));
+            BlenderBridgeTool.PruneOldExports(project, now, CancellationToken.None);
+            Assert.IsFalse(File.Exists(old));
+            Assert.IsTrue(File.Exists(recent));
+            Assert.IsTrue(File.Exists(unrelated));
+        }
+
+        [Test]
         public void BlenderRejectsInsufficientCapacityBeforeCreatingStagingFiles()
         {
             AssetDiskBudget.AggregateBytesForTests = 11;
@@ -656,7 +707,7 @@ namespace MCPForUnityTests.Editor.Blender
         }
 
         private BlenderBridgeTool.StagedBlenderExport Stage(Stream source) =>
-            BlenderBridgeTool.StageExportForImport(source, "export.fbx", project, CancellationToken.None);
+            BlenderBridgeTool.StageExportForImportAsync(source, "export.fbx", project, CancellationToken.None).GetAwaiter().GetResult();
 
         private sealed class ObservedExport : MemoryStream
         {

@@ -321,7 +321,14 @@ namespace MCPForUnity.Editor.Tools.Blender
             // 1. Export from Blender to a temp file (off the editor thread).
             string exportDir = Path.Combine(Path.GetTempPath(), "BlenderBridge");
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(exportDir);
+            await Task.Run(
+                () =>
+                {
+                    Directory.CreateDirectory(exportDir);
+                    PruneOldExports(exportDir, DateTime.UtcNow, cancellationToken);
+                },
+                cancellationToken
+            );
             string exportPath = Path.Combine(exportDir, $"{name}_{UniqueSuffix()}.{fmt}").Replace('\\', '/');
 
             if (File.Exists(exportPath) || Directory.Exists(exportPath))
@@ -350,7 +357,7 @@ namespace MCPForUnity.Editor.Tools.Blender
 
             // The public importer only accepts Assets-contained sources. Stage this bridge's
             // own export there without broadening that boundary to arbitrary local files.
-            using var stagedExport = StageExportForImport(exportPath, cancellationToken);
+            using var stagedExport = await StageExportForImportAsync(exportPath, ProjectRoot(), cancellationToken);
             JObject importResult;
             try
             {
@@ -1460,14 +1467,49 @@ print(json.dumps(result))
             }
         }
 
-        internal static StagedBlenderExport StageExportForImport(string exportPath, CancellationToken cancellationToken = default)
+        internal static void PruneOldExports(string directory, DateTime utcNow, CancellationToken token)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            using var source = new FileStream(exportPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return StageExportForImport(source, Path.GetFileName(exportPath), ProjectRoot(), cancellationToken);
+            var cutoff = utcNow.AddDays(-7);
+            try
+            {
+                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                    return;
+                foreach (var file in Directory.EnumerateFiles(directory))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var name = Path.GetFileName(file);
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}\.(?:fbx|glb)\z"))
+                        continue;
+                    try
+                    {
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0 && File.GetLastWriteTimeUtc(file) < cutoff)
+                            File.Delete(file);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
-        internal static StagedBlenderExport StageExportForImport(Stream source, string exportName, string projectRoot, CancellationToken cancellationToken)
+        internal static Task<StagedBlenderExport> StageExportForImportAsync(string exportPath, string projectRoot, CancellationToken cancellationToken) =>
+            Task.Run(
+                async () =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using var source = new FileStream(exportPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    return await StageExportForImportAsync(source, Path.GetFileName(exportPath), projectRoot, cancellationToken).ConfigureAwait(false);
+                },
+                cancellationToken
+            );
+
+        internal static async Task<StagedBlenderExport> StageExportForImportAsync(
+            Stream source,
+            string exportName,
+            string projectRoot,
+            CancellationToken cancellationToken
+        )
         {
             cancellationToken.ThrowIfCancellationRequested();
             long length = source.Length;
@@ -1475,7 +1517,7 @@ print(json.dumps(result))
                 throw new IOException("Blender export exceeds the 8 GiB artifact limit or is empty.");
             string relative = "Assets/.BlenderBridge/" + Guid.NewGuid().ToString("N") + "/" + Path.GetFileName(exportName);
             string staged = SafePathUtility.ResolveWithinRoot(projectRoot, relative);
-            var lease = AssetDiskBudget.ReserveDownloadAsync(projectRoot, length, cancellationToken).GetAwaiter().GetResult();
+            var lease = await AssetDiskBudget.ReserveDownloadAsync(projectRoot, length, cancellationToken).ConfigureAwait(false);
             var result = new StagedBlenderExport(projectRoot, staged, lease);
             try
             {
