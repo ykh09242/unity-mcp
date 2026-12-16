@@ -316,7 +316,7 @@ or establish a leak by themselves. No forced garbage collection is performed.
 Samples contain managed memory, Unity allocated memory, eligible loaded scene GameObject count, and
 the runner's owned subscription/handle counts. They do not count every Unity object, process RSS or
 all native allocations. Object inspection is capped at 250,000 entries. Unavailable or incomplete samples
-carry an error instead of a misleading zero. At most ten samples and bounded warnings are retained.
+carry an error instead of a misleading zero. At most 100 samples and bounded warnings are retained.
 
 A failed run captures the active scene, target and last observation before cleanup changes the scene.
 With `screenshot_on_failure: true`, an interactive, unpaused graphics Editor can capture the composited

@@ -118,6 +118,15 @@ its zero heartbeat is not proof that the main loop ran. Later snapshots are publ
 second after actual main-thread updates and include job/build/process identity, a sequence, main-loop
 count, monotonic elapsed time, current phase/iteration/stage/step and a bounded last observation.
 They do not trigger extra game-state or hierarchy queries.
+For a verified version-two Player the launcher allows 60 seconds for the first
+matching progress snapshot. It then uses native elapsed time for the scenario
+or soak budget. A caller deadline still covers startup. After 60 seconds without
+a main-loop advance the launcher requests cancellation and allows up to five
+more seconds for exit. Legacy Players without progress keep the launch-based
+deadline. Soaks keep the earlier outer limit of startup, runtime and cleanup combined.
+A transient Windows sharing conflict during publication receives
+up to five retries with 62 ms of total backoff.
+
 
 Publication flushes a bounded sibling file and replaces the previous snapshot. On Windows, the CLI
 opens readers with delete sharing and retries only transient file-open errors (2, 32 and 33), up to

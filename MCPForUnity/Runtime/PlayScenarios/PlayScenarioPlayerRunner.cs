@@ -55,7 +55,6 @@ namespace MCPForUnity.Runtime.PlayScenarios
         private void Start()
         {
             Application.runInBackground = true;
-            elapsed.Start();
             try
             {
                 string[] arguments = Environment.GetCommandLineArgs();
@@ -102,6 +101,9 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 }
                 bundle.SelectChild(request.ScenarioName, request.DefinitionHash);
                 BeginLogCapture();
+                // Heartbeats measure native execution, even when the launcher
+                // misses the initial zero-progress snapshot during startup.
+                elapsed.Start();
                 run = PlayScenarioReportBudget.CreateRun(bundle.Definition, request.JobId, request.RepeatCount, request.TimeoutSeconds, Now);
                 run.Reproduction.UnityVersion = Application.unityVersion;
                 run.Reproduction.PackageVersion = bundle.PackageVersion;
@@ -485,9 +487,28 @@ namespace MCPForUnity.Runtime.PlayScenarios
 
         private void OnDestroy()
         {
-            loaderCapture?.Dispose();
-            Close();
-            soak?.Dispose();
+            try
+            {
+                if (!finished && outputDirectoryApproved && request != null)
+                {
+                    if (engine == null || run == null)
+                        StartupFailure(new InvalidOperationException("Player runner was destroyed before execution."));
+                    else
+                    {
+                        PlayScenarioPlayerStop.Destroyed(engine, Now, ref soakStopStatus, ref soakStopError);
+                        Complete(2);
+                    }
+                }
+                else if (!finished)
+                {
+                    Close();
+                    soak?.Dispose();
+                }
+            }
+            finally
+            {
+                loaderCapture?.Dispose();
+            }
         }
     }
 }
@@ -498,6 +519,14 @@ namespace MCPForUnity.Runtime.PlayScenarios
     /// <summary>Preserve the first Player stop observation through independent cleanup.</summary>
     internal static class PlayScenarioPlayerStop
     {
+        internal static void Destroyed(MCPForUnity.Editor.Services.PlayScenarios.PlayScenarioEngine engine, long now, ref string status, ref string error)
+        {
+            const string reason = "Player runner was destroyed before finalization.";
+            engine.Interrupt(reason, now);
+            status = status ?? "failed";
+            error = error ?? reason;
+        }
+
         internal static void Observe(
             bool cancelled,
             bool deadlineReached,

@@ -65,6 +65,10 @@ MANIFEST_LIMIT: Final = PAYLOAD_MANIFEST_LIMIT
 REPORT_LIMIT: Final = REPORT_BYTES
 PROCESS_LOG_LIMIT: Final = 1048576
 VERIFICATION_SAVE_ENV: Final = "UNITY_MCP_VERIFICATION_SAVE_DIRECTORY"
+# Version-two Players publish progress before entering scenario execution.
+STARTUP_SECONDS: Final = 60
+NO_PROGRESS_SECONDS: Final = 60
+STOP_GRACE_SECONDS: Final = 5
 
 
 class PlayerLaunchError(RuntimeError):
@@ -636,12 +640,15 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
     runtime = (
         options.soak.max_runtime_seconds if options.soak is not None else options.timeout_seconds
     )
-    deadline = time.monotonic() + runtime
-    if options.soak is not None:
-        # Unity startup precedes the native journal clock. Once progress establishes
-        # that clock, tighten this bounded startup allowance to native runtime + cleanup.
-        deadline += options.timeout_seconds + options.cleanup_wait_seconds
-    soak_deadline = deadline if options.soak is not None else math.inf
+    started = time.monotonic()
+    startup_deadline = started + STARTUP_SECONDS
+    # Preserve the existing outer soak contract, including its cleanup allowance.
+    soak_deadline = (
+        started + runtime + options.timeout_seconds + options.cleanup_wait_seconds
+        if options.soak is not None
+        else math.inf
+    )
+    deadline = min(startup_deadline, soak_deadline) if observer is not None else started + runtime
     native_clock_observed = False
     if options.deadline_monotonic is not None:
         deadline = min(deadline, options.deadline_monotonic)
@@ -673,33 +680,62 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
                         )
                         launch_clock = None
                     if (
-                        options.soak is not None
-                        and not native_clock_observed
+                        not native_clock_observed
                         and not cancellation_sent
                         and observer.last is not None
                     ):
-                        soak_deadline = min(
-                            soak_deadline,
-                            time.monotonic()
-                            + max(0, runtime - observer.last.elapsed_ms / 1000)
-                            + options.cleanup_wait_seconds,
+                        # Derive the remaining budget from the native clock. A slow
+                        # launch does not consume it or extend a caller's deadline.
+                        native_deadline = time.monotonic() + max(
+                            0, runtime - observer.last.elapsed_ms / 1000
                         )
-                        deadline = min(deadline, soak_deadline)
+                        if options.soak is not None:
+                            soak_deadline = min(
+                                soak_deadline, native_deadline + options.cleanup_wait_seconds
+                            )
+                            native_deadline = soak_deadline
+                        deadline = native_deadline
+                        if options.deadline_monotonic is not None:
+                            deadline = min(deadline, options.deadline_monotonic)
                         native_clock_observed = True
+                    now = time.monotonic()
+                    if (
+                        observer.last is not None
+                        and observer.seconds_without_progress() >= NO_PROGRESS_SECONDS
+                    ):
+                        observer.first_error = observer.first_error or "player_progress_stalled"
+                        deadline = min(
+                            deadline,
+                            now
+                            - observer.seconds_without_progress()
+                            + NO_PROGRESS_SECONDS
+                            + (STOP_GRACE_SECONDS if cancellation_sent else 0),
+                        )
+                    elif (
+                        observer.last is None
+                        and now >= deadline
+                        and not cancellation_sent
+                        and deadline != options.deadline_monotonic
+                    ):
+                        observer.first_error = observer.first_error or "player_startup_timeout"
+                if cancellation_sent and observer is not None and observer.last is None:
+                    deadline = min(deadline, startup_deadline + STOP_GRACE_SECONDS)
                 expired = time.monotonic() >= deadline
                 requested = options.cancel_requested is not None and options.cancel_requested()
                 if (
                     expired or requested or log_capture.error is not None
                 ) and not cancellation_sent:
                     deadline_reached = expired and not interrupted
+                    caller_deadline_reached = expired and deadline == options.deadline_monotonic
                     # Progress and cancellation callbacks can outlive the first poll.
                     if process.poll() is not None:
                         break
-                    caller_deadline_reached = expired and deadline == options.deadline_monotonic
                     _publish_cancellation(directory, str(command.job_id))
                     cancellation_sent = True
                     # The soak deadline already includes cleanup; cancellation cannot extend it.
                     deadline = min(time.monotonic() + options.cleanup_wait_seconds, soak_deadline)
+                    if observer is not None and observer.first_error:
+                        deadline = min(deadline, time.monotonic() + STOP_GRACE_SECONDS)
                 if cancellation_sent and time.monotonic() >= deadline:
                     _stop_owned(process, record_kill)
                     break

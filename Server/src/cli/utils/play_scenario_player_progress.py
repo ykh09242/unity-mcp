@@ -226,6 +226,9 @@ class ProgressObserver:
             self.observations.popleft()
         self.last = receipt
 
+    def seconds_without_progress(self) -> float:
+        return time.monotonic() - self.last_advance
+
     def diagnostics(self) -> dict[str, JsonValue]:
         """Expose bounded diagnostics explicitly separate from the native run report."""
         return {

@@ -55,6 +55,8 @@ def child(monkeypatch, tmp_path):
         "request=json.loads(request_path.read_text())\n"
         "manifest=json.loads(pathlib.Path(sys.argv[2]).read_text())\n"
         "mode=sys.argv[3]\n"
+        "if mode == 'slow-start': time.sleep(1.25)\n"
+        "if mode == 'no-start': time.sleep(30)\n"
         "if mode == 'early-cancel': time.sleep(.25)\n"
         "if request['schema_version'] == 2 and mode not in ('missing-heartbeat', 'seeded-early-cancel', 'executed-early-cancel'):\n"
         " import os\n"

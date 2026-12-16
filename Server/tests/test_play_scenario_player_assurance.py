@@ -1170,3 +1170,60 @@ def test_session_accepts_only_the_current_empty_fallback_marker(tmp_path, kind):
     _retain(child, kept, None, 1)
     _retain(newer, kept, None, 1)
     assert list(kept) == [newer] and not child.exists()
+
+
+def test_startup_does_not_consume_a_verified_players_scenario_clock(verified_bundle, child):
+    build, output, _ = verified_bundle
+    child[0][0] = "slow-start"
+    outcome = run_player(PlayerRunOptions(build, output, timeout_seconds=1, cleanup_wait_seconds=1))
+    assert outcome.exit_code == 0
+    assert not outcome.diagnostics["cancellation_sent"]
+
+
+@pytest.mark.parametrize(
+    "mode,error", [("no-start", "player_startup_timeout"), ("hang", "player_progress_stalled")]
+)
+def test_missing_or_stalled_progress_caps_even_long_cleanup(
+    verified_bundle, child, monkeypatch, mode, error
+):
+    from cli.utils import play_scenario_player as player
+
+    build, output, _ = verified_bundle
+    child[0][0] = mode
+    monkeypatch.setattr(player, "STARTUP_SECONDS", 1)
+    monkeypatch.setattr(player, "NO_PROGRESS_SECONDS", 0.4)
+    monkeypatch.setattr(player, "STOP_GRACE_SECONDS", 0.1)
+    with pytest.raises(PlayerLaunchError) as failure:
+        run_player(PlayerRunOptions(build, output, timeout_seconds=15, cleanup_wait_seconds=10))
+    assert failure.value.directory is not None
+    assert child[1][0].poll() is not None
+    files = list(failure.value.directory.glob("*.json"))
+    assert any(error in path.read_text(encoding="utf8") for path in files)
+
+
+def test_natural_exit_during_progress_read_preserves_caller_deadline(
+    verified_bundle, child, monkeypatch
+):
+    import time
+    from types import SimpleNamespace
+    from cli.utils import play_scenario_player as player
+
+    build, output, _ = verified_bundle
+    started = time.monotonic()
+    now = [started]
+    monkeypatch.setattr(
+        player, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time, sleep=time.sleep)
+    )
+    original = ProgressObserver.observe
+
+    def finish(observer, path):
+        if child[1]:
+            child[1][0].wait(timeout=10)
+            now[0] = started + 20
+        original(observer, path)
+
+    monkeypatch.setattr(ProgressObserver, "observe", finish)
+    outcome = run_player(PlayerRunOptions(build, output, deadline_monotonic=started + 15))
+    assert outcome.diagnostics["caller_deadline_reached"]
+    assert not outcome.diagnostics["cancellation_sent"]
+    assert outcome.report["status"] == "succeeded" and outcome.exit_code == 1

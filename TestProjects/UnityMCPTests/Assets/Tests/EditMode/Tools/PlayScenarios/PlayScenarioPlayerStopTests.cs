@@ -9,6 +9,35 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
 {
     public sealed class PlayScenarioPlayerStopTests
     {
+        [Test]
+        public void DestructionDuringAMainStepHasTerminalEvidence()
+        {
+            var definition = new PlayScenarioDefinition { Name = "stop-test", PollIntervalMs = 100 };
+            definition.Steps.Add(
+                new PlayScenarioStep
+                {
+                    Name = "main",
+                    Action = "wait_object",
+                    TimeoutSeconds = 10,
+                }
+            );
+            var run = PlayScenarioEngine.Create(definition, "stop-test", 1, 60, 1000);
+            var host = new StopHost();
+            var engine = new PlayScenarioEngine(run, host);
+            string status = null,
+                error = null;
+            engine.EnteredPlayMode();
+            engine.Tick(1001, true);
+            PlayScenarioPlayerStop.Destroyed(engine, 1002, ref status, ref error);
+            engine.Release();
+            Assert.IsFalse(engine.Running);
+            Assert.AreEqual("failed", run.Status);
+            Assert.AreEqual(run.Status, status);
+            Assert.AreEqual("interrupted", run.Failure.Code);
+            StringAssert.Contains("destroyed", error);
+            Assert.AreEqual(1, host.Releases);
+        }
+
         [TestCase(false, "timed_out")]
         [TestCase(true, "cancelled")]
         public void FirstStopObservationSurvivesLaterCauseDuringCleanup(bool cancellationFirst, string expected)

@@ -228,7 +228,7 @@ The object count includes inactive objects in loaded scenes; the special `DontDe
 is outside that count. A scan exceeding 250,000 objects is unavailable. Missing profiler measurements
 remain unavailable, not zero. Neither memory growth nor a flat count proves or disproves a leak.
 Use [same-process soak runs](play-scenario-player-assurance.md#run-a-long-soak-in-one-player) for
-100-1,000 continuous iterations with bounded evidence retention.
+2-1,000 continuous iterations with bounded evidence retention.
 
 Both bundle versions retain exact canonical `definition_json` bytes so .NET and Python hash the same
 input. New version-2 builds also embed a build ID and build-time revision and provide a hashed payload
