@@ -474,7 +474,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             RuntimeMaterialTransaction transaction
         )
         {
-            var renderers = root.GetComponentsInChildren<Renderer>(true);
+            var renderers = SavedRenderers(root);
             var persistedPaths = new List<string>();
             string prefabDir = Path.GetDirectoryName(prefabPath).Replace("\\", "/");
             string materialsFolder = $"{prefabDir}/Materials";
@@ -711,11 +711,30 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             return AssetPathUtility.GetContainedAssetPath($"{materialsFolder}/{goName}{suffix}_mat.mat");
         }
 
+        private static IEnumerable<Renderer> SavedRenderers(GameObject root)
+        {
+            foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (renderer == null || (renderer.hideFlags & HideFlags.DontSaveInEditor) != 0)
+                    continue;
+                for (Transform current = renderer.transform; current != null; current = current.parent)
+                {
+                    if ((current.gameObject.hideFlags & HideFlags.DontSaveInEditor) != 0)
+                        break;
+                    if (current.gameObject == root)
+                    {
+                        yield return renderer;
+                        break;
+                    }
+                }
+            }
+        }
+
         private static void ValidateRuntimeMaterialPaths(GameObject root, string prefabPath)
         {
             string materialsFolder = Path.GetDirectoryName(prefabPath).Replace('\\', '/') + "/Materials";
             string assetsRoot = Path.GetFullPath(Application.dataPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            foreach (Renderer renderer in root.GetComponentsInChildren<Renderer>(true))
+            foreach (Renderer renderer in SavedRenderers(root))
             {
                 Material[] materials = renderer.sharedMaterials;
                 for (int slot = 0; slot < materials.Length; slot++)

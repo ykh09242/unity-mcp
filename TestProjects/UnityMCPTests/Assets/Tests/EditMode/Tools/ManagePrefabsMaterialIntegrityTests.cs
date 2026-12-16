@@ -87,6 +87,24 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void HelpersExcludedFromPrefabCannotAllocateOrBlockMaterialPaths(bool ancestor)
+        {
+            GameObject root = Root();
+            var parent = new GameObject("Transient");
+            parent.transform.SetParent(root.transform);
+            var transient = Material(Color.red);
+            var helper = Child(parent, "Helper/Glyph", transient);
+            (ancestor ? parent : helper.gameObject).hideFlags |= HideFlags.DontSaveInEditor;
+            var visible = Child(root, "Included", Material(Color.blue));
+            Create(root, "WithoutHelpers");
+            Assert.AreSame(transient, helper.sharedMaterial);
+            Assert.IsTrue(EditorUtility.IsPersistent(visible.sharedMaterial));
+            Assert.AreEqual(1, AssetDatabase.FindAssets("t:Material", new[] { assetRoot }).Length);
+            Assert.AreEqual(1, Saved("WithoutHelpers").GetComponentsInChildren<Renderer>(true).Length);
+        }
+
         [Test]
         public void SameNameSiblingsSaveDistinctMaterialReferencesAndColors()
         {
