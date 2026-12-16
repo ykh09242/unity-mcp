@@ -243,6 +243,74 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void NamedCameraScreenshotKeepsTheCurrentWindowAndDoesNotOpenAGameView()
+        {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                Assert.Ignore("A graphics device is required.");
+            string id = "CameraProbe" + System.Guid.NewGuid().ToString("N");
+            var go = new GameObject(id);
+            _created.Add(go);
+            var camera = go.AddComponent<Camera>();
+            camera.enabled = false;
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.green;
+            var target = RenderTexture.GetTemporary(320, 180, 24);
+            camera.targetTexture = target;
+            var type = System.Type.GetType("UnityEditor.GameView,UnityEditor");
+            var views = UnityEngine.Resources.FindObjectsOfTypeAll(type);
+            var original = EditorWindow.focusedWindow;
+            string folder = "Captures/" + id;
+            try
+            {
+                if (!Application.isBatchMode)
+                    SceneView.lastActiveSceneView?.Focus();
+                var before = EditorWindow.focusedWindow;
+                var result = JObject.FromObject(
+                    ManageScene.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "screenshot",
+                            ["camera"] = id,
+                            ["fileName"] = id + ".png",
+                            ["includeImage"] = true,
+                            ["maxResolution"] = 128,
+                            ["outputFolder"] = folder,
+                        }
+                    )
+                );
+                Assert.IsTrue((bool)result["success"], (string)result["error"]);
+                var data = result["data"];
+                Assert.AreEqual(id, (string)data["camera"]);
+                Assert.IsTrue(System.IO.File.Exists((string)data["fullPath"]));
+                Assert.IsNotEmpty((string)data["imageBase64"]);
+                Assert.AreEqual(128, (int)data["imageWidth"]);
+                Assert.AreEqual(72, (int)data["imageHeight"]);
+                void AssertPng(byte[] bytes, int w, int h)
+                {
+                    int Big(int i) => (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];
+                    Assert.AreEqual(w, Big(16));
+                    Assert.AreEqual(h, Big(20));
+                }
+                AssertPng(System.IO.File.ReadAllBytes((string)data["fullPath"]), 320, 180);
+                AssertPng(System.Convert.FromBase64String((string)data["imageBase64"]), 128, 72);
+                CollectionAssert.AreEquivalent(views, UnityEngine.Resources.FindObjectsOfTypeAll(type));
+                Assert.AreSame(before, EditorWindow.focusedWindow);
+            }
+            finally
+            {
+                camera.targetTexture = null;
+                RenderTexture.ReleaseTemporary(target);
+                if (original != null && EditorWindow.focusedWindow != original)
+                    original.Focus();
+                string path = System.IO.Path.Combine(folder, id + ".png");
+                if (System.IO.File.Exists(path))
+                    System.IO.File.Delete(path);
+                if (System.IO.Directory.Exists(folder))
+                    System.IO.Directory.Delete(folder);
+            }
+        }
+
+        [Test]
         public void Screenshot_SceneViewRejectsSupersizeAboveOne()
         {
             var raw = ManageScene.HandleCommand(

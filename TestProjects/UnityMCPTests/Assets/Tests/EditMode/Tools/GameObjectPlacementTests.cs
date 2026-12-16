@@ -204,6 +204,31 @@ namespace MCPForUnityTests.Editor.Tools
                 ["space"] = space,
             };
 
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator IdleUpdateExpiresOnlyElapsedPreviews()
+        {
+            string Preview()
+            {
+                var result = Send(Placement(Make("Middle"), Make("Last")));
+                Success(result);
+                return (string)result["data"]["preview_token"];
+            }
+            var old = Preview();
+            var fresh = Preview();
+            const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var type = typeof(GameObjectPlacement);
+            var entries = (System.Collections.IDictionary)type.GetField("previews", fields).GetValue(null);
+            var record = entries[old];
+            var created = record.GetType().GetField("Created", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            created.SetValue(record, EditorApplication.timeSinceStartup - 301d);
+            type.GetField("nextCleanup", fields).SetValue(null, 0d);
+            // No placement request is allowed to trigger the sweep.
+            for (int i = 0; i < 10 && entries.Contains(old); i++)
+                yield return null;
+            Assert.IsFalse(entries.Contains(old));
+            Assert.IsTrue(entries.Contains(fresh));
+        }
+
         [TestCase("align", 2)]
         [TestCase("distribute", 6)]
         public void OrderedPlacement_PreviewsWithoutMutationThenAppliesExactValues(string mode, float expectedMiddle)
