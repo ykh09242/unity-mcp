@@ -15,26 +15,35 @@ if [[ ! -f "$GENERATOR" ]]; then
   exit 0
 fi
 
-relevant_paths='^(Server/src/|tools/(public_contracts|generate_docs_reference|cli_reference|cli_example_validation)\.py$|mcp_source\.py$)'
+# Track discovery, schema providers and CLI commands. Runtime-only code such
+# as transport workers and database maintenance does not publish contracts.
+reference_sources=(
+  Server/src/{cli,models,unity_mcp_evidence}
+  Server/src/services/{profiler_thresholds,addressable_snapshot,custom_tool_service,execution_receipt_identity,test_results_app}.py
+  Server/src/services/verification/{git_draft_artifacts,input_chunks,player_candidate}.py
+  Server/src/transport/command_timeout.py
+  Server/src/core/{package_version,config_provenance}.py
+  website/docs/guides/{cli,cli-examples,multi-instance}.md
+  website/docs/reference/cli.md
+  Server/src/services/{tools,resources,registry}
+  Server/src/services/{__init__,action_inputs,animator_actions,declared_action_contracts,operation_permissions,operation_policy,texture_actions,texture_import_settings,test_selectors,resource_inventory}.py
+  Server/src/core/{batch_limits,config,logging_decorator,telemetry_decorator}.py
+  Server/src/utils/{module_discovery,script_paths}.py
+  tools/{public_contracts,generate_docs_reference,cli_reference,cli_example_validation}.py
+  mcp_source.py
+)
 
-# Include removals and the old paths of moves so obsolete pages are regenerated.
-staged=$(git diff --cached --name-only --no-renames)
-
-if ! grep -qE "$relevant_paths" <<<"$staged"; then
+# Include removals and both sides of renames.
+if git diff --cached --quiet --no-renames -- "${reference_sources[@]}"; then
   exit 0
+elif [[ $? != 1 ]]; then
+  exit 1
 fi
 
-# Generation reads the working tree. Require it to match the index for inputs
-# and reference pages, including preserved authored examples, before any writes.
-# This deliberately rejects partial staging instead of committing unstaged work.
+# Do not stage a reference generated from a partially staged contract or page.
 generation_inputs=(
-  Server/src
-    tools/public_contracts.py
-    Server/tests/fixtures/public_mcp_contracts.json
-  tools/generate_docs_reference.py
-  tools/cli_reference.py
-  tools/cli_example_validation.py
-  mcp_source.py
+  "${reference_sources[@]}"
+  Server/tests/fixtures/public_mcp_contracts.json
   website/docs/reference
 )
 if ! git diff --quiet -- "${generation_inputs[@]}" ||

@@ -103,6 +103,13 @@ def run_hook(repo: Path) -> subprocess.CompletedProcess[str]:
         "tools/public_contracts.py",
         "Server/tests/fixtures/public_mcp_contracts.json",
         "Server/src/services/resources/unstaged.py",
+        "Server/src/services/registry/routing_schema.py",
+        "Server/src/cli/main.py",
+        "Server/src/models/parameters.py",
+        "Server/src/utils/script_paths.py",
+        "Server/src/services/profiler_thresholds.py",
+        "Server/src/unity_mcp_evidence/formatting.py",
+        "website/docs/guides/cli-examples.md",
         REFERENCE,
         "website/docs/reference/tools/core/handbook.md",
         "website/docs/reference/new-authored.md",
@@ -188,7 +195,19 @@ def test_hook_leaves_author_work_alone_when_no_tool_change_is_staged(hook_repo: 
     assert reference.read_bytes() == b"authored change\n"
 
 
-@pytest.mark.parametrize("module", ["Server/src/services/tools/new.py", "Server/src/cli/main.py"])
+@pytest.mark.parametrize(
+    "module",
+    [
+        "Server/src/services/tools/new.py",
+        "Server/src/cli/main.py",
+        "Server/src/services/registry/routing_schema.py",
+        "Server/src/models/schema.py",
+        "Server/src/utils/script_paths.py",
+        "Server/src/services/profiler_thresholds.py",
+        "Server/src/unity_mcp_evidence/formatting.py",
+        "website/docs/guides/cli-examples.md",
+    ],
+)
 def test_hook_stages_new_pages_when_existing_pages_are_unchanged(hook_repo: Path, module) -> None:
     # Given: a new staged module and a generator run that adds only a new page.
     (hook_repo / module).parent.mkdir(parents=True, exist_ok=True)
@@ -203,3 +222,21 @@ def test_hook_stages_new_pages_when_existing_pages_are_unchanged(hook_repo: Path
         "Server/tests/fixtures/public_mcp_contracts.json",
         "website/docs/reference/tools/core/new.md",
     }
+
+
+@pytest.mark.parametrize("with_contract", [False, True])
+def test_unrelated_runtime_edits_do_not_trigger_or_block_generation(hook_repo, with_contract):
+    runtime = "Server/src/services/reference_graph/workspace.py"
+    path = hook_repo / runtime
+    path.parent.mkdir(parents=True)
+    path.write_text("staged\n", encoding="utf-8", newline="\n")
+    git(hook_repo, "add", runtime)
+    path.write_text("dirty\n", encoding="utf-8", newline="\n")
+    if with_contract:
+        (hook_repo / SOURCE).write_text("contract\n", encoding="utf-8", newline="\n")
+        git(hook_repo, "add", SOURCE)
+    result = run_hook(hook_repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (hook_repo / ".generator-ran").exists() is with_contract
+    assert git(hook_repo, "show", ":" + runtime) == b"staged\n"
+    assert path.read_bytes() == b"dirty\n"
