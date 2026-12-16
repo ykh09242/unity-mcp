@@ -110,7 +110,7 @@ _REFRESH_ACTIONS = tuple(action for action in get_args(PrefabAction) if action !
         "and cursor continues the identical revision/options. Deeper descendants are excluded from "
         "that depth scope. Partial totals are unknown. Pages also bound managed work, metadata and "
         "output bytes. Native LoadPrefabContents still loads the full asset synchronously. Cursors "
-        "expire after 30 seconds and editor reload; restart after source changes. Prefab instance "
+        "expire after 300 seconds and editor reload; restart after source changes. Prefab instance "
         "IDs belong to one load. For same-name siblings, pass a modify_contents target object "
         "with the item's hierarchyKey and the page's revision. Actions: "
         "get_info, get_hierarchy, create_from_gameobject, modify_contents, open_prefab_stage, "

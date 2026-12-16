@@ -88,7 +88,7 @@ async def manage_editor(
     width: Annotated[
         int | None,
         Field(ge=1, le=8192, strict=True),
-        "Fixed Game View width; combined limit 16 megapixels",
+        "Fixed Game View width; combined limit 67,108,864 pixels",
     ] = None,
     height: Annotated[
         int | None, Field(ge=1, le=8192, strict=True), "Fixed Game View height"

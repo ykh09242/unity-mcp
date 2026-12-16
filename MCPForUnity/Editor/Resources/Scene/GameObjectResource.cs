@@ -127,7 +127,7 @@ namespace MCPForUnity.Editor.Resources.Scene
             data["outputLimitBytes"] = HierarchyPaging.OutputLimit;
             data["componentTypeLimit"] = HierarchyPaging.ComponentLimit;
             data["stringLimit"] = HierarchyPaging.StringLimit;
-            data["childrenCursorTtlSeconds"] = 30;
+            data["childrenCursorTtlSeconds"] = HierarchyPaging.CursorLifetimeSeconds;
             return data;
         }
 

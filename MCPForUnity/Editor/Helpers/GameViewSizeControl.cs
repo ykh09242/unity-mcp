@@ -317,7 +317,7 @@ namespace MCPForUnity.Editor.Helpers
             }
             if ((long)width * height > MaxFixedPixels)
             {
-                throw new ArgumentException("Game View resolution exceeds the 16 megapixel budget.");
+                throw new ArgumentException($"Game View resolution exceeds the {MaxFixedPixels} pixel budget.");
             }
         }
 

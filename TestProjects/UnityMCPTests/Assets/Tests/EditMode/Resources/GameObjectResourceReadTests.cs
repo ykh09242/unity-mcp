@@ -305,7 +305,9 @@ namespace MCPForUnityTests.Editor.Resources
             HierarchyPaging.ClockForTests = () => now;
             try
             {
-                string oldest = ReadChildrenPage(1)["data"].Value<string>("childrenNextCursor");
+                var firstPage = ReadChildrenPage(1)["data"];
+                Assert.AreEqual(HierarchyPaging.CursorLifetimeSeconds, firstPage.Value<int>("childrenCursorTtlSeconds"));
+                string oldest = firstPage.Value<string>("childrenNextCursor");
                 Assert.IsNotEmpty(oldest);
                 string newest = null;
                 for (int i = 0; i < 32; i++)
