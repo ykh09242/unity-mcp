@@ -600,3 +600,29 @@ def test_observation_bursts_leave_mutation_continuation_fences_available(wire_cl
         assert command["resume"]["action"] == "new"
         respond(socket, command, "completed")
         assert future.result(watchdog_timeout())["success"]
+
+
+def test_catalog_change_during_resume_does_not_claim_original_was_refused(wire_client):
+    class Guard:
+        current = True
+
+        def check_http(self, *_):
+            return self.current
+
+    guard = Guard()
+    with wire_client.websocket_connect("/hub/plugin") as first:
+        ack = register(first)
+        future = wire_client.portal.start_task_soon(
+            partial(
+                PluginHub.send_command, ack["session_id"], "custom_write", {}, _catalog_guard=guard
+            )
+        )
+        sent = first.receive_json()
+        assert sent["resume"]["action"] == "new"
+        guard.current = False
+        with wire_client.websocket_connect("/hub/plugin") as second:
+            register(second)
+            result = future.result(watchdog_timeout())
+            assert result["data"]["reason"] == "outcome_unknown"
+            assert result["data"]["cause"] == "custom_tool_catalog_changed"
+            assert result["data"].get("dispatched") is not False

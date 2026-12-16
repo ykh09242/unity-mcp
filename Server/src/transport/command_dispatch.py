@@ -153,9 +153,15 @@ class CommandDispatch:
             if self.catalog_guard is not None and not self.catalog_guard.check_http(
                 self.session_id, self.user_id
             ):
-                from services.custom_tool_service import custom_catalog_changed
+                from transport.command_budget import catalog_rejection
 
-                self.future.set_result(custom_catalog_changed().model_dump())
+                self.future.set_result(
+                    catalog_rejection(
+                        self.payload["name"],
+                        dispatched=self.budget.dispatched
+                        or bool(self.resume and self.resume.dispatched),
+                    )
+                )
                 return False
             if self.socket_lease(self.websocket) is not self.plugin:
                 raise CredentialLeaseError()

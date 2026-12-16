@@ -2542,9 +2542,12 @@ class PluginHub(WebSocketEndpoint):
             ):
                 return context.refuse("project_context_changed", params)
             if _catalog_guard is not None and not _catalog_guard.check_http(session_id, user_id):
-                from services.custom_tool_service import custom_catalog_changed
+                from transport.command_budget import catalog_rejection
 
-                return custom_catalog_changed().model_dump()
+                return catalog_rejection(
+                    command_type,
+                    dispatched=budget.dispatched or bool(_resume and _resume.dispatched),
+                )
             if _resume is not None and (
                 not cls._supports(websocket, RESUME_CAPABILITY)
                 or getattr(websocket.state, "plugin_resume_generation", None)

@@ -136,7 +136,7 @@ def resume_peer(
                     if command.get("type") == "command_progress_begin":
                         prelude, command = command, read_frame(peer)
                 except EOFError:
-                    assert (mode == "cold" and attempt == 1) or (
+                    assert (mode in ("cold", "catalog_changed") and attempt == 1) or (
                         mode == "preflight" and not attempt
                     )
                     return
@@ -954,4 +954,29 @@ async def test_verification_cancel_reaches_the_stdio_writer_before_its_first_fra
             assert commands == []
         finally:
             start_cancelled.reset(token)
+            connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_catalog_rejection_after_lost_stdio_reply_is_unknown(monkeypatch):
+    class Guard:
+        count = 0
+
+        def select_stdio(self, connection):
+            pass
+
+        def check_stdio(self, connection):
+            self.count += 1
+            return self.count == 1
+
+    with resume_peer("catalog_changed") as (port, commands, _, _):
+        connection = configure(monkeypatch, port)
+        try:
+            result = await uc.async_send_command_with_retry(
+                "custom_write", {}, instance_id=connection.instance_id, _catalog_guard=Guard()
+            )
+            assert result["data"]["reason"] == "outcome_unknown"
+            assert result["data"]["cause"] == "custom_tool_catalog_changed"
+            assert len(commands) == 1
+        finally:
             connection.disconnect()

@@ -1205,9 +1205,11 @@ class UnityConnection:
                     # Linearize catalog admission after liveness/reconnect,
                     # while this exact connection owns the existing I/O lock.
                     if _catalog_guard is not None and not _catalog_guard.check_stdio(self):
-                        from services.custom_tool_service import custom_catalog_changed
+                        from transport.command_budget import catalog_rejection
 
-                        return custom_catalog_changed().model_dump()
+                        return catalog_rejection(
+                            command_type, dispatched=bool(_resume and _resume.dispatched)
+                        )
 
                     receipt = execution_owner.get()
                     receipt_attempt = uuid4().hex if receipt is not None else None

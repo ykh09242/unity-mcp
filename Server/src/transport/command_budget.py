@@ -40,6 +40,19 @@ def command_outcome_unknown(command: str, detail: str, **context: Any) -> dict[s
     ).model_dump()
 
 
+def catalog_rejection(command: str, *, dispatched: bool) -> dict[str, Any]:
+    """A refused continuation says nothing about the already written invocation."""
+    if dispatched:
+        return command_outcome_unknown(
+            command,
+            "the custom catalog changed after dispatch",
+            cause="custom_tool_catalog_changed",
+        )
+    from services.custom_tool_service import custom_catalog_changed
+
+    return custom_catalog_changed().model_dump()
+
+
 def console_readiness_refusal(
     command: str, reason: str, error: str, **context: Any
 ) -> dict[str, Any]:
