@@ -149,3 +149,48 @@ def test_reader_ignores_sender_summaries_and_recomputes_actual_checkpoint_phase(
     assert code == 0
     assert report["assessment"]["last_confirmed_write"] == "create_prefab"
     assert report["assessment"]["resumed_step"] == "register_prefab"
+
+
+@pytest.mark.parametrize("state", ["Failed", "Skipped", "Inconclusive", "Absent", "Partial"])
+def test_impact_reports_every_unexecuted_mapped_case(tmp_path, captures, state):
+    from xml.etree import ElementTree
+
+    files = captures["impact"]
+    if state in {"Absent", "Partial"}:
+        mapping = json.loads(files["mappings"].read_bytes())
+        tests = mapping["mappings"][0]["tests"]
+        if state == "Absent":
+            tests.clear()
+        tests.append("Missing.Case")
+        files["mappings"].write_text(json.dumps(mapping), encoding="utf-8")
+    else:
+        xml = ElementTree.parse(files["selected"])
+        xml.find(".//test-case").set("result", state)
+        xml.getroot().set("result", state)
+        xml.write(files["selected"], encoding="utf-8")
+    _, report, code = _handoff(tmp_path, captures, "impact")
+    verdict = report["assessment"]
+    assert code == (0 if state == "Failed" else 2)
+    if state == "Failed":
+        assert list(verdict["selected_tests"].values()) == ["Failed"]
+        assert not verdict["unexecuted_tests"]
+    else:
+        assert verdict["unavailable_conclusions"]["selected_tests"] == "mapped_tests_not_executed"
+        assert list(verdict["unexecuted_tests"].values()) == [
+            "Absent" if state == "Partial" else state
+        ]
+        assert bool(verdict["selected_tests"]) == (state == "Partial")
+        assert "Missing.Case" not in json.dumps(verdict)
+
+
+def test_scenario_only_mapping_cannot_attribute_unrelated_nunit_cases(tmp_path, captures):
+    source = captures["impact"]["mappings"]
+    mapping = json.loads(source.read_bytes())
+    mapping["mappings"][0]["tests"] = []
+    source.write_text(json.dumps(mapping), encoding="utf-8")
+    _, report, code = _handoff(tmp_path, captures, "impact")
+    assert code == 2
+    assert (
+        report["assessment"]["unavailable_conclusions"]["selected_tests"]
+        == "scene_test_mapping_required"
+    )

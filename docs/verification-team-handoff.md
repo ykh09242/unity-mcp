@@ -55,6 +55,12 @@ sufficient. An unobserved route leaves
 consumption unknown. Coverage is limited to the selected scene, asset and test
 capture. Runtime behavior and project-wide test coverage need their own evidence.
 
+Every explicitly mapped test must have a passing or failing observation.
+Skipped, inconclusive and absent cases appear by opaque ID in
+`assessment.unexecuted_tests` and make the replay incomplete (exit 2).
+A failed test still proves execution. A scenario-only mapping cannot attribute
+NUnit cases to a scene and leaves this part of the assessment incomplete.
+
 `assessment.unavailable_conclusions` identifies what the teammate could not
 reconstruct. For example, without the baseline inventory, the candidate route
 and its selected tests can remain visible while `asset_changed` is `null`.

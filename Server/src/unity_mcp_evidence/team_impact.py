@@ -358,10 +358,11 @@ def assess_impact(inputs: dict, subject: str) -> dict:
     )
     scene_input = after["assets"][scene] if route else None
     mapped = mappings["scenes"].get(scene) if mappings and route else None
+    unexecuted = {}
     tests, test_gap = None, None
     if not route:
         test_gap = "consuming_scene_dependency_required"
-    elif not mappings or not mapped:
+    elif not mappings or not mapped or not mapped[1]:
         test_gap = "scene_test_mapping_required"
     elif (
         mapped[0] != scene_input[0]
@@ -381,6 +382,11 @@ def assess_impact(inputs: dict, subject: str) -> dict:
             for name in mapped[1]
             if selected["cases"].get(name) in {"Passed", "Failed"}
         }
+        unexecuted = {
+            name: selected["cases"].get(name, "Absent") for name in mapped[1] if name not in tests
+        }
+        if unexecuted:
+            test_gap = "mapped_tests_not_executed"
     gaps = {}
     if not changed:
         gaps["asset_change"] = "comparable_commit_bound_asset_observations_required"
@@ -396,6 +402,7 @@ def assess_impact(inputs: dict, subject: str) -> dict:
         "consuming_scene": scene if route else None,
         "scene_dependency": route or None,
         "selected_tests": tests,
+        "unexecuted_tests": unexecuted,
         "provenance": {
             "baseline_commit": before["commit"] if before else None,
             "candidate_commit": after["commit"] if after else None,
