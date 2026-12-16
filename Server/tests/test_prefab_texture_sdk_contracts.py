@@ -145,7 +145,6 @@ def test_prefab_texture_validation_and_wire_at_real_sdk_boundary():
                         check(wire["importSettings"] == {"isReadable": False, "unrecognizedSetting": None, "platformSettings": platforms}, "platform aliases and unknown mixed fields reach native " + alias)
                         check(wire["action"] == "set_import_settings" and "width" not in wire and "height" not in wire, "platform publication keeps the action and sends no generated size")
                         response = dict(result.structured_content)
-                        response.pop("_debug_params", None)
                         check(response == reply, "actual native partial/effective report survives SDK " + alias)
                         check(counts == {"state": 1,"refresh": 1,"preflight": 1,"send": 1}, "platform publication preserves preflight")
                     reply = {"success": True,"data": {"count": 0,"modified": False,"reference": None}}
@@ -186,7 +185,6 @@ def test_prefab_texture_validation_and_wire_at_real_sdk_boundary():
                     for tool, payload in (("manage_texture", {"action": "delete", "path": "Assets/Fixture.png"}), ("manage_prefabs", {"action": "close_prefab_stage"})):
                         result = await client.call_tool(tool, payload)
                         response = dict(result.structured_content)
-                        response.pop("_debug_params", None)
                         check(response == reply, "native failure preserved " + tool)
                     compiling = True
                     for key in counts: counts[key] = 0

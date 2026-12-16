@@ -898,7 +898,4 @@ async def manage_texture(
         params_dict,
     )
 
-    if isinstance(result, dict):
-        result["_debug_params"] = params_dict
-
     return result if isinstance(result, dict) else {"success": False, "message": str(result)}

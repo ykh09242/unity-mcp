@@ -164,8 +164,10 @@ texture_cases = [
      {'action': 'create', 'path': 'Assets/Fixture.png', 'width': 1, 'height': 1,
       'fillColor': [0, 0, 0, 0]}),
     (['create', 'Assets/Fixture.png', '--image-path', 'Assets/Source.png'],
-     {'action': 'create', 'path': 'Assets/Fixture.png', 'width': 64, 'height': 64,
+                    {'action': 'create', 'path': 'Assets/Fixture.png',
       'imagePath': 'Assets/Source.png'}),
+    (['sprite', 'Assets/Fixture.png', '--image-path', 'Assets/Source.png'],
+     {'action':'create_sprite','path':'Assets/Fixture.png','spriteSettings':{'pixelsPerUnit':100.0,'pivot':[0.5,0.5]},'imagePath':'Assets/Source.png'}),
     (['sprite', 'Assets/Fixture.png', '--width', '1', '--height', '1', '--color', '[0,0,0,0]',
       '--ppu', '0', '--pivot', '[0,0]'],
      {'action': 'create_sprite', 'path': 'Assets/Fixture.png', 'width': 1, 'height': 1,
@@ -184,6 +186,11 @@ texture_cases = [
       'fillColor': [255, 255, 255, 255],
       'importSettings': {'textureType': 'Sprite', 'anisoLevel': 'bad'}}),
 ]
+for command in ('create','sprite'):
+    for field in ('--width','--height'):
+        before = len(requests)
+        result = runner.invoke(cli,['--format','json','texture',command,'Assets/Fixture.png','--image-path','Assets/Source.png',field,'64'])
+        check(result.exit_code != 0 and len(requests)==before,'image and dimension conflict before dispatch')
 for args, wire in texture_cases:
     for failed in (False, True):
         for wrapped in (False, True):
@@ -388,8 +395,6 @@ async def main():
                                   'literal SDK wire ' + label)
                             check(wires and wires[0][0] == 'Project@fixture', 'instance ' + label)
                             expected = copy.deepcopy(response)
-                            if name == 'manage_texture':
-                                expected['_debug_params'] = expected_wire
                             check(actual == expected, 'falsey error/response preservation ' + label)
                             if name == 'manage_texture':
                                 check(any(row[1] == 'get_editor_state' for row in calls),

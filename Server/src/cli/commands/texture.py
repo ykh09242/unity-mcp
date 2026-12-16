@@ -351,8 +351,8 @@ def texture():
 
 @texture.command("create")
 @click.argument("path")
-@click.option("--width", default=64, help="Texture width (default: 64)")
-@click.option("--height", default=64, help="Texture height (default: 64)")
+@click.option("--width", default=None, type=int, help="Texture width (default: 64)")
+@click.option("--height", default=None, type=int, help="Texture height (default: 64)")
 @click.option("--image-path", help="Source image path (PNG/JPG) to import.")
 @click.option("--color", help="Fill color (e.g., '#FF0000' or '[1,0,0,1]')")
 @click.option(
@@ -381,8 +381,8 @@ def texture():
 @handle_unity_errors
 def create(
     path: str,
-    width: int,
-    height: int,
+    width: Optional[int],
+    height: Optional[int],
     image_path: Optional[str],
     color: Optional[str],
     pattern: Optional[str],
@@ -403,12 +403,18 @@ def create(
 
     config = get_config()
     if image_path:
+        if width is not None or height is not None:
+            raise CLIInputError(
+                "conflicting_texture_inputs", "image-path cannot be combined with width or height."
+            )
         if color or pattern or palette:
             raise CLIInputError(
                 "conflicting_texture_inputs",
                 "image-path cannot be combined with color, pattern, or palette.",
             )
     else:
+        width = 64 if width is None else width
+        height = 64 if height is None else height
         try:
             warnings = _validate_texture_dimensions(width, height)
         except ValueError as e:
@@ -420,8 +426,7 @@ def create(
     params: dict[str, Any] = {
         "action": "create",
         "path": path,
-        "width": width,
-        "height": height,
+        **({} if image_path else {"width": width, "height": height}),
     }
 
     if color is not None:
@@ -464,8 +469,8 @@ def create(
 
 @texture.command("sprite")
 @click.argument("path")
-@click.option("--width", default=64, help="Texture width (default: 64)")
-@click.option("--height", default=64, help="Texture height (default: 64)")
+@click.option("--width", default=None, type=int, help="Texture width (default: 64)")
+@click.option("--height", default=None, type=int, help="Texture height (default: 64)")
 @click.option("--image-path", help="Source image path (PNG/JPG) to import.")
 @click.option("--color", help="Fill color (e.g., '#FF0000' or '[1,0,0,1]')")
 @click.option(
@@ -478,8 +483,8 @@ def create(
 @handle_unity_errors
 def sprite(
     path: str,
-    width: int,
-    height: int,
+    width: Optional[int],
+    height: Optional[int],
     image_path: Optional[str],
     color: Optional[str],
     pattern: Optional[str],
@@ -498,12 +503,18 @@ def sprite(
 
     config = get_config()
     if image_path:
+        if width is not None or height is not None:
+            raise CLIInputError(
+                "conflicting_texture_inputs", "image-path cannot be combined with width or height."
+            )
         if color or pattern:
             raise CLIInputError(
                 "conflicting_texture_inputs",
                 "image-path cannot be combined with color or pattern.",
             )
     else:
+        width = 64 if width is None else width
+        height = 64 if height is None else height
         try:
             warnings = _validate_texture_dimensions(width, height)
         except ValueError as e:
@@ -521,8 +532,7 @@ def sprite(
     params: dict[str, Any] = {
         "action": "create_sprite",
         "path": path,
-        "width": width,
-        "height": height,
+        **({} if image_path else {"width": width, "height": height}),
         "spriteSettings": sprite_settings,
     }
 

@@ -2273,7 +2273,7 @@ Create a new material. Examples: unity-mcp material create "Assets/Materials/New
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | required | nargs=1 | — | — |  |
-| --shader / -s | text | optional | nargs=1 | "Standard" | — | Shader to use (default: Standard). |
+| --shader / -s | text | optional | nargs=1 | — | — | Shader to use (defaults to the active pipeline). |
 | --properties / -p | text | optional | nargs=1 | — | — | Initial properties as JSON. Accepts @file or -/@- stdin. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -2298,7 +2298,7 @@ Set a material's color. Examples: unity-mcp material set-color "Assets/Materials
 | b | float | required | nargs=1 | — | — |  |
 | a | float | optional | nargs=1 | — | — |  |
 | --color-range | choice: float, byte | optional | nargs=1 | "float" | — | Float preserves HDR values; byte converts 0-255. Omitted alpha is opaque. |
-| --property / -p | text | optional | nargs=1 | "_Color" | — | Color property name (default: _Color). |
+| --property / -p | text | optional | nargs=1 | — | — | Color property name (defaults to the shader color). |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp material set-property`
@@ -4350,8 +4350,8 @@ Create a new procedural texture. Examples: unity-mcp texture create Assets/Red.p
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | required | nargs=1 | — | — |  |
-| --width | integer | optional | nargs=1 | 64 | — | Texture width (default: 64) |
-| --height | integer | optional | nargs=1 | 64 | — | Texture height (default: 64) |
+| --width | integer | optional | nargs=1 | — | — | Texture width (default: 64) |
+| --height | integer | optional | nargs=1 | — | — | Texture height (default: 64) |
 | --image-path | text | optional | nargs=1 | — | — | Source image path (PNG/JPG) to import. |
 | --color | text | optional | nargs=1 | — | — | Fill color (e.g., '#FF0000' or '[1,0,0,1]') |
 | --pattern | choice: checkerboard, stripes, stripes_h, stripes_v, stripes_diag, dots, grid, brick | optional | nargs=1 | — | — | Pattern type |
@@ -4413,8 +4413,8 @@ Quickly create a sprite texture. Examples: unity-mcp texture sprite Assets/Sprit
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | required | nargs=1 | — | — |  |
-| --width | integer | optional | nargs=1 | 64 | — | Texture width (default: 64) |
-| --height | integer | optional | nargs=1 | 64 | — | Texture height (default: 64) |
+| --width | integer | optional | nargs=1 | — | — | Texture width (default: 64) |
+| --height | integer | optional | nargs=1 | — | — | Texture height (default: 64) |
 | --image-path | text | optional | nargs=1 | — | — | Source image path (PNG/JPG) to import. |
 | --color | text | optional | nargs=1 | — | — | Fill color (e.g., '#FF0000' or '[1,0,0,1]') |
 | --pattern | choice: checkerboard, stripes, dots, grid | optional | nargs=1 | — | — | Pattern type (defaults to checkerboard if no color specified) |
