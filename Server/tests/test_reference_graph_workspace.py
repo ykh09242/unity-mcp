@@ -695,7 +695,7 @@ def test_policy_refresh_stages_only_exclusions_and_preserves_atomicity(workspace
 def test_static_reset_preserves_runtime_and_manual_rows_and_rolls_back_on_cancel(
     workspace, monkeypatch
 ):
-    from services.reference_graph import workspace as module
+    from services.reference_graph import store as module
 
     store = workspace.store
 
@@ -747,3 +747,27 @@ def test_external_evidence_removed_on_delete_and_upgrade_but_pending_is_preserve
     store.delete("error")
     with store._connect() as db:
         assert [r[0] for r in db.execute("SELECT owner FROM evidence_context")] == ["ready"]
+
+
+def test_policy_cancellation_after_last_refresh_rolls_back_small_writes(workspace, monkeypatch):
+    import threading
+    from services.reference_graph.store import guard_graph_work
+
+    stopped = threading.Event()
+    refresh = workspace._refresh_admission
+
+    def stop(*args, **kwargs):
+        refresh(*args, **kwargs)
+        stopped.set()
+
+    def check():
+        if stopped.is_set():
+            raise InterruptedError("late cancellation")
+
+    workspace.record_page("worker", [row()], {}, "scan")
+    monkeypatch.setattr(workspace, "_refresh_admission", stop)
+    with guard_graph_work(check), pytest.raises(InterruptedError, match="late cancellation"):
+        workspace.set_policy({"exclude": ["Assets/**"]}, expected_version=0)
+    restored = GraphWorkspace(workspace.store)
+    assert restored.policy()["version"] == 0
+    assert restored.catalog()

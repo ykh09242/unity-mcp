@@ -1086,8 +1086,17 @@ def parse_csharp(
             after < len(tokens)
             and tokens[after].text in ("{", "=>")
             and "." not in name
-            and name not in {"new", "this", "base", "when"}
-            and not (start > 0 and tokens[start - 1].text == "new")
+            and name not in {"new", "this", "base"}
+            and not (start > 0 and tokens[start - 1].text in {"new", ".", "::", "?."})
+            and not (
+                name == "when"
+                and (
+                    start > 0
+                    and tokens[start - 1].text in {"catch", ")"}
+                    or block > 0
+                    and tokens[block - 1].text == "switch"
+                )
+            )
         )
         if is_definition:
             for position in range(i, end + 1):

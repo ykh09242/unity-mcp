@@ -338,12 +338,12 @@ class GraphWorkspace:
                 and previous < version <= 19
                 or previous in range(24, 29)
                 and previous < version <= 29
-                or (previous == 38 and version == 39)
+                or (previous in (38, 39) and previous < version <= 40)
             ):
                 # Known upgrades preserve proven YAML GUID/fileID observations.
                 # Version 17 can also recover BOM text previously classified as binary.
                 # Version 24 already captured local YAML references. Versions
-                # 25-29 and 39 change source binding or string-key catalog resolution.
+                # 25-29 and 39-40 change source binding or string-key catalog resolution.
                 # External scans independently include EXTERNAL_ANALYSIS_VERSION.
                 affected = "json_extract(graph_assets.payload,'$.source_format')='csharp'"
                 if previous < 17 <= version:
@@ -649,23 +649,7 @@ class GraphWorkspace:
             "graph_collected_versions",
         ):
             connection.execute("DELETE FROM " + table)
-        # Keep physical identities for retained manual and runtime rows, including
-        # inactive sessions waiting for bounded reclamation. The same transaction
-        # owns the policy, the reset and restoration of those rows.
-        for table, columns in (
-            ("edges", "rowid,id,owner,provider,target,kind,payload"),
-            ("evidence_context", "rowid,owner,provider,generation,pending,published"),
-        ):
-            connection.execute(
-                f"CREATE TEMP TABLE retained_{table} AS SELECT {columns} FROM {table} "
-                "WHERE provider='manual' OR provider LIKE 'runtime:%'"
-            )
-            connection.execute(f"DELETE FROM {table}")
-            check_graph_work()
-            connection.execute(
-                f"INSERT INTO {table}({columns}) SELECT {columns} FROM retained_{table}"
-            )
-            connection.execute(f"DROP TABLE retained_{table}")
+        self.store._reset_publications(connection, clear_context=True)
         connection.execute(
             "UPDATE observations SET generation=generation+1,state='deleted',error=NULL WHERE provider<>'manual' AND provider NOT LIKE 'runtime:%'"
         )

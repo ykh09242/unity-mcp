@@ -1074,6 +1074,7 @@ def test_verbatim_escaped_quote_does_not_hide_later_load():
     "expression",
     [
         "new Holder(CALL) {};",
+        "new Outer<int>.Inner(CALL) {};",
         "new Holder<int>(Wrap(CALL)) {};",
         "Holder h = new(CALL) {};",
         "try {} catch (Exception e) when (Test(CALL)) {}",
@@ -1100,5 +1101,12 @@ def test_constructor_initializer_keeps_loader(initializer):
         "using UnityEngine; class Parent {} class Use : Parent { Use() : "
         + initializer
         + '(Resources.Load("UI/Menu")) {} }'
+    )
+    assert [edge.key for edge in result.edges] == ["UI/Menu"]
+
+
+def test_contextual_when_is_still_a_wrapper_name():
+    result = analyze(
+        'using UnityEngine; class Use { static Object when(string k) => Resources.Load(k); void Go() { when("UI/Menu"); } }'
     )
     assert [edge.key for edge in result.edges] == ["UI/Menu"]

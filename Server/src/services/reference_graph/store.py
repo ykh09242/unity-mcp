@@ -504,6 +504,8 @@ class GraphStore:
                     # A hosted edit can lose its socket or grants while waiting for this writer.
                     if public_edit and (check := _graph_edit_fence.get()) is not None:
                         check()
+                    if write:
+                        check_graph_work()
                     # Once work has ended, cancellation cannot interrupt commit
                     # recovery. The final storage guard above still owns admission.
                     if _graph_work_check.get() is not None:
@@ -1527,11 +1529,30 @@ class GraphStore:
                 )
             return {"revision": revision, "rules": rules}
 
+    @staticmethod
+    def _reset_publications(connection, *, clear_context):
+        # Keep physical identities for retained manual and runtime rows, including
+        # inactive sessions waiting for bounded reclamation. The same transaction
+        # owns the policy, the reset and restoration of those rows.
+        tables = (
+            ("edges", "rowid,id,owner,provider,target,kind,payload"),
+            ("evidence_context", "rowid,owner,provider,generation,pending,published"),
+        )
+        for table, columns in tables if clear_context else tables[:1]:
+            connection.execute(
+                f"CREATE TEMP TABLE retained_{table} AS SELECT {columns} FROM {table} "
+                "WHERE provider='manual' OR provider LIKE 'runtime:%'"
+            )
+            connection.execute(f"DELETE FROM {table}")
+            check_graph_work()
+            connection.execute(
+                f"INSERT INTO {table}({columns}) SELECT {columns} FROM retained_{table}"
+            )
+            connection.execute(f"DROP TABLE retained_{table}")
+
     def rebuild(self) -> None:
         with self._connect(write=True) as connection:
-            connection.execute(
-                "DELETE FROM edges WHERE provider<>'manual' AND provider NOT LIKE 'runtime:%'"
-            )
+            self._reset_publications(connection, clear_context=False)
             connection.execute(
                 "UPDATE observations SET generation=generation+1,state='pending',error=NULL WHERE provider<>'manual' AND provider NOT LIKE 'runtime:%' AND state<>'deleted'"
             )
