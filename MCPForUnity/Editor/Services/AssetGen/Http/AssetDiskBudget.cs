@@ -341,10 +341,16 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                 {
                     if (disposed)
                         return;
-                    if (registered && Projects[project].PendingCleanup.TryGetValue(this, out List<string> paths) && !paths.TrueForAll(FileIsGone))
+                    if (registered && Projects[project].PendingCleanup.TryGetValue(this, out List<string> paths))
                     {
-                        CompleteTransfer();
-                        return;
+                        // A later admission may see an already removed parent. Keep
+                        // the proof of each removal while that parent is still visible.
+                        paths.RemoveAll(FileIsGone);
+                        if (paths.Count > 0)
+                        {
+                            CompleteTransfer();
+                            return;
+                        }
                     }
                     disposed = true;
                     if (registered)
@@ -366,9 +372,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         {
             if (!Projects.TryGetValue(project, out Totals totals) || totals.PendingCleanup.Count == 0)
                 return;
-            foreach (var entry in new List<KeyValuePair<Lease, List<string>>>(totals.PendingCleanup))
-                if (entry.Value.TrueForAll(FileIsGone))
-                    entry.Key.Dispose();
+            foreach (var lease in new List<Lease>(totals.PendingCleanup.Keys))
+                lease.Dispose();
         }
     }
 }

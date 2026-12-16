@@ -417,11 +417,13 @@ namespace MCPForUnityTests.Editor.AssetGen
             });
         }
 
-        [Test]
-        public void AdmissionWaitsForEveryFailedLocalCopyOutputAfterOwnerLoss()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AdmissionWaitsForEveryFailedLocalCopyOutputAfterOwnerLoss(bool removeEmptyParent)
         {
             string source = Path.Combine(project, "source");
-            string first = Path.Combine(project, "first");
+            string folder = removeEmptyParent ? Directory.CreateDirectory(Path.Combine(project, "nested")).FullName : project;
+            string first = Path.Combine(folder, "first");
             string second = Path.Combine(project, "second");
             File.WriteAllBytes(source, new byte[6]);
             var copying = new LocalAssetCopy(project, 12, CancellationToken.None);
@@ -435,6 +437,8 @@ namespace MCPForUnityTests.Editor.AssetGen
                 File.Delete(first);
                 Assert.ThrowsAsync<IOException>(async () => await AssetDiskBudget.ReserveDownloadAsync(project, 9, CancellationToken.None));
                 Assert.IsTrue(File.Exists(second));
+                if (removeEmptyParent)
+                    Directory.Delete(folder, false);
                 File.Delete(second);
                 using var next = AssetDiskBudget.ReserveDownloadAsync(project, 9, CancellationToken.None).GetAwaiter().GetResult();
                 Assert.AreEqual(9, AssetDiskBudget.ReservedBytesForTests(project));
@@ -442,7 +446,8 @@ namespace MCPForUnityTests.Editor.AssetGen
             finally
             {
                 LocalAssetCopy.DeleteForTests = null;
-                File.Delete(first);
+                if (File.Exists(first))
+                    File.Delete(first);
                 File.Delete(second);
                 copying?.Dispose();
             }
