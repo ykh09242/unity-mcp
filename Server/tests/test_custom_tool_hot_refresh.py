@@ -206,7 +206,7 @@ def test_delayed_stdio_refresh_cannot_overwrite_newer_same_generation(tmp_path, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change_during_poll", [False, True])
+@pytest.mark.parametrize("change_during_poll", [False, True, "after_write"])
 async def test_polling_revision_change_preserves_job_id_without_replay(
     monkeypatch, change_during_poll
 ):
@@ -236,19 +236,31 @@ async def test_polling_revision_change_preserves_job_id_without_replay(
         service._register_project_tools(
             "a", [ToolDefinitionModel(name="job", poll_action="new_status")]
         )
+        if change_during_poll == "after_write":
+            from transport.command_budget import catalog_rejection
+
+            return catalog_rejection("job", dispatched=True)
         if change_during_poll:
             return module.custom_catalog_changed()
         return {"success": True, "data": {"job_id": "old-job"}, "_mcp_status": "pending"}
 
     monkeypatch.setattr(module, "send_with_unity_instance", send)
     response = await service.execute_tool("a", "job", "A@a", {})
-    assert response.data == {
-        "reason": "custom_tool_catalog_changed",
-        "dispatched": True,
-        "poll_dispatched": False,
-        "job_id": "old-job",
-    }
-    assert response.hint == "inspect_state_before_retry"
+    from transport.execution_receipts import _outcome_unknown
+
+    assert _outcome_unknown(response.model_dump())
+    assert response.data["job_id"] == "old-job"
+    if change_during_poll == "after_write":
+        assert response.data["reason"] == "outcome_unknown"
+    else:
+        assert response.data == {
+            "reason": "custom_tool_catalog_changed",
+            "outcome": "unknown",
+            "dispatched": True,
+            "poll_dispatched": False,
+            "job_id": "old-job",
+        }
+        assert response.hint == "inspect_state_before_retry"
     assert sent[0] == ("job", {}) and len(sent) == (2 if change_during_poll else 1)
     assert service._active_polls == 0
 
@@ -611,3 +623,22 @@ def test_same_name_owner_updates_fallback_and_selected_schema_refusal(tmp_path, 
         tmp_path,
         mode,
     )
+
+
+@pytest.mark.asyncio
+async def test_completed_job_payload_cannot_claim_preflight_refusal(monkeypatch):
+    from fastmcp import FastMCP
+    import services.custom_tool_service as module
+
+    monkeypatch.setattr(module.CustomToolService, "_instance", None)
+    service = module.CustomToolService(FastMCP("completed"))
+    data = {"dispatched": False, "reason": "custom_tool_catalog_changed"}
+    result = await service._poll_until_complete(
+        "job",
+        "A@a",
+        {},
+        {"success": True, "_mcp_status": "complete", "data": data},
+        "status",
+        max_poll_seconds=1,
+    )
+    assert result.success and result.data == data

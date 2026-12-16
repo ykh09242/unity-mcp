@@ -148,6 +148,7 @@ def custom_catalog_changed(
         data["poll_dispatched"] = False
         if started:
             data["dispatched"] = True
+            data["outcome"] = "unknown"
     else:
         data["dispatched"] = False
     if job_id is not None:
@@ -714,6 +715,11 @@ class CustomToolService:
                     )
                     if (
                         isinstance(failure_data, dict)
+                        and (
+                            response.success is False
+                            if isinstance(response, MCPResponse)
+                            else response.get("success") is False
+                        )
                         and failure_data.get("dispatched") is False
                         and failure_data.get("reason")
                         in {"custom_tool_catalog_changed", "custom_tool_schema_changed"}
@@ -871,6 +877,14 @@ class CustomToolService:
         result = self._normalize_response(
             response, typed_output=schema is not None and schema.output_json is not None
         )
+        if (
+            not result.success
+            and isinstance(result.data, dict)
+            and result.data.get("reason") == "outcome_unknown"
+            and isinstance(job_id, str)
+            and len(job_id) <= 256
+        ):
+            result = result.model_copy(update={"data": {**result.data, "job_id": job_id}})
         if schema is not None and result.success:
             try:
                 schema.validate_output(result.data)
