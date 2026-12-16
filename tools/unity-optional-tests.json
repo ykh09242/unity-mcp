@@ -42,7 +42,7 @@
       "filter": "MCPForUnityTests.Editor.Tools.ProBuilderUtilityIntegrityTests",
       "requiredTests": [
         "MCPForUnityTests.Editor.Tools.ProBuilderUtilityIntegrityTests.TypeDiscoveryDoesNotPatchDefaultMaterial",
-        "MCPForUnityTests.Editor.Tools.ProBuilderUtilityIntegrityTests.SuccessfulShapeCreationStillPatchesDefaultMaterial",
+        "MCPForUnityTests.Editor.Tools.ProBuilderUtilityIntegrityTests.SuccessfulShapeCreationPreservesTheSharedPackageMaterial",
         "MCPForUnityTests.Editor.Tools.ProBuilderUtilityIntegrityTests.MergeObjects_InvalidLaterMeshPreservesEarlierOrdinaryMesh",
         "MCPForUnityTests.Editor.Tools.ProBuilderUtilityIntegrityTests.SetFaceColor_InvalidSkipSwapPreservesColorsAndMaterial",
         "MCPForUnityTests.Editor.Tools.ProBuilderUtilityIntegrityTests.SetFaceUVs_InvalidLaterSettingPreservesAllFaces",
