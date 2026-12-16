@@ -1943,3 +1943,79 @@ async def test_cleanup_only_unclaimed_automatic_receipts_and_page_ids(service_gr
         pytest.fail("cleanup did not converge")
     reopened = MutationReceipts(entry.workspace)
     assert {r["id"] for r in reopened.page()["receipts"]} == {waiting, unknown, explicit}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_secondary_cleanup_failure_preserves_native_dispatch_decision(
+    service_graph, monkeypatch, cancelled
+):
+    import services.reference_graph.service as api
+
+    service, _, ctx, _ = service_graph
+
+    def broken(*args):
+        raise sqlite3.OperationalError("cleanup failed")
+
+    monkeypatch.setattr(MutationReceipts, "release", broken)
+    service_graph[1].present = False
+    original = service.execute
+
+    async def dispatch(ctx, action, options):
+        if action == "add_mutation_targets":
+            raise RevisionConflict("second page failed")
+        return await original(ctx, action, options)
+
+    monkeypatch.setattr(service, "execute", dispatch)
+    calls = []
+
+    async def invoke():
+        calls.append(1)
+        return {"success": True}
+
+    async def track():
+        return await tracked_mutation(
+            ctx,
+            ctx.instance,
+            "manage_asset",
+            {},
+            invoke,
+            paths=[f"Assets/Target-{index}.asset" for index in range(1001)],
+        )
+
+    if cancelled:
+
+        def cancel(*args):
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(api, "require_response", cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await track()
+        assert not calls
+    else:
+        reply = await track()
+        assert calls == [1]
+        assert reply["data"]["reference_graph"]["cleanup_error"] == "OperationalError"
+
+
+@pytest.mark.asyncio
+async def test_wait_claims_automatic_receipt_before_reconciliation(service_graph, monkeypatch):
+    from services.reference_graph.operations import cleanup
+
+    service, _, ctx, entry = service_graph
+
+    async def invoke():
+        return {"success": True}
+
+    result = await tracked_mutation(ctx, ctx.instance, "manage_asset", {}, invoke, paths=[PATH])
+    receipt = result["data"]["reference_graph"]["id"]
+    monkeypatch.setattr(entry.workspace, "ignore_current", lambda *args, **kwargs: False)
+
+    async def collect(**kwargs):
+        assert cleanup(entry.workspace, before=1e12)["automatic_receipts_removed"] == 0
+        raise RevisionConflict("collection interrupted")
+
+    monkeypatch.setattr(entry.engine, "reconcile", collect)
+    with pytest.raises(RevisionConflict, match="collection interrupted"):
+        await call(service, ctx, "await_mutation", id=receipt)
+    assert entry.workspace.mutations().read(receipt)["id"] == receipt

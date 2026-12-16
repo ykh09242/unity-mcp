@@ -209,7 +209,15 @@ async def tracked_mutation(
     finally:
         automatic_preparation.reset(batch)
         for release, identity in unpublished:
-            await drained_thread(release, identity)
+            try:
+                await drained_thread(release, identity)
+            except CredentialLeaseError:
+                raise
+            except (ValueError, OSError, RuntimeError, sqlite3.Error) as cleanup_error:
+                if diagnostic is not None:
+                    diagnostic.update(
+                        id=identity, scope=scope, cleanup_error=type(cleanup_error).__name__
+                    )
 
     async def finish(result):
         entry, _ = await service.resolve(ctx, "finish_mutation")

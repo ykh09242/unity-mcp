@@ -128,6 +128,21 @@ async def step(entry, receipts, identity):
     return await drained_thread(receipts.read, identity), None
 
 
+def wait_seconds(options):
+    wait = options.get("wait_seconds", 0)
+    if (
+        isinstance(wait, bool)
+        or not isinstance(wait, (int, float))
+        or not math.isfinite(wait)
+        or wait < 0
+    ):
+        raise InvalidGraphRequest(
+            "wait_seconds must be a nonnegative finite request wait; it never expires the receipt"
+        )
+
+    return wait
+
+
 async def execute(service, entry, editor, action, options, *, undelivered=None, automatic=False):
     receipts = await drained_thread(entry.workspace.mutations)
     if action == "list_mutations":
@@ -166,23 +181,11 @@ async def execute(service, entry, editor, action, options, *, undelivered=None, 
         else:
             data = await cancellable_thread(receipts.add, identity, rows, observed, token=token)
         return {"receipt": data}
-    if action == "mutation_diff":
-        await drained_thread(receipts.claim, identity)
     lock_key = "mutation:" + entry.workspace.store.scope.key + ":" + identity
     if action != "await_mutation":
         async with service._coordinate(lock_key):
             return await immediate(receipts, identity, action, options)
-    wait = options.get("wait_seconds", 0)
-    if (
-        isinstance(wait, bool)
-        or not isinstance(wait, (int, float))
-        or not math.isfinite(wait)
-        or wait < 0
-    ):
-        raise InvalidGraphRequest(
-            "wait_seconds must be a nonnegative finite request wait; it never expires the receipt"
-        )
-    await drained_thread(receipts.claim, identity)
+    wait = wait_seconds(options)
     service.start(entry, wake=True)
     deadline = time.monotonic() + wait
     owner = active_operation()

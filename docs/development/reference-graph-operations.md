@@ -71,8 +71,9 @@ version checks and source authorization apply after a server restart.
 
 ## Maintenance and retention
 
-**Clear eligible scratch** explicitly cleans completed query scratch older than
-one day and abandoned staging. Each click has a bounded row budget; a large
+**Clear eligible history** cleans completed query scratch and unclaimed automatic
+mutation receipts with a known tool response older than one day, plus abandoned
+staging. The response includes `automatic_receipts_removed`. Each click has a bounded row budget. A large
 completed traversal is removed over multiple calls. Repeat while the response's
 `more` value is true. MCP callers may choose `before` (Unix time) and a `limit` of
 1–1000 per batch. These are work-per-call bounds, not total workload limits.
@@ -87,7 +88,11 @@ Deleting retired live-edge backing advances a separate persisted reclamation
 generation. Direct `query` cursors can require an explicit restart even at the
 same semantic revision; see the [1024-character cursor contract](reference-graph-queries.md).
 
-Unfinished queries, active worker staging, retained snapshots, mutation receipts,
+Use `list_mutations` with optional `limit` (1–100) and `after` (the previous
+`next_after`) to inspect receipts. The list is ordered by ID and can change
+between calls. Waiting or requesting a diff claims an automatic receipt until
+explicit release, including across a restart. Open receipts, uncertain outcomes,
+claimed and explicit receipts, unfinished queries, active worker staging, retained snapshots,
 unreleased runtime captures, live graph evidence, rules, grants, policies and
 declarations are preserved.
 Memory caches are cleared only while their reconciler is idle. SQLite pages become

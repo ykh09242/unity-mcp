@@ -1352,12 +1352,17 @@ class ReferenceGraphService:
             if batch is not None and action == "begin_mutation":
                 batch.extend(undelivered)
             return result
-        except BaseException:
+        except BaseException as failure:
             # A failed first delivery leaves no ID with which the client can
             # release its scratch. Continuations remain replayable. drained_thread
             # joins the actual producer before this marker, including cancellation.
             for discard, identity in undelivered:
-                await drained_thread(discard, identity)
+                try:
+                    await drained_thread(discard, identity)
+                except Exception as cleanup_error:
+                    # In particular, never translate cancellation into a
+                    # retryable storage error at a native write boundary.
+                    failure.add_note(f"Graph cleanup failed: {type(cleanup_error).__name__}")
             raise
 
     async def _execute_owned(
@@ -1386,6 +1391,15 @@ class ReferenceGraphService:
             await drained_thread(workspace.require_restart_policy)
 
         consistency = options.get("consistency", "cached")
+        if action in {"await_mutation", "mutation_diff"}:
+            from services.reference_graph.mutation_service import wait_seconds
+
+            if action == "await_mutation":
+                wait_seconds(options)
+            if not isinstance(options["id"], str) or not options["id"]:
+                raise InvalidGraphRequest("A mutation receipt id is required")
+            receipts = await drained_thread(workspace.mutations)
+            await drained_thread(receipts.claim, options["id"])
         automatic = (
             action in {"begin_mutation", "add_mutation_targets"}
             and automatic_preparation.get() is not None
@@ -2068,6 +2082,8 @@ class ReferenceGraphService:
         # Internal authorization inputs are never part of tool output.
         for key in ("_search_evidence", "_search_proof", "_history_access", "_history_nodes"):
             data.pop(key, None)
+        if action == "status":
+            data["storage"] = await drained_thread(store._budget.usage)
         graph_status = {
             **status,
             **counts,

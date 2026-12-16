@@ -243,10 +243,10 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             storage = Text(maintenance, "Refresh to inspect storage and retained work.", "graph-storage");
             Text(
                     maintenance,
-                    "Clear completed query scratch older than one day and abandoned staging in small batches. Active work, saved evidence and authored settings are preserved."
+                    "Clear completed query scratch and unclaimed automatic receipts with known outcomes older than one day, plus abandoned staging. Active work, explicit or awaited receipts, snapshots and settings are preserved."
                 )
                 .AddToClassList("graph-muted");
-            AddButton(maintenance, "Clear eligible scratch", "graph-cleanup", () =>
+            AddButton(maintenance, "Clear eligible history", "graph-cleanup", () =>
                 Run("cleanup", new JObject { ["before"] = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds(), ["limit"] = 100 })
             );
             SourceFields();
@@ -808,7 +808,9 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                     message.text =
                         "Removed "
                         + data["completed_queries_removed"]
-                        + " completed queries and "
+                        + " completed queries, "
+                        + (data.Value<int?>("automatic_receipts_removed") ?? 0)
+                        + " automatic receipts and "
                         + data["abandoned_staging_removed"]
                         + " abandoned staging records. More: "
                         + data["more"]

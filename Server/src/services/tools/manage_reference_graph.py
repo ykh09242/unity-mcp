@@ -89,9 +89,9 @@ from services.registry import mcp_for_unity_tool
         "pages are not an atomic snapshot. import_config "
         "{kind,id?,config,expected_version,enabled?,reauthorize?} imports one item with destination"
         " CAS; sources require reauthorize=true and current operator access. cleanup {before:<Unix "
-        "timestamp>,limit?} removes completed query scratch older than before and abandoned staging"
-        " in batches; repeat while more. It preserves active jobs, snapshots, captures, receipts "
-        "and authored state, and clears memory caches only when idle. SQLite pages remain reusable."
+        "timestamp>,limit?} reclaims old completed queries, eligible automatic receipts and abandoned staging. "
+        "Repeat while more. Active jobs, explicit or claimed receipts, unknown outcomes, snapshots, captures "
+        "and authored state are preserved. Memory caches clear only when idle. SQLite pages remain reusable."
     ),
     annotations=ToolAnnotations(title="Reference Graph", destructiveHint=True, openWorldHint=True),
 )
