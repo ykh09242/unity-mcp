@@ -71,7 +71,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             new ConditionalWeakTable<PlayScenarioStep, StateValueDraft>();
 
         internal static void Render(VisualElement stepList, PlayScenarioDefinition draft, Action<Action> edit, Action<string, bool> setMessage) =>
-            Render(stepList, draft.Steps, "", edit, setMessage);
+            Render(stepList, draft.Steps, "", edit, setMessage, bindings: draft.ParameterBindings);
 
         internal static void Render(
             VisualElement stepList,
@@ -79,7 +79,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             string prefix,
             Action<Action> edit,
             Action<string, bool> setMessage,
-            int limit = PlayScenarioDefinition.MaximumSteps
+            int limit = PlayScenarioDefinition.MaximumSteps,
+            JArray bindings = null
         )
         {
             stepList.Clear();
@@ -94,16 +95,22 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 var number = new Label("Step " + (index + 1));
                 number.AddToClassList("scenario-step-number");
                 toolbar.Add(number);
-                var up = ActionButton("Up", "moveStepUp" + suffix, () => MoveStep(stepList, steps, prefix, position, -1, edit, setMessage, limit));
+                var up = ActionButton("Up", "moveStepUp" + suffix, () => MoveStep(stepList, steps, prefix, position, -1, edit, setMessage, limit, bindings));
                 up.SetEnabled(index > 0);
-                var down = ActionButton("Down", "moveStepDown" + suffix, () => MoveStep(stepList, steps, prefix, position, 1, edit, setMessage, limit));
+                var down = ActionButton("Down", "moveStepDown" + suffix, () =>
+                    MoveStep(stepList, steps, prefix, position, 1, edit, setMessage, limit, bindings)
+                );
                 down.SetEnabled(index < steps.Count - 1);
                 toolbar.Add(up);
                 toolbar.Add(down);
-                var duplicate = ActionButton("Copy", "duplicateStep" + suffix, () => DuplicateStep(stepList, steps, prefix, position, edit, setMessage, limit));
+                var duplicate = ActionButton("Copy", "duplicateStep" + suffix, () =>
+                    DuplicateStep(stepList, steps, prefix, position, edit, setMessage, limit, bindings)
+                );
                 duplicate.SetEnabled(steps.Count < limit);
                 toolbar.Add(duplicate);
-                toolbar.Add(ActionButton("Remove", "deleteStep" + suffix, () => DeleteStep(stepList, steps, prefix, position, edit, setMessage, limit)));
+                toolbar.Add(
+                    ActionButton("Remove", "deleteStep" + suffix, () => DeleteStep(stepList, steps, prefix, position, edit, setMessage, limit, bindings))
+                );
                 card.Add(toolbar);
                 var stepName = new TextField("Step name") { name = "stepName" + suffix, value = step.Name };
                 stepName.tooltip = "A short description of this step. This does not rename the saved scenario.";
@@ -115,7 +122,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 {
                     StateValueDrafts.Remove(step);
                     edit(() => steps[position] = ConvertAction(step, evt.newValue));
-                    Render(stepList, steps, prefix, edit, setMessage, limit);
+                    Render(stepList, steps, prefix, edit, setMessage, limit, bindings);
                 });
                 card.Add(action);
                 if (step.Action == "input")
@@ -381,6 +388,11 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             var id = new TextField("State ID") { name = "stepStateId" + index, value = step.StateId ?? "" };
             id.RegisterValueChangedCallback(evt => edit(() => step.StateId = evt.newValue));
             card.Add(id);
+            if (step.StateCompare != null)
+            {
+                card.Add(new Label("Comparison: " + JObject.FromObject(step.StateCompare).ToString(Formatting.None)) { name = "stepStateComparison" + index });
+                return;
+            }
             var raw = StateValueDrafts.GetValue(step, value =>
             {
                 JToken expected = value.StateEquals;
@@ -734,13 +746,19 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             var value = new TextField("Expected value")
             {
                 name = "stepPropertyValue" + index,
-                value = expected?.ToString() ?? "",
+                value = expected is JValue scalar ? Convert.ToString(scalar.Value, CultureInfo.InvariantCulture) : "",
                 isDelayed = true,
             };
             var error = new Label { name = "stepPropertyError" + index };
             error.AddToClassList("scenario-error");
+            var comparison = step.Property?.Compare;
             Action update = () =>
             {
+                if (comparison != null)
+                {
+                    edit(() => step.Property = property.value ? new PlayScenarioPropertyCondition { Path = path.value, Compare = comparison } : null);
+                    return;
+                }
                 JToken token = null;
                 bool valid = true;
                 if (type.value == "Boolean")
@@ -788,8 +806,15 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             type.RegisterValueChangedCallback(_ => update());
             value.RegisterValueChangedCallback(_ => update());
             fields.Add(path);
-            fields.Add(type);
-            fields.Add(value);
+            if (step.Property?.Compare != null)
+            {
+                fields.Add(new Label("Comparison: " + JObject.FromObject(step.Property.Compare).ToString(Formatting.None)) { name = "stepComparison" + index });
+            }
+            else
+            {
+                fields.Add(type);
+                fields.Add(value);
+            }
             fields.Add(error);
             fields.SetEnabled(property.value);
             conditions.Add(property);
@@ -799,6 +824,46 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             card.Add(conditions);
         }
 
+        private static IEnumerable<(JObject Binding, int Index, string Suffix)> BoundSteps(JArray bindings, string prefix)
+        {
+            if (bindings == null)
+                yield break;
+            string section = prefix.Length == 0 ? "steps" : prefix + "_steps";
+            foreach (var binding in bindings.OfType<JObject>())
+            {
+                string[] parts = ((string)binding["path"] ?? "").Split(new[] { '/' }, 4);
+                if (parts.Length == 4 && parts[1] == section && int.TryParse(parts[2], out int position))
+                    yield return (binding, position, parts[3]);
+            }
+        }
+
+        internal static void RemapBindings(JArray bindings, string prefix, int index, int? destination, bool duplicate)
+        {
+            string root = prefix.Length == 0 ? "/steps/" : "/" + prefix + "_steps/";
+            foreach (var item in BoundSteps(bindings, prefix).ToArray())
+            {
+                int next = item.Index;
+                if (duplicate && next == index)
+                {
+                    var copy = (JObject)item.Binding.DeepClone();
+                    copy["path"] = root + (index + 1) + "/" + item.Suffix;
+                    bindings.Add(copy);
+                    continue;
+                }
+                if (!destination.HasValue)
+                {
+                    if (next > index)
+                        next += duplicate ? 1 : -1;
+                }
+                else if (next == index)
+                    next = destination.Value;
+                else if (next == destination.Value)
+                    next = index;
+                if (next != item.Index)
+                    item.Binding["path"] = root + next + "/" + item.Suffix;
+            }
+        }
+
         private static void DuplicateStep(
             VisualElement stepList,
             List<PlayScenarioStep> steps,
@@ -806,14 +871,24 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             int index,
             Action<Action> edit,
             Action<string, bool> setMessage,
-            int limit
+            int limit,
+            JArray bindings
         )
         {
             if (steps.Count >= limit)
                 return;
             var copy = JObject.FromObject(steps[index], JsonSerializer.Create()).ToObject<PlayScenarioStep>(JsonSerializer.Create());
-            edit(() => steps.Insert(index + 1, copy));
-            Render(stepList, steps, prefix, edit, setMessage, limit);
+            if ((bindings?.Count ?? 0) + BoundSteps(bindings, prefix).Count(item => item.Index == index) > 256)
+            {
+                setMessage("Copy would exceed the limit of 256 parameter bindings.", true);
+                return;
+            }
+            edit(() =>
+            {
+                RemapBindings(bindings, prefix, index, null, true);
+                steps.Insert(index + 1, copy);
+            });
+            Render(stepList, steps, prefix, edit, setMessage, limit, bindings);
         }
 
         private static void DeleteStep(
@@ -823,11 +898,21 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             int index,
             Action<Action> edit,
             Action<string, bool> setMessage,
-            int limit
+            int limit,
+            JArray bindings
         )
         {
-            edit(() => steps.RemoveAt(index));
-            Render(stepList, steps, prefix, edit, setMessage, limit);
+            if (BoundSteps(bindings, prefix).Any(item => item.Index == index))
+            {
+                setMessage("Remove this step's parameter bindings before deleting it.", true);
+                return;
+            }
+            edit(() =>
+            {
+                RemapBindings(bindings, prefix, index, null, false);
+                steps.RemoveAt(index);
+            });
+            Render(stepList, steps, prefix, edit, setMessage, limit, bindings);
         }
 
         private static void MoveStep(
@@ -838,7 +923,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             int offset,
             Action<Action> edit,
             Action<string, bool> setMessage,
-            int limit
+            int limit,
+            JArray bindings
         )
         {
             int destination = index + offset;
@@ -846,11 +932,12 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 return;
             edit(() =>
             {
+                RemapBindings(bindings, prefix, index, destination, false);
                 var step = steps[index];
                 steps.RemoveAt(index);
                 steps.Insert(destination, step);
             });
-            Render(stepList, steps, prefix, edit, setMessage, limit);
+            Render(stepList, steps, prefix, edit, setMessage, limit, bindings);
         }
 
         private static VisualElement Row()

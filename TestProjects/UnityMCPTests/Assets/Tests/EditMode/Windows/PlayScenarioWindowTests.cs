@@ -557,6 +557,112 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [Test]
+        public void DraftSaveRefusesAConcurrentCreateAndChangedDelete()
+        {
+            var created = Definition();
+            var stale = Definition();
+            created.Steps[1].Name = "owner";
+            var version = store.SaveDraft(created, null);
+            Assert.Throws<IOException>(() => store.SaveDraft(stale, null));
+            Assert.AreEqual("owner", store.Get("saved-flow").Steps[1].Name);
+            store.Save(stale);
+            Assert.Throws<IOException>(() => store.DeleteDraft("saved-flow", version));
+        }
+
+        [Test, SetCulture("de-DE")]
+        public void PropertyComparisonSurvivesAToggleAndPathEdit()
+        {
+            var definition = Definition();
+            var step = definition.Steps[3];
+            step.Count = 1;
+            step.Component = "UnityEngine.Transform";
+            step.Property = new PlayScenarioPropertyCondition
+            {
+                Path = "m_LocalPosition.x",
+                Compare = PlayScenarioNumericCondition.Parse(new JObject { ["operator"] = "gte", ["value"] = 16.7 }),
+            };
+            store.Save(definition);
+            Click("refreshScenarios");
+            Click("savedScenario_saved-flow");
+            Field<Toggle>("stepPropertyEnabled3").value = false;
+            Field<Toggle>("stepPropertyEnabled3").value = true;
+            Field<TextField>("stepPropertyPath3").value = "m_LocalPosition.y";
+            Click("saveScenario");
+            var updated = store.Get("saved-flow").Steps[3].Property;
+            Assert.AreEqual("m_LocalPosition.y", updated.Path);
+            Assert.IsTrue(JToken.DeepEquals(JObject.FromObject(step.Property.Compare), JObject.FromObject(updated.Compare)));
+        }
+
+        [Test]
+        public void EditorProjectionReusesUnchangedRowsAndMatchesFullStatus()
+        {
+            var state = new PlayScenarioRun { JobId = "test", Status = "running" };
+            for (int i = 0; i < PlayScenarioDefinition.MaximumStepResults; i++)
+                state.Steps.Add(new PlayScenarioStepResult { StepIndex = i % 128, Name = "step" + i });
+            var projection = new PlayScenarioEditorSnapshot.Projection();
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var before = PlayScenarioEditorSnapshot.FromState(state);
+            double fullMs = timer.Elapsed.TotalMilliseconds;
+            var data = projection.Update(state, PlayScenarioEditorSnapshot.Header(state));
+            Assert.IsTrue(JToken.DeepEquals(before, data));
+            var first = data["steps"][0];
+            timer.Restart();
+            var same = projection.Update(state, PlayScenarioEditorSnapshot.Header(state));
+            double repeatMs = timer.Elapsed.TotalMilliseconds;
+            TestContext.WriteLine($"Projection full {fullMs:F2} ms, unchanged {repeatMs:F2} ms");
+            Assert.AreSame(data, same);
+            Assert.IsFalse(projection.Changed);
+            state.Steps[10].QueryCounts.TargetSearches++;
+            state.Steps[22].Detail = "changed";
+            state.Steps.RemoveAt(state.Steps.Count - 1);
+            projection.Update(state, PlayScenarioEditorSnapshot.Header(state));
+            Assert.IsTrue(projection.Changed);
+            Assert.AreSame(first, data["steps"][0]);
+            Assert.IsTrue(JToken.DeepEquals(PlayScenarioEditorSnapshot.FromState(state), data));
+        }
+
+        [TestCase("", "steps")]
+        [TestCase("setup", "setup_steps")]
+        [TestCase("cleanup", "cleanup_steps")]
+        public void BindingsFollowTheirStep(string prefix, string segment)
+        {
+            string root = "/" + segment + "/";
+            var bindings = new JArray(new JObject { ["path"] = root + "1/property/compare/min" }, new JObject { ["path"] = root + "2/count" });
+            PlayScenarioStepEditor.RemapBindings(bindings, prefix, 1, 2, false);
+            Assert.AreEqual(root + "2/property/compare/min", (string)bindings[0]["path"]);
+            Assert.AreEqual(root + "1/count", (string)bindings[1]["path"]);
+            PlayScenarioStepEditor.RemapBindings(bindings, prefix, 1, null, true);
+            Assert.AreEqual(root + "3/property/compare/min", (string)bindings[0]["path"]);
+            Assert.AreEqual(root + "2/count", (string)bindings[2]["path"]);
+            PlayScenarioStepEditor.RemapBindings(bindings, prefix, 0, null, false);
+            Assert.AreEqual(root + "1/count", (string)bindings[2]["path"]);
+        }
+
+        [Test]
+        public void StaleWindowCannotSilentlyOverwriteAToolSave()
+        {
+            var saved = Definition();
+            store.Save(saved);
+            Click("refreshScenarios");
+            Click("savedScenario_saved-flow");
+            saved.Steps[1].Name = "updated by tool";
+            store.Save(saved);
+            Click("saveScenario");
+            Assert.AreEqual("updated by tool", store.Get("saved-flow").Steps[1].Name);
+            Click("refreshScenarios");
+            Assert.AreEqual("updated by tool", Field<TextField>("stepName1").value);
+            Field<TextField>("stepName1").value = "draft";
+            saved.Steps[1].Name = "changed again";
+            store.Save(saved);
+            Click("saveScenario");
+            Assert.IsTrue(window.hasUnsavedChanges);
+            Assert.AreEqual("changed again", store.Get("saved-flow").Steps[1].Name);
+            window.ShowDialog = (_, __, ___, ____, _____) => 2;
+            Click("saveScenario");
+            Assert.AreEqual("draft", store.Get("saved-flow").Steps[1].Name);
+        }
+
+        [Test]
         public void ButtonsRefreshSaveEditAndDeleteOnlyTheInjectedStore()
         {
             store.Save(Definition());

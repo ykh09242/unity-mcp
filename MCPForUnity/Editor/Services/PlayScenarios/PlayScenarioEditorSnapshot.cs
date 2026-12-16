@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 
@@ -36,7 +37,91 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         };
         private static readonly string[] StepFields = { "stage", "iteration", "step_index", "name", "status", "detail", "query_counts" };
 
-        internal static JObject FromState(PlayScenarioRun value) =>
+        internal static JObject FromState(PlayScenarioRun value)
+        {
+            var result = Header(value);
+            result["steps"] = new JArray(value.Steps.Select(Row));
+            return result;
+        }
+
+        private static JObject Row(PlayScenarioStepResult step) =>
+            JObject.FromObject(
+                new
+                {
+                    stage = step.Stage,
+                    iteration = step.Iteration,
+                    step_index = step.StepIndex,
+                    name = step.Name,
+                    status = step.Status,
+                    detail = step.Detail,
+                    query_counts = step.QueryCounts,
+                }
+            );
+
+        // Owned by a single window. Only the detached view may be updated in place.
+        internal sealed class Projection
+        {
+            private readonly List<(string, int, int, string, string, string, long, long)> rows = new();
+            private JObject header;
+            internal bool Changed { get; private set; }
+            internal JObject Data { get; private set; }
+
+            internal JObject Update(PlayScenarioRun state, JObject next)
+            {
+                var steps = Data?["steps"] as JArray;
+                bool reset = steps == null || (string)next["job_id"] != (string)header["job_id"];
+                Changed = reset || !JToken.DeepEquals(header, next);
+                if (reset)
+                {
+                    rows.Clear();
+                    steps = new JArray();
+                    Data = new JObject { ["steps"] = steps };
+                }
+                if (Changed)
+                {
+                    header = next;
+                    foreach (var field in next.Properties())
+                        Data[field.Name] = field.Value.DeepClone();
+                }
+                for (int i = 0; i < state.Steps.Count; i++)
+                {
+                    var step = state.Steps[i];
+                    var key = (
+                        step.Stage,
+                        step.Iteration,
+                        step.StepIndex,
+                        step.Name,
+                        step.Status,
+                        step.Detail,
+                        step.QueryCounts.TargetSearches,
+                        step.QueryCounts.HierarchyVisits
+                    );
+                    if (i < rows.Count && rows[i] == key)
+                        continue;
+                    Changed = true;
+                    var row = Row(step);
+                    if (i == rows.Count)
+                    {
+                        rows.Add(key);
+                        steps.Add(row);
+                    }
+                    else
+                    {
+                        rows[i] = key;
+                        steps[i] = row;
+                    }
+                }
+                while (rows.Count > state.Steps.Count)
+                {
+                    Changed = true;
+                    rows.RemoveAt(rows.Count - 1);
+                    steps.RemoveAt(steps.Count - 1);
+                }
+                return Data;
+            }
+        }
+
+        internal static JObject Header(PlayScenarioRun value) =>
             JObject.FromObject(
                 new
                 {
@@ -61,16 +146,6 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     failure_diagnostics = value.FailureDiagnostics,
                     logs = value.Logs,
                     dropped_log_count = value.DroppedLogCount,
-                    steps = value.Steps.Select(step => new
-                    {
-                        stage = step.Stage,
-                        iteration = step.Iteration,
-                        step_index = step.StepIndex,
-                        name = step.Name,
-                        status = step.Status,
-                        detail = step.Detail,
-                        query_counts = step.QueryCounts,
-                    }),
                     scenario = new { diagnostics = new { screenshot_on_failure = value.Scenario?.Diagnostics?.ScreenshotOnFailure ?? false } },
                 }
             );

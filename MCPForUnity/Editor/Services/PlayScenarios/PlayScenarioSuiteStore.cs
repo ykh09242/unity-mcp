@@ -47,7 +47,38 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             history = new PlayScenarioReportHistory(root, Reports);
         }
 
-        public void Save(PlayScenarioSuiteDefinition definition)
+        internal string Version(string name)
+        {
+            lock (Gate)
+                return PlayScenarioStore.FileVersion(DefinitionPath(name), DefinitionLimit);
+        }
+
+        internal PlayScenarioSuiteDefinition OpenDraft(string name, out string version)
+        {
+            lock (Gate)
+            {
+                version = Version(name);
+                var result = Get(name);
+                if (version != Version(name))
+                    throw new IOException("Definition changed while loading. Reload it.");
+                return result;
+            }
+        }
+
+        internal string SaveDraft(PlayScenarioSuiteDefinition definition, string expected)
+        {
+            lock (Gate)
+            {
+                if (Version(definition.Name) != expected)
+                    throw new IOException("Definition changed again. Reload before saving.");
+                SaveCore(definition, expected == null);
+                return Version(definition.Name);
+            }
+        }
+
+        public void Save(PlayScenarioSuiteDefinition definition) => SaveCore(definition, false);
+
+        private void SaveCore(PlayScenarioSuiteDefinition definition, bool createOnly)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -59,7 +90,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 string[] saved = Files(Definitions, MaximumDefinitions);
                 if (!File.Exists(path) && saved.Length >= MaximumDefinitions)
                     throw new InvalidOperationException("At most 256 suites may be saved.");
-                Write(path, bytes);
+                Write(path, bytes, createOnly);
             }
         }
 
@@ -83,6 +114,16 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     PlayScenarioDefinition.ValidateName(name);
                 names.Sort(StringComparer.Ordinal);
                 return names.AsReadOnly();
+            }
+        }
+
+        internal bool DeleteDraft(string name, string expected)
+        {
+            lock (Gate)
+            {
+                if (expected == null || Version(name) != expected)
+                    throw new IOException("Suite changed. Reload before deleting.");
+                return Delete(name);
             }
         }
 

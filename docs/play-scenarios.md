@@ -527,8 +527,8 @@ Save this illustrative definition as `smoke-suite.json` after saving its referen
 
 A suite selects the union of explicit names (in authored order) and matching tags (OR matching, then
 ordinal name order), deduplicates it, and freezes the resolved definitions before execution. At most
-16 scenarios can be selected; an empty selection fails before Play starts. `stop` skips remaining
-scenarios after the first unsuccessful child; `continue` proceeds but preserves the suite failure.
+64 scenarios can be selected. An empty selection fails before Play starts. `stop` skips remaining
+scenarios after the first unsuccessful child. `continue` proceeds and preserves the suite failure.
 Definitions are not re-read between children. Suite execution reserves the runner until the active
 child's cleanup and report finalization finish.
 

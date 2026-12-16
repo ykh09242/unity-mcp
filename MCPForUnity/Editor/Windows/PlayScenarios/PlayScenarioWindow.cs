@@ -65,6 +65,15 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         private string savedName;
 
         [SerializeField]
+        private string savedVersion;
+
+        [SerializeField]
+        private string loadedSuite;
+
+        [SerializeField]
+        private string suiteVersion;
+
+        [SerializeField]
         private bool dirty;
 
         [SerializeField]
@@ -77,6 +86,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         private int runTimeoutSeconds = 300;
         private PlayScenarioDefinition draft;
         private PlayScenarioRun report;
+        private readonly PlayScenarioEditorSnapshot.Projection projection = new();
         private JObject reportSnapshot;
         private bool draftValid;
         private PlayScenarioStore injectedStore;
@@ -795,8 +805,24 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         private void RenderSteps()
         {
             PlayScenarioStepEditor.Render(stepList, draft, Edit, SetMessage);
-            PlayScenarioStepEditor.Render(setupList, draft.SetupSteps, "setup", Edit, SetMessage, PlayScenarioDefinition.MaximumAuxiliarySteps);
-            PlayScenarioStepEditor.Render(cleanupList, draft.CleanupSteps, "cleanup", Edit, SetMessage, PlayScenarioDefinition.MaximumAuxiliarySteps);
+            PlayScenarioStepEditor.Render(
+                setupList,
+                draft.SetupSteps,
+                "setup",
+                Edit,
+                SetMessage,
+                PlayScenarioDefinition.MaximumAuxiliarySteps,
+                draft.ParameterBindings
+            );
+            PlayScenarioStepEditor.Render(
+                cleanupList,
+                draft.CleanupSteps,
+                "cleanup",
+                Edit,
+                SetMessage,
+                PlayScenarioDefinition.MaximumAuxiliarySteps,
+                draft.ParameterBindings
+            );
         }
 
         private bool ValidateDraft(out PlayScenarioDefinition validated)
@@ -955,6 +981,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             try
             {
                 scenarioList.Clear();
+                if (!dirty && !string.IsNullOrEmpty(savedName) && Store.Version(savedName) is string current && current != savedVersion)
+                    ReloadScenario(savedName);
                 var names = Store.List();
                 if (names.Count == 0)
                 {
@@ -1004,16 +1032,11 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
 
         private void LoadScenario(string name)
         {
-            if (name == savedName || !CanNavigate())
+            if (!CanNavigate())
                 return;
             try
             {
-                draft = Store.Get(name);
-                savedName = name;
-                dirty = false;
-                PersistDraft();
-                ResetHistory();
-                RenderDraft();
+                ReloadScenario(name);
                 RefreshSavedList();
                 SelectScenarioPane("edit");
                 SetMessage("Loaded " + name + ".", false);
@@ -1021,6 +1044,34 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             catch (Exception exception)
             {
                 SetMessage(exception.Message, true);
+            }
+        }
+
+        private void ReloadScenario(string name)
+        {
+            draft = Store.OpenDraft(name, out string version);
+            savedName = name;
+            savedVersion = version;
+            dirty = false;
+            PersistDraft();
+            ResetHistory();
+            RenderDraft();
+        }
+
+        private bool ReadyToRun()
+        {
+            if (dirty || string.IsNullOrEmpty(savedName))
+                return TrySave();
+            try
+            {
+                if (Store.Version(savedName) != savedVersion)
+                    ReloadScenario(savedName);
+                return ValidateDraft(out _);
+            }
+            catch (Exception ex)
+            {
+                SetMessage(ex.Message, true);
+                return false;
             }
         }
 
@@ -1044,7 +1095,19 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             draftValid = true;
             if (string.IsNullOrEmpty(savedName) && Store.List().Contains(validated.Name))
                 throw new InvalidOperationException("This name already exists. Open that scenario to edit it, or choose a new name.");
-            Store.Save(validated);
+            string expected = string.IsNullOrEmpty(savedName) ? null : Store.Version(validated.Name);
+            if (!string.IsNullOrEmpty(savedName) && expected != savedVersion)
+            {
+                int decision = Dialog("Scenario changed on disk", "Reload the saved version or replace it with this draft?", "Reload", "Cancel", "Overwrite");
+                if (decision == 0)
+                {
+                    ReloadScenario(savedName);
+                    return;
+                }
+                if (decision != 2)
+                    throw new InvalidOperationException("Save cancelled. Draft preserved.");
+            }
+            savedVersion = Store.SaveDraft(validated, expected);
             bool firstSave = string.IsNullOrEmpty(savedName);
             draft = validated;
             savedName = validated.Name;
@@ -1072,7 +1135,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         {
             try
             {
-                draft = string.IsNullOrEmpty(savedName) ? Template() : Store.Get(savedName);
+                draft = string.IsNullOrEmpty(savedName) ? Template() : Store.OpenDraft(savedName, out savedVersion);
             }
             catch (FileNotFoundException)
             {
@@ -1097,7 +1160,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 PlayScenarioDefinition.ValidateName(copy.Name);
                 if (Store.List().Contains(copy.Name))
                     throw new InvalidOperationException("Copy name already exists. Choose a new name.");
-                Store.Save(copy);
+                savedVersion = Store.SaveDraft(copy, null);
                 draft = copy;
                 savedName = copy.Name;
                 dirty = false;
@@ -1131,7 +1194,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 return;
             try
             {
-                Store.Delete(deleting);
+                Store.DeleteDraft(deleting, savedVersion);
                 savedName = null;
                 draft = Template();
                 dirty = false;
@@ -1175,7 +1238,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 SetMessage("Repeat count must be 1–100 and run timeout 1–86400 seconds.", true);
                 return;
             }
-            if (!TrySave())
+            if (!ReadyToRun())
             {
                 SelectScenarioPane("edit");
                 return;
@@ -1276,7 +1339,53 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             }
         }
 
-        private object CallSuite(JObject request) => HandleSuite != null ? HandleSuite(request) : PlayScenarioSuiteService.Handle(request);
+        private object CallSuite(JObject request)
+        {
+            if (HandleSuite != null)
+                return HandleSuite(request);
+            string action = (string)request["action"];
+            if (action == "suite_delete")
+            {
+                string deleting = (string)request["name"];
+                if (deleting != loadedSuite)
+                    return new ErrorResponse("Load the saved suite before deleting it.");
+                bool removed = Store.Suites.DeleteDraft(deleting, suiteVersion);
+                loadedSuite = null;
+                suiteVersion = null;
+                return new SuccessResponse("Suite deletion processed.", new { deleted = removed });
+            }
+            if (action == "suite_get" || action == "suite_save")
+            {
+                var store = Store.Suites;
+                if (action == "suite_get")
+                {
+                    var loaded = store.OpenDraft((string)request["name"], out string version);
+                    loadedSuite = loaded.Name;
+                    suiteVersion = version;
+                    return new SuccessResponse("Suite definition.", loaded);
+                }
+                var definition = PlayScenarioSuiteDefinition.Parse((JObject)request["suite"]);
+                string current = store.Version(definition.Name);
+                if (definition.Name == loadedSuite ? current != suiteVersion : current != null)
+                {
+                    int decision = Dialog(
+                        "Suite already exists or changed",
+                        "Reload the saved suite or replace it with this draft?",
+                        "Reload",
+                        "Cancel",
+                        "Overwrite"
+                    );
+                    if (decision == 0)
+                        return CallSuite(new JObject { ["action"] = "suite_get", ["name"] = definition.Name });
+                    if (decision != 2)
+                        return new ErrorResponse("Save cancelled. Suite draft preserved.");
+                }
+                suiteVersion = store.SaveDraft(definition, current);
+                loadedSuite = definition.Name;
+                return new SuccessResponse("Suite saved.", definition);
+            }
+            return PlayScenarioSuiteService.Handle(request);
+        }
 
         private void PersistSuiteDraft(string json, bool saved)
         {
@@ -1409,7 +1518,14 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             JObject data = success.Data is PlayScenarioEditorSnapshot snapshot
                 ? snapshot.Data
                 : PlayScenarioEditorSnapshot.FromSnapshot(success.Data as JObject ?? Json(success.Data));
-            bool changed = report == null || !JToken.DeepEquals(reportSnapshot, data);
+            bool changed =
+                report == null
+                || reportView == null
+                || (
+                    ReferenceEquals(projection.Data, data)
+                        ? projection.Changed || !ReferenceEquals(reportSnapshot, data)
+                        : !JToken.DeepEquals(reportSnapshot, data)
+                );
             if (changed)
             {
                 // The view reads the detached projection directly. Only the small run identity
@@ -1475,7 +1591,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                             : CallSuite(new JObject { ["action"] = "suite_status", ["suite_id"] = jobId })
                     );
                 else
-                    AcceptReport(ReadStatus != null ? ReadStatus(jobId) : PlayScenarioService.EditorStatus(jobId));
+                    AcceptReport(ReadStatus != null ? ReadStatus(jobId) : PlayScenarioService.ProjectEditorStatus(jobId, projection));
             }
             catch (Exception exception)
             {

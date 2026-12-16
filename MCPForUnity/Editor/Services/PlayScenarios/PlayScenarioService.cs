@@ -412,12 +412,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return new SuccessResponse("Scenario job status.", Snapshot(state));
         }
 
-        internal static object EditorStatus(string jobId)
+        internal static object EditorStatus(string jobId) => ProjectEditorStatus(jobId, null);
+
+        internal static object ProjectEditorStatus(string jobId, PlayScenarioEditorSnapshot.Projection projection)
         {
             PlayScenarioRun state = Find(jobId);
             return state == null
                 ? new ErrorResponse("play_scenario_job_not_found")
-                : new SuccessResponse("Scenario job status.", new PlayScenarioEditorSnapshot(SnapshotCore(state, true)));
+                : new SuccessResponse("Scenario job status.", new PlayScenarioEditorSnapshot(SnapshotCore(state, true, projection)));
         }
 
         public static object Cancel(string jobId)
@@ -459,11 +461,14 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         private static JObject Snapshot(PlayScenarioRun state) => SnapshotCore(state, false);
 
-        private static JObject SnapshotCore(PlayScenarioRun state, bool forEditor)
+        private static JObject SnapshotCore(PlayScenarioRun state, bool forEditor, PlayScenarioEditorSnapshot.Projection projection = null)
         {
             if (ReferenceEquals(state, _engine?.State))
                 _logs?.DrainTo(state);
-            var snapshot = forEditor ? PlayScenarioEditorSnapshot.FromState(state) : JObject.FromObject(state, JsonSerializer.Create());
+            var snapshot =
+                projection != null ? PlayScenarioEditorSnapshot.Header(state)
+                : forEditor ? PlayScenarioEditorSnapshot.FromState(state)
+                : JObject.FromObject(state, JsonSerializer.Create());
             if (ReferenceEquals(state, _engine?.State) && _restoreReportError != null)
             {
                 snapshot["phase"] = "recovering_report";
@@ -480,7 +485,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 snapshot["phase"] = "finalizing";
                 snapshot["runner_resources_released"] = false;
             }
-            return snapshot;
+            return projection?.Update(state, snapshot) ?? snapshot;
         }
 
         private static void RequestPlay()

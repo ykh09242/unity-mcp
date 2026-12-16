@@ -51,7 +51,70 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             history = new PlayScenarioReportHistory(root, Reports);
         }
 
-        public void Save(PlayScenarioDefinition definition)
+        internal string Version(string name)
+        {
+            lock (gate)
+                return PlayScenarioStore.FileVersion(DefinitionPath(name), DefinitionLimit);
+        }
+
+        internal PlayScenarioDefinition OpenDraft(string name, out string version)
+        {
+            lock (gate)
+            {
+                version = Version(name);
+                var result = Get(name);
+                if (version != Version(name))
+                    throw new IOException("Definition changed while loading. Reload it.");
+                return result;
+            }
+        }
+
+        internal string SaveDraft(PlayScenarioDefinition definition, string expected)
+        {
+            lock (gate)
+            {
+                if (Version(definition.Name) != expected)
+                    throw new IOException("Definition changed again. Reload before saving.");
+                SaveCore(definition, expected == null);
+                return Version(definition.Name);
+            }
+        }
+
+        internal PlayScenarioSuiteStore Suites => new PlayScenarioSuiteStore(root);
+
+        internal static string FileVersion(string path, int maximum)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length > maximum)
+                    throw new InvalidDataException("Definition exceeds its byte limit.");
+                using var sha = System.Security.Cryptography.SHA256.Create();
+                return Convert.ToBase64String(sha.ComputeHash(stream));
+            }
+            catch (FileNotFoundException)
+            {
+                return null;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return null;
+            }
+        }
+
+        internal bool DeleteDraft(string name, string expected)
+        {
+            lock (gate)
+            {
+                if (Version(name) != expected)
+                    throw new IOException("Definition changed. Reload before deleting.");
+                return Delete(name);
+            }
+        }
+
+        public void Save(PlayScenarioDefinition definition) => SaveCore(definition, false);
+
+        private void SaveCore(PlayScenarioDefinition definition, bool createOnly)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -63,7 +126,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 string[] files = Files(Definitions, MaximumDefinitions);
                 if (!File.Exists(path) && files.Length >= MaximumDefinitions)
                     throw new InvalidOperationException("At most 1000 scenarios may be saved.");
-                AtomicWrite(path, bytes);
+                AtomicWrite(path, bytes, createOnly);
             }
         }
 
