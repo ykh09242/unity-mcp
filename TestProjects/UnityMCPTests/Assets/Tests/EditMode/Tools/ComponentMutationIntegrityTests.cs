@@ -103,16 +103,33 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
-        private JObject Request(string action) =>
-            new JObject
+        private JObject Request(string action)
+        {
+            var request = new JObject
             {
                 ["action"] = action,
                 ["target"] = target.GetInstanceIDCompat(),
                 ["searchMethod"] = "by_id",
                 ["componentType"] = "BoxCollider",
-                ["property"] = "isTrigger",
-                ["value"] = false,
             };
+            if (action == "set_property")
+            {
+                request["property"] = "isTrigger";
+                request["value"] = false;
+            }
+            return request;
+        }
+
+        [TestCase("add")]
+        [TestCase("remove")]
+        public void UnrelatedFieldsAreRefusedBeforeMutation(string action)
+        {
+            var request = Request(action);
+            request["property"] = "isTrigger";
+            request["value"] = false;
+            StringAssert.Contains("does not apply", Call(request).Value<string>("error"));
+            Unchanged();
+        }
 
         private static JObject Call(JObject request) => JObject.FromObject(ManageComponents.HandleCommand(request));
 
@@ -208,7 +225,7 @@ namespace MCPForUnityTests.Editor.Tools
                 JObject response = Call(request);
 
                 Assert.IsFalse(response.Value<bool>("success"), response.ToString());
-                StringAssert.Contains("Cannot remove Transform", response.Value<string>("error"));
+                StringAssert.Contains(indexKind == "camel_null" ? "invalid_selection" : "Cannot remove Transform", response.Value<string>("error"));
                 CollectionAssert.AreEqual(before, protectedTarget.GetComponents<Component>());
                 Assert.IsTrue(transform == protectedTarget.transform, "The protected native Transform must remain selected.");
                 Assert.IsTrue(ordinary.isTrigger);
@@ -393,7 +410,7 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase("set_property")]
         [TestCase("remove")]
-        public void SnakeIndexValidationAndCamelNullPrecedence_ArePreserved(string action)
+        public void ConflictingIndicesAreRefusedAndNullAloneUsesDefault(string action)
         {
             JObject request = Request(action);
             request["component_index"] = "bad";
@@ -401,6 +418,9 @@ namespace MCPForUnityTests.Editor.Tools
             Unchanged();
             request["componentIndex"] = JValue.CreateNull();
             request["component_index"] = 1;
+            StringAssert.Contains("invalid_selection", Call(request).Value<string>("error"));
+            Unchanged();
+            request.Remove("component_index");
             Success(Call(request));
             if (action == "remove")
                 CollectionAssert.AreEqual(new[] { second }, target.GetComponents<BoxCollider>());
