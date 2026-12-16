@@ -30,6 +30,26 @@ namespace MCPForUnity.Editor.Tools.GameObjects
         // Editor-main-thread requests only. Domain reload invalidates all outstanding tokens.
         private static readonly Dictionary<string, Plan> previews = new Dictionary<string, Plan>();
 
+        private static double nextCleanup;
+
+        private static void Expire()
+        {
+            double now = EditorApplication.timeSinceStartup;
+            if (now < nextCleanup)
+                return;
+            nextCleanup = double.PositiveInfinity;
+            foreach (var preview in previews.ToArray())
+            {
+                double expires = preview.Value.Created + LifetimeSeconds;
+                if (expires <= now)
+                    previews.Remove(preview.Key);
+                else
+                    nextCleanup = Math.Min(nextCleanup, expires);
+            }
+            if (previews.Count == 0)
+                EditorApplication.update -= Expire;
+        }
+
         internal static object Handle(JObject parameters)
         {
             try
@@ -86,8 +106,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 ["axis"] = axis,
             }.ToString(Formatting.None);
             double now = EditorApplication.timeSinceStartup;
-            foreach (string expired in previews.Where(entry => now - entry.Value.Created >= LifetimeSeconds).Select(entry => entry.Key).ToArray())
-                previews.Remove(expired);
+            Expire();
 
             if (preview)
             {
@@ -112,6 +131,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 if (previews.Count >= MaximumPreviews)
                     previews.Remove(previews.OrderBy(entry => entry.Value.Created).First().Key);
                 string token = Guid.NewGuid().ToString("N");
+                if (previews.Count == 0)
+                    EditorApplication.update += Expire;
+                nextCleanup = Math.Min(nextCleanup, now + LifetimeSeconds);
                 previews.Add(token, plan);
                 return new SuccessResponse(
                     "Placement preview only; no scene objects changed.",
@@ -139,6 +161,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     return new ErrorResponse("Placement target or parent state changed; request a new preview.");
             }
             previews.Remove(tokenValue.Value<string>());
+            if (previews.Count == 0)
+                EditorApplication.update -= Expire;
             return Apply(accepted);
         }
 
@@ -180,7 +204,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                             PrefabUtility.RecordPrefabInstancePropertyModifications(target.transform);
                         EditorUtility.SetDirty(target.transform);
                         if (!EditorApplication.isPlaying)
-                            EditorSceneManager.MarkSceneDirty(target.scene);
+                            MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(target.scene);
                     }
                     catch (Exception error)
                     {
@@ -282,7 +306,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     }
                 );
             }
-            return new JObject
+            string state = new JObject
             {
 #if UNITY_6000_4_OR_NEWER
                 ["scene"] = target.scene.handle.GetRawData(),
@@ -294,6 +318,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 ["playing"] = EditorApplication.isPlaying,
                 ["ancestry"] = ancestry,
             }.ToString(Formatting.None);
+            using var hash = System.Security.Cryptography.SHA256.Create();
+            return Convert.ToBase64String(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(state)));
         }
     }
 }
