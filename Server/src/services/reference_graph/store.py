@@ -40,6 +40,50 @@ _graph_work_check: ContextVar[Callable[[], None] | None] = ContextVar(
 )
 
 
+_worker_writer = ContextVar("graph_worker_writer", default=None)
+
+
+class WorkerWriter:
+    """One idle connection per reconciliation, borrowed exclusively across drained threads."""
+
+    def __init__(self, store):
+        self.store = store
+        self._lock = threading.Lock()
+        self._idle = None
+        self._closed = False
+
+    def __enter__(self):
+        self._token = _worker_writer.set(self)
+        return self
+
+    def __exit__(self, *exc):
+        _worker_writer.reset(self._token)
+
+    def take(self, identity):
+        with self._lock:
+            idle, self._idle = self._idle, None
+        if idle:
+            prior, connection = idle
+            if prior == identity:
+                return connection
+            connection.close()
+        return None
+
+    def put(self, identity, connection):
+        with self._lock:
+            if self._closed or self._idle is not None:
+                return False
+            self._idle = identity, connection
+            return True
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            idle, self._idle = self._idle, None
+        if idle:
+            idle[1].close()
+
+
 def check_graph_work() -> None:
     """Check the current worker's cancellation guard outside SQLite execution."""
     if (check := _graph_work_check.get()) is not None:
@@ -438,6 +482,10 @@ class GraphStore:
                 _identity.extend(identity)
             yield connection
             return
+        writer_session = _worker_writer.get() if write and not public_edit else None
+        if writer_session is not None and writer_session.store is not self:
+            writer_session = None
+        main_identity = None
         for suffix in ("", "-wal", "-shm", "-journal"):
             candidate = check_owned_path(Path(str(self.path) + suffix))
             try:
@@ -447,14 +495,23 @@ class GraphStore:
                 continue
             if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
                 raise ValueError("Reference graph files must be owned regular files")
+            if not suffix and info.st_ino:
+                main_identity = info.st_dev, info.st_ino
             if not suffix and _identity is not None:
                 # Summary reads validate this ownership-check identity again
                 # after establishing their SQL snapshot.
                 _identity.append((info.st_dev, info.st_ino))
         # ATTACH uses a mode=ro URI for a verified prior Editor's static facts.
         database = self.path.as_uri() + "?mode=ro" if self.read_only else self.path
-        connection = sqlite3.connect(database, timeout=30, uri=True)
+        if main_identity is None:
+            writer_session = None
+        connection = writer_session.take(main_identity) if writer_session else None
+        if connection is None:
+            connection = sqlite3.connect(
+                database, timeout=30, uri=True, check_same_thread=writer_session is None
+            )
         connection.row_factory = sqlite3.Row
+        reusable = False
         try:
             connection.execute("PRAGMA synchronous=FULL")
             connection.execute("PRAGMA cache_size=-8192")
@@ -484,6 +541,7 @@ class GraphStore:
                 from services.reference_graph.storage_budget import PROGRESS_INSTRUCTIONS
 
                 connection.set_progress_handler(progress, PROGRESS_INSTRUCTIONS)
+                changes_before = connection.total_changes
                 connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 schema = (
                     connection.execute("PRAGMA schema_version").fetchone()[0]
@@ -494,7 +552,7 @@ class GraphStore:
                     yield connection
                     if meter is not None:
                         meter.check(
-                            bool(connection.total_changes)
+                            connection.total_changes != changes_before
                             or (
                                 schema is not None
                                 and connection.execute("PRAGMA schema_version").fetchone()[0]
@@ -512,6 +570,19 @@ class GraphStore:
                         connection.set_progress_handler(
                             meter.sample if meter else None, PROGRESS_INSTRUCTIONS if meter else 0
                         )
+                    # Never lend TEMP objects, attached databases or changed modes
+                    # to another operation. Check before commit so a failure rolls back.
+                    reusable = (
+                        writer_session is not None
+                        and connection.isolation_level == ""
+                        and not connection.execute(
+                            "SELECT 1 FROM sqlite_temp_master LIMIT 1"
+                        ).fetchone()
+                        and all(
+                            row[1] in ("main", "temp")
+                            for row in connection.execute("PRAGMA database_list")
+                        )
+                    )
                     connection.commit()
                     if meter is not None and budget is not None:
                         # Commit can flush cached pages after the final guard.
@@ -542,8 +613,14 @@ class GraphStore:
                     ):
                         raise work_error[0] from error
                     raise
+        except BaseException:
+            reusable = False
+            raise
         finally:
-            connection.close()
+            if reusable:
+                connection.set_progress_handler(None, 0)
+            if not reusable or not writer_session.put(main_identity, connection):
+                connection.close()
 
     @contextmanager
     def read_snapshot(self):

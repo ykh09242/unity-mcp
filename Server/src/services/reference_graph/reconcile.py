@@ -59,6 +59,7 @@ from services.reference_graph.store import (
     Edge,
     Observation,
     RevisionConflict,
+    WorkerWriter,
     _hash,
     _json,
     guard_graph_work,
@@ -302,7 +303,18 @@ class Reconciler:
         try:
             self.partial_proof = None
             self._budget = CollectionBudget(self.limits)
-            return await self._reconcile(force_external=force_external, external_mode=external_mode)
+            session = WorkerWriter(self.workspace.store)
+            try:
+                with session:
+                    return await self._reconcile(
+                        force_external=force_external, external_mode=external_mode
+                    )
+            except InterruptedError as error:
+                if self.stopped.is_set():
+                    raise RuntimeError("Reference reconciliation stopped") from error
+                raise
+            finally:
+                await drained_thread(session.close)
         finally:
             self.partial_proof = None
             self._gate.release()

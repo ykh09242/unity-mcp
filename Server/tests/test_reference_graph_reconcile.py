@@ -405,9 +405,10 @@ async def test_tracked_poll_avoids_writes_until_native_work_is_due(setup, monkey
     @contextmanager
     def counted(**kwargs):
         with connect(**kwargs) as connection:
+            before_changes = connection.total_changes
             yield connection
             if kwargs.get("write"):
-                writes.append(connection.total_changes)
+                writes.append(connection.total_changes - before_changes)
 
     clock[0] += 4
     with monkeypatch.context() as patch:
@@ -3818,3 +3819,33 @@ async def test_restart_repairs_previous_key_resolutions_without_catalog_or_file_
     editor.calls.clear()
     assert await engine.reconcile()
     assert not any(action == "source" for action, _ in editor.calls)
+
+
+@pytest.mark.asyncio
+async def test_worker_reuses_clean_writer_only_until_collection_drains(setup, monkeypatch):
+    import sqlite3
+
+    _, workspace, _, engine = setup
+    handles = []
+
+    def transaction(sql):
+        with workspace.store._connect(write=True) as db:
+            handles.append(db)
+            db.execute(sql)
+
+    async def collect(**_):
+        await drained_thread(transaction, "SELECT 1")
+        await drained_thread(transaction, "CREATE TEMP TABLE scratch(id)")
+        await drained_thread(transaction, "CREATE TEMP TABLE scratch(id)")
+        with pytest.raises(sqlite3.OperationalError):
+            await drained_thread(transaction, "INVALID")
+        await drained_thread(transaction, "SELECT 1")
+        return True
+
+    monkeypatch.setattr(engine, "_run_reconcile", collect)
+    assert await engine.reconcile()
+    assert handles[0] is handles[1] and handles[1] is not handles[2]
+    assert handles[3] is not handles[4]
+    for handle in handles:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            handle.execute("SELECT 1")
