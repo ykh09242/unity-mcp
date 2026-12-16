@@ -30,6 +30,15 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             return new InstallationLease(this);
         }
 
+        internal bool HasInstallationReaders
+        {
+            get
+            {
+                lock (_gate)
+                    return _installReaders != 0;
+            }
+        }
+
         private sealed class InstallationLease : IDisposable
         {
             private AnalysisHostProcess? _owner;

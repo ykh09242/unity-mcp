@@ -36,14 +36,11 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             if (EditorApplication.timeSinceStartup < nextCheck)
                 return;
             EditorApplication.update -= ResumeCleanup;
-            if (HasUnsettledProcess() || ScriptAnalysisHostInstaller.Installing || Owner.Occupied != 0)
+            if (HasUnsettledProcess() || ScriptAnalysisHostInstaller.Installing || !AnalysisHostInstallation.TryResumeCleanup(CacheRoot, Owner))
             {
                 nextCheck = EditorApplication.timeSinceStartup + 2;
                 EditorApplication.update += ResumeCleanup;
-                return;
             }
-            string root = CacheRoot;
-            AnalysisHostInstallation.ResumeCleanup(root);
         }
 
         private static void Shutdown()

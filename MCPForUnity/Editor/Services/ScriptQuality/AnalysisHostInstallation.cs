@@ -266,16 +266,20 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
 
         // A reload drops in-memory callbacks. Only resume uniquely identified plans
         // after the previous Editor domain's child is confirmed gone.
-        internal static void ResumeCleanup(string root)
+        internal static bool TryResumeCleanup(string root, AnalysisHostProcess owner)
         {
+            // The Editor invokes recovery synchronously between installs. A verified
+            // path can already have a reader before RunAsync acquires a process slot.
+            if (owner.Occupied != 0 || owner.HasInstallationReaders)
+                return false;
             try
             {
                 RequireUnlinked(root);
                 if (!Directory.Exists(root))
-                    return;
+                    return true;
                 var current = Inspect(root, out _);
                 if (current == null && File.Exists(Path.Combine(root, "current.json")))
-                    return;
+                    return true;
                 foreach (string plan in Directory.GetFiles(root, ".cleanup-*.json"))
                 {
                     try
@@ -305,6 +309,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 }
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+            return true;
         }
 
         private static void FinishCleanup(string stage, bool committed, string root, JObject? previous, string plan)

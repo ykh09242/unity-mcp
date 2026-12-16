@@ -53,14 +53,14 @@ public class InstallationTests
         Assert.That(Directory.GetDirectories(cache), Has.Length.EqualTo(1));
         string keep = Path.Combine(stage, "keep.txt");
         File.WriteAllText(keep, "user");
-        using (owner.RetainInstallation())
+        string aborted = Guid.NewGuid().ToString("N");
+        string incomplete = Path.Combine(cache, aborted);
+        using (var reader = owner.RetainInstallation())
         {
             await AnalysisHostInstallation.InstallAsync(package, cache, owner, CancellationToken.None);
             Assert.That(File.Exists(host), Is.True);
             Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Has.Length.EqualTo(1));
             // A canceled publish and a successful successor can have the same predecessor.
-            string aborted = Guid.NewGuid().ToString("N");
-            string incomplete = Path.Combine(cache, aborted);
             Directory.CreateDirectory(Path.Combine(incomplete, "publish"));
             File.WriteAllText(Path.Combine(incomplete, "current.json"), "");
             File.WriteAllText(Path.Combine(incomplete, "publish", "partial.dll"), "partial");
@@ -72,19 +72,23 @@ public class InstallationTests
                 ["previous"] = previous,
             };
             File.WriteAllText(Path.Combine(cache, ".cleanup-" + aborted + ".json"), plan.ToString());
+            Assert.That(AnalysisHostInstallation.TryResumeCleanup(cache, owner), Is.False);
+            Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Has.Length.EqualTo(2));
+            Assert.That(File.Exists(host), Is.True);
+            var lastUse = await owner.RunAsync("dotnet", [host, "--capabilities"], Path.GetDirectoryName(host)!, null, true, CancellationToken.None);
+            Assert.That(lastUse, Is.Not.Empty);
             if (OperatingSystem.IsWindows())
             {
                 using var locked = File.Open(host, FileMode.Open, FileAccess.Read, FileShare.Read);
-                AnalysisHostInstallation.ResumeCleanup(cache);
+                reader.Dispose();
+                Assert.That(AnalysisHostInstallation.TryResumeCleanup(cache, owner), Is.True);
                 Assert.That(File.Exists(host), Is.True);
                 Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Has.Length.EqualTo(1));
             }
-            // Simulate a fresh domain resuming cleanup after confirming the prior reader exited.
-            AnalysisHostInstallation.ResumeCleanup(cache);
-            Assert.That(Directory.Exists(incomplete), Is.False);
-            Assert.That(File.Exists(host), Is.False);
-            Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Is.Empty);
         }
+        Assert.That(AnalysisHostInstallation.TryResumeCleanup(cache, owner), Is.True);
+        Assert.That(Directory.Exists(incomplete), Is.False);
+        Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Is.Empty);
         Assert.That(File.Exists(host), Is.False);
         Assert.That(File.ReadAllText(keep), Is.EqualTo("user"));
         pointer = File.ReadAllBytes(Path.Combine(cache, "current.json"));
