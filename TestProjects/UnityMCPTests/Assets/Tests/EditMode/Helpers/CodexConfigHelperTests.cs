@@ -13,6 +13,25 @@ namespace MCPForUnityTests.Editor.Helpers
 {
     public class CodexConfigHelperTests : TransportPreferenceTestBase
     {
+        [Test]
+        public async System.Threading.Tasks.Task ColdCapabilityCheckRunsOnceOffTheCallingThread()
+        {
+            int thread = Environment.CurrentManagedThreadId;
+            int calls = 0;
+            var probe = new CodexHttpAuth.CapabilityCheck(() =>
+            {
+                System.Threading.Interlocked.Increment(ref calls);
+                return Environment.CurrentManagedThreadId != thread;
+            });
+            Assert.IsNull(probe.Cached);
+            var first = probe.EnsureAsync();
+            var second = probe.EnsureAsync();
+            Assert.IsTrue(await first);
+            Assert.IsTrue(await second);
+            Assert.AreEqual(true, probe.Cached);
+            Assert.AreEqual(1, calls);
+        }
+
         /// <summary>
         /// Validates that a TOML args array contains the expected uvx structure:
         /// --from, the pinned fork reference, and the stable mcp-for-unity executable name.

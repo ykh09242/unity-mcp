@@ -30,6 +30,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         // UI Elements
         private ClientConfigurationChangeService configurationChanges = ClientConfigurationChangeService.Shared;
         private ClientConfigurationPreview configurationPreview;
+        private int previewRevision;
+        private int? codexRefreshRevision;
         private ClientConfigurationReceipt configurationReceipt;
         private Button previewConfigurationButton,
             applyConfigurationButton,
@@ -243,6 +245,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             RegisterCallbacks();
             Root.RegisterCallback<DetachFromPanelEvent>(_ =>
             {
+                previewRevision++;
                 cliRevision++;
                 cliLifetime.Cancel();
                 foreach (var client in cliStatuses.Keys)
@@ -435,6 +438,18 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 return;
 
             var client = configurators[selectedClientIndex];
+            if (client is CodexMcpConfigurator && NeedsCodexCheck())
+            {
+                configPathField.value = configJsonField.value = string.Empty;
+                installationStepsLabel.text = "Checking Codex HTTP support...";
+                copyPathButton.SetEnabled(false);
+                openFileButton.SetEnabled(false);
+                copyJsonButton.SetEnabled(false);
+                SetConfigPathStatus(null);
+                if (codexRefreshRevision != cliRevision)
+                    RefreshAfterCodexCheck(client);
+                return;
+            }
             RefreshConfigurationPreview();
 
             try
@@ -577,8 +592,65 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             cancelConfigurationPreviewButton?.EnableInClassList("initially-hidden", !visible);
         }
 
-        private void OnPreviewConfigurationClicked()
+        private static bool NeedsCodexCheck() =>
+            CodexHttpAuth.RequiresProbe && EditorConfigurationCache.Instance.UseHttpTransport && !HttpEndpointUtility.IsRemoteScope();
+
+        private async Task<bool> CheckCodexContextAsync()
         {
+            if (!NeedsCodexCheck())
+                return true;
+            var url = HttpEndpointUtility.GetLocalBaseUrl();
+            var revision = cliRevision;
+            await CodexHttpAuth.EnsureCapabilityAsync();
+            return revision == cliRevision
+                && cliLifetime?.IsCancellationRequested != true
+                && EditorConfigurationCache.Instance.UseHttpTransport
+                && !HttpEndpointUtility.IsRemoteScope()
+                && url == HttpEndpointUtility.GetLocalBaseUrl();
+        }
+
+        private async void RefreshAfterCodexCheck(IMcpClientConfigurator client)
+        {
+            int revision = cliRevision;
+            codexRefreshRevision = revision;
+            try
+            {
+                await CodexHttpAuth.EnsureCapabilityAsync();
+                if (revision == cliRevision && cliLifetime?.IsCancellationRequested != true && client == PreviewClient)
+                {
+                    RefreshClientStatus(client, forceImmediate: true);
+                    UpdateManualConfiguration();
+                }
+            }
+            catch (Exception ex)
+            {
+                McpLog.Warn($"Could not refresh Codex status: {ex.Message}");
+            }
+            finally
+            {
+                if (codexRefreshRevision == revision)
+                    codexRefreshRevision = null;
+            }
+        }
+
+        private async void OnPreviewConfigurationClicked()
+        {
+            var client = PreviewClient;
+            if (client is CodexMcpConfigurator && NeedsCodexCheck())
+            {
+                OnCancelConfigurationPreviewClicked();
+                int request = previewRevision;
+                if (configurationChangeStatusLabel != null)
+                    configurationChangeStatusLabel.text = "Checking Codex HTTP support...";
+                bool valid = await CheckCodexContextAsync();
+                if (request != previewRevision || client != PreviewClient)
+                    return;
+                if (!valid)
+                {
+                    OnCancelConfigurationPreviewClicked();
+                    return;
+                }
+            }
             RefreshRestoreAvailability();
             configurationPreview = configurationChanges.Prepare(PreviewClient);
             if (configurationPreviewText != null)
@@ -591,6 +663,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         private void OnCancelConfigurationPreviewClicked()
         {
+            previewRevision++;
             configurationChanges?.CancelPreview();
             configurationPreview = null;
             SetConfigurationPreviewVisible(false);
@@ -667,7 +740,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             return name + ": " + message;
         }
 
-        private void OnConfigureAllClientsClicked()
+        private async void OnConfigureAllClientsClicked()
         {
             OnCancelConfigurationPreviewClicked();
             if (configurationInProgress)
@@ -676,6 +749,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             SetRetryAttempt(null);
             try
             {
+                if (configurators?.Any(c => c is CodexMcpConfigurator) == true && !await CheckCodexContextAsync())
+                    return;
                 var service = MCPServiceLocator.Client;
                 var summary = service.ConfigureAllDetectedClients();
                 bool supportsRetry = service is IClientConfigurationRetryService;
@@ -747,7 +822,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             retryStatusLabel.text = guidance == null ? message : message + string.Concat(guidance);
         }
 
-        private void OnRetryFailedClientsClicked()
+        private async void OnRetryFailedClientsClicked()
         {
             OnCancelConfigurationPreviewClicked();
             if (configurationInProgress)
@@ -764,6 +839,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             SetConfigurationBusy(true);
             try
             {
+                if (configurators?.Any(c => c is CodexMcpConfigurator) == true && !await CheckCodexContextAsync())
+                    return;
                 var result = retryService.RetryFailedClients(previous);
                 SetRetryAttempt(result.Attempt);
                 switch (result.Disposition)
@@ -816,7 +893,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             SetRetryAttempt(null);
         }
 
-        private void OnConfigureClicked()
+        private async void OnConfigureClicked()
         {
             OnCancelConfigurationPreviewClicked();
             if (selectedClientIndex < 0 || selectedClientIndex >= configurators.Count)
@@ -834,6 +911,8 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             try
             {
+                if (client is CodexMcpConfigurator && (!await CheckCodexContextAsync() || client != PreviewClient))
+                    return;
                 // Only JSON configurators offer removal here; CLI configurators are handled above.
                 if (client is JsonFileMcpConfigurator { ShouldUnregister: true } or KiloCodeConfigurator { ShouldUnregister: true })
                 {

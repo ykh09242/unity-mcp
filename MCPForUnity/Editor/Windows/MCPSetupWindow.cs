@@ -677,7 +677,12 @@ namespace MCPForUnity.Editor.Windows
                     {
                         configurationFailure++;
                         var error = configurationTask.Exception?.GetBaseException();
-                        if (!contextCurrent)
+                        if (error is SavedEntryChangedException)
+                        {
+                            retry = false;
+                            result = clientResults[configuringClient.Id];
+                        }
+                        else if (!contextCurrent)
                         {
                             retry = false;
                             result =
@@ -716,7 +721,7 @@ namespace MCPForUnity.Editor.Windows
                             result = error.Message;
                         else
                             result = "Configuration failed or validation is incomplete. Check client instructions, installation and permissions, then retry.";
-                        if (!retry)
+                        if (!retry && error is not SavedEntryChangedException)
                         {
                             inspectionRequiredClients.Add(configuringClient.Id);
                             result += " After inspection, reopen Setup to start a new attempt.";
@@ -792,12 +797,24 @@ namespace MCPForUnity.Editor.Windows
             CompleteSetup();
         }
 
-        private Task<IMcpClientConfigurator> BeginClientConfiguration(IMcpClientConfigurator client, CancellationToken token)
+        private sealed class SavedEntryChangedException : InvalidOperationException { }
+
+        private async Task<IMcpClientConfigurator> BeginClientConfiguration(IMcpClientConfigurator client, CancellationToken token)
         {
             if (client is ClaudeCliMcpConfigurator claude)
-                return ConfigureCapturedClaudeAsync(claude, token);
+                return await ConfigureCapturedClaudeAsync(claude, token);
+            if (client is CodexMcpConfigurator && CodexHttpAuth.RequiresProbe && useHttpTransport() && !HttpEndpointUtility.IsRemoteScope())
+            {
+                var context = CaptureConfigurationContext(client);
+                await CodexHttpAuth.EnsureCapabilityAsync();
+                token.ThrowIfCancellationRequested();
+                if (!ConfigurationContextMatches(client, context))
+                    throw new InvalidOperationException("The destination changed while checking Codex support.");
+                if (!SavedEntryIsCurrent(client))
+                    throw new SavedEntryChangedException();
+            }
             configureClient(client);
-            return Task.FromResult(client);
+            return client;
         }
 
         private async Task<IMcpClientConfigurator> ConfigureCapturedClaudeAsync(ClaudeCliMcpConfigurator client, CancellationToken token)

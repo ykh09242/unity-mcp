@@ -847,7 +847,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             }
         }
 
-        private void OnReconfigureClientsClicked()
+        private async void OnReconfigureClientsClicked()
         {
             try
             {
@@ -856,6 +856,21 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
 
                 // Reconfigure all already-configured clients.
                 var clients = MCPServiceLocator.Client.GetAllClients();
+                if (clients.Any(c => c is CodexMcpConfigurator) && CodexHttpAuth.RequiresProbe && IsHttpMode() && !HttpEndpointUtility.IsRemoteScope())
+                {
+                    var endpoint = HttpEndpointUtility.GetLocalBaseUrl();
+                    reconfigureButton?.SetEnabled(false);
+                    try
+                    {
+                        await CodexHttpAuth.EnsureCapabilityAsync();
+                    }
+                    finally
+                    {
+                        reconfigureButton?.SetEnabled(true);
+                    }
+                    if (Root?.panel == null || !IsHttpMode() || HttpEndpointUtility.IsRemoteScope() || HttpEndpointUtility.GetLocalBaseUrl() != endpoint)
+                        return;
+                }
                 int success = 0;
                 int skipped = 0;
                 var messages = new List<string>();

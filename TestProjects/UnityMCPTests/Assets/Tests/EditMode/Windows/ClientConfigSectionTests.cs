@@ -538,8 +538,10 @@ namespace MCPForUnityTests.Editor.Windows
         {
             var slot = typeof(MCPServiceLocator).GetField("_clientService", BindingFlags.Static | BindingFlags.NonPublic);
             var originalService = slot.GetValue(null);
+            var previousCheck = CodexHttpAuth.SupportsHeadersHelper;
             try
             {
+                CodexHttpAuth.SupportsHeadersHelper = () => true;
                 MCPServiceLocator.Register<IClientConfigurationService>(new MemoryClientService());
                 var client = new MemoryCodexClient(initialStatus);
                 var section = CreateSection(client);
@@ -552,6 +554,7 @@ namespace MCPForUnityTests.Editor.Windows
             finally
             {
                 slot.SetValue(null, originalService);
+                CodexHttpAuth.SupportsHeadersHelper = previousCheck;
             }
         }
 

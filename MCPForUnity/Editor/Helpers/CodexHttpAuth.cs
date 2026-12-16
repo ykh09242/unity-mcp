@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Helpers
@@ -12,20 +13,64 @@ namespace MCPForUnity.Editor.Helpers
             "Automatic HTTP authentication could not be confirmed for the installed Codex. "
             + "Update Codex and make its CLI available on PATH, or select stdio and configure again.";
 
-        internal static Func<bool> SupportsHeadersHelper = DetectHeadersHelper;
-        private static DateTime checkedAt;
-        private static bool supported;
+        private static readonly CapabilityCheck Check = new CapabilityCheck(DetectHeadersHelper);
+        internal static Func<bool> SupportsHeadersHelper = CachedOrStart;
+        internal static bool? CachedHeadersHelper => Check.Cached;
+        internal static bool RequiresProbe => SupportsHeadersHelper == CachedOrStart && CachedHeadersHelper == null;
 
-        internal static bool? CachedHeadersHelper => DateTime.UtcNow - checkedAt < TimeSpan.FromMinutes(1) ? supported : (bool?)null;
+        internal static Task<bool> EnsureCapabilityAsync() => Check.EnsureAsync();
+
+        private static bool CachedOrStart()
+        {
+            var check = EnsureCapabilityAsync();
+            return check.Status == TaskStatus.RanToCompletion && check.Result;
+        }
+
+        internal sealed class CapabilityCheck
+        {
+            private readonly object gate = new object();
+            private readonly Func<bool> probe;
+            private Task<bool> pending;
+            private DateTime checkedAt;
+            private bool supported;
+
+            internal CapabilityCheck(Func<bool> probe) => this.probe = probe;
+
+            internal bool? Cached
+            {
+                get
+                {
+                    lock (gate)
+                        return DateTime.UtcNow - checkedAt < TimeSpan.FromMinutes(1) ? supported : (bool?)null;
+                }
+            }
+
+            internal Task<bool> EnsureAsync()
+            {
+                lock (gate)
+                {
+                    if (Cached is bool value)
+                        return Task.FromResult(value);
+                    if (pending == null || pending.IsCompleted)
+                        pending = ProbeAsync();
+                    return pending;
+                }
+            }
+
+            private async Task<bool> ProbeAsync()
+            {
+                bool value = await Task.Run(probe).ConfigureAwait(false);
+                lock (gate)
+                {
+                    supported = value;
+                    checkedAt = DateTime.UtcNow;
+                    return value;
+                }
+            }
+        }
 
         private static bool DetectHeadersHelper()
         {
-            if (DateTime.UtcNow - checkedAt < TimeSpan.FromMinutes(1))
-            {
-                return supported;
-            }
-            checkedAt = DateTime.UtcNow;
-            supported = false;
             string directory = null;
             try
             {
@@ -76,8 +121,7 @@ namespace MCPForUnity.Editor.Helpers
                 {
                     return false;
                 }
-                supported = RecognizesHeadersHelper(output);
-                return supported;
+                return RecognizesHeadersHelper(output);
             }
             catch
             {
