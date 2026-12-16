@@ -316,6 +316,8 @@ def test_iteration_and_pattern_receivers_are_not_bound_to_unity_types(body):
         "if (value is Custom { Item: var Key } && Resources.Load(Key) != null) {}",
         "var result = value is string Key ? Resources.Load(Key) : null;",
         "switch (value) { case string Key: Resources.Load(Key); break; }",
+        "var x=new @switch { F = Key => Resources.Load(Key) };",
+        "var x=new Holder { F = Key => Resources.Load(Key) };",
     ],
 )
 def test_iteration_and_pattern_values_do_not_resolve_shadowed_constants(body):

@@ -43,7 +43,7 @@ from services.reference_graph.store import Edge, _hash
 
 Expr = tuple[tuple[str, str], ...]
 UNKNOWN: Expr = (("unknown", ""),)
-ANALYSIS_VERSION = 40
+ANALYSIS_VERSION = 41
 # Limit both the semantic value and nonliteral representation before allocating
 # expanded storage. Source size alone cannot bound repeated constant expansion.
 MAX_EXPRESSION_CHARS = 65536
@@ -349,7 +349,8 @@ def _tokens(source: str, check: Callable[[], None] = lambda: None) -> list[Token
             result.append(
                 Token(
                     spelling
-                    if spelling.startswith("@") and name in (_BUILTIN_TYPES | {"this", "base"})
+                    if spelling.startswith("@")
+                    and name in (_BUILTIN_TYPES | {"this", "base", "switch"})
                     else name,
                     line,
                     "id",
@@ -977,8 +978,13 @@ def parse_csharp(
 
     parameter_positions = set()
     local_functions = defaultdict(dict)
+    arm_arrows = (
+        _switch_arm_arrows(tokens, pairs, generic_ends, check) if "switch" in source else set()
+    )
     lambda_headers = (
-        _mark_lambda_parameters(tokens, pairs, type_arguments, check) if "=>" in source else set()
+        _mark_lambda_parameters(tokens, pairs, type_arguments, arm_arrows, check)
+        if "=>" in source
+        else set()
     )
     for i, token in enumerate(tokens):
         check()
@@ -1085,6 +1091,7 @@ def parse_csharp(
         is_definition = (
             after < len(tokens)
             and tokens[after].text in ("{", "=>")
+            and after not in arm_arrows
             and "." not in name
             and name not in {"new", "this", "base"}
             and not (start > 0 and tokens[start - 1].text in {"new", ".", "::", "?."})
@@ -1615,10 +1622,30 @@ def _parameter_names(header: list[Token], check: Callable[[], None]) -> list[str
     return names
 
 
+def _switch_arm_arrows(tokens, pairs, generic_ends, check):
+    """The first top-level arrow of an arm neither declares a method nor binds lambda parameters."""
+    arrows = set()
+    for i, token in enumerate(tokens):
+        check()
+        if token.text != "switch" or i + 1 not in pairs or tokens[i + 1].text != "{":
+            continue
+        cursor, stop, in_pattern = i + 2, pairs[i + 1], True
+        while cursor < stop:
+            check()
+            if tokens[cursor].text == ",":
+                in_pattern = True
+            elif in_pattern and tokens[cursor].text == "=>":
+                arrows.add(cursor)
+                in_pattern = False
+            cursor = max(cursor, pairs.get(cursor, cursor), generic_ends.get(cursor, cursor)) + 1
+    return arrows
+
+
 def _mark_lambda_parameters(
     tokens: list[Token],
     pairs: dict[int, int],
     type_arguments: dict[int, int],
+    arm_arrows: set[int],
     check: Callable[[], None],
 ) -> set[int]:
     """Mark parameter uses within their own bodies and keep headers out of member/local discovery."""
@@ -1642,18 +1669,12 @@ def _mark_lambda_parameters(
             after_colon[i], stop = stop, i
         elif text == "?" and stop in after_colon:
             stop = after_colon[stop]
-        elif text == "=>" and i:
+        elif text == "=>" and i and i not in arm_arrows:
             start = pairs.get(i - 1, i - 1) if tokens[i - 1].text == ")" else i - 1
             if not start or (tokens[start].text != "(" and tokens[start].kind != "id"):
                 continue
             introducer = tokens[start - 1].text
             if introducer not in _LAMBDA_PREFIXES:
-                continue
-            if (
-                introducer in ("{", ",")
-                and enclosing
-                and tokens[enclosing[-1][0] - 1].text == "switch"
-            ):
                 continue
             headers.update(range(start, i))
             end = (
