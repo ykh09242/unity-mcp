@@ -118,7 +118,15 @@ namespace MCPForUnity.Editor.Tools
                     string name = entry.Name;
                     if (entry is not FileInfo file || !Regex.IsMatch(name, "\\A[a-f0-9]{64}\\.(?:events|json(?:\\.pending)?|lease)\\z"))
                         return "unknown_spool_layout";
-                    bytes = checked(bytes + file.Length);
+                    // Windows directory enumeration can retain the opening size until the
+                    // writer closes. Read flushed event lengths from a shared handle.
+                    if (name.EndsWith(".events", StringComparison.Ordinal))
+                    {
+                        using var events = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+                        bytes = checked(bytes + events.Length);
+                    }
+                    else
+                        bytes = checked(bytes + file.Length);
                     if (name.EndsWith(".json", StringComparison.Ordinal))
                         captures++;
                 }

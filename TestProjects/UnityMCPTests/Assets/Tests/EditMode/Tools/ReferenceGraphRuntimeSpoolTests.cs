@@ -101,6 +101,19 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void PressureCountsFlushedBytesOfAnOpenWriter()
+        {
+            long allowance = ReferenceGraphRuntimeSpool.TotalBytes - ReferenceGraphRuntimeSpool.MetadataBytes - 8192;
+            Assert.IsNull(ReferenceGraphRuntimeSpool.Pressure(location, allowance, false));
+            for (int i = 0; i < 100; i++)
+                ReferenceGraphRuntime.Load("custom", "payload/" + i + new string('x', 120));
+            Drain();
+            Assert.Greater(Events().Length, 8192);
+            Assert.AreEqual("max_total_bytes", ReferenceGraphRuntimeSpool.Pressure(location, allowance, false));
+            Assert.IsNull(ReferenceGraphRuntimeSpool.Pressure(location, 0, false));
+        }
+
+        [Test]
         public void StartPrunesPreexistingEmptyOwners()
         {
             string[] empty = Enumerable.Range(0, 3).Select(_ => Path.Combine(root, Guid.NewGuid().ToString("N"))).ToArray();
