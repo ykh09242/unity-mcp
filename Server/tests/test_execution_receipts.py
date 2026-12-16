@@ -1045,7 +1045,8 @@ def test_uncertain_final_replace_blocks_new_work_and_recovers_unknown(opened, mo
     assert effects == ["controlled_effect"]
 
 
-def test_process_crash_after_intent_recovers_unknown_without_resend(tmp_path):
+@pytest.mark.parametrize("busy", [False, True])
+def test_process_crash_after_intent_recovers_unknown_without_resend(tmp_path, busy):
     source = Path(ledger.__file__).resolve().parents[1]
     root = tmp_path / "crashed-ledger"
     code = "\n".join(
@@ -1060,8 +1061,18 @@ def test_process_crash_after_intent_recovers_unknown_without_resend(tmp_path):
             f"o=ReceiptOptions(s.store_id,{PROJECT!r},{KEY!r})",
             "i=capture_identity(surface='mcp-tool',name='controlled_operation',arguments={},"
             "options=o,semantic_context={})",
-            f"s.admit(ReceiptScope('stable-user-A',{PROJECT!r}),o,i,"
+            f"inv=s.admit(ReceiptScope('stable-user-A',{PROJECT!r}),o,i,"
             "floor=frozenset(['edit']),grants=frozenset(['edit']))",
+            *(
+                [
+                    "inv.enter_handler()",
+                    "for a in ('one','two'):",
+                    " inv.observe_attempt('http',a,session_id='s',generation='g',dispatched=False,observed=False,cause='dispatching')",
+                    " inv.observe_attempt('http',a,session_id='s',generation='g',dispatched=True,observed=True,cause='observed',new_attempt=False,not_started=True)",
+                ]
+                if busy
+                else []
+            ),
             "os._exit(23)",
         ]
     )
@@ -1077,6 +1088,8 @@ def test_process_crash_after_intent_recovers_unknown_without_resend(tmp_path):
     try:
         view = admit(store)
         assert isinstance(view, ReceiptView) and view.status == "unknown"
+        if busy:
+            assert view.attempts[0].attempt_id == "one" and not view.attempts[0].observed
     finally:
         store.close()
 
@@ -1535,3 +1548,43 @@ def test_current_schema_requires_raw_wall_floor_member(opened, tmp_path):
     with pytest.raises(ReceiptUnavailable):
         create()
     assert path.read_bytes() == before
+
+
+def test_busy_retries_coalesce_only_within_the_durable_target(opened, monkeypatch):
+    create, _ = opened
+    store = create()
+    invocation = admit(store)
+    invocation.enter_handler()
+    saved = []
+    original = store._files.write
+
+    def write(key, raw):
+        saved.append(raw)
+        return original(key, raw)
+
+    monkeypatch.setattr(store._files, "write", write)
+    for index in range(50):
+        metadata = dict(
+            kind="http",
+            attempt_id=f"request-{index}",
+            session_id="session",
+            generation="old" if index < 20 else "new",
+        )
+        invocation.observe_attempt(
+            **metadata, dispatched=False, observed=False, cause="dispatching"
+        )
+        observation = dict(
+            **metadata, dispatched=True, observed=True, cause="observed", new_attempt=False
+        )
+        invocation.observe_attempt(**observation, not_started=index < 49)
+        invocation.observe_attempt(**observation)
+    assert len(saved) == 3
+    view = invocation.finish("completed")
+    assert view.attempt_count == 50 and len(view.attempts) == 8 and len(saved) == 4
+    store.close()
+    persisted = admit(create())
+    assert (
+        persisted.status == "completed"
+        and persisted.attempts == view.attempts
+        and persisted.attempt_count == 50
+    )

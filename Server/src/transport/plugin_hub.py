@@ -4228,6 +4228,7 @@ class PluginHub(WebSocketEndpoint):
                 dispatched=True,
                 observed=True,
                 cause="observed",
+                not_started=reply.not_started,
             )
         close_offender = False
         if receipt is not None or validated_resume is not None or reply.not_started:

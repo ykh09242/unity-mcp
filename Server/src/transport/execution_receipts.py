@@ -406,7 +406,7 @@ class PreparedExecution:
         finally:
             pin.close()
 
-    def observe(self, **values) -> None:
+    def observe(self, *, not_started: bool = False, **values) -> None:
         with self.lock:
             invocation = self.invocation if not self.closed and not self.stopping else None
             if invocation is not None:
@@ -416,7 +416,7 @@ class PreparedExecution:
                     self.attempts.pop(next(iter(self.attempts)))
         if invocation is not None:
             try:
-                invocation.observe_attempt(**values, new_attempt=False)
+                invocation.observe_attempt(**values, new_attempt=False, not_started=not_started)
             except ReceiptInvalid:
                 # A late owning-socket result cannot rewrite a stopped wrapper.
                 pass

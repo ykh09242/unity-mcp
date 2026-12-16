@@ -163,6 +163,7 @@ class _Owned:
     wrapper_open: bool
     entered: bool
     workers: set[str]
+    waiting_target: tuple[str, str | None, str | int | None] | None = None
 
 
 class ReceiptWorker:
@@ -220,6 +221,7 @@ class ReceiptInvocation:
         observed: bool,
         cause: str,
         new_attempt: bool = True,
+        not_started: bool = False,
     ) -> None:
         self._store._observe_attempt(
             self.receipt_id,
@@ -234,6 +236,7 @@ class ReceiptInvocation:
                 cause,
             ),
             new_attempt=new_attempt,
+            not_started=not_started,
         )
 
     def finish(
@@ -998,10 +1001,11 @@ class ExecutionReceiptStore:
         attempt: ReceiptAttempt,
         *,
         new_attempt: bool,
+        not_started: bool = False,
     ) -> None:
         with self._lock:
-            self._invocation(receipt_id, token)
-            if type(new_attempt) is not bool:
+            owner = self._invocation(receipt_id, token)
+            if type(new_attempt) is not bool or type(not_started) is not bool:
                 raise ReceiptInvalid("invalid_receipt_attempt")
             self._validate_attempt(attempt)
             record = self._records[receipt_id]
@@ -1040,17 +1044,35 @@ class ExecutionReceiptStore:
                         previous.generation if attempt.generation is None else attempt.generation
                     ),
                 )
-            self._commit(
-                replace(
-                    record,
-                    attempts=(*recent, attempt)[-MAX_ATTEMPTS:],
-                    attempt_count=min(
-                        record.attempt_count + (new_attempt and previous is None),
-                        MAX_ATTEMPT_COUNT,
-                    ),
-                    updated_at=self._now(),
-                )
+            if previous == attempt:
+                return
+            updated = replace(
+                record,
+                attempts=(*recent, attempt)[-MAX_ATTEMPTS:],
+                attempt_count=min(
+                    record.attempt_count + (new_attempt and previous is None),
+                    MAX_ATTEMPT_COUNT,
+                ),
+                updated_at=self._now(),
             )
+            target = (attempt.kind, attempt.session_id, attempt.generation)
+            refused = not_started and attempt.observed and previous is not None
+            # A validated not-started reply permits a same-target retry. Keep
+            # the first durable intent until the target or outcome changes.
+            # A crash meanwhile still recovers UNKNOWN. Terminal commits
+            # include the bounded recent attempts and the exact total count.
+            retry = (
+                owner.waiting_target == target and new_attempt and attempt.cause == "dispatching"
+            )
+            if (
+                (retry or refused)
+                and attempt.session_id is not None
+                and attempt.generation is not None
+            ):
+                self._records[receipt_id] = updated
+            else:
+                self._commit(updated)
+            owner.waiting_target = target if refused else None
 
     def _completion_result(
         self,
