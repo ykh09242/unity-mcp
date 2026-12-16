@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse
 from core.config import config
 from core.server_build import RUNNING_SERVER
 from models.response_limits import bound_response
+from services.tools.response_work import needs_response_worker, response_work
 from models.connection_diagnosis import no_unity_instances_response
 from core.server_runtime import ServerRuntime
 from services.addressable_prefab import prefab_parameters
@@ -58,6 +59,14 @@ from transport.plugin_hub import (
 from transport.rest_command_input import InputFailure, ReceiptedCommand, RestCommandInput
 
 logger = logging.getLogger("mcp-for-unity-server")
+
+
+async def _command_response(result, headers=None, *, model=False):
+    def encode():
+        payload = result.model_dump() if model else result
+        return JSONResponse(bound_response(payload), headers=headers)
+
+    return await response_work(encode, large=needs_response_worker(result))
 
 
 async def _read_inventory_target(request: Request) -> InventoryTarget | JSONResponse:
@@ -483,7 +492,7 @@ def install_http_routes(
                 ):
                     # Catalog admission may refuse a poll before it reaches the Hub guard.
                     context.refuse(failure["reason"], failure)
-                return JSONResponse(bound_response(result.model_dump()))
+                return await _command_response(result, model=True)
 
             # Runs only for a real dispatch owner. Receipt lookups and duplicate-key
             # requests keep the submitted parameters and retain their original fingerprint.
@@ -596,7 +605,7 @@ def install_http_routes(
                 )
                 if projected is not reply:
                     result = projected
-            return JSONResponse(bound_response(result), headers=headers)
+            return await _command_response(result, headers)
 
         @mcp.custom_route("/api/instances", methods=["GET", "POST"])
         async def cli_instances_route(request: Request) -> JSONResponse:
@@ -636,7 +645,9 @@ def install_http_routes(
                 payload = {"success": True, "instances": instances}
                 if target is not None:
                     payload["target_ready"] = selected is not None
-                return JSONResponse(payload)
+                return await response_work(
+                    lambda: JSONResponse(payload), large=needs_response_worker(payload)
+                )
             except Exception as error:
                 logger.error("CLI inventory failed (%s)", type(error).__name__)
                 return JSONResponse(
@@ -690,6 +701,16 @@ def install_http_routes(
                     )
 
                 tools = await service.list_registered_tools(project_id)
+
+                def render_tools():
+                    rows = [
+                        tool.model_dump() if hasattr(tool, "model_dump") else tool for tool in tools
+                    ]
+                    return JSONResponse(
+                        dict(success=True, project_id=project_id, tool_count=len(rows), tools=rows)
+                    )
+
+                response = await response_work(render_tools, large=needs_response_worker(tools))
                 if target is not None:
                     # Inventory lookup can yield while the Editor disconnects or is replaced.
                     current = LocalProjectContext()
@@ -700,18 +721,7 @@ def install_http_routes(
                         return JSONResponse(
                             current.refuse("project_context_changed"), status_code=409
                         )
-                tools_payload = [
-                    tool.model_dump() if hasattr(tool, "model_dump") else tool for tool in tools
-                ]
-
-                return JSONResponse(
-                    {
-                        "success": True,
-                        "project_id": project_id,
-                        "tool_count": len(tools_payload),
-                        "tools": tools_payload,
-                    }
-                )
+                return response
             except Exception as e:
                 logger.error("CLI custom tools failed (%s)", type(e).__name__)
                 if guarded:

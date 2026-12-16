@@ -245,3 +245,22 @@ async def test_cancellation_aborts_an_unstarted_executor_operation(monkeypatch, 
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert not pins
+
+
+@pytest.mark.asyncio
+async def test_rest_sizing_and_encoding_leave_loop_without_losing_headers(monkeypatch):
+    from transport import http_routes
+
+    owner = threading.get_ident()
+    payload = {"success": True, "data": ["data" * 2048] * 32}
+    original = http_routes.bound_response
+
+    def check(value):
+        assert threading.get_ident() != owner
+        return original(value)
+
+    monkeypatch.setattr(http_routes, "bound_response", check)
+    header = "X-Unity-MCP-Accepting-Instance"
+    result = await http_routes._command_response(payload, {header: "Editor"})
+    assert result.status_code == 200 and result.headers[header] == "Editor"
+    assert b"datadata" in result.body

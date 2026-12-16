@@ -472,7 +472,13 @@ class PreparedExecution:
                 raise ReceiptUnavailable("execution_receipt_result_kind_unsupported")
             # Match the ordinary response guard before calling public serializers.
             wire = _public_projection(result)
-            if response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32768) is None:
+            large = needs_response_worker(wire)
+            if (
+                await response_work(
+                    lambda: response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32768), large=large
+                )
+                is None
+            ):
                 raise ReceiptUnavailable("execution_receipt_response_limit")
             raw = None
             reason = None
@@ -480,12 +486,15 @@ class PreparedExecution:
             try:
                 if memory is not None:
                     if (
-                        response_size(
-                            wire,
-                            max_bytes=RESULT_BYTES,
-                            # Lookup nests this result under structuredContent.result.
-                            max_depth=MAX_RESPONSE_DEPTH - 2,
-                            max_retained=RESULT_WORKING_BYTES,
+                        await response_work(
+                            lambda: response_size(
+                                wire,
+                                max_bytes=RESULT_BYTES,
+                                # Lookup nests this result under structuredContent.result.
+                                max_depth=MAX_RESPONSE_DEPTH - 2,
+                                max_retained=RESULT_WORKING_BYTES,
+                            ),
+                            large=large,
                         )
                         is None
                     ):
@@ -493,18 +502,27 @@ class PreparedExecution:
                     elif not _working.try_reserve(RESULT_WORKING_BYTES, memory):
                         reason = "observation_lost"
                     else:
-                        projection = BaseModel.model_dump(
-                            wire,
-                            by_alias=True,
-                            mode="json",
-                            exclude_none=True,
-                            include={"content", "structured_content", "is_error", "meta"},
-                        )
-                        raw = json.dumps(
-                            projection, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-                        ).encode("utf-8")
-                        if _retained_result_text(raw) is None:
-                            raw, reason = None, "result_too_large"
+
+                        def encode_receipt():
+                            projection = BaseModel.model_dump(
+                                wire,
+                                by_alias=True,
+                                mode="json",
+                                exclude_none=True,
+                                include={"content", "structured_content", "is_error", "meta"},
+                            )
+                            data = json.dumps(
+                                projection,
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                                allow_nan=False,
+                            ).encode("utf-8")
+
+                            return data if _retained_result_text(data) is not None else None
+
+                        raw = await response_work(encode_receipt, large=large)
+                        if raw is None:
+                            reason = "result_too_large"
                 view = await self._finish(
                     "unknown" if _outcome_unknown(wire.structured_content) else "completed",
                     raw,
@@ -1092,7 +1110,9 @@ async def execute_receipted_rest(
 
             forwarded = Request(request.scope, receive=receive)
             response = await forward(forwarded)
-            value = json.loads(response.body)
+            value = await response_work(
+                lambda: json.loads(response.body), large=len(response.body) >= 65536
+            )
             return ToolResult(
                 content=[],
                 structured_content={
@@ -1114,7 +1134,9 @@ async def execute_receipted_rest(
     receipt = (result.meta or {}).get(META_KEY)
     if isinstance(value, dict) and receipt is not None:
         value = {**value, "execution_receipt": receipt}
-    return JSONResponse(value, status_code=status)
+    return await response_work(
+        lambda: JSONResponse(value, status_code=status), large=needs_response_worker(value)
+    )
 
 
 async def rest_receipt_control(runtime, request, body: dict):
@@ -1154,6 +1176,12 @@ async def rest_receipt_control(runtime, request, body: dict):
             _meta=result.meta,
         )
     )
-    if response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32768) is None:
-        raise ReceiptUnavailable("execution_receipt_response_limit")
-    return JSONResponse(BaseModel.model_dump(wire, by_alias=True, mode="json", exclude_none=True))
+
+    def render():
+        if response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32768) is None:
+            raise ReceiptUnavailable("execution_receipt_response_limit")
+        return JSONResponse(
+            BaseModel.model_dump(wire, by_alias=True, mode="json", exclude_none=True)
+        )
+
+    return await response_work(render, large=needs_response_worker(wire))
