@@ -897,6 +897,45 @@ namespace MCPForUnityTests.Editor.Windows
             }
         }
 
+        [Test]
+        public void PolicyChangeRefreshesTheSavedKeyWithoutReopeningTheWindow()
+        {
+            const string pref = EditorPrefKeys.AllowInsecureRemoteHttp;
+            bool previous = EditorPrefs.GetBool(pref);
+            bool exists = EditorPrefs.HasKey(pref);
+            try
+            {
+                UseHttp("remote");
+                const string url = "http://synthetic.example.test";
+                EditorPrefs.SetBool(pref, true);
+                HttpEndpointUtility.SaveRemoteBaseUrl(url);
+                HttpEndpointUtility.SaveRemoteApiKey(url, "synthetic-policy");
+                EditorPrefs.SetBool(pref, false);
+                var section = CreateSection(new VisualElement());
+                Invoke(section, "RefreshApiKeyUi");
+                var field = Get<TextField>(section, "apiKeyField");
+                var toggle = Get<Button>(section, "connectionToggleButton");
+                foreach (bool allowed in new[] { false, true, false, true })
+                {
+                    EditorPrefs.SetBool(pref, allowed);
+                    section.UpdateConnectionStatus();
+                    Assert.AreEqual(allowed, field.enabledSelf);
+                    Assert.AreEqual(allowed, toggle.enabledSelf);
+                    Assert.AreEqual(allowed ? "synthetic-policy" : string.Empty, field.value);
+                    int reads = credentialScope.Secure.Reads;
+                    section.UpdateConnectionStatus();
+                    Assert.AreEqual(reads, credentialScope.Secure.Reads);
+                }
+            }
+            finally
+            {
+                if (exists)
+                    EditorPrefs.SetBool(pref, previous);
+                else
+                    EditorPrefs.DeleteKey(pref);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void RemoteStatusPollingDoesNotReopenTheStore(bool fail)

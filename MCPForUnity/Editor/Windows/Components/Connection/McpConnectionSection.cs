@@ -74,6 +74,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private bool hasLegacyKey;
         private bool keyReadFailed;
         private string checkedRemoteOrigin;
+        private bool checkedRemoteAllowed;
         private bool remoteKeyStorageErrorShown;
         private string cachedLoginUrl;
         private string cachedLoginBaseUrl;
@@ -468,6 +469,18 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             // (EditorPrefs is still used for debugMode and other UI-only state)
             bool stdioSelected = !EditorConfigurationCache.Instance.UseHttpTransport;
             bool httpConnectionIntent = !stdioSelected && MCPServiceLocator.TransportManager.HasConnectionIntent(TransportMode.Http);
+            bool httpRemoteSelected = transportDropdown != null && (TransportProtocol)transportDropdown.value == TransportProtocol.HTTPRemote;
+            if (httpRemoteSelected)
+            {
+                string baseUrl = HttpEndpointUtility.GetRemoteBaseUrl();
+                if (
+                    displayedStore != HttpEndpointUtility.RemoteKeys
+                    || displayedKeyRevision != HttpEndpointUtility.RemoteKeys.Revision
+                    || checkedRemoteOrigin != HttpEndpointUtility.GetRemoteOrigin(baseUrl)
+                    || checkedRemoteAllowed != (HttpEndpointUtility.IsRemoteScope() && HttpEndpointUtility.IsRemoteUrlAllowed(baseUrl, out _))
+                )
+                    RefreshApiKeyUi();
+            }
 
             UpdateStartHttpButtonState();
 
@@ -550,16 +563,6 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     statusIndicator.AddToClassList("disconnected");
                     connectionToggleButton.text = stdioSelected ? "Start Session" : "Connect";
 
-                    bool httpRemoteSelected = transportDropdown != null && (TransportProtocol)transportDropdown.value == TransportProtocol.HTTPRemote;
-                    if (
-                        httpRemoteSelected
-                        && (
-                            displayedStore != HttpEndpointUtility.RemoteKeys
-                            || displayedKeyRevision != HttpEndpointUtility.RemoteKeys.Revision
-                            || checkedRemoteOrigin != HttpEndpointUtility.GetRemoteOrigin(HttpEndpointUtility.GetRemoteBaseUrl())
-                        )
-                    )
-                        RefreshApiKeyUi();
                     bool httpRemoteNeedsKey = httpRemoteSelected && !hasRemoteKey;
                     string remoteUrlError = null;
                     bool remoteUrlAllowed = !httpRemoteSelected || HttpEndpointUtility.IsCurrentRemoteUrlAllowed(out remoteUrlError);
@@ -1412,6 +1415,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             string baseUrl = HttpEndpointUtility.GetRemoteBaseUrl();
             bool allowed = HttpEndpointUtility.IsRemoteScope() && HttpEndpointUtility.IsRemoteUrlAllowed(baseUrl, out _);
             string origin = allowed ? HttpEndpointUtility.GetRemoteOrigin(baseUrl) : null;
+            checkedRemoteAllowed = allowed;
             checkedRemoteOrigin = HttpEndpointUtility.GetRemoteOrigin(baseUrl);
             string key;
             bool hasLegacy;
