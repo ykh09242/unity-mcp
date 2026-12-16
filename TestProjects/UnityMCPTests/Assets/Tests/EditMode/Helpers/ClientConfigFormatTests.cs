@@ -299,6 +299,36 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.IsNull(unity["command"], "HTTP transport should not include a command");
         }
 
+        private sealed class TemporaryKilo : KiloCodeConfigurator
+        {
+            internal string FilePath;
+
+            public override string GetConfigPath() => FilePath;
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void KiloUnregisterRemovesOnlyTheOwnedEntry(bool http)
+        {
+            EditorConfigCache.Instance.SetUseHttpTransport(http);
+            var client = new TemporaryKilo { FilePath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".jsonc") };
+            try
+            {
+                File.WriteAllText(client.FilePath, "{\n// keep\n\"mcp\":{\"other\":{}}}");
+                client.Configure();
+                Assert.AreEqual("Unregister", client.GetConfigureActionLabel());
+                client.Unregister();
+                string after = File.ReadAllText(client.FilePath);
+                Assert.That(after, Does.Contain("// keep").And.Contain("other").And.Not.Contain("unityMCP"));
+                Assert.IsFalse(EditorPrefs.HasKey(client.StdioMigrationReceiptKey));
+            }
+            finally
+            {
+                EditorPrefs.DeleteKey(client.StdioMigrationReceiptKey);
+                File.Delete(client.FilePath);
+            }
+        }
+
         [Test]
         public void QwenUsesStreamableHttpAndReplacesTheLegacySseUrl()
         {

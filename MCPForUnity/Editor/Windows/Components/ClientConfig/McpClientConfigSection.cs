@@ -835,7 +835,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             try
             {
                 // Only JSON configurators offer removal here; CLI configurators are handled above.
-                if (client is JsonFileMcpConfigurator jsonClient && jsonClient.ShouldUnregister)
+                if (client is JsonFileMcpConfigurator { ShouldUnregister: true } or KiloCodeConfigurator { ShouldUnregister: true })
                 {
                     client.Unregister();
                 }

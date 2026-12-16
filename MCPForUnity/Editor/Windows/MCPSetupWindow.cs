@@ -412,7 +412,8 @@ namespace MCPForUnity.Editor.Windows
                 {
                     bool claude = c is ClaudeCliMcpConfigurator;
                     string description = claude
-                        ? "Local registration directory: " + ClaudeCliMcpConfigurator.GetClientProjectDir()
+                        ? "Local registration directory (shared by projects in this repository): "
+                            + ClaudeCliMcpConfigurator.LocalRegistrationRoot(ClaudeCliMcpConfigurator.GetClientProjectDir())
                         : "Configuration destination: " + c.GetConfigPath();
                     if (claude && ClaudeCliMcpConfigurator.HasUnscopedDirectoryPreference)
                         description += "\nTo use a previous global directory, select it for this project in Client Configuration.";

@@ -449,7 +449,9 @@ namespace MCPForUnity.Editor.Clients
             }
         }
 
-        internal bool ShouldUnregister =>
+        internal bool ShouldUnregister => CanUnregister(client);
+
+        internal static bool CanUnregister(McpClient client) =>
             client.status == McpStatus.Configured
             && client.configuredTransport == (client.SupportsHttpTransport ? HttpEndpointUtility.GetCurrentServerTransport() : ConfiguredTransport.Stdio);
 
@@ -461,9 +463,10 @@ namespace MCPForUnity.Editor.Clients
         /// client-specific container such as Kilo's `mcp`). Leaves the file in place so we
         /// don't clobber other servers the user has configured.
         /// </summary>
-        public override void Unregister()
+        public override void Unregister() => RemoveServer(client, GetConfigPath(), StdioMigrationReceiptKey);
+
+        internal static void RemoveServer(McpClient client, string path, string receiptKey)
         {
-            string path = GetConfigPath();
             try
             {
                 ClientConfigurationChangeService.Shared.MutateFile(
@@ -489,7 +492,7 @@ namespace MCPForUnity.Editor.Clients
 
                 client.SetStatus(McpStatus.NotConfigured);
                 client.configuredTransport = Models.ConfiguredTransport.Unknown;
-                EditorPrefs.DeleteKey(GeneratedOwnershipKey(path));
+                EditorPrefs.DeleteKey(receiptKey);
             }
             catch (Exception ex)
             {

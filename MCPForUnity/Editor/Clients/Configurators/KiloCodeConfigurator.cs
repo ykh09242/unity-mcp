@@ -29,6 +29,12 @@ namespace MCPForUnity.Editor.Clients.Configurators
                 }
             ) { }
 
+        internal bool ShouldUnregister => JsonFileMcpConfigurator.CanUnregister(client);
+
+        public override string GetConfigureActionLabel() => ShouldUnregister ? "Unregister" : "Configure";
+
+        public override void Unregister() => JsonFileMcpConfigurator.RemoveServer(client, GetConfigPath(), StdioMigrationReceiptKey);
+
         public override IList<string> GetInstallationSteps() =>
             new List<string>
             {
