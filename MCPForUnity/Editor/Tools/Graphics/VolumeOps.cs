@@ -83,6 +83,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 }
                 go = new GameObject(name);
                 Undo.RegisterCreatedObjectUndo(go, $"Create Volume '{name}'");
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
 
                 // Add Volume component via reflection
                 var volumeComp = go.AddComponent(GraphicsHelpers.VolumeType);

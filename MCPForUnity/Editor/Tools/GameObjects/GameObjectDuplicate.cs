@@ -52,6 +52,8 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 parentToken == null ? sourceGo.transform.parent
                 : newParent != null ? newParent.transform
                 : null;
+            if (duplicateParent == null)
+                duplicateParent = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot?.transform;
             string originalName = sourceGo.name;
             int originalId = sourceGo.GetInstanceIDCompat();
             bool placementRequested = position.HasValue || offset.HasValue;
@@ -99,7 +101,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     throw new InvalidOperationException("Unity did not retain the requested duplicate parent or position.");
 
                 EditorUtility.SetDirty(duplicatedGo);
-                EditorSceneManager.MarkSceneDirty(duplicatedGo.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(duplicatedGo.scene);
                 object response = new SuccessResponse(
                     $"Duplicated '{originalName}' as '{duplicatedGo.name}'.",
                     new

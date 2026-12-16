@@ -226,7 +226,7 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
                     if (node == null || node.transform.parent != (parent.Value == null ? null : objects[parent.Value].transform))
                         throw new InvalidOperationException("Applied hierarchy does not match the structural plan.");
                 }
-                EditorSceneManager.MarkSceneDirty(plan.Scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(plan.Scene);
                 Undo.CollapseUndoOperations(group);
                 var temporary = new JObject();
                 foreach (var pair in objects.Where(pair => pair.Key.StartsWith("$", StringComparison.Ordinal) && pair.Value != null))

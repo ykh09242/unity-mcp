@@ -277,7 +277,7 @@ namespace MCPForUnity.Editor.Tools
                 source.outputAudioMixerGroup = selected;
                 EditorUtility.SetDirty(source);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(source);
-                EditorSceneManager.MarkSceneDirty(source.gameObject.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(source.gameObject.scene);
             }
             return new SuccessResponse(
                 apply ? "Audio routing assigned; save the scene explicitly to persist." : "Audio routing observed.",

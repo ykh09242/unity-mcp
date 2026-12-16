@@ -56,6 +56,47 @@ namespace MCPForUnityTests.Editor.Tools
         private static bool IsInteractable(Component button) => (bool)button.GetType().GetProperty("interactable").GetValue(button);
 
         [UnityTest]
+        public IEnumerator PlayMode_CameraAndDuplicate_ReportTheCreatedObjects()
+        {
+            yield return new EnterPlayMode();
+            string name = "RuntimeCamera_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                var camera = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.Cameras.ManageCamera.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "create_camera",
+                            ["properties"] = new JObject { ["name"] = name },
+                        }
+                    )
+                );
+                Assert.IsTrue(camera.Value<bool>("success"), camera.ToString());
+                var source = GameObject.Find(name);
+                Assert.IsNotNull(source);
+                var duplicate = JObject.FromObject(
+                    ManageGameObject.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "duplicate",
+                            ["target"] = source.GetInstanceIDCompat(),
+                            ["searchMethod"] = "by_id",
+                            ["newName"] = name + "_Copy",
+                        }
+                    )
+                );
+                Assert.IsTrue(duplicate.Value<bool>("success"), duplicate.ToString());
+                Assert.IsNotNull(GameObject.Find(name + "_Copy"));
+            }
+            finally
+            {
+                foreach (var id in new[] { name, name + "_Copy" })
+                    if (GameObject.Find(id) is GameObject created)
+                        Object.DestroyImmediate(created);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator PlayMode_SetActive_ReturnsSuccessMatchingActualState()
         {
             yield return new EnterPlayMode();

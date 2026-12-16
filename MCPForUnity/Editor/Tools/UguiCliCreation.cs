@@ -121,6 +121,9 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 created = new GameObject(name);
+                var root = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
+                if (root != null)
+                    created.transform.SetParent(root.transform, false);
                 var initial = new SuccessResponse(
                     $"GameObject '{created.name}' created successfully in scene.",
                     GameObjectSerializer.GetGameObjectData(created)

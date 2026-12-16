@@ -392,7 +392,14 @@ namespace MCPForUnity.Editor.Tools.Blender
             // 3. Place the pipeline's verified output. AutoNormalize and nonpositive targets must
             // have identical meaning with or without placement; never rescale a second time here.
             cancellationToken.ThrowIfCancellationRequested();
-            GameObject go = PlaceImportedModelWithCancellation(assetPath, name, position, SceneManager.GetActiveScene(), cancellationToken);
+            var root = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
+            GameObject go = PlaceImportedModelWithCancellation(
+                assetPath,
+                name,
+                position,
+                root == null ? SceneManager.GetActiveScene() : root.scene,
+                cancellationToken
+            );
             cancellationToken.ThrowIfCancellationRequested();
             if (go == null)
             {
@@ -401,9 +408,10 @@ namespace MCPForUnity.Editor.Tools.Blender
             }
             cancellationToken.ThrowIfCancellationRequested();
             Undo.RegisterCreatedObjectUndo(go, "Import from Blender");
+            MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
 
             cancellationToken.ThrowIfCancellationRequested();
-            EditorSceneManager.MarkSceneDirty(go.scene);
+            MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(go.scene);
             cancellationToken.ThrowIfCancellationRequested();
             Selection.activeGameObject = go;
 

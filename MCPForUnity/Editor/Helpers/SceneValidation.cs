@@ -12,6 +12,24 @@ using UnityEngine.SceneManagement;
 
 namespace MCPForUnity.Editor.Helpers
 {
+    internal static class SceneEditing
+    {
+        internal static void MarkDirty(Scene scene)
+        {
+            if (!Application.isPlaying && scene.IsValid() && scene.isLoaded)
+                EditorSceneManager.MarkSceneDirty(scene);
+        }
+
+        internal static GameObject CreationRoot => Application.isPlaying ? null : PrefabStageUtility.GetCurrentPrefabStage()?.prefabContentsRoot;
+
+        internal static void ParentInCurrentStage(GameObject created)
+        {
+            var root = CreationRoot;
+            if (root != null && created != root && created.transform.parent == null)
+                Undo.SetTransformParent(created.transform, root.transform, "Parent created object in Prefab Mode");
+        }
+    }
+
     /// <summary>Cooperatively bounded scene observation with an explicit non-undoable repair commit.</summary>
     internal static class SceneValidation
     {
@@ -571,7 +589,7 @@ namespace MCPForUnity.Editor.Helpers
             finally
             {
                 if ((outcome.Repaired > 0 || outcome.Error != null) && plan.Scene.IsValid() && plan.Scene.isLoaded)
-                    EditorSceneManager.MarkSceneDirty(plan.Scene);
+                    MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(plan.Scene);
             }
             return outcome;
         }

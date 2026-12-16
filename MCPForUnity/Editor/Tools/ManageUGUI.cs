@@ -370,11 +370,7 @@ namespace MCPForUnity.Editor.Tools
                 if (parent != null)
                     Undo.SetTransformParent(go.transform, parent.transform, "Parent uGUI element");
                 else
-                {
-                    var stage = PrefabStageUtility.GetCurrentPrefabStage();
-                    if (stage != null)
-                        Undo.SetTransformParent(go.transform, stage.prefabContentsRoot.transform, "Parent uGUI canvas");
-                }
+                    MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
 
                 var rt = (RectTransform)go.transform;
                 rt.localScale = Vector3.one;
@@ -951,7 +947,7 @@ namespace MCPForUnity.Editor.Tools
             PrefabUtility.RecordPrefabInstancePropertyModifications(c);
             EditorUtility.SetDirty(c);
             if (c.gameObject.scene.IsValid())
-                EditorSceneManager.MarkSceneDirty(c.gameObject.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(c.gameObject.scene);
         }
 
         private static object ConvertValue(JToken token, Type type, string key)

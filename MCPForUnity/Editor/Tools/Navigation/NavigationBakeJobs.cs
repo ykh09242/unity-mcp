@@ -167,7 +167,7 @@ namespace MCPForUnity.Editor.Tools.Navigation
                 Undo.CollapseUndoOperations(group);
                 EditorUtility.SetDirty(surface);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(surface);
-                EditorSceneManager.MarkSceneDirty(surface.gameObject.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(surface.gameObject.scene);
                 job["state"] = "completed";
                 job["has_baked_data"] = true;
                 job["detail"] =

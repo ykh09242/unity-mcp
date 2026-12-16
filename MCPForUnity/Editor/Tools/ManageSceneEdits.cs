@@ -537,7 +537,7 @@ namespace MCPForUnity.Editor.Tools
                 }
                 Verify(plan, true);
                 foreach (var scene in plan.Edits.Select(edit => edit.Target.scene).Distinct())
-                    EditorSceneManager.MarkSceneDirty(scene);
+                    MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(scene);
                 Undo.CollapseUndoOperations(group);
                 return new SuccessResponse(
                     "Scene edits applied in one Undo group.",

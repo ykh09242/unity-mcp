@@ -77,7 +77,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             if (target != null && parent != null && parent.transform.IsChildOf(target.transform))
                 throw new ArgumentException("Parent would create a hierarchy loop.");
 
-            bool parentSpecified = parentToken != null || detach;
+            if (target == null && parent == null)
+                parent = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
+            bool parentSpecified = parentToken != null || detach || parent != null;
             Transform destination =
                 parentSpecified ? (parent != null ? parent.transform : null)
                 : target != null ? target.transform.parent

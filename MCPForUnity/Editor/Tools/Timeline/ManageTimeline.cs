@@ -275,7 +275,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
                 else
                     TimelineAccess.Call(director, "SetGenericBinding", track, binding);
                 EditorUtility.SetDirty(director);
-                EditorSceneManager.MarkSceneDirty(director.gameObject.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(director.gameObject.scene);
                 Undo.CollapseUndoOperations(group);
                 JObject data = TimelineAccess.DirectorRead(director);
                 data["undo_group"] = group;

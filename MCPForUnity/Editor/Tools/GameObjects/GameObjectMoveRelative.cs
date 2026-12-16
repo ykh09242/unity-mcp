@@ -70,7 +70,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 PrefabUtility.RecordPrefabInstancePropertyModifications(targetGo.transform);
 
             EditorUtility.SetDirty(targetGo);
-            EditorSceneManager.MarkSceneDirty(targetGo.scene);
+            MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(targetGo.scene);
 
             return new SuccessResponse(
                 $"Moved '{targetGo.name}' relative to '{referenceGo.name}'.",

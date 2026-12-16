@@ -319,7 +319,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (obj is Component comp)
             {
                 if (comp.gameObject.scene.IsValid() && comp.gameObject.scene.isLoaded)
-                    UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(comp.gameObject.scene);
+                    MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(comp.gameObject.scene);
             }
         }
     }

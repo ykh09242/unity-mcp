@@ -671,7 +671,7 @@ namespace MCPForUnity.Editor.Tools
                 return;
 
             if (targetGo.scene.IsValid() && targetGo.scene.isLoaded)
-                EditorSceneManager.MarkSceneDirty(targetGo.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(targetGo.scene);
         }
 
         private static GameObject FindTarget(JToken targetToken, string searchMethod)

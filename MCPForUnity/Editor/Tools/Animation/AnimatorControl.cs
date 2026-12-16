@@ -44,7 +44,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             EditorUtility.SetDirty(animator);
             var scene = animator.gameObject.scene;
             if (scene.IsValid() && scene.isLoaded)
-                EditorSceneManager.MarkSceneDirty(scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(scene);
         }
 
         public static object Play(JObject @params)

@@ -273,6 +273,10 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         return new ErrorResponse(
                             "prefabPath must equal the nearest instance root's prefabPath returned by list_overrides. Target a different nested root to select a different asset."
                         );
+                    if (ManagePrefabs.IsDirtyStageForAsset(contained))
+                        return new ErrorResponse(
+                            $"Prefab '{contained}' has unsaved changes in Prefab Mode. Save or discard the changes before applying overrides."
+                        );
                     GameObject assetRoot = AssetDatabase.LoadAssetAtPath<GameObject>(contained);
                     if (assetRoot == null || PrefabUtility.GetPrefabAssetType(assetRoot) == PrefabAssetType.Model || !AssetDatabase.IsOpenForEdit(assetRoot))
                         return new ErrorResponse("The destination prefab must be an editable prefab asset.");
@@ -309,7 +313,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 {
                     foreach (Entry entry in selected)
                         Mutate(entry, assetPath, apply, removedWriter);
-                    EditorSceneManager.MarkSceneDirty(root.scene);
+                    MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(root.scene);
                     Undo.CollapseUndoOperations(group);
                 }
                 catch

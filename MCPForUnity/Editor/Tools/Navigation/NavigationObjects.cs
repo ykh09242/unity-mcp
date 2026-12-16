@@ -225,7 +225,7 @@ namespace MCPForUnity.Editor.Tools.Navigation
                 Undo.CollapseUndoOperations(group);
                 throw;
             }
-            EditorSceneManager.MarkSceneDirty(scene);
+            MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(scene);
             Undo.CollapseUndoOperations(group);
             return AuthoredResult(component, updates, "Navigation component added and configured; save scene explicitly.");
         }
@@ -251,7 +251,7 @@ namespace MCPForUnity.Editor.Tools.Navigation
                 Undo.FlushUndoRecordObjects();
                 PrefabUtility.RecordPrefabInstancePropertyModifications(component);
                 EditorUtility.SetDirty(component);
-                EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(component.gameObject.scene);
                 Undo.CollapseUndoOperations(group);
             }
             catch

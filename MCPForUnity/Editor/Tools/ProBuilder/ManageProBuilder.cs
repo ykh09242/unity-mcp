@@ -777,6 +777,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             try
             {
                 Undo.RegisterCreatedObjectUndo(go, $"Create ProBuilder {shapeTypeStr}");
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
 
                 // Apply name
                 string name = props["name"]?.ToString();
@@ -1127,6 +1128,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             try
             {
                 Undo.RegisterCreatedObjectUndo(go, "Create ProBuilder PolyShape");
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
                 var pbMesh = go.AddComponent(_proBuilderMeshType);
                 var result = createFromPolygonMethod.Invoke(null, new object[] { pbMesh, points, extrudeHeight, flipNormals });
                 // ProBuilder ActionResult only considers Success a successful operation.

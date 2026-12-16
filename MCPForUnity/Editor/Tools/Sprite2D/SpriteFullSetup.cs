@@ -164,7 +164,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                         EditorUtility.SetDirty(animator);
                         EditorUtility.SetDirty(go);
                         if (go.scene.IsValid() && go.scene.isLoaded)
-                            UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(go.scene);
+                            MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(go.scene);
                     }
                     else
                     {

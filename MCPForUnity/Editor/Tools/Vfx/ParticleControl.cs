@@ -60,6 +60,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 {
                     Undo.RegisterCreatedObjectUndo(go, $"Create {target}");
                 }
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
             }
 
             if (recordUndo)
@@ -115,7 +116,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 PrefabUtility.RecordPrefabInstancePropertyModifications(ps);
                 EditorUtility.SetDirty(ps);
                 if (go.scene.IsValid() && go.scene.isLoaded)
-                    UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(go.scene);
+                    MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(go.scene);
                 Undo.FlushUndoRecordObjects();
                 Undo.CollapseUndoOperations(undoGroup);
                 Undo.IncrementCurrentGroup();
