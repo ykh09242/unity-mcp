@@ -388,6 +388,6 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         private void AppendCancellationError(string error) =>
             State.Report.Error = Bounded(State.Report.Error == null ? error : State.Report.Error + "\n" + error);
 
-        private static string Bounded(string value) => value?.Length > 4096 ? value.Substring(0, 4096) : value;
+        private static string Bounded(string value) => PlayScenarioEngine.Bounded(value, 4096);
     }
 }

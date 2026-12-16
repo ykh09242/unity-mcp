@@ -554,6 +554,6 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return revision;
         }
 
-        private static string Bounded(string value) => value?.Length > 4096 ? value.Substring(0, 4096) : value;
+        private static string Bounded(string value) => PlayScenarioEngine.Bounded(value, 4096);
     }
 }

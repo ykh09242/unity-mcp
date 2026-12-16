@@ -46,6 +46,25 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
 
         private static PlayScenarioDefinition Definition(string name = "menu-start") => PlayScenarioDefinition.Parse(PlayScenarioDefinitionTests.Valid(name));
 
+        [Test]
+        public void MalformedGameTextCannotBreakStrictReportWriters()
+        {
+            var run = Run(Guid.NewGuid().ToString("N"));
+            var buffer = new PlayScenarioLogBuffer();
+            buffer.Add(101, "Error", "start\uD800x\uDC00\U0001F680", "bad\uDC00");
+            buffer.Add(102, "Log", new string('x', 1023) + "\U0001F680", "\U0001F680");
+            buffer.DrainTo(run);
+            store.SaveReport(run);
+            var read = new PlayScenarioStore(root).GetReport(run.JobId);
+            StringAssert.Contains("[invalid UTF-16 replaced] start\uFFFDx\uFFFD\U0001F680", read.Logs[0].Message);
+            StringAssert.EndsWith("bad\uFFFD", read.Logs[0].StackTrace);
+            Assert.AreEqual(1023, read.Logs[1].Message.Length);
+            Assert.AreEqual("\U0001F680", read.Logs[1].StackTrace);
+            string path = Path.Combine(root, "run.json");
+            MCPForUnity.Runtime.PlayScenarios.PlayScenarioPlayerFiles.WriteNew(path, JObject.FromObject(run).ToString(), 1024 * 1024);
+            StringAssert.Contains("invalid UTF-16 replaced", File.ReadAllText(path));
+        }
+
         private static PlayScenarioRun Run(string jobId) =>
             new PlayScenarioRun
             {

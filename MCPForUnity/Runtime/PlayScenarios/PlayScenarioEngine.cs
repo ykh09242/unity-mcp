@@ -1008,12 +1008,37 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         internal static string Bounded(string value, int maxLength)
         {
-            if (value == null || value.Length <= maxLength)
-                return value;
-            // Keep the UTF-16 prefix valid when a supplementary character crosses the limit.
-            if (maxLength > 0 && char.IsHighSurrogate(value[maxLength - 1]) && char.IsLowSurrogate(value[maxLength]))
-                maxLength--;
-            return value.Substring(0, maxLength);
+            if (value == null)
+                return null;
+            int length = Math.Min(maxLength, value.Length);
+            if (length > 0 && length < value.Length && char.IsSurrogatePair(value, length - 1))
+                length--;
+            char[] repaired = null;
+            for (int index = 0; index < length; index++)
+            {
+                if (!char.IsSurrogate(value[index]))
+                    continue;
+                if (char.IsSurrogatePair(value, index))
+                {
+                    index++;
+                    continue;
+                }
+                if (repaired == null)
+                    repaired = value.Substring(0, length).ToCharArray();
+                repaired[index] = '\uFFFD';
+            }
+            // The note travels with this diagnostic, including in a detached
+            // log tail. Do not rewrite scenario input or identity fields.
+            if (repaired != null)
+            {
+                const string note = "[invalid UTF-16 replaced] ";
+                int take = Math.Max(0, maxLength - note.Length);
+                take = Math.Min(take, length);
+                if (take > 0 && char.IsHighSurrogate(repaired[take - 1]))
+                    take--;
+                return note.Substring(0, Math.Min(note.Length, maxLength)) + new string(repaired, 0, take);
+            }
+            return length == value.Length ? value : value.Substring(0, length);
         }
     }
 }
