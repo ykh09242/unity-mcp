@@ -178,6 +178,23 @@ namespace MCPForUnity.Editor.Tools.Animation
             return path;
         }
 
+        private static bool ConflictsWithQuaternion(AnimationClip clip, Type component, string relativePath, string property)
+        {
+            if (!typeof(Transform).IsAssignableFrom(component))
+                return false;
+            string group = property.Split('.')[0];
+            if (group != "localEulerAnglesRaw" && group != "localEulerAnglesBaked" && group != "localEulerAngles")
+                return false;
+            return Array.Exists(AnimationUtility.GetCurveBindings(clip), binding =>
+                binding.path == relativePath
+                && typeof(Transform).IsAssignableFrom(binding.type)
+                && binding.propertyName.StartsWith("m_LocalRotation.", StringComparison.Ordinal)
+            );
+        }
+
+        private const string RotationConflict =
+            "This transform already uses m_LocalRotation quaternion curves. Convert the full rotation before setting Euler curves.";
+
         private static object SetOrAddCurve(JObject @params, bool append)
         {
             string clipPath = @params["clipPath"]?.ToString();
@@ -213,6 +230,8 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             AnimationCurve curve;
             propertyPath = StoredProperty(componentType, propertyPath);
+            if (ConflictsWithQuaternion(clip, componentType, relativePath, propertyPath))
+                return new { success = false, message = RotationConflict };
             int replaced = 0;
             var binding = EditorCurveBinding.FloatCurve(relativePath, componentType, propertyPath);
 
@@ -317,6 +336,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             }
 
             property = StoredProperty(componentType, property);
+            if (ConflictsWithQuaternion(clip, componentType, relativePath, property))
+                return new { success = false, message = RotationConflict };
             var xKeys = new List<Keyframe>();
             var yKeys = new List<Keyframe>();
             var zKeys = new List<Keyframe>();

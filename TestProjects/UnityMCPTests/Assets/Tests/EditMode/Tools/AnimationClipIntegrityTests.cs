@@ -637,6 +637,43 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.That(Quaternion.Angle(expected, target.transform.localRotation), Is.LessThan(0.1f));
         }
 
+        [TestCase("clip_set_vector_curve")]
+        [TestCase("clip_set_curve")]
+        [TestCase("clip_add_curve")]
+        public void EulerWriteCannotSilentlyLoseToAnExistingQuaternion(string action)
+        {
+            var clip = CreateClip();
+            string path = AssetDatabase.GetAssetPath(clip);
+            var expected = Quaternion.Euler(0, 30, 0);
+            for (int axis = 0; axis < 4; axis++)
+                AnimationUtility.SetEditorCurve(
+                    clip,
+                    EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalRotation." + "xyzw"[axis]),
+                    AnimationCurve.Constant(0, 1, expected[axis])
+                );
+            AssetDatabase.SaveAssetIfDirty(clip);
+            bool vector = action == "clip_set_vector_curve";
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["clip_path"] = path,
+                ["property_path"] = vector ? "localEulerAngles" : "localEulerAngles.y",
+                ["keys"] = vector ? JArray.Parse(@"[{'time':0,'value':[0,90,0]}]") : JArray.Parse("[[0,90]]"),
+            };
+            var reply = Call(request);
+            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+            StringAssert.Contains("m_LocalRotation", reply.ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            var target = new GameObject("Quaternion sample");
+            ownedObjects.Add(target);
+            clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+            clip.SampleAnimation(target, .5f);
+            Assert.Less(Quaternion.Angle(expected, target.transform.localRotation), .1f);
+            request["relative_path"] = "Child";
+            var control = Call(request);
+            Assert.IsTrue(control.Value<bool>("success"), control.ToString());
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void EulerCurvesAndReplacementSurviveReload(bool vector)
