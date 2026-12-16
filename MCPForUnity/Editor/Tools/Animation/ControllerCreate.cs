@@ -11,6 +11,36 @@ namespace MCPForUnity.Editor.Tools.Animation
 {
     internal static class ControllerCreate
     {
+        internal static int TargetLayer(JObject request, AnimatorController controller)
+        {
+            int? index = request["layerIndex"]?.ReadScalar<int?>();
+            if (request["layerName"] == null)
+                return index ?? 0;
+            if (request["layerName"].Type != JTokenType.String || string.IsNullOrEmpty((string)request["layerName"]))
+                throw new ArgumentException("layerName must identify one layer.");
+            string name = (string)request["layerName"];
+            var layers = controller.layers;
+            int found = -1;
+            for (int i = 0; i < layers.Length; i++)
+            {
+                if (layers[i].name != name)
+                    continue;
+                if (found >= 0)
+                    throw new ArgumentException($"Layer name '{name}' is ambiguous.");
+                found = i;
+            }
+            if (found < 0 || index.HasValue && index.Value != found)
+                throw new ArgumentException($"Layer '{name}' was not found or conflicts with layerIndex.");
+            return found;
+        }
+
+        internal static string LayerEditError(AnimatorControllerLayer layer)
+        {
+            if (layer.syncedLayerIndex >= 0)
+                return $"Layer '{layer.name}' is synced to layer {layer.syncedLayerIndex}. Edit the source layer instead.";
+            return layer.stateMachine == null ? $"Layer '{layer.name}' has no state machine." : null;
+        }
+
         public static object Create(JObject @params)
         {
             ValidateText(@params["controllerPath"], "controllerPath");
@@ -82,11 +112,13 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (string.IsNullOrEmpty(stateName))
                 return new { success = false, message = "'stateName' is required" };
 
-            int layerIndex = @params["layerIndex"]?.ReadScalar<int?>() ?? 0;
+            int layerIndex = TargetLayer(@params, controller);
             var controllerLayers = controller.layers;
             if (layerIndex < 0 || layerIndex >= controllerLayers.Length)
                 return new { success = false, message = $"Layer index {layerIndex} out of range (controller has {controllerLayers.Length} layers)" };
 
+            if (LayerEditError(controllerLayers[layerIndex]) is string error)
+                return new ErrorResponse(error);
             var rootStateMachine = controllerLayers[layerIndex].stateMachine;
 
             // Check for duplicate state name
@@ -157,11 +189,13 @@ namespace MCPForUnity.Editor.Tools.Animation
             ValidateText(@params["fromState"], "fromState");
             ValidateText(@params["toState"], "toState");
 
-            int layerIndex = @params["layerIndex"]?.ReadScalar<int?>() ?? 0;
+            int layerIndex = TargetLayer(@params, controller);
             var controllerLayers = layerIndex < 0 ? null : controller.layers;
             if (layerIndex < 0 || layerIndex >= controllerLayers.Length)
                 return new { success = false, message = $"Layer index {layerIndex} out of range" };
 
+            if (LayerEditError(controllerLayers[layerIndex]) is string error)
+                return new ErrorResponse(error);
             var rootStateMachine = controllerLayers[layerIndex].stateMachine;
 
             // Check for AnyState as source
@@ -402,7 +436,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             for (int i = 0; i < controllerLayers.Length; i++)
             {
                 var layer = controllerLayers[i];
-                var layerStates = layer.stateMachine.states;
+                var layerStates = layer.syncedLayerIndex >= 0 || layer.stateMachine == null ? Array.Empty<ChildAnimatorState>() : layer.stateMachine.states;
                 var states = new List<object>();
                 AnimatorState defaultState = null;
                 bool defaultStateRead = false;
@@ -469,6 +503,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                     {
                         index = i,
                         name = layer.name,
+                        syncedLayerIndex = layer.syncedLayerIndex,
                         stateCount = layerStates.Length,
                         states,
                     }

@@ -72,7 +72,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (string.IsNullOrEmpty(blendParameter))
                 return new { success = false, message = "'blendParameter' is required" };
 
-            int layerIndex = @params["layerIndex"]?.ReadScalar<int?>() ?? 0;
+            int layerIndex = ControllerCreate.TargetLayer(@params, controller);
             ValidateStringToken(@params["stateName"], "stateName");
             ValidateStringToken(@params["blendParameter"], "blendParameter");
 
@@ -80,6 +80,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (layerIndex < 0 || layerIndex >= layers.Length)
                 return new { success = false, message = $"Layer index {layerIndex} out of range (0-{layers.Length - 1})" };
 
+            if (ControllerCreate.LayerEditError(layers[layerIndex]) is string layerError)
+                return new ErrorResponse(layerError);
             var stateMachine = layers[layerIndex].stateMachine;
 
             foreach (var existingState in stateMachine.states)
@@ -148,7 +150,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (string.IsNullOrEmpty(blendParameterX) || string.IsNullOrEmpty(blendParameterY))
                 return new { success = false, message = "'blendParameterX' and 'blendParameterY' are required" };
 
-            int layerIndex = @params["layerIndex"]?.ReadScalar<int?>() ?? 0;
+            int layerIndex = ControllerCreate.TargetLayer(@params, controller);
             var blendTypeToken = @params["blendType"];
             // A null string in a JObject also serializes as JSON null.
             bool useDefault =
@@ -173,6 +175,8 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (layerIndex < 0 || layerIndex >= layers.Length)
                 return new { success = false, message = $"Layer index {layerIndex} out of range (0-{layers.Length - 1})" };
 
+            if (ControllerCreate.LayerEditError(layers[layerIndex]) is string layerError)
+                return new ErrorResponse(layerError);
             var stateMachine = layers[layerIndex].stateMachine;
 
             foreach (var existingState in stateMachine.states)
@@ -248,12 +252,14 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (clip == null)
                 return new { success = false, message = $"AnimationClip not found at '{clipPath}'" };
 
-            int layerIndex = @params["layerIndex"]?.ReadScalar<int?>() ?? 0;
+            int layerIndex = ControllerCreate.TargetLayer(@params, controller);
 
             var layers = controller.layers;
             if (layerIndex < 0 || layerIndex >= layers.Length)
                 return new { success = false, message = $"Layer index {layerIndex} out of range (0-{layers.Length - 1})" };
 
+            if (ControllerCreate.LayerEditError(layers[layerIndex]) is string layerError)
+                return new ErrorResponse(layerError);
             var stateMachine = layers[layerIndex].stateMachine;
             AnimatorState state = null;
             foreach (var s in stateMachine.states)

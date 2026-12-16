@@ -79,6 +79,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             internal AnimatorController Controller;
             internal string Path;
             internal string Revision;
+            internal readonly List<JObject> Synced = new List<JObject>();
             internal List<Node> Nodes = new List<Node>();
 
             internal Node Select(JObject request, string selector, string kind = null)
@@ -102,8 +103,26 @@ namespace MCPForUnity.Editor.Tools.Animation
                 throw new ArgumentException("An existing native AnimatorController is required.");
             var snapshot = new Snapshot { Controller = controller, Path = path };
             var seen = new HashSet<AnimatorStateMachine>();
-            for (int i = 0; i < controller.layers.Length; i++)
-                Visit(snapshot, controller.layers[i].stateMachine, null, controller.layers[i].name, i, 0, seen);
+            var layers = controller.layers;
+            for (int i = 0; i < layers.Length; i++)
+            {
+                if (layers[i].syncedLayerIndex >= 0)
+                {
+                    snapshot.Synced.Add(
+                        new JObject
+                        {
+                            ["kind"] = "synced_layer",
+                            ["layer_index"] = i,
+                            ["name"] = layers[i].name,
+                            ["synced_layer_index"] = layers[i].syncedLayerIndex,
+                        }
+                    );
+                    continue;
+                }
+                if (layers[i].stateMachine == null)
+                    throw new ArgumentException($"Layer '{layers[i].name}' has no state machine.");
+                Visit(snapshot, layers[i].stateMachine, null, layers[i].name, i, 0, seen);
+            }
             snapshot.Revision = AnimationAssetAccess.Revision(path, snapshot.Nodes.Select(node => node.Asset).Append(controller).Distinct().ToArray());
             return snapshot;
         }
@@ -214,7 +233,13 @@ namespace MCPForUnity.Editor.Tools.Animation
         {
             Snapshot graph = Read(request);
             var ordered = graph.Nodes.OrderBy(node => node.Id, StringComparer.Ordinal).ToArray();
-            return AnimationAssetAccess.Page(ordered.Length, index => ordered[index].Describe(), request, graph.Revision, "entries");
+            return AnimationAssetAccess.Page(
+                ordered.Length + graph.Synced.Count,
+                index => index < ordered.Length ? ordered[index].Describe() : graph.Synced[index - ordered.Length],
+                request,
+                graph.Revision,
+                "entries"
+            );
         }
     }
 }

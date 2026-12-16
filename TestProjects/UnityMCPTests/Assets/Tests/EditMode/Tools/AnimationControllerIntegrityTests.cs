@@ -50,6 +50,42 @@ namespace MCPForUnityTests.EditMode.Tools
                 AssetDatabase.DeleteAsset(_root);
         }
 
+        [Test]
+        public void SyncedLayerIsDescribedButOnlyItsSourceOwnsStates()
+        {
+            _controller.AddLayer(
+                new AnimatorControllerLayer
+                {
+                    name = "Follower",
+                    syncedLayerIndex = 0,
+                    stateMachine = null,
+                }
+            );
+            EditorUtility.SetDirty(_controller);
+            AssetDatabase.SaveAssetIfDirty(_controller);
+            var info = Send("get_info", new JObject());
+            Assert.IsTrue(info.Value<bool>("success"), info.ToString());
+            Assert.AreEqual(0, (int)info["data"]["layers"][1]["syncedLayerIndex"]);
+            var graph = Send("get_graph", new JObject());
+            Assert.IsTrue(graph.Value<bool>("success"), graph.ToString());
+            Assert.IsTrue(graph["data"]["entries"].Any(row => (string)row["kind"] == "synced_layer" && (int)row["synced_layer_index"] == 0));
+            var add = new JObject { ["state_name"] = "NewState", ["layer_index"] = 1 };
+            var bad = Send("add_state", add);
+            Assert.IsFalse(bad.Value<bool>("success"));
+            StringAssert.Contains("Follower", bad.ToString());
+            string before = Snapshot();
+            add["layer_name"] = "Follower";
+            add.Remove("layer_index");
+            Assert.IsFalse(Send("add_state", add).Value<bool>("success"));
+            add["layer_index"] = 0;
+            Assert.IsFalse(Send("add_state", add).Value<bool>("success"));
+            Assert.AreEqual(before, Snapshot());
+            add["layer_name"] = _controller.layers[0].name;
+            add["layer_index"] = 0;
+            var good = Send("add_state", add);
+            Assert.IsTrue(good.Value<bool>("success"), good.ToString());
+        }
+
         private JObject Send(string action, JObject properties)
         {
             properties["controller_path"] = _path;
