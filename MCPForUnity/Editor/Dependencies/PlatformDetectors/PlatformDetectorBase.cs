@@ -81,7 +81,7 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
                 if (!Path.IsPathRooted(executable) || !File.Exists(executable))
                     return false;
 
-                const string arguments = "python find --managed-python --no-python-downloads --system \">=3.11\"";
+                const string arguments = "python find --no-python-downloads --system \">=3.11\"";
                 if (!RunPythonDiscoveryCommand(executable, arguments, out string output, out _))
                     return false;
                 // `python find` emits one full executable path; whitespace within it is significant.

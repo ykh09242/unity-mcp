@@ -47,12 +47,21 @@ namespace MCPForUnityTests.Editor
                 }
                 FindCalls++;
                 Assert.AreEqual(Path.Combine(Root, "uv.exe"), executable, "Use the selected uv or its uvx sibling.");
-                Assert.AreEqual("python find --managed-python --no-python-downloads --system \">=3.11\"", arguments);
+                Assert.AreEqual("python find --no-python-downloads --system \">=3.11\"", arguments);
                 stdout = Found + "\n";
                 return FindSucceeds;
             }
 
             public void Dispose() => Directory.Delete(Path.GetDirectoryName(Root), true);
+        }
+
+        [Test]
+        public void PerUserVersionDirectoriesAreIncludedWithoutAddingUnrelatedFolders()
+        {
+            using var probe = new PythonProbe();
+            string installation = Directory.CreateDirectory(Path.Combine(probe.Root, "Python314")).FullName;
+            Directory.CreateDirectory(Path.Combine(probe.Root, "Other"));
+            CollectionAssert.AreEqual(new[] { installation }, WindowsPlatformDetector.PythonInstallations(probe.Root));
         }
 
         private sealed class WindowsProbe : WindowsPlatformDetector
@@ -301,7 +310,7 @@ namespace MCPForUnityTests.Editor
             Assert.IsFalse(indicator.ClassListContains("invalid"));
             Assert.IsFalse(indicator.ClassListContains("valid"));
             Assert.AreEqual(dep.Details, details.text);
-            Assert.AreEqual(Color.gray, details.style.color.value);
+            Assert.IsFalse(details.ClassListContains("status-error"));
         }
 
         [Test]
@@ -317,7 +326,7 @@ namespace MCPForUnityTests.Editor
 
             Assert.IsTrue(indicator.ClassListContains("invalid"));
             Assert.AreEqual("Python not found", details.text);
-            Assert.AreEqual(Color.red, details.style.color.value);
+            Assert.IsTrue(details.ClassListContains("status-error"));
         }
 
         [Test]

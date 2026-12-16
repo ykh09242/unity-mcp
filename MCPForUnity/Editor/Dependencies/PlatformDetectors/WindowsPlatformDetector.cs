@@ -38,7 +38,7 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
                         status.IsAvailable = true;
                         status.Version = version;
                         status.Path = fullPath;
-                        status.Details = $"Found Python {version} in PATH";
+                        status.Details = $"Found Python {version} on the executable search path";
                         return status;
                     }
                 }
@@ -187,6 +187,20 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
             return !string.IsNullOrEmpty(fullPath);
         }
 
+        internal static string[] PythonInstallations(string root)
+        {
+            if (string.IsNullOrEmpty(root))
+                return Array.Empty<string>();
+            try
+            {
+                return Directory.GetDirectories(root, "Python3*").OrderByDescending(d => d).ToArray();
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return Array.Empty<string>();
+            }
+        }
+
         protected string BuildAugmentedPath()
         {
             var additions = GetPathAdditions();
@@ -220,20 +234,12 @@ namespace MCPForUnity.Editor.Dependencies.PlatformDetectors
 
             // Python common paths
             if (!string.IsNullOrEmpty(localAppData))
-                additions.Add(Path.Combine(localAppData, "Programs", "Python"));
-            // Instead of hardcoded versions, enumerate existing directories
-            if (!string.IsNullOrEmpty(programFiles))
             {
-                try
-                {
-                    var pythonDirs = Directory.GetDirectories(programFiles, "Python3*").OrderByDescending(d => d); // Newest first
-                    foreach (var dir in pythonDirs)
-                    {
-                        additions.Add(dir);
-                    }
-                }
-                catch { /* Ignore if directory doesn't exist */ }
+                var userPython = Path.Combine(localAppData, "Programs", "Python");
+                additions.Add(userPython);
+                additions.AddRange(PythonInstallations(userPython));
             }
+            additions.AddRange(PythonInstallations(programFiles));
 
             // pyenv-win: shims are what 'python' resolves to in a terminal, but Unity launched from
             // the Hub does not always inherit the PATH entry that pyenv's installer added.
