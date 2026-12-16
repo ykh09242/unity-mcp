@@ -218,6 +218,8 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [TestCase("replace_class", "#if F\n[System.Obsolete]\n#else\nclass Auxiliary {}\n#endif\n")]
+        [TestCase("delete_class", "#if F\n[System.Obsolete]\n\u2003#\telse\nclass Auxiliary {}\n#endif\n")]
+        [TestCase("replace_class", "#if F\n[System.Obsolete]\u2028#\u2003else\nclass Auxiliary {}\n#endif\n")]
         [TestCase("delete_class", "#if F\n[System.Obsolete]\n#else\nclass Auxiliary {}\n#endif\n")]
         [TestCase("delete_class", "#if F\nclass A {}\n#elif G\n#if H\n[System.Obsolete]\n#endif\n#else\nclass Auxiliary {}\n#endif\n")]
         public void ClassEdits_RefuseAttributesFromEarlierConditionalArms(string mode, string conditional)

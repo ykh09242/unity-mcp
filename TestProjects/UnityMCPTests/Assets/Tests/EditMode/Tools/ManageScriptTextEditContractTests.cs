@@ -1076,6 +1076,20 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(positions.TryGet(1, 514, out _));
         }
 
+        [TestCase("\n", "\v")]
+        [TestCase("\r", "\f")]
+        [TestCase("\r\n", "\u00a0")]
+        [TestCase("\u0085", "\u2003")]
+        [TestCase("\u2028", "\t")]
+        [TestCase("\u2029", " ")]
+        public void DisabledTextEndsAtCSharpLineBreaksAndIndentation(string separator, string indent)
+        {
+            string text =
+                "class C {\nvoid Earlier(){\n}\n" + indent + "#if false" + separator + "/* ignored }" + separator + indent + "#endif\nvoid Active(){\n}\n}\n";
+            foreach (bool sequential in new[] { false, true })
+                Assert.AreEqual(text.LastIndexOf('}'), new ManageScript.AnchorSearch(sequential).Find(text, "}$").Index);
+        }
+
         [TestCase("#region Tool's helper\n#endregion")]
         [TestCase("#warning User's note")]
         [TestCase("#error User's note")]

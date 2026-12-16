@@ -1746,6 +1746,17 @@ namespace MCPForUnity.Editor.Tools
         /// string literal (regular, verbatim, interpolated, raw) or a comment.
         /// Callers advance character-by-character and check <see cref="InNonCode"/>.
         /// </summary>
+        private static bool IsLineTerminator(char value) => value is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029';
+
+        private static bool IsDirectiveIndent(char value) => char.IsWhiteSpace(value) && !IsLineTerminator(value);
+
+        private static bool StartsDirective(string source, int start)
+        {
+            while (start > 0 && IsDirectiveIndent(source[start - 1]))
+                start--;
+            return start == 0 || IsLineTerminator(source[start - 1]);
+        }
+
         private struct CSharpLexer
         {
             private readonly string _text;
@@ -1777,8 +1788,6 @@ namespace MCPForUnity.Editor.Tools
             // Lines are counted by CR, LF and CRLF, the rule every caller-visible coordinate uses.
             private static bool BreaksLine(string text, int index) =>
                 text[index] == '\n' || text[index] == '\r' && (index + 1 >= text.Length || text[index + 1] != '\n');
-
-            private static bool IsLineTerminator(char value) => value is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029';
 
             public bool InNonCode { get; private set; }
             public int Position => _pos;
@@ -3632,7 +3641,7 @@ namespace MCPForUnity.Editor.Tools
                     lexer.SkipDirectiveLine();
                 if (lexer.InNonCode || c == '#')
                     for (int i = start; i < lexer.Position; i++)
-                        if (code[i] != '\r' && code[i] != '\n')
+                        if (!IsLineTerminator(code[i]))
                             code[i] = ' ';
                 start = lexer.Position;
             }
@@ -3642,9 +3651,9 @@ namespace MCPForUnity.Editor.Tools
         private static int WithLineIndent(string source, int start)
         {
             int i = start;
-            while (i > 0 && (source[i - 1] == ' ' || source[i - 1] == '\t'))
+            while (i > 0 && IsDirectiveIndent(source[i - 1]))
                 i--;
-            return i == 0 || source[i - 1] == '\n' || source[i - 1] == '\r' ? i : start;
+            return i == 0 || IsLineTerminator(source[i - 1]) ? i : start;
         }
 
         private static int BeforeClassDocumentation(string source, int start)
@@ -3824,7 +3833,7 @@ namespace MCPForUnity.Editor.Tools
             new ErrorResponse("conditional_declaration", "The selected declaration crosses a directive boundary. Use explicit text ranges.");
 
         private static readonly Regex ConditionalDirective = new Regex(
-            @"(?<![^\r\n])[ \t]*(?<marker>#)[ \t]*(?<kind>if|elif|else|endif|region|endregion)\b",
+            @"(?<![^\r\n\u0085\u2028\u2029])[\p{Zs}\t\v\f]*(?<marker>#)[\p{Zs}\t\v\f]*(?<kind>if|elif|else|endif|region|endregion)\b",
             RegexOptions.CultureInvariant,
             TimeSpan.FromSeconds(2)
         );
@@ -5123,14 +5132,11 @@ namespace MCPForUnity.Editor.Tools
                 if (lexer.InNonCode || c != '#')
                     continue;
                 int start = lexer.Position - 1;
-                int before = start - 1;
-                while (before >= 0 && contents[before] != '\n' && (contents[before] == ' ' || contents[before] == '\t' || contents[before] == '\r'))
-                    before--;
-                if (before >= 0 && contents[before] != '\n')
+                if (!StartsDirective(contents, start))
                     continue;
                 lexer.SkipDirectiveLine();
                 for (int i = start; i < lexer.Position; i++)
-                    if (chars[i] != '\r')
+                    if (!IsLineTerminator(chars[i]))
                         chars[i] = ' ';
             }
             return new string(chars);
@@ -5157,7 +5163,7 @@ namespace MCPForUnity.Editor.Tools
                 if (lexer.InNonCode || c != '#')
                     continue;
                 int start = lexer.Position - 1;
-                if (WithLineIndent(source, start) == start && start > 0 && source[start - 1] != '\r' && source[start - 1] != '\n')
+                if (!StartsDirective(source, start))
                     continue;
                 lexer.SkipDirectiveLine();
                 string directive = source.Substring(start + 1, lexer.Position - start - 1).Split(new[] { "//" }, 2, StringSplitOptions.None)[0].Trim();
@@ -5197,10 +5203,10 @@ namespace MCPForUnity.Editor.Tools
                     int next = lexer.Position;
                     while (next < source.Length)
                     {
-                        if (source[next] == '\n' || source[next] == '\r')
+                        if (IsLineTerminator(source[next]))
                         {
                             int first = next + 1;
-                            while (first < source.Length && (source[first] == ' ' || source[first] == '\t'))
+                            while (first < source.Length && IsDirectiveIndent(source[first]))
                                 first++;
                             if (first < source.Length && source[first] == '#')
                             {
@@ -5220,7 +5226,7 @@ namespace MCPForUnity.Editor.Tools
             void Mask(int first, int end)
             {
                 for (int i = first; i < end; i++)
-                    if (chars[i] != '\r' && chars[i] != '\n')
+                    if (!IsLineTerminator(chars[i]))
                         chars[i] = ' ';
             }
         }
