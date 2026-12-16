@@ -62,6 +62,12 @@ namespace MCPForUnity.Editor.Services
         private const string SessionKey_PrevIdleTime = "TestRunnerNoThrottle_PrevIdleTime";
         private const string SessionKey_PrevInteractionMode = "TestRunnerNoThrottle_PrevInteractionMode";
         private const string SessionKey_SettingsCaptured = "TestRunnerNoThrottle_SettingsCaptured";
+        private const string SessionKey_ReleasePending = "TestRunnerNoThrottle_ReleasePending";
+        private static bool ReleasePending
+        {
+            get => SessionState.GetBool(SessionKey_ReleasePending, false);
+            set => SessionState.SetBool(SessionKey_ReleasePending, value);
+        }
 
         // Keep reference to avoid GC and set HideFlags to avoid serialization issues
         private static TestRunnerApi _api;
@@ -248,10 +254,10 @@ namespace MCPForUnity.Editor.Services
             // No directory or lock is created when no recovery record exists.
             if (IsTestRunActive())
                 ApplyNoThrottling();
-            else if (AreSettingsCaptured())
+            else if (AreSettingsCaptured() || ReleasePending)
                 RestoreAfterRun();
             else
-                TryLease(current =>
+                ReleasePending = !TryLease(current =>
                 {
                     if (current.Exists)
                         current.Release();
@@ -266,12 +272,12 @@ namespace MCPForUnity.Editor.Services
             nextMaintenance = EditorApplication.timeSinceStartup + 5;
             if (IsTestRunActive())
                 ApplyNoThrottling();
-            else if (AreSettingsCaptured())
+            else if (AreSettingsCaptured() || ReleasePending)
                 RestoreAfterRun();
             else if (!TryLease(current => current.Recover()))
                 return;
             bool pending = true;
-            if (!IsTestRunActive() && !AreSettingsCaptured() && TryLease(current => pending = current.Exists) && !pending)
+            if (!IsTestRunActive() && !AreSettingsCaptured() && !ReleasePending && TryLease(current => pending = current.Exists) && !pending)
             {
                 EditorApplication.update -= Maintain;
                 maintaining = false;
@@ -285,6 +291,8 @@ namespace MCPForUnity.Editor.Services
             int mode = ReadPreference(InteractionModeKey, 0);
             bool captured = AreSettingsCaptured();
             lastAcquireUptime = EditorApplication.timeSinceStartup;
+            // Acquire may have persisted this owner or changed preferences before throwing.
+            ReleasePending = true;
             lastAcquireSucceeded = TryLease(current =>
             {
                 current.Acquire(captured ? GetPrevIdleTime() : (int?)null, captured ? GetPrevInteractionMode() : (int?)null);
@@ -306,6 +314,7 @@ namespace MCPForUnity.Editor.Services
         internal static void RestoreThrottling()
         {
             SetTestRunActive(false);
+            ReleasePending = true;
             ScheduleMaintenance();
             if (
                 TryLease(current =>
@@ -315,7 +324,10 @@ namespace MCPForUnity.Editor.Services
                     current.Release();
                 })
             )
+            {
                 SetSettingsCaptured(false);
+                ReleasePending = false;
+            }
         }
 
         internal static void RestoreAfterRun()
