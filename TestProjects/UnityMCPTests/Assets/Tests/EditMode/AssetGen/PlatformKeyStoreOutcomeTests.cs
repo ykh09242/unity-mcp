@@ -39,6 +39,33 @@ namespace MCPForUnityTests.Editor.AssetGen
             );
         }
 
+        [Test]
+        public void MacWriteUsesOnlyNativeBytesAndClearsTheTemporaryBuffer()
+        {
+            int commands = 0;
+            byte[] temporary = null;
+            string written = null;
+            var store = new MacKeychainKeyStore(
+                null,
+                _ =>
+                {
+                    commands++;
+                    return (0, "", "");
+                },
+                null,
+                (_, __, value) =>
+                {
+                    temporary = value;
+                    written = System.Text.Encoding.UTF8.GetString(value);
+                    return 0;
+                }
+            );
+            store.Set("fixture", "synthetic-Å");
+            Assert.AreEqual(0, commands);
+            Assert.AreEqual("synthetic-Å", written);
+            CollectionAssert.AreEqual(new byte[temporary.Length], temporary);
+        }
+
         [TestCase("mac", 44, "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.")]
         [TestCase("linux", 1, "")]
         [TestCase("windows", 1168, "")]
@@ -219,7 +246,7 @@ namespace MCPForUnityTests.Editor.AssetGen
                 bool validProbeArguments = false;
                 var backend = new MacKeychainKeyStore(
                     null,
-                    args => args[0] == "add-generic-password" ? (0, string.Empty, string.Empty) : (44, string.Empty, string.Empty),
+                    _ => (44, string.Empty, string.Empty),
                     (keychains, serviceLength, service, accountLength, account, passwordLength, passwordData, item) =>
                     {
                         probes++;
@@ -236,7 +263,8 @@ namespace MCPForUnityTests.Editor.AssetGen
                         if (throws)
                             throw new InvalidOperationException("synthetic-native-error");
                         return status;
-                    }
+                    },
+                    (_, __, ___) => 0
                 );
                 HttpEndpointUtility.RemoteKeys = new RemoteApiKeyStorage(
                     () => backend,

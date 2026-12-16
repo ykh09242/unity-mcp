@@ -29,6 +29,7 @@ namespace MCPForUnity.Editor.Security
             IntPtr item
         );
         private readonly NativeLookup nativeLookup;
+        private readonly Func<byte[], byte[], byte[], int> writePassword;
 
         internal MacKeychainKeyStore(Func<string[], int> deleteCommand = null)
             : this(deleteCommand, null, null) { }
@@ -39,15 +40,20 @@ namespace MCPForUnity.Editor.Security
         internal MacKeychainKeyStore(
             Func<string[], int> deleteCommand,
             Func<string[], (int code, string stdout, string stderr)> runCommand,
-            NativeLookup nativeLookup
+            NativeLookup nativeLookup,
+            Func<byte[], byte[], byte[], int> writePassword = null
         )
         {
             this.runCommand = runCommand ?? Run;
             this.deleteCommand = deleteCommand;
             this.nativeLookup = nativeLookup;
             // Injected command seams must never unexpectedly access a real Keychain.
-            if (nativeLookup == null && runCommand == null && deleteCommand == null)
+            this.writePassword = writePassword;
+            if (nativeLookup == null && runCommand == null && deleteCommand == null && writePassword == null)
+            {
                 this.nativeLookup = SecKeychainFindGenericPassword;
+                this.writePassword = WritePassword;
+            }
         }
 
         public bool Has(string providerId) => TryGet(providerId, out _);
@@ -75,9 +81,79 @@ namespace MCPForUnity.Editor.Security
                 Delete(providerId);
                 return;
             }
-            // -U overwrites an existing item for this service/account.
-            if (Execute(new[] { "add-generic-password", "-U", "-s", Service, "-a", providerId, "-w", apiKey }).code != 0)
-                throw new InvalidOperationException("Credential storage could not be confirmed. Check Keychain access and retry.");
+            byte[] value = Encoding.UTF8.GetBytes(apiKey);
+            try
+            {
+                if (writePassword?.Invoke(Encoding.UTF8.GetBytes(Service), Encoding.UTF8.GetBytes(providerId), value) == 0)
+                    return;
+            }
+            catch (Exception)
+            {
+                // A platform error must not escape with the supplied data.
+            }
+            finally
+            {
+                Array.Clear(value, 0, value.Length);
+            }
+            throw new InvalidOperationException("Credential storage could not be confirmed. Check Keychain access and retry.");
+        }
+
+        private const string Framework = "/System/Library/Frameworks/Security.framework/Security";
+
+        [DllImport(Framework)]
+        private static extern int SecKeychainAddGenericPassword(
+            IntPtr keychain,
+            uint serviceSize,
+            byte[] service,
+            uint accountSize,
+            byte[] account,
+            uint length,
+            byte[] value,
+            IntPtr item
+        );
+
+        [DllImport(Framework, EntryPoint = "SecKeychainFindGenericPassword")]
+        private static extern int FindItem(
+            IntPtr keychain,
+            uint serviceSize,
+            byte[] service,
+            uint accountSize,
+            byte[] account,
+            IntPtr length,
+            IntPtr value,
+            out IntPtr item
+        );
+
+        [DllImport(Framework)]
+        private static extern int SecKeychainItemModifyAttributesAndData(IntPtr item, IntPtr attributes, uint length, byte[] value);
+
+        [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")]
+        private static extern void CFRelease(IntPtr item);
+
+        private static int WritePassword(byte[] service, byte[] account, byte[] value)
+        {
+            int status = FindItem(IntPtr.Zero, (uint)service.Length, service, (uint)account.Length, account, IntPtr.Zero, IntPtr.Zero, out var item);
+            if (status == -25300)
+                return SecKeychainAddGenericPassword(
+                    IntPtr.Zero,
+                    (uint)service.Length,
+                    service,
+                    (uint)account.Length,
+                    account,
+                    (uint)value.Length,
+                    value,
+                    IntPtr.Zero
+                );
+            if (status != 0 || item == IntPtr.Zero)
+                return -1;
+            try
+            {
+                return SecKeychainItemModifyAttributesAndData(item, IntPtr.Zero, (uint)value.Length, value);
+            }
+            finally
+            {
+                CFRelease(item);
+            }
         }
 
         public void Delete(string providerId)
