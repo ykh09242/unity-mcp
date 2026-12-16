@@ -27,6 +27,29 @@ namespace MCPForUnityTests.Editor.Helpers
                 Directory.Delete(root, true);
         }
 
+        [Test]
+        public void DisableFlushesAndDetachesTheCurrentLogWriter()
+        {
+            bool original = McpLogRecord.IsEnabled;
+            try
+            {
+                McpLogRecord.SetEnabled(true);
+                McpLogRecord.Log("fixture", null, "read", "OK", 0);
+                Assert.AreNotEqual("Log buffer idle", McpLogRecord.BufferStatus);
+                McpLogRecord.SetEnabled(false);
+                McpLogRecord.Log("ignored", null, "read", "OK", 0);
+                Assert.AreEqual("Log buffer idle", McpLogRecord.BufferStatus);
+                McpLogRecord.SetEnabled(true);
+                McpLogRecord.Log("new", null, "read", "OK", 0);
+                Assert.AreNotEqual("Log buffer idle", McpLogRecord.BufferStatus);
+            }
+            finally
+            {
+                McpLogRecord.SetEnabled(false);
+                McpLogRecord.SetEnabled(original);
+            }
+        }
+
         private void Create(int capacity = 8, long maxBytes = 256, Action<string, bool> sink = null)
         {
             Type type = typeof(McpLogRecord).Assembly.GetType("MCPForUnity.Editor.Helpers.BufferedLogWriter");

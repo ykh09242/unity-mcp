@@ -20,7 +20,7 @@ namespace MCPForUnity.Editor.Helpers
         [InitializeOnLoadMethod]
         private static void RefreshFromPrefs()
         {
-            _isEnabledCached = EditorPrefs.GetBool(EditorPrefKeys.LogRecordEnabled, false);
+            SetEnabled(EditorPrefs.GetBool(EditorPrefKeys.LogRecordEnabled, false));
             AssemblyReloadEvents.beforeAssemblyReload -= Shutdown;
             AssemblyReloadEvents.beforeAssemblyReload += Shutdown;
             EditorApplication.quitting -= Shutdown;
@@ -33,15 +33,36 @@ namespace MCPForUnity.Editor.Helpers
             set
             {
                 EditorPrefs.SetBool(EditorPrefKeys.LogRecordEnabled, value);
-                _isEnabledCached = value;
+                SetEnabled(value);
             }
+        }
+
+        internal static void ResetEnabled()
+        {
+            EditorPrefs.DeleteKey(EditorPrefKeys.LogRecordEnabled);
+            SetEnabled(false);
+        }
+
+        internal static void SetEnabled(bool value)
+        {
+            BufferedLogWriter retired = null;
+            lock (_logLock)
+            {
+                _isEnabledCached = value;
+                if (!value)
+                {
+                    retired = writer;
+                    writer = null;
+                }
+            }
+            retired?.Dispose();
         }
 
         private static BufferedLogWriter Writer()
         {
             lock (_logLock)
             {
-                if (stopped)
+                if (stopped || !_isEnabledCached)
                     return null;
                 if (writer == null)
                 {
@@ -128,6 +149,7 @@ namespace MCPForUnity.Editor.Helpers
             {
                 stopped = true;
                 current = writer;
+                writer = null;
             }
             current?.Dispose();
         }

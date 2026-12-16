@@ -435,7 +435,10 @@ namespace MCPForUnity.Editor.Windows
         {
             if (IsSensitiveKey(item.Key))
                 return;
-            EditorPrefs.DeleteKey(item.Key);
+            if (item.Key == EditorPrefKeys.LogRecordEnabled)
+                McpLogRecord.ResetEnabled();
+            else
+                EditorPrefs.DeleteKey(item.Key);
             item.IsUnset = true;
             item.Value = "Unset";
             var row = prefRows[item.Key];
@@ -481,7 +484,10 @@ namespace MCPForUnity.Editor.Windows
                 case EditorPrefType.Bool:
                     if (bool.TryParse(value, out var boolValue))
                     {
-                        EditorPrefs.SetBool(key, boolValue);
+                        if (key == EditorPrefKeys.LogRecordEnabled)
+                            McpLogRecord.IsEnabled = boolValue;
+                        else
+                            EditorPrefs.SetBool(key, boolValue);
                     }
                     else
                     {
