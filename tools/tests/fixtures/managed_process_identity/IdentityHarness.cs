@@ -34,6 +34,8 @@ namespace UnityEditor
 
         internal static int GetInt(string key, int fallback) => Values.TryGetValue(key, out object value) ? (int)value : fallback;
 
+        internal static bool GetBool(string key, bool fallback) => Values.TryGetValue(key, out object value) ? (bool)value : fallback;
+
         internal static void DeleteKey(string key) => Values.Remove(key);
     }
 }
