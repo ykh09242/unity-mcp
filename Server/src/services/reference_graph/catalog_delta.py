@@ -32,7 +32,7 @@ def record(connection, revision: int, guids):
     )
     cutoff = revision - MAX_REVISIONS
     overflow = connection.execute(
-        "SELECT revision FROM graph_catalog_deltas ORDER BY revision DESC,guid LIMIT 1 OFFSET ?",
+        "SELECT revision FROM graph_catalog_deltas ORDER BY revision DESC LIMIT 1 OFFSET ?",
         (MAX_GUIDS,),
     ).fetchone()
     if overflow:
