@@ -125,3 +125,153 @@ def test_project_switch_during_manifest_read_releases_retired_cursor(
         release.set()
         future.result(timeout=watchdog_timeout())
     assert old.cursor is None or old.cursor.iterator.gi_frame is None
+
+
+def test_walk_releases_handles_between_every_slice(tmp_path):
+    from services.state.external_changes_walk import ScanCursor
+
+    folder = tmp_path / "Assets"
+    path = folder / "large"
+    write(path, "a" * 256)
+    cursor = ScanCursor([folder])
+    for _ in range(50):
+        cursor.advance(1, 16, lambda: False)
+        if cursor.complete:
+            break
+        renamed = folder.with_name("moved")
+        folder.rename(renamed)
+        renamed.rename(folder)
+        # Check that the suspended generator retained no open file.
+        frame = cursor.iterator
+        while getattr(frame, "gi_frame", None):
+            stream = frame.gi_frame.f_locals.get("stream")
+            assert stream is None or stream.closed
+            frame = frame.gi_yieldfrom
+    assert cursor.complete and cursor.count == 2 and not cursor.limited
+
+
+def test_directory_exhaustion_is_distinct(scanner, tmp_path, monkeypatch):
+    from services.state import external_changes_walk as walk
+
+    assert walk.MAX_DIRECTORIES > 20000
+    monkeypatch.setattr(walk, "MAX_DIRECTORIES", 2)
+    write(tmp_path / "Assets/a/b/file")
+    advance(scanner, 5)
+    state = scanner._states["owned"]
+    assert state.scan_limited_reason == "directory_count_limit"
+    assert not state.scan_complete
+
+
+@pytest.mark.asyncio
+async def test_routine_delay_yields_to_admission_and_cancel_keeps_coverage(
+    scanner, tmp_path, monkeypatch
+):
+    import threading
+    from services.state import external_changes_walk as walk
+
+    write(tmp_path / "Assets/file")
+    advance(scanner, 3)
+    st = scanner._states["owned"]
+    assert st.scan_complete
+    st.routine_delay_ms = 60000
+    write(tmp_path / "Assets/file", "new")
+    assert not (await scanner.update_and_get_async("owned"))["external_changes_dirty"]
+    stop = threading.Event()
+    previous = walk.ScanCursor.advance
+
+    def cancel(cursor, *args):
+        stop.set()
+        previous(cursor, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk.ScanCursor, "advance", cancel)
+        assert scanner._scan_lock.acquire(blocking=False)
+        scanner._run_update_locked("owned", stop, True)
+    assert st.scan_complete and st.cursor is None and st.last_scan_unix_ms is None
+    st.last_scan_unix_ms = module._now_unix_ms()
+    with module.force_external_scan():
+        result = await scanner.update_and_get_async("owned")
+    assert result["external_changes_dirty"]
+
+
+@pytest.mark.parametrize("interrupt", ["manifest", "publication"])
+def test_cancellation_does_not_revoke_or_invent_completed_coverage(
+    scanner, tmp_path, monkeypatch, interrupt
+):
+    import threading
+    from services.state import external_changes_walk as walk
+
+    write(tmp_path / "Assets/file")
+    stop = threading.Event()
+    if interrupt == "manifest":
+        advance(scanner, 3)
+        stop.set()
+    else:
+        original = walk.ScanCursor.advance
+
+        def cancel_after(cursor, *args):
+            original(cursor, *args)
+            assert cursor.complete
+            stop.set()
+
+        monkeypatch.setattr(walk.ScanCursor, "advance", cancel_after)
+    state = scanner._states["owned"]
+    fingerprint = state.fingerprint
+    assert scanner._scan_lock.acquire(blocking=False)
+    scanner._run_update_locked("owned", stop, True)
+    assert state.fingerprint == fingerprint
+    assert bool(state.scan_complete) == (interrupt == "manifest")
+    assert state.last_scan_unix_ms is None
+
+
+@pytest.mark.asyncio
+async def test_admission_survives_an_unavailable_observation_and_a_busy_scan_lock(
+    scanner, tmp_path
+):
+    import asyncio
+
+    write(tmp_path / "Assets/file")
+    advance(scanner, 3)
+    state = scanner._states["owned"]
+    state.routine_delay_ms = 60_000
+    request = module.ScanRequest()
+    with module.force_external_scan(request):
+        pass
+    assert request.pending
+    write(tmp_path / "Assets/file", "new")
+    scanner._scan_lock.acquire()
+    try:
+        with module.force_external_scan(request):
+            task = asyncio.create_task(scanner.update_and_get_async("owned"))
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        scanner._scan_lock.release()
+    assert (await task)["external_changes_dirty"] and not request.pending
+
+
+def test_resuming_a_replaced_parent_does_not_merge_trees(tmp_path):
+    from services.state.external_changes_walk import ScanCursor
+
+    path = tmp_path / "Assets" / "file"
+    write(path)
+    scan = ScanCursor([path.parent])
+    scan.advance(1, 100, lambda: False)
+    path.parent.rename(tmp_path / "old")
+    write(path, "new")
+    scan.advance(10, 100, lambda: False)
+    assert scan.complete and scan.limited and scan.limit_reason == "directory_changed"
+
+
+def test_directory_slice_expiry_resumes_without_revoking_coverage(tmp_path):
+    from services.state.external_changes_walk import ScanCursor
+
+    folder = tmp_path / "Assets"
+    for index in range(141):
+        write(folder / str(index))
+    cursor = ScanCursor([folder])
+    checks = iter([False, True])
+    cursor.advance(1, 100, lambda: next(checks, True))
+    assert not cursor.limited and not cursor.complete
+    cursor.advance(1000, 10000, lambda: False)
+    assert cursor.complete and not cursor.limited and cursor.count == 142

@@ -769,12 +769,15 @@ async def refresh_unity(
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 try:
-                    ready_confirmed, _ = await wait_for_editor_ready(
-                        ctx,
-                        timeout_s=remaining,
-                        on_observation=observe_refresh,
-                        **({"expected_target": target} if target else {}),
-                    )
+                    from services.state.external_changes_scanner import force_external_scan
+
+                    with force_external_scan():
+                        ready_confirmed, _ = await wait_for_editor_ready(
+                            ctx,
+                            timeout_s=remaining,
+                            on_observation=observe_refresh,
+                            **({"expected_target": target} if target else {}),
+                        )
                 except _EditorChanged:
                     return identity_error()
                 except TimeoutError:

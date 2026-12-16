@@ -7,7 +7,8 @@ import time
 import asyncio
 import threading
 from collections import OrderedDict
-from contextvars import Context
+from contextlib import contextmanager
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
@@ -16,6 +17,27 @@ from urllib.request import url2pathname
 
 from core.config import config
 from services.state.external_changes_walk import ScanCursor
+
+
+@dataclass
+class ScanRequest:
+    """One admission owns one start, even when its first Editor RPC fails."""
+
+    pending: bool = True
+
+
+_force_scan: ContextVar[ScanRequest | None] = ContextVar("force_external_scan", default=None)
+
+
+@contextmanager
+def force_external_scan(request: ScanRequest | None = None):
+    """Bypass routine backoff for the first observation of a refresh or test admission."""
+    token = _force_scan.set(request or ScanRequest())
+    try:
+        yield
+    finally:
+        _force_scan.reset(token)
+
 
 logger = logging.getLogger("mcp-for-unity-server")
 
@@ -51,6 +73,7 @@ class ExternalChangesState:
     suspended: bool = False
     binding: object | None = None
     last_scan_unix_ms: int | None = None
+    routine_delay_ms: int = 0
     last_seen_mtime_ns: int | None = None
     dirty: bool = False
     dirty_since_unix_ms: int | None = None
@@ -317,17 +340,15 @@ class ExternalChangesScanner:
             state.scan_processed_bytes += cursor.bytes_read
         if state is None:
             cursor.close()
-        else:
+        elif self._active_stop is None or not self._active_stop.is_set():
             # Coverage belongs to the last verified pass. Routine rechecks do not
             # revoke it; a changed scope or incomplete traversal does.
             state.scan_limited_reason = state.manifest_limited_reason or (
-                "filesystem_coverage_limited" if cursor.limited else None
+                cursor.limit_reason or "filesystem_coverage_limited" if cursor.limited else None
             )
             state.scan_limited = state.scan_limited_reason is not None
             if state.scan_limited:
                 state.scan_complete = False
-            elif cursor.complete:
-                state.scan_complete = True
         return cursor.newest
 
     def _scan_stopped(self) -> bool:
@@ -453,8 +474,15 @@ class ExternalChangesScanner:
         """Offload local traversal; cancellation requests cooperative worker stop."""
         if config.http_remote_hosted or len(instance_id) > 256:
             return _EMPTY_RESULT.copy()
-        if not self._scan_lock.acquire(blocking=False):
-            return self._cached_result(instance_id)
+        request = _force_scan.get()
+        force = request is not None and request.pending
+        while not self._scan_lock.acquire(blocking=False):
+            if not force:
+                return self._cached_result(instance_id)
+            # Only a strict admission waits, inside the caller's observation timeout.
+            await asyncio.sleep(0.01)
+            if config.http_remote_hosted:
+                return _EMPTY_RESULT.copy()
         # A throttled read needs no filesystem work. Avoid queuing its cached
         # snapshot behind unrelated commands in the shared executor, while
         # retaining the same state expiry and LRU updates as a worker read.
@@ -463,7 +491,9 @@ class ExternalChangesScanner:
             if (
                 st.last_scan_unix_ms is not None
                 and st.cursor is None
-                and _now_unix_ms() - st.last_scan_unix_ms < self._scan_interval_ms
+                and not force
+                and _now_unix_ms() - st.last_scan_unix_ms
+                < max(self._scan_interval_ms, st.routine_delay_ms)
             ):
                 self._scan_lock.release()
                 return self._cached_result(instance_id)
@@ -472,7 +502,12 @@ class ExternalChangesScanner:
             from services.execution_receipt_context import submit_owned_executor
 
             future = submit_owned_executor(
-                asyncio.get_running_loop(), None, self._run_update_locked, instance_id, stop
+                asyncio.get_running_loop(),
+                None,
+                self._run_update_locked,
+                instance_id,
+                stop,
+                force,
             )
             self._worker_future = future
         except BaseException:
@@ -480,6 +515,11 @@ class ExternalChangesScanner:
             raise
         try:
             result = await asyncio.shield(future)
+            if (
+                request is not None
+                and result.get("external_changes_scan_started_unix_ms") is not None
+            ):
+                request.pending = False
             self._continue_pending_scan()
             return result
         finally:
@@ -590,14 +630,14 @@ class ExternalChangesScanner:
             }
 
     def _run_update_locked(
-        self, instance_id: str, stop: threading.Event
+        self, instance_id: str, stop: threading.Event, force: bool = False
     ) -> dict[str, int | bool | str | None]:
         self._active_stop = stop
         self._scan_deadline = time.monotonic() + self._max_scan_seconds
         try:
             if config.http_remote_hosted:
                 return _EMPTY_RESULT.copy()
-            return self._update_and_get(instance_id)
+            return self._update_and_get(instance_id, force=force)
         finally:
             state = self._scan_state
             if (
@@ -611,13 +651,17 @@ class ExternalChangesScanner:
             ):
                 state.cursor.close()
                 state.cursor = None
-                state.scan_complete = False
+                state.last_scan_unix_ms = None
+                if config.http_remote_hosted or self._states.get(instance_id) is not state:
+                    state.scan_complete = False
             self._scan_state = None
             self._active_stop = None
             self._scan_deadline = 0.0
             self._scan_lock.release()
 
-    def _update_and_get(self, instance_id: str) -> dict[str, int | bool | str | None]:
+    def _update_and_get(
+        self, instance_id: str, *, force: bool = False
+    ) -> dict[str, int | bool | str | None]:
         """
         Returns a small dict suitable for embedding in editor_state_v2.assets:
           - external_changes_dirty
@@ -646,7 +690,8 @@ class ExternalChangesScanner:
         if (
             st.last_scan_unix_ms is not None
             and st.cursor is None
-            and (now - st.last_scan_unix_ms) < self._scan_interval_ms
+            and not force
+            and (now - st.last_scan_unix_ms) < max(self._scan_interval_ms, st.routine_delay_ms)
         ):
             return {
                 "external_changes_dirty": st.dirty,
@@ -684,10 +729,20 @@ class ExternalChangesScanner:
                 return self._cached_result(instance_id)
             self._scan_state = st
         previous_digest = st.manifest_content_hash
+        selection = replace(st)
         try:
-            paths.extend(self._resolve_manifest_extra_roots(root, st))
+            paths.extend(self._resolve_manifest_extra_roots(root, selection))
         except Exception:
-            st.manifest_limited_reason = "manifest_resolution_failed"
+            selection.manifest_limited_reason = "manifest_resolution_failed"
+        with self._state_lock:
+            if self._states.get(instance_id) is not st or (
+                self._active_stop is not None and self._active_stop.is_set()
+            ):
+                st.last_scan_unix_ms = None
+                return self._cached_result(instance_id)
+            st.manifest_content_hash = selection.manifest_content_hash
+            st.manifest_limited_reason = selection.manifest_limited_reason
+            st.extra_roots = selection.extra_roots
         if previous_digest != st.manifest_content_hash and st.cursor is not None:
             st.cursor.close()
             st.cursor = None
@@ -702,6 +757,14 @@ class ExternalChangesScanner:
                 return self._cached_result(instance_id)
             cursor = st.cursor
             if cursor is not None and cursor.complete:
+                finished = _now_unix_ms()
+                elapsed = max(0, finished - (st.scan_started_unix_ms or finished))
+                st.last_scan_unix_ms = finished
+                st.routine_delay_ms = (
+                    min(120_000, elapsed * 4)
+                    if self._scan_interval_ms > 0 and not st.scan_limited
+                    else 0
+                )
                 current = (cursor.count, cursor.digest)
                 if (
                     not st.manifest_limited_reason
@@ -719,6 +782,7 @@ class ExternalChangesScanner:
                 )
                 if not st.scan_limited:
                     st.fingerprint = current
+                    st.scan_complete = True
                 if newest is not None:
                     st.last_seen_mtime_ns = (
                         newest

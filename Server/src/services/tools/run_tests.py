@@ -674,9 +674,12 @@ async def run_tests(
     if type(require_source_freshness) is not bool:
         return MCPResponse(success=False, error="require_source_freshness must be a boolean")
 
-    gate = await preflight(
-        ctx, requires_no_tests=True, wait_for_no_compile=True, refresh_if_dirty=refresh_if_dirty
-    )
+    from services.state.external_changes_scanner import force_external_scan
+
+    with force_external_scan():
+        gate = await preflight(
+            ctx, requires_no_tests=True, wait_for_no_compile=True, refresh_if_dirty=refresh_if_dirty
+        )
     if isinstance(gate, MCPResponse):
         return gate
 
