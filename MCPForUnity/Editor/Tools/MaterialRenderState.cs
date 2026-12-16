@@ -56,6 +56,8 @@ namespace MCPForUnity.Editor.Tools
                 string physical = AssetPathUtility.GetFullAssetPath(path);
                 if (renderer == null)
                 {
+                    if (!AssetDatabase.IsNativeAsset(source))
+                        throw new ArgumentException("Extract the importer-owned material before saving render state.");
                     if (!AssetDatabase.IsMainAsset(source) || AssetDatabase.LoadAllAssetsAtPath(path).Length != 1)
                         throw new ArgumentException("Saving render state requires a standalone material asset.");
                     if (EditorUtility.IsDirty(source))

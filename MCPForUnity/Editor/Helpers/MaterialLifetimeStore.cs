@@ -115,6 +115,7 @@ namespace MCPForUnity.Editor.Helpers
         // The caller owns the Undo group and rolls it back if a later edit/readback fails.
         internal Material PrepareInstance(Renderer renderer, int slot, Material source, string undoLabel)
         {
+            RendererHelpers.RequireInstanceTarget(renderer);
             Entry owned = entries.Find(entry => entry.Owner == renderer && entry.Slot == slot);
             Material current = renderer.sharedMaterials[slot];
             if (
@@ -180,7 +181,24 @@ namespace MCPForUnity.Editor.Helpers
                 descend = property.propertyType == SerializedPropertyType.Generic;
                 if (property.propertyType == SerializedPropertyType.ManagedReference)
                     descend = (managed ??= new HashSet<long>()).Add(property.managedReferenceId);
-                if (descend && property.isArray && property.arrayElementType is "int" or "float" or "UInt8" or "string")
+                if (
+                    descend
+                    && property.isArray
+                    && property.arrayElementType
+                        is "int"
+                            or "float"
+                            or "UInt8"
+                            or "string"
+                            or "bool"
+                            or "double"
+                            or "SInt8"
+                            or "SInt16"
+                            or "UInt16"
+                            or "SInt32"
+                            or "UInt32"
+                            or "SInt64"
+                            or "UInt64"
+                )
                     descend = false;
             }
             return false;

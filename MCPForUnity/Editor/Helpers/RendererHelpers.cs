@@ -24,6 +24,18 @@ namespace MCPForUnity.Editor.Helpers
             public string ReplacementReason { get; }
         }
 
+        internal static bool RequiresSavedMaterial(Renderer renderer) =>
+            renderer != null
+            && (EditorUtility.IsPersistent(renderer) || UnityEditor.SceneManagement.PrefabStageUtility.GetPrefabStage(renderer.gameObject) != null);
+
+        internal static void RequireInstanceTarget(Renderer renderer)
+        {
+            if (RequiresSavedMaterial(renderer))
+                throw new ArgumentException(
+                    "Instance materials cannot be saved on a prefab asset or in Prefab Stage. Assign a shared material asset or use create_unique for color."
+                );
+        }
+
         /// <summary>
         /// Ensures a renderer has a material assigned. If not, auto-assigns a default material
         /// based on the render pipeline and component type.
@@ -41,7 +53,7 @@ namespace MCPForUnity.Editor.Helpers
             var existingMaterial = renderer.sharedMaterial;
             string replacementReason = string.Empty;
             bool pipelineInvalid = RenderPipelineUtility.IsMaterialInvalidForActivePipeline(existingMaterial, out string pipelineReason);
-            if (existingMaterial != null && !pipelineInvalid && IsUsableMaterial(existingMaterial))
+            if (!pipelineInvalid)
             {
                 return new EnsureMaterialResult(false, string.Empty);
             }
@@ -60,6 +72,8 @@ namespace MCPForUnity.Editor.Helpers
             Material replacement = ResolveReplacementMaterial(renderer);
             if (replacement != null)
             {
+                if (RequiresSavedMaterial(renderer) && !EditorUtility.IsPersistent(replacement))
+                    return new EnsureMaterialResult(false, "prefab_requires_saved_material");
                 validateReplacement?.Invoke(replacement);
                 Undo.RecordObject(renderer, "Assign default renderer material");
                 renderer.sharedMaterial = replacement;
@@ -69,28 +83,6 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             return new EnsureMaterialResult(false, replacementReason);
-        }
-
-        private static bool IsUsableMaterial(Material material)
-        {
-            if (material == null)
-            {
-                return false;
-            }
-
-            var shader = material.shader;
-            if (shader == null)
-            {
-                return false;
-            }
-
-            var shaderName = shader.name ?? string.Empty;
-            if (shaderName.IndexOf("InternalErrorShader", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return false;
-            }
-
-            return shader.isSupported;
         }
 
         private static Material ResolveReplacementMaterial(Renderer renderer)
@@ -378,6 +370,8 @@ namespace MCPForUnity.Editor.Helpers
                     Material defaultMat = RenderPipelineUtility.GetOrCreateDefaultVFXMaterial(componentType.Value);
                     if (defaultMat != null)
                     {
+                        if (RequiresSavedMaterial(renderer) && !EditorUtility.IsPersistent(defaultMat))
+                            return new { success = false, message = "Assign a saved material asset in Prefab Stage." };
                         Undo.RecordObject(renderer, undoName);
                         renderer.sharedMaterial = defaultMat;
                         PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);

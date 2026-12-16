@@ -99,6 +99,8 @@ namespace MCPForUnity.Editor.Tools
             if (material == null || !AssetDatabase.Contains(material))
                 return;
             string path = AssetDatabase.GetAssetPath(material);
+            if (!AssetDatabase.IsNativeAsset(material))
+                throw new InvalidOperationException("Importer-owned materials cannot be saved directly. Extract the material or use create_unique for color.");
             AssetPathUtility.GetFullAssetPath(path);
             // SaveAssetIfDirty writes the asset file, including any sub-assets sharing it.
             foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
@@ -289,6 +291,8 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"GameObject {go.name} has no Renderer component");
             }
 
+            if (mode == "instance")
+                RendererHelpers.RequireInstanceTarget(renderer);
             var matInstruction = new JObject { ["find"] = materialPath };
             Material mat = ObjectResolver.Resolve(matInstruction, typeof(Material)) as Material;
             if (mat == null)
@@ -374,6 +378,10 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"GameObject {go.name} has no Renderer component");
             }
 
+            if (mode == "instance")
+                RendererHelpers.RequireInstanceTarget(renderer);
+            if (mode == "property_block" && RendererHelpers.RequiresSavedMaterial(renderer))
+                return new ErrorResponse("Prefab assets cannot save property blocks. Use create_unique or a shared material.");
             var sharedMaterials = renderer.sharedMaterials;
             if (slot < 0 || slot >= Math.Max(1, sharedMaterials.Length))
                 return new ErrorResponse($"Slot {slot} out of bounds (count: {sharedMaterials.Length})");
@@ -459,10 +467,9 @@ namespace MCPForUnity.Editor.Tools
                 }
 
                 renderer.SetPropertyBlock(block, slot);
-                EditorUtility.SetDirty(renderer);
                 return new SuccessResponse(
-                    $"Set renderer color (PropertyBlock) on slot {slot}",
-                    new { verification = ObservePropertyBlock(renderer, slot, sharedMaterials[slot]) }
+                    $"Set renderer color on slot {slot}. This property block lasts only while the renderer is loaded.",
+                    new { persistence = "loaded_only", verification = ObservePropertyBlock(renderer, slot, sharedMaterials[slot]) }
                 );
             }
             else if (mode == "shared")
@@ -522,6 +529,7 @@ namespace MCPForUnity.Editor.Tools
                 }
                 var report = PostEditVerification.Summary("exact_renderer_property_block", values);
                 report["ownership"] = "property_block";
+                report["persistence"] = "loaded_only";
                 return report;
             }
             catch

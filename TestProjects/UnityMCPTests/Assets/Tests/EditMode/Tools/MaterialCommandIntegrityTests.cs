@@ -517,6 +517,47 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.AreEqual(clone, r.sharedMaterial);
         }
 
+        [TestCase("set_renderer_color", "instance")]
+        [TestCase("set_renderer_color", "property_block")]
+        [TestCase("assign_material_to_renderer", "instance")]
+        [TestCase("set_render_state", "instance")]
+        public void PrefabAssetRejectsTransientRendererStateBeforeAnySlotEdit(string action, string mode)
+        {
+            var path = _root + "/Saved.prefab";
+            _renderer.sharedMaterials = new[] { _material };
+            var asset = PrefabUtility.SaveAsPrefabAsset(_target, path);
+            var renderer = asset.GetComponent<Renderer>();
+            var before = renderer.sharedMaterial;
+            Assert.IsNotNull(before);
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["mode"] = mode,
+                ["target"] = path,
+                ["slot"] = 0,
+            };
+            if (action == "set_renderer_color")
+                request["color"] = new JArray(1, 0, 0, 1);
+            if (action == "assign_material_to_renderer")
+                request["materialPath"] = AssetDatabase.GetAssetPath(_material);
+            if (action == "set_render_state")
+                request["renderState"] = new JObject { ["render_queue"] = 2401 };
+            var result = Call(request);
+            Assert.IsFalse((bool)result["success"], result.ToString());
+            StringAssert.Contains("prefab", result.ToString().ToLowerInvariant());
+            Assert.AreSame(before, renderer.sharedMaterial);
+            Assert.IsFalse(renderer.HasPropertyBlock());
+        }
+
+        [Test]
+        public void DefaultRendererTintReportsLoadedOnly()
+        {
+            var request = ColorRequest("property_block", 1);
+            request.Remove("mode");
+            var reply = Call(request);
+            Assert.AreEqual("loaded_only", (string)reply["data"]?["persistence"], reply.ToString());
+        }
+
         private JObject ColorRequest(string mode, int slot) =>
             new JObject
             {

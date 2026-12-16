@@ -664,6 +664,9 @@ namespace MCPForUnityTests.Editor.Tools
                     Assert.IsNotNull(stage.prefabContentsRoot.transform.Find("UnsavedChild"));
                     CollectionAssert.AreEqual(original, File.ReadAllBytes(stagePath));
                 }
+                var renderer = child.AddComponent<MeshRenderer>();
+                var transient = new Material(Shader.Find("Sprites/Default"));
+                renderer.sharedMaterial = transient;
                 var matched = ToJObject(
                     ManagePrefabs.HandleCommand(
                         new JObject
@@ -675,6 +678,12 @@ namespace MCPForUnityTests.Editor.Tools
                     )
                 );
                 Assert.IsTrue(matched.Value<bool>("success"), matched.ToString());
+                Assert.AreEqual(1, (int)matched["data"]["materialsPersisted"]);
+                var savedRenderer = AssetDatabase.LoadAssetAtPath<GameObject>(stagePath).transform.Find("UnsavedChild").GetComponent<MeshRenderer>();
+                Assert.IsTrue(EditorUtility.IsPersistent(savedRenderer.sharedMaterial));
+                Assert.AreEqual((string)matched["data"]["materialPaths"][0], AssetDatabase.GetAssetPath(savedRenderer.sharedMaterial));
+                if (transient != null)
+                    Object.DestroyImmediate(transient);
                 Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<GameObject>(stagePath).transform.Find("UnsavedChild"));
             }
             finally

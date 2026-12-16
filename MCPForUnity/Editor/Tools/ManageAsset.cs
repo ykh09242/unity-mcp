@@ -523,6 +523,12 @@ namespace MCPForUnity.Editor.Tools
                 if (asset == null)
                     return new ErrorResponse($"Failed to load asset at path: {fullPath}");
 
+                if (
+                    asset is not Texture
+                    && !AssetDatabase.IsNativeAsset(asset)
+                    && !(asset is GameObject && fullPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+                )
+                    return new ErrorResponse("Importer-owned objects cannot be saved directly. Modify import settings or extract a native asset first.");
                 AssetPathUtility.GetFullAssetPath(fullPath);
                 var owned = new HashSet<UnityEngine.Object>();
                 var checkBeforeSave = AssetPathUtility.CheckBeforeSave(asset, owned);

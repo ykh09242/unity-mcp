@@ -2692,6 +2692,8 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                 return new ErrorResponse("SetFaceColor method not found.");
 
             var renderer = pbMesh.GetComponent<Renderer>();
+            if (!skipSwap && RendererHelpers.RequiresSavedMaterial(renderer) && VertexColorReplacement(renderer.sharedMaterial) != null)
+                return new ErrorResponse("Prefab renderers require a saved vertex color material. Assign it first or use skipMaterialSwap.");
             var current = renderer != null ? renderer.sharedMaterial : null;
             var shader = LegacyMesh && !skipSwap ? VertexColorReplacement(current) : null;
             var materialProperty = shader != null ? _faceType.GetProperty("material") : null;

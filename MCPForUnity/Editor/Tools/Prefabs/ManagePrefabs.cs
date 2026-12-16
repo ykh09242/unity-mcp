@@ -2435,7 +2435,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     return new ErrorResponse("Not currently in prefab editing mode. Open a prefab stage first with open_prefab_stage.");
                 }
 
-                if (!TrySavePrefabStage(prefabStage, out string prefabPath, out string errorMessage))
+                if (!TrySavePrefabStage(prefabStage, out string prefabPath, out string errorMessage, out var materialPaths))
                 {
                     return new ErrorResponse(errorMessage);
                 }
@@ -2446,6 +2446,8 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     {
                         prefabPath,
                         saved = true,
+                        materialPaths,
+                        materialsPersisted = materialPaths.Count,
                         stage_dirty = prefabStage.scene.isDirty,
                         verification = SavedVerification(prefabPath, Array.Empty<int>(), null, new JObject()),
                     }
@@ -2470,9 +2472,10 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     return new SuccessResponse("Not currently in prefab editing mode.");
                 }
 
+                var materialPaths = new List<string>();
                 if (saveBeforeClose)
                 {
-                    if (!TrySavePrefabStage(prefabStage, out _, out string errorMessage))
+                    if (!TrySavePrefabStage(prefabStage, out _, out string errorMessage, out materialPaths))
                     {
                         return new ErrorResponse(errorMessage);
                     }
@@ -2485,7 +2488,15 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 {
                     return new ErrorResponse($"Failed to exit prefab stage for '{prefabPath}'. The stage switch was cancelled or unsuccessful.");
                 }
-                return new SuccessResponse($"Exited prefab stage for '{prefabPath}'.", new { prefabPath });
+                return new SuccessResponse(
+                    $"Exited prefab stage for '{prefabPath}'.",
+                    new
+                    {
+                        prefabPath,
+                        materialPaths,
+                        materialsPersisted = materialPaths.Count,
+                    }
+                );
             }
             catch (Exception e)
             {
@@ -2493,9 +2504,10 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             }
         }
 
-        private static bool TrySavePrefabStage(PrefabStage prefabStage, out string prefabPath, out string errorMessage)
+        private static bool TrySavePrefabStage(PrefabStage prefabStage, out string prefabPath, out string errorMessage, out List<string> materialPaths)
         {
             prefabPath = prefabStage.assetPath;
+            materialPaths = new List<string>();
             errorMessage = null;
 
             if (prefabStage.prefabContentsRoot == null)
@@ -2504,15 +2516,49 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 return false;
             }
 
-            bool saved;
             prefabPath = AssetPathUtility.GetContainedAssetPath(prefabPath);
-            PrefabUtility.SaveAsPrefabAsset(prefabStage.prefabContentsRoot, prefabPath, out saved);
-            if (!saved)
+            var root = prefabStage.prefabContentsRoot;
+            ValidateRuntimeMaterialPaths(root, prefabPath);
+            using var folders = new AssetFolderScope();
+            using var materials = new RuntimeMaterialTransaction();
+            bool attempted = false,
+                saved = false;
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            try
             {
-                errorMessage = $"Failed to save prefab stage for '{prefabPath}'. The file may be read-only or the disk may be full.";
-                return false;
+                var persisted = PersistRuntimeMaterials(root, prefabPath, folders, materials);
+                if (PrefabStageUtility.GetCurrentPrefabStage() != prefabStage || prefabStage.prefabContentsRoot != root || prefabStage.assetPath != prefabPath)
+                    throw new InvalidOperationException("The prefab stage changed during material preparation.");
+                Undo.FlushUndoRecordObjects();
+                attempted = true;
+                PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out saved);
+                if (!saved)
+                {
+                    errorMessage = $"Failed to save prefab stage for '{prefabPath}'. The file may be read-only or the disk may be full.";
+                    return false;
+                }
+                materials.Commit();
+                folders.Complete();
+                materialPaths = persisted.paths;
             }
-
+            finally
+            {
+                try
+                {
+                    Undo.FlushUndoRecordObjects();
+                    if (saved)
+                        Undo.CollapseUndoOperations(group);
+                    else
+                        Undo.RevertAllDownToGroup(group);
+                    Undo.IncrementCurrentGroup();
+                }
+                finally
+                {
+                    if (attempted && !saved)
+                        materials.RetainSavedDependencies(prefabPath);
+                }
+            }
             prefabStage.ClearDirtiness();
             return true;
         }

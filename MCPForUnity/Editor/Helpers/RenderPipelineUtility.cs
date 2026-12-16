@@ -258,13 +258,14 @@ namespace MCPForUnity.Editor.Helpers
                 return true;
             }
 
-            var pipeline = GetActivePipeline();
-            if (IsPipelineMismatch(shader.name, pipeline))
+            if (!shader.isSupported)
             {
-                reason = "pipeline_mismatch";
+                reason = "unsupported_shader";
                 return true;
             }
 
+            // A custom shader name is not evidence that the material is unusable.
+            WarnIfPipelineMismatch(shader.name, GetActivePipeline());
             return false;
         }
 
@@ -282,28 +283,6 @@ namespace MCPForUnity.Editor.Helpers
 
             string shaderName = shader.name ?? string.Empty;
             return shaderName.IndexOf("InternalErrorShader", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private static bool IsPipelineMismatch(string shaderName, PipelineKind activePipeline)
-        {
-            if (string.IsNullOrEmpty(shaderName))
-            {
-                return true;
-            }
-
-            string lowerName = shaderName.ToLowerInvariant();
-            bool shaderLooksUrp = lowerName.Contains("universal render pipeline") || lowerName.Contains("urp/");
-            bool shaderLooksHdrp = lowerName.Contains("high definition render pipeline") || lowerName.Contains("hdrp/");
-            bool shaderLooksSrp = shaderLooksUrp || shaderLooksHdrp;
-            bool shaderLooksBuiltin = LooksLikeBuiltInShader(lowerName, shaderLooksSrp);
-
-            return activePipeline switch
-            {
-                PipelineKind.HighDefinition => shaderLooksUrp || (shaderLooksBuiltin && !shaderLooksHdrp),
-                PipelineKind.Universal => shaderLooksHdrp || (shaderLooksBuiltin && !shaderLooksUrp),
-                PipelineKind.BuiltIn => shaderLooksSrp,
-                _ => false,
-            };
         }
 
         internal static Material GetOrCreateDefaultVFXMaterial(VFXComponentType componentType)
