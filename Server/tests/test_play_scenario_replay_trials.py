@@ -246,6 +246,8 @@ def test_late_launch_failure_keeps_accepted_evidence_and_exits_unsuccessfully(
     if command == "reduce-replay":
         report = json.loads((output / "reduction.json").read_bytes())
         assert report["before"] == report["after"] == report["trials"][0]
+        assert report["failure"]["kept_indices"] == [0, len(full["steps"]) - 1]
+        assert report["after"]["kept_indices"] == list(range(len(full["steps"])))
         assert len(json.loads((output / "reduced.json").read_bytes())["steps"]) == len(
             full["steps"]
         )

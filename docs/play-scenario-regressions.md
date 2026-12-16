@@ -103,7 +103,9 @@ unity-mcp --format json play-scenario trial-replay \
   --output reports/trials
 ```
 
-Copy `kept_indices` from `reduction.json`'s accepted `after` entry. Omit both
+Copy `kept_indices` from `reduction.json`'s accepted `after` entry.
+`failure.kept_indices` describes the last unsuccessful attempt. The saved
+`reduced.json` retains the last accepted result. Omit both
 `kept_indices` and `--reduced-pair` to measure the original alone. The reduced
 builds must execute that exact subsequence, including the selected input step.
 Each variant changes one setting from the baseline. The native runner waits
