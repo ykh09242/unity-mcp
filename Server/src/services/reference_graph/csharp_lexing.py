@@ -36,7 +36,13 @@ class StringSpan(NamedTuple):
     hole: int | None
 
 
-def scan_string(source: str, prefix: re.Match, check: Callable[[], None]) -> StringSpan:
+def scan_string(
+    source: str,
+    prefix: re.Match,
+    check: Callable[[], None],
+    *,
+    interpolation_code: bytearray | None = None,
+) -> StringSpan:
     """Locate the end of an entire literal, including all nested interpolation frames."""
     outer, content = _StringFrame.open(prefix)
     stack, offset, end, hole = [outer], content, None, None
@@ -44,6 +50,15 @@ def scan_string(source: str, prefix: re.Match, check: Callable[[], None]) -> Str
         check()
         frame, char = stack[-1], source[offset]
         if frame.depth is None:
+            if (
+                interpolation_code is not None
+                and not frame.verbatim
+                and len(frame.marker) == 1
+                and char in CSHARP_NEWLINE_CHARS
+            ):
+                # Incomplete ordinary literals in disabled source or a draft end here.
+                stack.pop()
+                continue
             if char == frame.marker[0]:
                 if frame.verbatim and source.startswith('""', offset):
                     offset += 2
@@ -68,7 +83,12 @@ def scan_string(source: str, prefix: re.Match, check: Callable[[], None]) -> Str
                 offset = run
                 continue
             if char == "\\" and len(frame.marker) == 1 and not frame.verbatim:
-                offset += 1
+                if (
+                    interpolation_code is None
+                    or offset + 1 >= len(source)
+                    or source[offset + 1] not in CSHARP_NEWLINE_CHARS
+                ):
+                    offset += 1
         elif char == "}" and frame.depth == 0:
             run = DELIMITER_RUN.match(source, offset).end()
             if run - offset >= frame.dollars:
@@ -94,6 +114,8 @@ def scan_string(source: str, prefix: re.Match, check: Callable[[], None]) -> Str
             if char == "$":
                 offset = DELIMITER_RUN.match(source, offset).end()
                 continue
+            if interpolation_code is not None:
+                interpolation_code[offset] = min(255, len(stack))
             if char in "([{":
                 frame.depth += 1
             elif char in ")]}" and frame.depth:

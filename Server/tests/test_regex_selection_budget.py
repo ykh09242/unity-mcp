@@ -19,9 +19,9 @@ def test_closing_brace_selection_tokenizes_once(monkeypatch):
     original = selection._iter_csharp_tokens
     tokens = 0
 
-    def counted(source):
+    def counted(source, request_budget):
         nonlocal tokens
-        for token in original(source):
+        for token in original(source, request_budget):
             tokens += 1
             yield token
 
@@ -76,10 +76,10 @@ def test_wide_matches_charge_scanning_and_tokenize_once(monkeypatch: pytest.Monk
     original = selection._iter_csharp_tokens
     lexer_calls = 0
 
-    def counted(source: str) -> Iterator[tuple[int, str, bool, int]]:
+    def counted(source: str, request_budget) -> Iterator[tuple[int, str, bool, int]]:
         nonlocal lexer_calls
         lexer_calls += 1
-        return original(source)
+        return original(source, request_budget)
 
     monkeypatch.setattr(selection, "_iter_csharp_tokens", counted)
     text = "class C {\n" + "a" * 200_000 + "}\n" + "b" * 200_000 + "}\n"
@@ -127,9 +127,9 @@ def test_lexer_checks_cooperative_cancellation(monkeypatch):
     original = selection._iter_csharp_tokens
     tokens = 0
 
-    def cancel_during_lexing(source):
+    def cancel_during_lexing(source, request_budget):
         nonlocal tokens
-        for token in original(source):
+        for token in original(source, request_budget):
             tokens += 1
             if tokens == 2048:
                 budget.cancelled.set()
@@ -255,3 +255,23 @@ async def test_cancelled_worker_keeps_admission_until_it_releases(monkeypatch):
     assert workers.releases == 1 and calls == []
     assert await selection._run_regex_work(bounded_regex.WorkBudget(), lambda: 7) == 7
     assert workers.releases == 2
+
+
+def test_long_literal_observes_original_anchor_cancellation(monkeypatch):
+    budget = bounded_regex.WorkBudget()
+    scanner = selection.scan_string
+
+    def cancel(source, prefix, check, **options):
+        budget.cancelled.set()
+        with pytest.raises(TimeoutError, match="cancelled"):
+            scanner(source, prefix, check, **options)
+        raise TimeoutError("cancelled within literal")
+
+    monkeypatch.setattr(selection, "scan_string", cancel)
+    with pytest.raises(TimeoutError, match="cancelled within literal"):
+        selection._find_best_anchor_match(
+            r"}$",
+            'class C {\nstring s = @"' + "a" * 50000 + '";\n}\n}\n',
+            re.MULTILINE,
+            budget=budget,
+        )

@@ -2629,6 +2629,7 @@ namespace MCPForUnity.Editor.Tools
                 return activeBuffer;
             }
 
+            anchors.ActiveText = ActiveBuffer;
             try
             {
                 var replacements = new List<(int start, int length, string text)>();
@@ -4177,6 +4178,10 @@ namespace MCPForUnity.Editor.Tools
             private Regex previousRegex;
             private readonly Func<bool> timeoutForTests;
 
+            internal Func<string> ActiveText { get; set; }
+
+            private string Code(string text) => text.IndexOf('#') < 0 ? text : ActiveText?.Invoke() ?? ActiveStructuralSource(text, null);
+
             internal AnchorSearch(bool sequential, long scanBudget = 128L * 1024 * 1024, Func<bool> timeoutForTests = null)
             {
                 this.timeoutForTests = timeoutForTests;
@@ -4251,7 +4256,7 @@ namespace MCPForUnity.Editor.Tools
                 int depth = 0,
                     bestDepth = int.MaxValue,
                     count = 0;
-                var lexer = new CSharpLexer(text);
+                var lexer = new CSharpLexer(closing ? Code(text) : text);
                 for (var match = regex.Match(text); match.Success; match = match.NextMatch())
                 {
                     last = match;
@@ -4304,7 +4309,7 @@ namespace MCPForUnity.Editor.Tools
                 int best = -1,
                     depth = 0,
                     bestDepth = int.MaxValue;
-                var lexer = new CSharpLexer(text);
+                var lexer = new CSharpLexer(Code(text));
                 while (lexer.Advance(out char c))
                 {
                     if (lexer.InNonCode)

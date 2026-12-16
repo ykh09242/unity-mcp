@@ -234,3 +234,41 @@ class TestAnchorMatchFiltering:
         flags = re.MULTILINE
         match = _find_best_anchor_match(pattern, code, flags, prefer_last=True)
         assert match is not None
+
+
+def test_directive_prose_and_cr_lines_do_not_steal_closing_brace():
+    for ending in ("\r", "\r\n", "\n"):
+        for directive in (
+            "#region User's note\n#endregion",
+            "#error Editor's note",
+            "#warning Editor's note",
+            "#if false\nbad ' text }\n#endif",
+            "#if false\n#elif false\n/*\n#endif",
+            "#if true\n#elif true\n/*\n#else\n/*\n#endif",
+            "#if false\n#if SYMBOL\n/*\n#endif\n#else\n// ok\n#endif",
+            "// don't",
+            "'",
+            '"',
+        ):
+            source = (
+                "class Example {\n void Before() {\n }\n" + directive + "\n void After() {\n }\n}\n"
+            ).replace("\n", ending)
+            match = _find_best_anchor_match(r"}$", source, re.MULTILINE)
+            assert match.start() == source.rindex("}"), (ending, directive)
+
+
+def test_raw_string_holes_do_not_close_the_outer_class():
+    source = (
+        'class C {\r void Before(){\r }\r string value=$$"""\r{{ new { x = "}" }.x }}\r}\r""";\r}\r'
+    )
+    assert _is_in_string_context(source, source.index('}\r"""'))
+    assert not _is_in_string_context(source, source.index("new"))
+    assert _find_best_anchor_match(r"}$", source, re.MULTILINE).start() == source.rindex("}")
+
+
+def test_multiple_braces_with_unknown_defines_require_a_unique_anchor():
+    import pytest
+
+    source = "class C {\nvoid First(){\n}\n#if EXTERNAL\n/*\n#endif\n}\n"
+    with pytest.raises(ValueError, match="compilation symbols"):
+        _find_best_anchor_match(r"}$", source, re.MULTILINE)

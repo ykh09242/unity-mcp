@@ -1076,6 +1076,17 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(positions.TryGet(1, 514, out _));
         }
 
+        [TestCase("#region Tool's helper\n#endregion")]
+        [TestCase("#warning User's note")]
+        [TestCase("#error User's note")]
+        [TestCase("#if false\nnot a valid ' literal }\n#endif")]
+        public void ClosingAnchorsUseTheActiveBufferForBothSearches(string directive)
+        {
+            string text = "class C {\nvoid Awake() {\n}\n" + directive + "\nvoid Next(){\n}\n}\n";
+            foreach (string pattern in new[] { "}$", @"[}]$" })
+                Assert.AreEqual(text.LastIndexOf('}'), new ManageScript.AnchorSearch(true).Find(text, pattern).Index);
+        }
+
         [Test]
         public void AnchorsPreferLatestShallowCodeBraceWithBoundedSequentialWork()
         {
