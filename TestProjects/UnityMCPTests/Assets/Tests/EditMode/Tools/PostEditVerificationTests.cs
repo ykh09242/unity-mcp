@@ -40,6 +40,12 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 var joint = target.AddComponent<FixedJoint>();
                 joint.connectedBody = owner.AddComponent<Rigidbody>();
+                var expected = new JObject { ["instanceID"] = owner.GetInstanceIDCompat(), ["component"] = "Camera" };
+                var mismatch = PostEditVerification.Properties(joint, new JObject { ["m_ConnectedBody"] = expected });
+                Assert.AreEqual("issues_found", (string)mismatch["status"], mismatch.ToString());
+                expected["component"] = "UnityEngine.Rigidbody";
+                var match = PostEditVerification.Properties(joint, new JObject { ["m_ConnectedBody"] = expected });
+                Assert.AreEqual("passed", (string)match["status"], match.ToString());
                 foreach (var id in new[] { owner.GetInstanceIDCompat(), joint.connectedBody.GetInstanceIDCompat(), target.GetInstanceIDCompat() })
                 {
                     var result = PostEditVerification.Properties(joint, new JObject { ["m_ConnectedBody"] = id });

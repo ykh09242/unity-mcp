@@ -111,18 +111,38 @@ namespace MCPForUnity.Editor.Helpers
                 string id = (string)actual?["raw_id"];
                 if (expected.Type == JTokenType.Null)
                     return id == "0";
-                if ((string)actual?["id_kind"] != "instance_id_raw32")
-                    return null;
                 JToken requestedId = expected is JObject reference ? reference["instanceID"] ?? reference["instance_id"] : expected;
-                if (requestedId?.Type != JTokenType.Integer)
+                if (requestedId?.Type != JTokenType.Integer || !int.TryParse(requestedId.ToString(), out int targetId))
                     return null;
-                if (id == requestedId.ToString())
-                    return true;
-                if (!int.TryParse(id, out int actualId) || !int.TryParse(requestedId.ToString(), out int targetId))
+
+                Object observed;
+#if UNITY_6000_4_OR_NEWER
+                if ((string)actual?["id_kind"] != "entity_id_raw64" || !ulong.TryParse(id, out ulong entityId))
+                    return null;
+                observed = entityId == 0 ? null : EditorUtility.EntityIdToObject(EntityId.FromULong(entityId));
+#else
+                if ((string)actual?["id_kind"] != "instance_id_raw32" || !int.TryParse(id, out int actualId))
+                    return null;
+                observed = actualId == 0 ? null : UnityObjectIdCompat.InstanceIDToObjectCompat(actualId);
+#endif
+                if (targetId == 0)
+                    return id == "0";
+                if (observed == null)
                     return false;
-                return UnityObjectIdCompat.InstanceIDToObjectCompat(actualId) is Component component
-                    && component != null
-                    && UnityObjectIdCompat.InstanceIDToObjectCompat(targetId) == component.gameObject;
+                var requestedObject = UnityObjectIdCompat.InstanceIDToObjectCompat(targetId);
+                var filter = (expected as JObject)?["component"]?.ToString();
+                if (
+                    !string.IsNullOrEmpty(filter)
+                    && (
+                        !(observed is Component)
+                        || (
+                            !string.Equals(observed.GetType().Name, filter, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(observed.GetType().FullName, filter, StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                )
+                    return false;
+                return requestedObject == observed || (observed is Component component && requestedObject == component.gameObject);
             }
             if ((string)record["property_type"] == "Enum")
             {
