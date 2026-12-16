@@ -132,8 +132,8 @@ CASES = [
         ("manage_sprite_atlas", "create configure add_packables remove_packables pack", EDIT),
         ("manage_terrain", "get_info get_region get_trees get_layer", READ),
         ("manage_terrain", "set_region set_trees set_layer", EDIT),
-        ("manage_sprite", "get_geometry", READ),
-        ("manage_sprite", "set_geometry", EDIT),
+        ("manage_sprite", "get_info get_geometry resolve_reference", READ),
+        ("manage_sprite", "slice_sheet setup_clips setup_controller full_setup set_geometry", EDIT),
         ("manage_probuilder", "get_topology", READ),
         ("manage_vfx", "vfx_get_exposed_properties", READ),
         ("manage_vfx", "vfx_set_seed vfx_set_playback_speed", COMPILE),
@@ -256,3 +256,9 @@ def test_package_authoring_batch_preserves_read_and_import_compile_requirements(
 def test_memory_diagnostics_admit_only_actual_public_action_names(action):
     with pytest.raises(OperationPermissionError):
         required_permissions("manage_profiler", {"action": action})
+
+
+def test_all_sprite_actions_have_a_reviewed_operation():
+    from services.tools.manage_sprite import VALID_ACTIONS
+
+    assert set(VALID_ACTIONS) == {action for tool, action, _ in CASES if tool == "manage_sprite"}

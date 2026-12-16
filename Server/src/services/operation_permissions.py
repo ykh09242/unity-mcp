@@ -254,7 +254,7 @@ _ACTIONS: Final = {
         Permission.EDIT: _names("set_region set_trees set_layer"),
     },
     "manage_sprite": {
-        Permission.READ: _names("get_info get_geometry"),
+        Permission.READ: _names("get_info get_geometry resolve_reference"),
         Permission.EDIT: _names("slice_sheet setup_clips setup_controller full_setup set_geometry"),
     },
     "manage_scene_edits": {
