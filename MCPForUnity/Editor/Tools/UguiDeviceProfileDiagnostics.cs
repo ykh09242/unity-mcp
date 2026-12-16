@@ -151,7 +151,8 @@ namespace MCPForUnity.Editor.Tools
             }
             if (!(target.transform is RectTransform))
                 return new ErrorResponse("invalid_device_profile_target");
-            Canvas canvas = null, inactiveCanvas = null;
+            Canvas canvas = null,
+                inactiveCanvas = null;
             for (Transform ancestor = target.transform; ancestor != null; ancestor = ancestor.parent)
             {
                 if (!budget.Charge("ancestors") || budget.Counts["ancestors"].Value<int>() > 128)
@@ -162,11 +163,11 @@ namespace MCPForUnity.Editor.Tools
                 var candidate = ancestor.GetComponent<Canvas>();
                 if (canvas == null && candidate != null && candidate.isActiveAndEnabled)
                     canvas = candidate;
-                if(inactiveCanvas==null && candidate!=null && candidate.enabled)
-                    inactiveCanvas=candidate;
+                if (inactiveCanvas == null && candidate != null && candidate.enabled)
+                    inactiveCanvas = candidate;
             }
             if (canvas == null && !target.activeInHierarchy)
-                canvas=inactiveCanvas;
+                canvas = inactiveCanvas;
             if (canvas == null)
                 return new ErrorResponse("device_profile_canvas_unavailable");
             canvas = canvas.rootCanvas;

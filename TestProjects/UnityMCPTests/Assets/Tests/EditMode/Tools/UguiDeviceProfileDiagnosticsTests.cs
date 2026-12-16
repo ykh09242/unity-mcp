@@ -216,14 +216,15 @@ namespace MCPForUnityTests.EditMode.Tools
             root.SetActive(active);
             Canvas.ForceUpdateCanvases();
             var request = Request(Virtual(800, 600, 160));
-            request["include_inactive"]=true;
+            request["include_inactive"] = true;
             var before = Call(request);
             var nested = target.AddComponent<Canvas>();
             nested.enabled = false;
             Canvas.ForceUpdateCanvases();
             var after = Call(request);
-            Assert.AreEqual(before["profiles"][0]["scale_factor"],after["profiles"][0]["scale_factor"]);
-            if(active)Assert.AreEqual(2f,(float)after["profiles"][0]["scale_factor"]);
+            Assert.AreEqual(before["profiles"][0]["scale_factor"], after["profiles"][0]["scale_factor"]);
+            if (active)
+                Assert.AreEqual(2f, (float)after["profiles"][0]["scale_factor"]);
             Assert.IsTrue(JToken.DeepEquals(Node(before, 0), Node(after, 0)), after.ToString());
             Assert.IsFalse(nested.enabled);
         }
