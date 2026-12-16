@@ -1050,6 +1050,7 @@ Get CinemachineBrain status. Examples: unity-mcp camera brain-status
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
+| --brain | text | optional | nargs=1 | — | — | Active brain camera name, path or instance ID. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp camera create`
@@ -1085,6 +1086,7 @@ Force Brain to use a specific camera. Examples: unity-mcp camera force "CM Cinem
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
 | --search-method / -s | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --brain | text | optional | nargs=1 | — | — | Active brain camera name, path or instance ID. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp camera list`
@@ -1170,6 +1172,7 @@ Configure default blend on CinemachineBrain. Examples: unity-mcp camera set-blen
 | --- | --- | --- | --- | --- | --- | --- |
 | --style | text | optional | nargs=1 | — | — | Blend style (Cut, EaseInOut, Linear, etc.). |
 | --duration | float | optional | nargs=1 | — | — | Blend duration in seconds. |
+| --brain | text | optional | nargs=1 | — | — | Active brain camera name, path or instance ID. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp camera set-body`
@@ -2587,7 +2590,7 @@ Perform a physics overlap query.
 | --- | --- | --- | --- | --- | --- | --- |
 | --shape / -s | text | required | nargs=1 | — | — | Shape: sphere, box, capsule (3D); circle, box, capsule (2D). |
 | --position / -p | text | required | nargs=1 | — | — | Position as 'x,y,z' or 'x,y'. |
-| --size | text | required | nargs=1 | — | — | Size: float for sphere/circle radius, or 'x,y,z' for box. |
+| --size | text | required | nargs=1 | — | — | Radius, box vector or capsule JSON with height, radius (3D) or width (2D) and optional direction. |
 | --dimension / -d | text | optional | nargs=1 | "3d" | — | 3d or 2d. |
 | --max-results | integer range: [1..1000] | optional | nargs=1 | — | — | Native result capacity (default 200); a full buffer may omit results. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
@@ -2668,7 +2671,7 @@ Cast a shape (sphere, box, capsule) along a direction.
 | --shape / -s | text | required | nargs=1 | — | — | Shape: sphere, box, capsule (3D); circle, box, capsule (2D). |
 | --origin / -o | text | required | nargs=1 | — | — | Origin as 'x,y,z' or 'x,y'. |
 | --direction / -d | text | required | nargs=1 | — | — | Direction as 'x,y,z' or 'x,y'. |
-| --size | text | required | nargs=1 | — | — | Size: float for sphere/circle radius, or 'x,y,z' for box. |
+| --size | text | required | nargs=1 | — | — | Radius, box vector or 2D capsule JSON with width, height and optional direction. |
 | --max-distance | float | optional | nargs=1 | — | — | Max distance. |
 | --dimension | text | optional | nargs=1 | "3d" | — | 3d or 2d. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |

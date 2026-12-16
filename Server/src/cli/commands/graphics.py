@@ -35,6 +35,25 @@ def _volume_parameter_value(value: str):
         return value
 
 
+def _skybox_value(value: str):
+    if value.startswith(("Assets/", "Packages/", "Resources/", "Library/")):
+        return value
+    if not value.lstrip().startswith(("[", "{", '"')) and "," in value:
+        value = "[" + value + "]"
+    try:
+        result = load_finite_json(value)
+    except (ValueError, RecursionError) as exc:
+        raise click.BadParameter(
+            "Expected a finite number or a JSON or CSV vector.", param_hint="--prop"
+        ) from exc
+    if isinstance(result, list):
+        if not 2 <= len(result) <= 4 or not all(type(v) in (int, float) for v in result):
+            raise click.BadParameter("Expected two to four vector components.", param_hint="--prop")
+    elif result is not None and type(result) not in (int, float, str):
+        raise click.BadParameter("Expected a number, vector or texture path.", param_hint="--prop")
+    return result
+
+
 def _parse_color_csv(value: str, parameter: str) -> list[float]:
     """Parse RGB/RGBA with the receiver's minimum size and consumed float range."""
     try:
@@ -658,7 +677,7 @@ def skybox_set_material(material):
 def skybox_set_properties(prop):
     """Set properties on the current skybox material."""
     config = get_config()
-    properties = {key: _coerce_cli_value(val) for key, val in prop}
+    properties = {key: _skybox_value(val) for key, val in prop}
     params = {"action": "skybox_set_properties", "properties": properties}
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))

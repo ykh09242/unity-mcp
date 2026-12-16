@@ -3,7 +3,7 @@ import math
 import struct
 
 import click
-from cli.utils.parsers import admit_json_inputs
+from cli.utils.parsers import admit_json_inputs, load_finite_json
 
 from cli.utils.connection import handle_unity_errors, run_command, get_config
 from cli.utils.output import format_output
@@ -70,7 +70,17 @@ def _parse_csv_numbers(value: str, parameter: str) -> list[float]:
     return numbers
 
 
-def _parse_query_size(value: str):
+def _parse_query_size(value: str, *, object_size: bool = False):
+    if object_size:
+        try:
+            parsed = load_finite_json(value)
+        except (ValueError, RecursionError) as exc:
+            raise click.BadParameter(
+                "Capsule size must be a JSON object.", param_hint="--size"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise click.BadParameter("Capsule size must be a JSON object.", param_hint="--size")
+        return parsed
     numbers = _parse_csv_numbers(value, "size")
     return numbers[0] if len(numbers) == 1 else numbers
 
@@ -380,7 +390,9 @@ def remove_joint(target, joint_type, component_index):
 )
 @click.option("--position", "-p", required=True, help="Position as 'x,y,z' or 'x,y'.")
 @click.option(
-    "--size", required=True, help="Size: float for sphere/circle radius, or 'x,y,z' for box."
+    "--size",
+    required=True,
+    help="Radius, box vector or capsule JSON with height, radius (3D) or width (2D) and optional direction.",
 )
 @click.option("--dimension", "-d", default="3d", help="3d or 2d.")
 @click.option(
@@ -394,7 +406,7 @@ def overlap(shape, position, size, dimension, max_results):
     """Perform a physics overlap query."""
     config = get_config()
     pos_parts = _parse_query_vector(position, "position", dimension)
-    parsed_size = _parse_query_size(size)
+    parsed_size = _parse_query_size(size, object_size=shape.lower() == "capsule")
     params = {
         "action": "overlap",
         "shape": shape,
@@ -465,7 +477,9 @@ def linecast(start, end, dimension):
 @click.option("--origin", "-o", required=True, help="Origin as 'x,y,z' or 'x,y'.")
 @click.option("--direction", "-d", required=True, help="Direction as 'x,y,z' or 'x,y'.")
 @click.option(
-    "--size", required=True, help="Size: float for sphere/circle radius, or 'x,y,z' for box."
+    "--size",
+    required=True,
+    help="Radius, box vector or 2D capsule JSON with width, height and optional direction.",
 )
 @click.option("--max-distance", type=float, default=None, help="Max distance.")
 @click.option("--dimension", default="3d", help="3d or 2d.")
@@ -473,7 +487,9 @@ def linecast(start, end, dimension):
 def shapecast(shape, origin, direction, size, max_distance, dimension):
     """Cast a shape (sphere, box, capsule) along a direction."""
     config = get_config()
-    parsed_size = _parse_query_size(size)
+    parsed_size = _parse_query_size(
+        size, object_size=shape.lower() == "capsule" and dimension.lower() == "2d"
+    )
     params = {
         "action": "shapecast",
         "shape": shape,

@@ -72,8 +72,9 @@ def list_cameras():
 
 
 @camera.command("brain-status")
+@click.option("--brain", help="Active brain camera name, path or instance ID.")
 @handle_unity_errors
-def brain_status():
+def brain_status(brain):
     """Get CinemachineBrain status.
 
     \b
@@ -81,7 +82,10 @@ def brain_status():
         unity-mcp camera brain-status
     """
     config = get_config()
-    result = run_command("manage_camera", {"action": "get_brain_status"}, config)
+    params: dict[str, Any] = {"action": "get_brain_status"}
+    if brain is not None:
+        params["properties"] = {"brain": brain}
+    result = run_command("manage_camera", params, config)
     click.echo(format_output(result, config.format))
 
 
@@ -449,8 +453,9 @@ def remove_extension(target, extension_type, search_method):
 @camera.command("set-blend")
 @click.option("--style", default=None, help="Blend style (Cut, EaseInOut, Linear, etc.).")
 @click.option("--duration", type=float, default=None, help="Blend duration in seconds.")
+@click.option("--brain", help="Active brain camera name, path or instance ID.")
 @handle_unity_errors
-def set_blend(style, duration):
+def set_blend(style, duration, brain):
     """Configure default blend on CinemachineBrain.
 
     \b
@@ -459,6 +464,8 @@ def set_blend(style, duration):
     """
     config = get_config()
     props: dict[str, Any] = {}
+    if brain is not None:
+        props["brain"] = brain
     if style:
         props["style"] = style
     if duration is not None:
@@ -475,8 +482,9 @@ def set_blend(style, duration):
 @camera.command("force")
 @click.argument("target")
 @click.option("--search-method", "-s", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--brain", help="Active brain camera name, path or instance ID.")
 @handle_unity_errors
-def force_camera(target, search_method):
+def force_camera(target, search_method, brain):
     """Force Brain to use a specific camera.
 
     \b
@@ -491,6 +499,8 @@ def force_camera(target, search_method):
             "searchMethod": search_method,
         }
     )
+    if brain is not None:
+        params["properties"] = {"brain": brain}
     result = run_command("manage_camera", params, config)
     click.echo(format_output(result, config.format))
 

@@ -229,3 +229,29 @@ def test_volume_parameter_rejects_nonfinite_or_malformed_json_before_dispatch(di
     assert result.exit_code == 2, result.output
     assert "--param" in result.stderr
     assert state["attempts"] == []
+
+
+@pytest.mark.parametrize("value", ["[1,2,3,0]", "1,2,3,0"])
+def test_skybox_property_vector_reaches_the_editor(dispatch, value):
+    cli, state = dispatch
+    result = CliRunner().invoke(
+        cli,
+        ["graphics", "skybox-set-properties", "--prop", "_Tint", value, "-p", "_Exposure", "0.5"],
+    )
+    assert result.exit_code == 0, result.output
+    assert state["attempts"][0][1]["properties"] == {"_Tint": [1, 2, 3, 0], "_Exposure": 0.5}
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("Assets/Sky,Cloud.hdr", "Assets/Sky,Cloud.hdr"),
+        ('"Assets/Sky.hdr"', "Assets/Sky.hdr"),
+        ("null", None),
+    ],
+)
+def test_skybox_texture_assignment_preserves_paths_and_clear(dispatch, value, expected):
+    cli, state = dispatch
+    result = CliRunner().invoke(cli, ["graphics", "skybox-set-properties", "--prop", "_Tex", value])
+    assert result.exit_code == 0, result.output
+    assert state["attempts"][0][1]["properties"] == {"_Tex": expected}

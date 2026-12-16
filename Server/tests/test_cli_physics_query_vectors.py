@@ -127,3 +127,34 @@ def test_valid_vectors_preserve_two_d_defaults_and_extra_coordinates(
     assert tool == "manage_physics"
     assert params[first] == expected and params[second] == expected
     assert params["dimension"] == (dimension or "3d")
+
+
+@pytest.mark.parametrize(
+    "command,dimension",
+    [("overlap", "2d"), ("overlap", "3d"), ("shapecast", "2d"), ("shapecast", "3d")],
+)
+def test_capsule_size_preserves_receiver_shape(dispatch, command, dimension):
+    import json
+
+    cli, calls = dispatch
+    size = {"height": 2, "width" if dimension == "2d" else "radius": 1}
+    if command == "shapecast" and dimension == "3d":
+        size = 1
+    args = [
+        "physics",
+        command,
+        "--shape",
+        "capsule",
+        "--size",
+        json.dumps(size),
+        "--dimension",
+        dimension,
+    ]
+    args += (
+        ["--position", "0,0,0"]
+        if command == "overlap"
+        else ["--origin", "0,0,0", "--direction", "1,0,0"]
+    )
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert calls[0][1]["size"] == size
