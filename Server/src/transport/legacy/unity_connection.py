@@ -3413,6 +3413,18 @@ async def _async_send_command_response(
             else await _select_connection(instance_id, deadline, owner_pool)
         )
         target = capture_stdio_target(connection)
+        # Never construct a resumable invocation on a replacement selected
+        # between authorization and admission. Only an existing invocation
+        # may subsequently recover across a verified reconnect.
+        if _expected_generation is not None and target.transport_generation != _expected_generation:
+            refusal = MCPResponse(
+                success=False,
+                error="observation_generation_changed",
+                data={"reason": "observation_generation_changed", "dispatch": "not_dispatched"},
+            )
+            return (
+                VerifiedNotDispatched(refusal.model_dump()) if _preserve_queue_refusal else refusal
+            )
         operation_guard = (
             _resource_connection.current
             if _resource_connection is not None

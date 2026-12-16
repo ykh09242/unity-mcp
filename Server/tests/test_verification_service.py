@@ -965,11 +965,13 @@ async def test_source_preflight_accounts_for_each_child_using_its_own_response(
     from tests.test_source_freshness_contracts import current
 
     _, ctx, target, _ = service
+    target.transport_generation = "selected"
     io = VerificationIO(BoundContext(ctx.fastmcp, "Editor@project", None), target)
     runner = VerificationRunner(io, VerificationProfile(), {})
     requests = []
 
     async def send(_fn, _instance, name, params, **_kwargs):
+        assert _kwargs["_expected_generation"] == "selected"
         requests.append(name)
         if name == "refresh_unity":
             return {

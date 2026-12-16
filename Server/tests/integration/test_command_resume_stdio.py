@@ -980,3 +980,24 @@ async def test_catalog_rejection_after_lost_stdio_reply_is_unknown(monkeypatch):
             assert len(commands) == 1
         finally:
             connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_changed_selection_cannot_create_a_new_resumable_invocation(monkeypatch):
+    from transport.native_arbitration import VerifiedNotDispatched
+
+    with resume_peer("preflight", reloads=0) as (port, commands, _, _):
+        connection = configure(monkeypatch, port)
+        try:
+            result = await uc.async_send_command_with_retry(
+                "manage_play_scenario",
+                {"action": "run"},
+                instance_id=connection.instance_id,
+                retry_on_reload=False,
+                _expected_generation="retired",
+                _preserve_queue_refusal=True,
+            )
+            assert isinstance(result, VerifiedNotDispatched), result
+            assert commands == []
+        finally:
+            connection.disconnect()

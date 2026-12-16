@@ -25,6 +25,7 @@ async def ensure_source_freshness(
     refresh_policy: Literal["never", "if_needed"],
     before_dispatch=None,
     after_response=None,
+    dispatch_generation=None,
 ) -> SourceFreshness:
     if refresh_policy not in ("never", "if_needed"):
         raise ValueError("refresh_policy must be never or if_needed")
@@ -58,6 +59,7 @@ async def ensure_source_freshness(
             if command == "refresh_unity":
                 return {"success": False, "dispatch": "not_dispatched"}
             raise TimeoutError()
+        generation = dispatch_generation() if dispatch_generation is not None else None
         response = await wait_for_dispatch(
             unity_transport.send_with_unity_instance(
                 async_send_command_with_retry,
@@ -66,6 +68,7 @@ async def ensure_source_freshness(
                 params,
                 retry_on_reload=False,
                 _deadline=deadline,
+                **({"_expected_generation": generation} if generation is not None else {}),
                 **(
                     {"_response_adapter": normalize_capability_probe}
                     if command == "get_compile_job"

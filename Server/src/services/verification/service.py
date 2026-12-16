@@ -211,9 +211,12 @@ class VerificationIO:
 
     async def freshness(self, policy, deadline):
         children = []
+        generation = None
 
         async def before(name, params):
-            await self.authorize(name, params, deadline)
+            nonlocal generation
+            target = await self.authorize(name, params, deadline)
+            generation = getattr(target, "transport_generation", None)
             if name == "refresh_unity":
                 child = self.on_refresh(params)
                 if child is not None:
@@ -252,6 +255,7 @@ class VerificationIO:
             deadline=deadline,
             refresh_policy=policy,
             before_dispatch=before,
+            dispatch_generation=lambda: generation,
             after_response=observed,
         )
         await asyncio.wait_for(self.check(), max(0, deadline - monotonic()))
