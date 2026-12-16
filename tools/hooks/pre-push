@@ -82,7 +82,7 @@ echo "pre-push: checking pushed SHA $HEAD_SHA (local compile-only; unavailable U
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     powershell="$(command -v pwsh.exe || command -v powershell.exe)" || refuse "PowerShell is required."
-    "$powershell" -NoProfile -NonInteractive -File tools/check-unity-versions.ps1 -PrePush
+    "$powershell" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File tools/check-unity-versions.ps1 -PrePush
     ;;
   *)
     [[ -x "$SCRIPT" ]] || refuse "checker missing or not executable: $SCRIPT."

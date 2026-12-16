@@ -226,3 +226,52 @@ def test_install_resolves_effective_path_and_uninstalls_only_owned_hook(repo, tm
     assert shell(root, "tools/install-hooks.sh", "--force").returncode == 0
     assert shell(root, "tools/install-hooks.sh", "--uninstall").returncode == 0
     assert not hook.exists()
+
+
+def test_windows_checker_sets_policy_only_for_its_own_process(repo):
+    sha = git(repo, "rev-parse", "HEAD")
+    # Both PowerShell hosts accept the same process-scoped option.
+    directory = repo / "mock-bin"
+    directory.mkdir()
+    for name, content in {
+        "uname": "echo MINGW64_NT",
+        "pwsh.exe": 'printf "%s\\n" "$@" > .arguments',
+    }.items():
+        path = directory / name
+        path.write_text("#!/usr/bin/env bash\n" + content + "\n", encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+    result = shell(
+        repo,
+        "-c",
+        'export PATH="$PWD/mock-bin:$PATH"; exec bash tools/hooks/pre-push',
+        stdin=f"refs/heads/local {sha} refs/heads/remote {ZERO}\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (repo / ".arguments").read_text().splitlines() == [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "RemoteSigned",
+        "-File",
+        "tools/check-unity-versions.ps1",
+        "-PrePush",
+    ]
+
+
+@pytest.mark.skipif(not shutil.which("powershell.exe"), reason="Windows PowerShell required")
+def test_windows_powershell_legacy_host_runs_synthetic_checker(repo):
+    sha = git(repo, "rev-parse", "HEAD")
+    result = shell(
+        repo,
+        "-c",
+        """uname() { echo MINGW64_NT; }
+command() {
+    if [[ $2 == pwsh.exe ]];then return 1; fi
+    builtin command "$@"
+}
+export -f uname command
+exec bash tools/hooks/pre-push""",
+        stdin=f"refs/heads/local {sha} refs/heads/remote {ZERO}\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (repo / ".checked-shas").read_text().strip() == sha
