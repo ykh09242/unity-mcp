@@ -303,7 +303,7 @@ effects are never replayed. An in-flight native asynchronous scene load cannot b
 Reports include stage/iteration/step index, status, timestamps, poll counts, observations, error state,
 cleanup outcome and runner resource release. The log tail holds 50 entries, with message/stack bounds
 of 1,024/2,048 characters; unexpected error counts survive tail rotation. Up to 20 terminal reports of
-at most 2 MiB each are retained in `Library/MCPForUnity/PlayScenarioRuns`.
+at most 16 MiB each are retained in `Library/MCPForUnity/PlayScenarioRuns`.
 
 ## Memory trends and failure evidence
 
@@ -315,7 +315,7 @@ or establish a leak by themselves. No forced garbage collection is performed.
 
 Samples contain managed memory, Unity allocated memory, eligible loaded scene GameObject count, and
 the runner's owned subscription/handle counts. They do not count every Unity object, process RSS or
-all native allocations. Object inspection is capped at 100,000 entries; unavailable/incomplete samples
+all native allocations. Object inspection is capped at 250,000 entries. Unavailable or incomplete samples
 carry an error instead of a misleading zero. At most ten samples and bounded warnings are retained.
 
 A failed run captures the active scene, target and last observation before cleanup changes the scene.

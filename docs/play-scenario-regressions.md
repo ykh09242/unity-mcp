@@ -198,8 +198,9 @@ truncated prefix. Duration-only budgets do not require a per-frame counter. Budg
 
 A named screenshot captures the composited rendered frame after the step condition completes.
 It waits at most two seconds for a rendered frame, without repeating the step action. Capture names
-use the scenario name pattern `[a-z0-9][a-z0-9_-]{0,63}`. Both dimensions are required, each 1-4,096;
-the image may contain at most 8,388,608 pixels and its PNG at most 4 MiB. Set the game's actual
+use the scenario name pattern `[a-z0-9][a-z0-9_-]{0,63}`. Both dimensions are required, each from 1 to 8,192.
+The image may contain at most 67,108,864 pixels and its PNG at most 320 MiB.
+The total PNG budget per run is 8 GiB. Set the game's actual
 rendered resolution to the requested dimensions. Capture does not resize the image. A resolution
 mismatch is a failure.
 

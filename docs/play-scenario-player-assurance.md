@@ -220,7 +220,7 @@ unity-mcp --format json play-scenario player-soak <build-directory> \
 ```
 
 Each iteration runs the complete saved setup/main/cleanup sequence using a one-repeat engine. The
-Player PID stays unchanged across iterations; the existing `player-run` limit remains ten. The
+Player PID stays unchanged across iterations. An ordinary `player-run` accepts up to 100 repeats. The
 scenario must reset game state explicitly where needed. Scene reloads do not clear static state or
 `DontDestroyOnLoad` objects. `--timeout-seconds` limits each iteration; `--max-runtime-seconds` limits
 the entire soak, followed by bounded cleanup. Defaults are 100 iterations and a one-hour deadline.
@@ -242,7 +242,7 @@ The owned output directory contains these bounded artifacts:
 | --- | --- |
 | `iterations.jsonl` | At most 1,000 ordered compact rows, each at most 16 KiB, with identity, PID, actual start/finish, outcome, query counts and optional boundary metrics. |
 | `soak.json` | Atomic checkpoint and final aggregate, at most 64 KiB, with explicit `process_scope: same-process`, counts, journal integrity and selected iteration. |
-| `iteration-NNNN.json` | Full native reports, each at most 2 MiB. Retention pins the selected attempted iteration and keeps the newest remaining reports within `--retain-reports` (1-64). |
+| `iteration-NNNN.json` | Full native reports, each at most 16 MiB. Retention pins the selected attempted iteration and keeps the newest remaining reports within `--retain-reports` (1-64). |
 | `run.json` | The first failed attempted iteration, otherwise the last attempted iteration, with its original local ledger and the aggregate soak result attached. |
 | `client-soak.json`, `junit.xml` | Launcher assessment and automation result. Missing or inconsistent native evidence remains incomplete and fails the command. |
 

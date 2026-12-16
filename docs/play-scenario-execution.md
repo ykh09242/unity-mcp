@@ -225,7 +225,7 @@ collected. See [resource registration](play-scenarios.md#assert-registered-resou
 Metrics sample after each iteration's cleanup and add no per-poll work. They include managed memory,
 available Unity allocator memory, loaded-scene object counts and runner-owned handles/subscriptions.
 The object count includes inactive objects in loaded scenes; the special `DontDestroyOnLoad` scene
-is outside that count. A scan exceeding 100,000 objects is unavailable. Missing profiler measurements
+is outside that count. A scan exceeding 250,000 objects is unavailable. Missing profiler measurements
 remain unavailable, not zero. Neither memory growth nor a flat count proves or disproves a leak.
 Use [same-process soak runs](play-scenario-player-assurance.md#run-a-long-soak-in-one-player) for
 100-1,000 continuous iterations with bounded evidence retention.
