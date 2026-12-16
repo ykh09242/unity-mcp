@@ -75,7 +75,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
             // Get prefab creation parameters
             bool saveAsPrefab = @params["saveAsPrefab"]?.ReadScalar<bool?>() ?? false;
-            string prefabPath = @params["prefabPath"]?.ToString();
+            string prefabPath = @params["prefabPath"]?.ToString()?.Replace('\\', '/');
             if (
                 saveAsPrefab
                 && (@params["prefabPath"] == null || @params["prefabPath"].Type == JTokenType.Null)
@@ -145,25 +145,9 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
                 if (!prefabPath.Contains("/") && (string.IsNullOrEmpty(extension) || extension.Equals(".prefab", StringComparison.OrdinalIgnoreCase)))
                 {
-                    string prefabNameOnly = prefabPath;
-                    McpLog.Info($"[ManageGameObject.Create] Searching for prefab named: '{prefabNameOnly}'");
-                    string[] guids = AssetDatabase.FindAssets($"t:Prefab {prefabNameOnly}");
-                    if (guids.Length == 0)
-                    {
-                        return new ErrorResponse($"Prefab named '{prefabNameOnly}' not found anywhere in the project.");
-                    }
-                    else if (guids.Length > 1)
-                    {
-                        string foundPaths = string.Join(", ", guids.Select(g => AssetPathUtility.GetAssetPathFromGuid(g, allowPackages: true)));
-                        return new ErrorResponse(
-                            $"Multiple prefabs found matching name '{prefabNameOnly}': {foundPaths}. Please provide a more specific path."
-                        );
-                    }
-                    else
-                    {
-                        prefabPath = AssetPathUtility.GetAssetPathFromGuid(guids[0], allowPackages: true);
-                        McpLog.Info($"[ManageGameObject.Create] Found unique prefab at path: '{prefabPath}'");
-                    }
+                    prefabPath = ObjectResolver.FindNamedAsset(prefabPath, "Prefab", out string lookupError);
+                    if (prefabPath == null)
+                        return new ErrorResponse(lookupError);
                 }
                 else if (prefabPath.Contains("/") && string.IsNullOrEmpty(extension))
                 {

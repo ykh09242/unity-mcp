@@ -593,32 +593,20 @@ namespace MCPForUnity.Editor.Tools.Vfx
 
             updates.Add(RendererHelpers.PrepareCommonRendererProperties(renderer, @params, changes));
 
-            if (@params["materialPath"] != null)
+            foreach (string field in new[] { "materialPath", "trailMaterialPath" })
             {
-                string matPath = @params["materialPath"].ToString();
-                var findInst = new JObject { ["find"] = matPath };
-                Material mat = ObjectResolver.Resolve(findInst, typeof(Material)) as Material;
-                if (mat != null)
-                {
+                if (@params[field] == null)
+                    continue;
+                if (@params[field].Type != JTokenType.String)
+                    return new ErrorResponse($"{field} must be a material path or exact name.");
+                var mat = ObjectResolver.LoadAssetReference((string)@params[field], typeof(Material), out string lookupError) as Material;
+                if (mat == null)
+                    return new ErrorResponse(lookupError);
+                if (field == "materialPath")
                     updates.Add(() => renderer.sharedMaterial = mat);
-                    changes.Add($"material={mat.name}");
-                }
                 else
-                {
-                    McpLog.Warn($"Material not found at path: {matPath}. Keeping existing material.");
-                }
-            }
-
-            if (@params["trailMaterialPath"] != null)
-            {
-                var findInst = new JObject { ["find"] = @params["trailMaterialPath"].ToString() };
-                Material mat = ObjectResolver.Resolve(findInst, typeof(Material)) as Material;
-                if (mat != null)
-                {
-                    var value = mat;
-                    updates.Add(() => renderer.trailMaterial = value);
-                    changes.Add("trailMaterial");
-                }
+                    updates.Add(() => renderer.trailMaterial = mat);
+                changes.Add($"{field}={mat.name}");
             }
 
             Undo.RecordObject(renderer, "Set ParticleSystem Renderer");

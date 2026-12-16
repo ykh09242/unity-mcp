@@ -713,25 +713,22 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(string.Empty, response.Value<string>("replacementReason"));
         }
 
-        [Test]
-        public void MissingExplicitMaterialKeepsUsableExistingMaterial()
+        [TestCase("materialPath")]
+        [TestCase("trailMaterialPath")]
+        public void MissingExplicitMaterialRejectsEveryRendererEdit(string field)
         {
             AssignUsableMaterial();
-            JObject response = Call("particle_set_renderer", new JObject { ["materialPath"] = assetRoot + "/Missing.mat", ["sortingOrder"] = -2 });
-            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            int before = renderer.sortingOrder;
+            JObject response = Call("particle_set_renderer", new JObject { [field] = assetRoot + "/Missing.mat", ["sortingOrder"] = before - 2 });
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
             Assert.AreSame(material, renderer.sharedMaterial);
-            Assert.AreEqual(-2, renderer.sortingOrder);
-            Assert.IsFalse(response.Value<bool>("materialReplaced"));
+            Assert.AreEqual(before, renderer.sortingOrder);
         }
 
-        [TestCase(null)]
-        [TestCase("Missing.mat")]
-        public void RendererReportsMissingMaterialRepair(string missingMaterialName)
+        [Test]
+        public void RendererReportsMissingMaterialRepair()
         {
             var properties = new JObject { ["sortingOrder"] = -2, ["allowRoll"] = false };
-            if (missingMaterialName != null)
-                properties["materialPath"] = assetRoot + "/" + missingMaterialName;
-
             JObject response = Call("particle_set_renderer", properties);
 
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());

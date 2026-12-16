@@ -302,6 +302,24 @@ namespace MCPForUnityTests.Editor.Tools
             AssertOverride(reopened);
         }
 
+        [Test]
+        public void PrefabCreationRejectsASoleSubstringAndReportsTheCandidate()
+        {
+            string name = "QzEnemy" + Guid.NewGuid().ToString("N");
+            var source = CreatePrefab(true);
+            string candidate = assetRoot + "/" + name + "Boss.prefab";
+            Assert.IsEmpty(AssetDatabase.MoveAsset(AssetDatabase.GetAssetPath(source), candidate));
+            var request = Request();
+            request["prefabPath"] = name;
+            var result = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(candidate, result.ToString());
+            source = CreatePrefab(true);
+            Assert.IsEmpty(AssetDatabase.MoveAsset(AssetDatabase.GetAssetPath(source), assetRoot + "/" + name + ".prefab"));
+            result = Call(request);
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+        }
+
         private GameObject CreatePrefab(bool active)
         {
             var source = new GameObject("PrefabCreateSource");

@@ -332,6 +332,20 @@ namespace MCPForUnity.Editor.Helpers
             };
         }
 
+        internal static Material ResolveRendererMaterial(JToken token, out string error, Func<string, Material> findMaterial = null)
+        {
+            if (token?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)token))
+            {
+                error = "materialPath must be a nonempty string.";
+                return null;
+            }
+            string path = (string)token;
+            if (findMaterial == null)
+                return ObjectResolver.LoadAssetReference(path, typeof(Material), out error) as Material;
+            error = $"Material not found: {path}";
+            return findMaterial(path);
+        }
+
         /// <summary>
         /// Sets material for a Renderer.
         /// </summary>
@@ -344,16 +358,15 @@ namespace MCPForUnity.Editor.Helpers
             Renderer renderer,
             JObject @params,
             string undoName,
-            Func<string, Material> findMaterial,
+            Func<string, Material> findMaterial = null,
             bool autoAssignDefault = true
         )
         {
             if (renderer == null)
                 return new { success = false, message = "Renderer not found" };
 
-            string path = @params["materialPath"]?.ToString();
-
-            if (string.IsNullOrEmpty(path))
+            JToken supplied = @params["materialPath"];
+            if (supplied == null)
             {
                 if (!autoAssignDefault)
                 {
@@ -392,9 +405,9 @@ namespace MCPForUnity.Editor.Helpers
                 return new { success = false, message = "materialPath required" };
             }
 
-            Material mat = findMaterial(path);
+            Material mat = ResolveRendererMaterial(supplied, out string error, findMaterial);
             if (mat == null)
-                return new { success = false, message = $"Material not found: {path}" };
+                return new { success = false, message = error };
 
             Undo.RecordObject(renderer, undoName);
             renderer.sharedMaterial = mat;

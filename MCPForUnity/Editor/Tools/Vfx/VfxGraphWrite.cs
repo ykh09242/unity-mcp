@@ -262,12 +262,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (!vfx.HasTexture(param))
                 return new { success = false, message = $"Parameter '{param}' not found or is not a Texture" };
 
-            var findInst = new JObject { ["find"] = path };
-            Texture tex = ObjectResolver.Resolve(findInst, typeof(Texture)) as Texture;
+            Texture tex = ObjectResolver.LoadAssetReference(path, typeof(Texture), out string lookupError) as Texture;
             if (tex == null)
-            {
-                return new { success = false, message = $"Texture not found: {path}" };
-            }
+                return new { success = false, message = lookupError };
 
             Undo.RecordObject(vfx, $"Set VFX Texture {param}");
             vfx.SetTexture(param, tex);

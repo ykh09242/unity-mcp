@@ -69,6 +69,21 @@ namespace MCPForUnityTests.Editor.Helpers
             return path;
         }
 
+        [Test]
+        public void OnlyExactFileNamesCanSelectOneOfSeveralSearchResults()
+        {
+            string name = "Vermilion" + Guid.NewGuid().ToString("N");
+            string near = CreateMaterial("QzDark" + name);
+            Assert.IsNull(ObjectResolver.ResolveMaterial(name));
+            Assert.IsNull(ObjectResolver.FindNamedAsset(name, "Material", out string reason));
+            StringAssert.Contains(near, reason);
+            CreateMaterial(name + ".mat");
+            Assert.IsNull(ObjectResolver.ResolveMaterial(name + ".mat"));
+            string exact = CreateMaterial(name);
+            Assert.AreEqual(exact, AssetDatabase.GetAssetPath(ObjectResolver.ResolveMaterial(name)));
+            Assert.AreEqual(exact, AssetDatabase.GetAssetPath(ObjectResolver.ResolveMaterial(name + ".mat")));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void MissingMaterialPath_DoesNotResolveSameNameAssetElsewhere(bool backslashes)

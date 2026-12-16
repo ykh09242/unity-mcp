@@ -47,6 +47,36 @@ namespace MCPForUnityTests.EditMode.Tools
             _sceneFixture.Close();
         }
 
+        [TestCase("trail_set_properties", "material")]
+        [TestCase("trail_set_material", "materialPath")]
+        public void ExplicitMaterialMustResolveBeforeChangingOtherFields(string action, string selector)
+        {
+            string name = "McpVermilion" + System.Guid.NewGuid().ToString("N");
+            string path = "Assets/QzDark" + name + ".mat";
+            var owned = new Material(Shader.Find("Sprites/Default"));
+            AssetDatabase.CreateAsset(owned, path);
+            try
+            {
+                var saved = _trail.time;
+                var props = new JObject { [selector] = name };
+                if (action.EndsWith("_properties"))
+                    props["time"] = 2;
+                var response = Send(action, props);
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains(path, response.ToString());
+                Assert.IsNull(_trail.sharedMaterial);
+                Assert.AreEqual(saved, _trail.time);
+                props[selector] = "QzDark" + name;
+                response = Send(action, props);
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                Assert.AreEqual(path, AssetDatabase.GetAssetPath(_trail.sharedMaterial));
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         private JObject Send(string action, JObject properties)
         {
             return JObject.FromObject(

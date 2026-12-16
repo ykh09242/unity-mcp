@@ -117,7 +117,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
         public static object SetMaterial(JObject @params)
         {
             TrailRenderer tr = TrailRead.FindTrailRenderer(@params);
-            return VfxObservation.Attach(RendererHelpers.SetRendererMaterial(tr, @params, "Set Trail Material", ManageVfxCommon.FindMaterialByPath), tr);
+            return VfxObservation.Attach(RendererHelpers.SetRendererMaterial(tr, @params, "Set Trail Material"), tr);
         }
 
         public static object SetProperties(JObject @params)
@@ -133,17 +133,12 @@ namespace MCPForUnity.Editor.Tools.Vfx
             // Handle material if provided
             if (@params["materialPath"] != null)
             {
-                Material mat = ManageVfxCommon.FindMaterialByPath(@params["materialPath"].ToString());
-                if (mat != null)
-                {
-                    hasSuppliedMaterial = true;
-                    apply.Add(() => tr.sharedMaterial = mat);
-                    changes.Add($"material={mat.name}");
-                }
-                else
-                {
-                    McpLog.Warn($"Material not found: {@params["materialPath"]}");
-                }
+                Material mat = RendererHelpers.ResolveRendererMaterial(@params["materialPath"], out string error);
+                if (mat == null)
+                    return new { success = false, message = error };
+                hasSuppliedMaterial = true;
+                apply.Add(() => tr.sharedMaterial = mat);
+                changes.Add($"material={mat.name}");
             }
 
             // Handle time if provided

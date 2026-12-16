@@ -177,7 +177,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
         public static object SetMaterial(JObject @params)
         {
             LineRenderer lr = LineRead.FindLineRenderer(@params);
-            return VfxObservation.Attach(RendererHelpers.SetRendererMaterial(lr, @params, "Set Line Material", ManageVfxCommon.FindMaterialByPath), lr);
+            return VfxObservation.Attach(RendererHelpers.SetRendererMaterial(lr, @params, "Set Line Material"), lr);
         }
 
         public static object SetProperties(JObject @params)
@@ -219,9 +219,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
             Material material = null;
             if (@params["materialPath"] != null)
             {
-                material = ManageVfxCommon.FindMaterialByPath(@params["materialPath"].ToString());
+                material = RendererHelpers.ResolveRendererMaterial(@params["materialPath"], out string error);
                 if (material == null)
-                    McpLog.Warn($"Material not found: {@params["materialPath"]}");
+                    return new { success = false, message = error };
             }
             if (material == null)
                 RendererHelpers.EnsureMaterial(lr);

@@ -52,7 +52,7 @@ namespace MCPForUnity.Editor.Helpers
             // If the target is an asset type, try AssetDatabase first
             if (IsAssetType(targetType) || (typeof(GameObject).IsAssignableFrom(targetType) && normalizedPath.StartsWith("Assets/")))
             {
-                return TryLoadAsset(normalizedPath, targetType);
+                return LoadAssetReference(normalizedPath, targetType, out _);
             }
 
             // --- Scene Object Search ---
@@ -183,42 +183,59 @@ namespace MCPForUnity.Editor.Helpers
                 || typeof(ComputeShader).IsAssignableFrom(type);
         }
 
-        private static UnityEngine.Object TryLoadAsset(string findTerm, Type targetType)
+        internal static UnityEngine.Object LoadAssetReference(string findTerm, Type targetType, out string error)
         {
-            // Try loading directly by path first
+            error = $"{targetType.Name} not found: {findTerm}";
+            if (string.IsNullOrWhiteSpace(findTerm))
+                return null;
+            findTerm = AssetPathUtility.NormalizeSeparators(findTerm);
             string assetPath = AssetPathUtility.GetAssetReferencePath(findTerm, allowPackages: true, allowBuiltIn: true);
-            UnityEngine.Object asset = AssetDatabase.LoadAssetAtPath(assetPath, targetType);
-            if (asset != null)
-                return asset;
+            if (
+                findTerm.Contains("/")
+                || assetPath.StartsWith("Resources/", StringComparison.Ordinal)
+                || assetPath.StartsWith("Library/", StringComparison.Ordinal)
+            )
+                return AssetDatabase.LoadAssetAtPath(assetPath, targetType);
+            string found = FindNamedAsset(findTerm, targetType.Name, out error);
+            return found == null ? null : AssetDatabase.LoadAssetAtPath(found, targetType);
+        }
 
-            // Try generic load if type-specific failed
-            asset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(assetPath);
-            if (asset != null && targetType.IsAssignableFrom(asset.GetType()))
-                return asset;
-
-            // An explicit path must not resolve a same-name asset elsewhere.
-            if (findTerm.Contains("/"))
-                return null;
-
-            // Try finding by name/type using FindAssets
-            string searchFilter = $"t:{targetType.Name} {System.IO.Path.GetFileNameWithoutExtension(findTerm)}";
-            string[] guids = AssetDatabase.FindAssets(searchFilter);
-
-            if (guids.Length == 1)
+        internal static string FindNamedAsset(string term, string typeName, out string error)
+        {
+            string filter = System.IO.Path.GetFileNameWithoutExtension(term);
+            var suggestions = new System.Collections.Generic.List<string>();
+            string match = null;
+            foreach (var guid in AssetDatabase.FindAssets($"t:{typeName} {filter}"))
             {
-                asset = AssetDatabase.LoadAssetAtPath(AssetPathUtility.GetAssetPathFromGuid(guids[0], allowPackages: true, allowBuiltIn: true), targetType);
-                if (asset != null)
-                    return asset;
+                string candidate = AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: true, allowBuiltIn: true);
+                if (string.IsNullOrEmpty(candidate))
+                    continue;
+                // Compare an explicit suffix with the full filename. "A.mat"
+                // must never select "A.mat.mat". Dotted stems remain valid.
+                string extension = System.IO.Path.GetExtension(candidate);
+                bool includesSuffix =
+                    term.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+                    || typeName == "Material" && term.EndsWith(".mat", StringComparison.OrdinalIgnoreCase)
+                    || typeName == "Prefab" && term.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase);
+                string name = includesSuffix ? System.IO.Path.GetFileName(candidate) : System.IO.Path.GetFileNameWithoutExtension(candidate);
+                if (!string.Equals(name, term, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (suggestions.Count < 5)
+                        suggestions.Add(candidate);
+                    continue;
+                }
+                if (match != null)
+                {
+                    error = $"Multiple {typeName} assets named '{term}' including {match} and {candidate}. Provide an exact path.";
+                    return null;
+                }
+                match = candidate;
             }
-            else if (guids.Length > 1)
-            {
-                McpLog.Warn(
-                    $"[ObjectResolver] Ambiguous asset find: Found {guids.Length} assets matching filter '{searchFilter}'. Provide a full path or unique name."
-                );
-                return null;
-            }
-
-            return null;
+            error =
+                match != null
+                    ? $"Could not load '{match}' as {typeName}."
+                    : $"{typeName} named '{term}' not found." + (suggestions.Count == 0 ? "" : " Similar assets: " + string.Join(", ", suggestions));
+            return match;
         }
     }
 }
