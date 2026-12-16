@@ -70,7 +70,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             if (this.token.Length < 32 || this.token.Length > 256)
                 throw new ArgumentException("Stdio launch token must contain 32 to 256 characters");
             if (publish)
-                credential = new StdioLaunchCredential(Generation, this.token);
+                credential = new StdioLaunchCredential(Generation, this.token, trackOwner: true);
         }
 
         private static string RandomHex(int length)

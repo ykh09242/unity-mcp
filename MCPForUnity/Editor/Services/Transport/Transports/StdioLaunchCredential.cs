@@ -9,6 +9,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
     internal sealed class StdioLaunchCredential : IDisposable
     {
         private readonly string generation;
+        private string ownerMarker;
         private readonly WindowsCredentialKeyStore windows = null;
         private int parentFd = -1;
         private int directoryFd = -1;
@@ -43,13 +44,15 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private const int RemoveDirectory = 0x200;
 #endif
 
-        internal StdioLaunchCredential(string generation, string token, string ownedHome = null)
+        internal StdioLaunchCredential(string generation, string token, string ownedHome = null, bool trackOwner = false)
         {
             if (generation == null || !System.Text.RegularExpressions.Regex.IsMatch(generation, "\\A[0-9a-f]{32}\\z"))
                 throw new ArgumentException("Invalid stdio launch generation");
             this.generation = generation;
 #if UNITY_EDITOR_WIN
             windows = new WindowsCredentialKeyStore("MCPForUnity.Stdio");
+            if (trackOwner)
+                ownerMarker = TrackOwner(generation, windows.Delete);
             windows.Set(generation, token);
 #else
 #if UNITY_EDITOR_OSX
@@ -80,6 +83,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     close(parentFd);
                     parentFd = child;
                 }
+                if (trackOwner)
+                    ownerMarker = TrackOwner(generation, RetireDirectory);
                 if (mkdirat(parentFd, generation, 448) != 0)
                     throw new IOException("Cannot create private stdio launch credential directory");
                 createdDirectory = true;
@@ -108,22 +113,121 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 #endif
         }
 
+        private void RetireDirectory(string id)
+        {
+            int directory = openat(parentFd, id, DirectoryFlags, 0);
+            if (directory < 0)
+            {
+                if (Marshal.GetLastWin32Error() == 2)
+                    return;
+                throw new IOException("Cannot confirm retired launch directory.");
+            }
+            try
+            {
+                if (unlinkat(directory, "token", 0) != 0 && Marshal.GetLastWin32Error() != 2)
+                    throw new IOException("Retired launch still in use.");
+            }
+            finally
+            {
+                close(directory);
+            }
+            if (unlinkat(parentFd, id, RemoveDirectory) != 0 && Marshal.GetLastWin32Error() != 2)
+                throw new IOException("Nonempty launch directory preserved.");
+        }
+
+        private static string TrackOwner(string generation, Action<string> remove)
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!Path.IsPathRooted(local))
+                return null;
+            string root = Path.Combine(local, "MCPForUnity", "StdioOwners");
+            try
+            {
+                Directory.CreateDirectory(root);
+                for (DirectoryInfo current = new DirectoryInfo(root); current != null; current = current.Parent)
+                    if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
+                        return null;
+                RetireExitedOwners(root, remove, HasExited);
+                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                string marker = Path.Combine(root, $"{generation}.{process.Id}.{process.StartTime.ToUniversalTime().Ticks}.owner");
+                using (File.Open(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                return marker;
+            }
+            catch (Exception)
+            {
+                return null;
+            } // Owner metadata must not prevent startup.
+        }
+
+        private static bool HasExited(int pid, long ticks)
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                return process.HasExited || process.StartTime.ToUniversalTime().Ticks != ticks;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+        }
+
+        internal static void RetireExitedOwners(string root, Action<string> remove, Func<int, long, bool> exited)
+        {
+            foreach (string path in Directory.EnumerateFiles(root, "*.owner"))
+            {
+                try
+                {
+                    var fields = Path.GetFileName(path).Split('.');
+                    if (
+                        fields.Length != 4
+                        || fields[3] != "owner"
+                        || fields[0].Length != 32
+                        || !Guid.TryParseExact(fields[0], "N", out var generation)
+                        || generation.ToString("N") != fields[0]
+                        || !int.TryParse(fields[1], out var pid)
+                        || pid <= 0
+                        || !long.TryParse(fields[2], out var ticks)
+                        || ticks <= 0
+                        || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0
+                        || new FileInfo(path).Length != 0
+                        || !exited(pid, ticks)
+                    )
+                        continue;
+                    remove(fields[0]);
+                    File.Delete(path);
+                }
+                catch (Exception) { /* Unconfirmed process or deletion. Retry on the next launch. */ }
+            }
+        }
+
         public void Dispose()
         {
             if (windows != null)
                 windows.Delete(generation);
+            bool removed = true;
             if (directoryFd >= 0)
             {
-                unlinkat(directoryFd, "token", 0);
+                removed = unlinkat(directoryFd, "token", 0) == 0 || Marshal.GetLastWin32Error() == 2;
                 close(directoryFd);
                 directoryFd = -1;
             }
             if (parentFd >= 0)
             {
                 if (createdDirectory)
-                    unlinkat(parentFd, generation, RemoveDirectory);
+                    removed &= unlinkat(parentFd, generation, RemoveDirectory) == 0 || Marshal.GetLastWin32Error() == 2;
                 close(parentFd);
                 parentFd = -1;
+            }
+            if (removed && ownerMarker != null)
+            {
+                try
+                {
+                    File.Delete(ownerMarker);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                ownerMarker = null;
             }
         }
     }

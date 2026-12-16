@@ -246,7 +246,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 {
     internal sealed class StdioLaunchCredential : IDisposable
     {
-        public StdioLaunchCredential(string generation, string token)
+        public StdioLaunchCredential(string generation, string token, bool trackOwner = false)
         {
             throw new InvalidOperationException("Credential publication is forbidden");
         }

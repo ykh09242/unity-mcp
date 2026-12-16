@@ -52,6 +52,33 @@ namespace MCPForUnityTests.Editor.Services
                 SessionState.EraseBool(StopSessionKey);
         }
 
+        [Test]
+        public void CredentialCleanupRequiresConfirmedEditorExitAndSuccessfulRemoval()
+        {
+            string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "stdio-owners-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                string Marker(int pid) => Path.Combine(root, Guid.NewGuid().ToString("N") + "." + pid + ".100.owner");
+                string gone = Marker(1),
+                    active = Marker(2),
+                    unknown = Marker(3),
+                    changed = Marker(4);
+                foreach (string file in new[] { gone, active, unknown, changed })
+                    File.WriteAllText(file, file == changed ? "preserve" : "");
+                bool Exited(int pid, long started) => pid == 3 ? throw new InvalidOperationException() : pid != 2;
+                StdioLaunchCredential.RetireExitedOwners(root, _ => throw new IOException(), Exited);
+                Assert.IsTrue(File.Exists(gone));
+                var ids = new List<string>();
+                StdioLaunchCredential.RetireExitedOwners(root, ids.Add, Exited);
+                CollectionAssert.AreEqual(new[] { Path.GetFileName(gone).Split('.')[0] }, ids);
+                CollectionAssert.AreEquivalent(new[] { active, unknown, changed }, Directory.GetFiles(root));
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
         private static void WithHeartbeatFile(Action<string> check)
         {
             AssertIdle();
