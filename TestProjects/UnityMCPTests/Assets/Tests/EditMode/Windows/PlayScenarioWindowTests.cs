@@ -639,6 +639,73 @@ namespace MCPForUnityTests.Editor.Windows
         }
 
         [Test]
+        public void BrokenOpenDraftDoesNotRemoveOtherChoices()
+        {
+            OpenSaved();
+            store.Save(Definition("still-readable"));
+            File.WriteAllText(Path.Combine(root, "ProjectSettings/MCPForUnity/PlayScenarios/saved-flow.json"), "{");
+            Click("refreshScenarios");
+            StringAssert.Contains("saved-flow.json", Field<Label>("scenarioMessage").text);
+            Assert.IsNotNull(Field<Button>("savedScenario_still-readable"));
+            Click("savedScenario_still-readable");
+            Assert.AreEqual("still-readable", Field<TextField>("scenarioName").value);
+        }
+
+        [Test]
+        public void ReloadingConflictDoesNotStartScenarioOrSuite()
+        {
+            OpenSaved();
+            Field<TextField>("stepName1").value = "local";
+            var newer = Definition();
+            newer.Steps[1].Name = "updated";
+            store.Save(newer);
+            int starts = 0;
+            window.ShowDialog = (_, __, ___, ____, _____) => 0;
+            window.StartRun = (_, __, ___, ____) =>
+            {
+                starts++;
+                return Response(new string('2', 32));
+            };
+            Click("runScenario");
+            Assert.AreEqual(0, starts);
+            Assert.AreEqual("updated", Field<TextField>("stepName1").value);
+            var suite = new PlayScenarioSuiteDefinition
+            {
+                Name = "existing-suite",
+                Scenarios = new System.Collections.Generic.List<string> { "saved-flow" },
+                FailurePolicy = "stop",
+            };
+            store.Suites.SaveDraft(suite, null);
+            Field<TextField>("suiteName").value = suite.Name;
+            Field<TextField>("suiteScenarios").value = "saved-flow";
+            Field<PopupField<string>>("suiteFailurePolicy").value = "continue";
+            Click("runSuite");
+            Assert.AreEqual("stop", Field<PopupField<string>>("suiteFailurePolicy").value);
+            Assert.IsFalse(window.IsPolling);
+            StringAssert.Contains("Reloaded", Field<Label>("scenarioMessage").text);
+        }
+
+        [Test]
+        public void ProjectionRefreshesReplacedRowsAndReadsMutableSnapshots()
+        {
+            var output = new VisualElement();
+            var view = new PlayScenarioReportView(output, false);
+            var rows = new JArray(new JObject { ["name"] = "First", ["status"] = "passed" });
+            var input = new JObject { ["status"] = "running", ["steps"] = rows };
+            view.RenderScenario(input, true);
+            var label = output.Q<Label>(className: "scenario-result-row");
+            input["phase"] = "cleanup";
+            view.RenderScenario(input, true);
+            Assert.AreSame(label, output.Q<Label>(className: "scenario-result-row"));
+            rows[0] = new JObject { ["name"] = "Replaced", ["status"] = "failed" };
+            view.RenderScenario(input, true);
+            StringAssert.Contains("Replaced", label.text);
+            rows[0]["name"] = "Mutable";
+            view.RenderScenario(input);
+            StringAssert.Contains("Mutable", label.text);
+        }
+
+        [Test]
         public void StaleWindowCannotSilentlyOverwriteAToolSave()
         {
             var saved = Definition();

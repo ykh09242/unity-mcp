@@ -980,10 +980,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 return;
             try
             {
-                scenarioList.Clear();
-                if (!dirty && !string.IsNullOrEmpty(savedName) && Store.Version(savedName) is string current && current != savedVersion)
-                    ReloadScenario(savedName);
                 var names = Store.List();
+                scenarioList.Clear();
                 if (names.Count == 0)
                 {
                     scenarioList.Add(Note("Create a scenario: Load scene → Click UI → Wait for scene/object."));
@@ -994,6 +992,19 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                     button.AddToClassList("scenario-list-item");
                     button.EnableInClassList("scenario-selected", name == savedName);
                     scenarioList.Add(button);
+                }
+                // A damaged open file must not hide the rest of the saved scenarios.
+                if (!dirty && !string.IsNullOrEmpty(savedName))
+                {
+                    try
+                    {
+                        if (Store.Version(savedName) is string current && current != savedVersion)
+                            ReloadScenario(savedName);
+                    }
+                    catch (Exception exception)
+                    {
+                        SetMessage($"Could not reload '{savedName}.json'. {exception.Message}", true);
+                    }
                 }
             }
             catch (Exception exception)
@@ -1079,8 +1090,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         {
             try
             {
-                SaveCurrent();
-                return true;
+                return SaveCurrent();
             }
             catch (Exception exception)
             {
@@ -1089,7 +1099,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             }
         }
 
-        private void SaveCurrent()
+        private bool SaveCurrent()
         {
             PlayScenarioDefinition validated = PlayScenarioDefinition.Parse(Json(draft));
             draftValid = true;
@@ -1102,7 +1112,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                 if (decision == 0)
                 {
                     ReloadScenario(savedName);
-                    return;
+                    SetMessage("Reloaded the saved scenario. The requested action was cancelled.", false);
+                    return false;
                 }
                 if (decision != 2)
                     throw new InvalidOperationException("Save cancelled. Draft preserved.");
@@ -1120,12 +1131,13 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             RenderDraft();
             RefreshSavedList();
             SetMessage("Saved " + savedName + ".", false);
+            return true;
         }
 
         public override void SaveChanges()
         {
-            if (dirty)
-                SaveCurrent();
+            if (dirty && !SaveCurrent())
+                throw new InvalidOperationException("Scenario save cancelled after reloading.");
             if (suiteDirty && (suiteEditor == null || !suiteEditor.Save()))
                 throw new InvalidOperationException("Suite changes could not be saved.");
             base.SaveChanges();
@@ -1376,7 +1388,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                         "Overwrite"
                     );
                     if (decision == 0)
-                        return CallSuite(new JObject { ["action"] = "suite_get", ["name"] = definition.Name });
+                        return new PlayScenarioSuiteEditor.Reloaded(CallSuite(new JObject { ["action"] = "suite_get", ["name"] = definition.Name }));
                     if (decision != 2)
                         return new ErrorResponse("Save cancelled. Suite draft preserved.");
                 }
@@ -1620,7 +1632,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             if (suiteMode)
                 reportView.RenderSuite(suiteReport, suiteSnapshot?.ChildReports);
             else
-                reportView.RenderScenario(reportSnapshot);
+                reportView.RenderScenario(reportSnapshot, ReferenceEquals(reportSnapshot, projection.Data));
         }
 
         private void SetMessage(string text, bool error)

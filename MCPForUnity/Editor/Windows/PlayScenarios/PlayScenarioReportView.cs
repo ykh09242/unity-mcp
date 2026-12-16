@@ -45,7 +45,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             }
         }
 
-        internal void RenderScenario(JObject data)
+        internal void RenderScenario(JObject data, bool stableRows = false)
         {
             Set(status, (string)data["status"] + " • " + (string)data["phase"]);
             var before = new List<string> { "Job: " + data["job_id"] };
@@ -63,6 +63,11 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             if (data["steps"] is JArray source)
                 foreach (JObject step in source.OfType<JObject>())
                 {
+                    if (stableRows && count < steps.Count && ReferenceEquals(steps[count].Source, step))
+                    {
+                        count++;
+                        continue;
+                    }
                     StepValue value = new StepValue(step);
                     if (count == steps.Count)
                     {
@@ -76,6 +81,8 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                         steps[count].Value = value;
                         Set(steps[count].Label, value.Text());
                     }
+                    // Projection replaces changed rows. Other callers may mutate JSON in place.
+                    steps[count].Source = stableRows ? step : null;
                     count++;
                 }
             while (steps.Count > count)
@@ -264,6 +271,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
 
         private sealed class StepRow
         {
+            internal JObject Source;
             internal Label Label;
             internal StepValue Value;
         }

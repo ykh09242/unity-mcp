@@ -167,9 +167,17 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             restoring = false;
         }
 
-        private JObject Call(JObject request)
+        internal sealed class Reloaded
         {
-            object response = handle(request);
+            internal readonly object Response;
+
+            internal Reloaded(object response) => Response = response;
+        }
+
+        private JObject Call(JObject request) => Unwrap(handle(request));
+
+        private static JObject Unwrap(object response)
+        {
             if (!(response is SuccessResponse success))
                 throw new InvalidOperationException(response is ErrorResponse error ? error.Error : "Unexpected suite response.");
             return success.Data as JObject ?? JObject.FromObject(success.Data, JsonSerializer.Create());
@@ -179,9 +187,15 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         {
             try
             {
-                JObject saved = Call(new JObject { ["action"] = "suite_save", ["suite"] = Definition() });
+                object response = handle(new JObject { ["action"] = "suite_save", ["suite"] = Definition() });
+                JObject saved = Unwrap(response is Reloaded reload ? reload.Response : response);
                 Restore(saved);
                 persist(saved.ToString(Formatting.None), true);
+                if (response is Reloaded)
+                {
+                    message("Reloaded the saved suite. The requested action was cancelled.", false);
+                    return false;
+                }
                 message("Saved suite " + saved["name"] + ".", false);
                 return true;
             }
