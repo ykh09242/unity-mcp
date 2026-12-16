@@ -28,7 +28,7 @@ namespace MCPForUnity.Editor.Security
         /// <summary>Test seam: point the store at a throwaway directory.</summary>
         internal EncryptedFileKeyStore(string storageDir)
         {
-            _dir = storageDir;
+            _dir = Path.GetFullPath(storageDir);
             Directory.CreateDirectory(_dir);
             TryChmod(_dir, "700");
         }
@@ -87,7 +87,7 @@ namespace MCPForUnity.Editor.Security
             {
                 try
                 {
-                    File.Move(temporary, path);
+                    Helpers.AtomicFilePublication.Create(temporary, path);
                 }
                 catch (IOException) when (File.Exists(path))
                 {
@@ -229,7 +229,7 @@ namespace MCPForUnity.Editor.Security
                 {
                     try
                     {
-                        File.Move(temporary, path);
+                        Helpers.AtomicFilePublication.Create(temporary, path);
                     }
                     catch (IOException) when (File.Exists(path))
                     { /* Another initializer published first. */
