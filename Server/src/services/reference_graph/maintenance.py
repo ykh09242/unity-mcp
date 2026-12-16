@@ -210,8 +210,20 @@ def _verify(path: Path, record: dict) -> None:
 
 def _database_report(root: Path, name: str, reservation: dict) -> dict:
     path = root / name
-    for suffix in SIDECARS:
-        _exact_file(Path(str(path) + suffix), required=not suffix)
+    present = [suffix for suffix in SIDECARS if _exact_file(Path(str(path) + suffix))]
+    if "" not in present:
+        if present:
+            raise ValueError("Main file is missing but sidecars remain; preserve the directory")
+        return {
+            "scope": name[:-7],
+            "principal_digest": reservation["owner"],
+            "project_digest": reservation["project"],
+            "evidence": {},
+            "policy": None,
+            "reservation_only": True,
+            "capacity_bytes": reservation["capacity"],
+            "reserved_bytes": reservation["reserved"],
+        }
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
         db.execute("BEGIN")
         if db.execute("PRAGMA application_id").fetchone()[0] != GraphStore.APPLICATION_ID:
@@ -330,6 +342,11 @@ def list_scopes(
         }
 
 
+def _require_absent(root, name):
+    if any(_exact_file(root / (name + suffix)) for suffix in SIDECARS):
+        raise ValueError("A graph file appeared during reservation-only archival; preserve it")
+
+
 def _validate_manifest(manifest: dict, root: Path, name: str, destination: Path) -> None:
     if (
         not isinstance(manifest, dict)
@@ -342,14 +359,14 @@ def _validate_manifest(manifest: dict, root: Path, name: str, destination: Path)
             "Pending archival identity does not match; preserve it and resume its command"
         )
     records = manifest.get("files")
-    if not isinstance(records, list) or not 1 <= len(records) <= len(SIDECARS):
+    if not isinstance(records, list) or len(records) > len(SIDECARS):
         raise ValueError("Invalid archive file inventory")
     names = [record.get("name") for record in records if isinstance(record, dict)]
     if (
         len(names) != len(records)
         or any(not isinstance(item, str) for item in names)
         or len(set(names)) != len(names)
-        or name not in names
+        or (names and name not in names)
         or any(item not in [name + suffix for suffix in SIDECARS] for item in names)
     ):
         raise ValueError("Invalid archive filenames; preserve the manifest")
@@ -391,6 +408,11 @@ def _validate_manifest(manifest: dict, root: Path, name: str, destination: Path)
         "capacity_bytes": reservation["capacity"],
         "reserved_bytes": reservation["reserved"],
     }
+    if not records:
+        if report != {**expected, "evidence": {}, "policy": None, "reservation_only": True}:
+            raise ValueError("Invalid reservation-only archive")
+        _require_absent(root, name)
+        return
     if (
         not isinstance(report, dict)
         or set(report) != set(expected) | {"evidence", "policy"}
@@ -817,6 +839,8 @@ def archive_scope(
                 _verify(source, record)
                 source.unlink()
                 _sync_directory(root)
+        if not manifest["files"]:
+            _require_absent(root, name)
         _release_reservation(db)
         if note is not None:
             recovery.unlink()

@@ -1219,3 +1219,34 @@ def test_interrupt_between_mkdir_and_gate_preserves_originals(tmp_path, monkeypa
         run(dest)
     assert source.read_bytes() == before and _count(root) == 1
     assert run(tmp_path / "retry")["outcome"] == "archived"
+
+
+def test_reservation_without_database_archives_only_when_all_sidecars_absent(tmp_path):
+    from services.reference_graph.storage_budget import StorageBudget
+
+    maintenance = _maintenance()
+    root, destination = tmp_path / "state", tmp_path / "archive"
+    root.mkdir()
+    scope = GraphScope("owner", "lost", "project")
+    path = root / (scope.key + ".sqlite")
+    StorageBudget(path, scope.user_id)
+
+    def archive(apply=False):
+        return maintenance.archive_scope(
+            root, scope.key, destination, all_servers_stopped=True, apply=apply
+        )
+
+    assert archive()["reservation_only"]
+    assert _count(root) == 1 and not destination.exists()
+    for suffix in ("-wal", "-journal", "-shm"):
+        orphan = Path(str(path) + suffix)
+        orphan.write_bytes(b"keep")
+        with pytest.raises(ValueError, match="sidecars"):
+            archive(True)
+        assert _count(root) == 1 and orphan.read_bytes() == b"keep"
+        orphan.unlink()
+    assert archive(True)["files"] == []
+    assert _count(root) == 0
+    assert archive(True)["outcome"] == "already_archived"
+    with pytest.raises(StorageBudgetError, match="archived"):
+        GraphStore.open(root, scope)
