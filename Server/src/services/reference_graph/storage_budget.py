@@ -116,6 +116,7 @@ def _reservation(capacity: int) -> int:
 def claim_directory(root: Path, owner: object) -> weakref.finalize:
     """Keep offline maintenance out while any local store can still access this root."""
     key = (os.path.normcase(str(root.resolve(strict=True))), os.getpid())
+    owner._directory_key = key
     with file_lock(root / ".storage.lock"):
         pending = root / ARCHIVE_PENDING
         _regular(pending)
@@ -130,10 +131,27 @@ def claim_directory(root: Path, owner: object) -> weakref.finalize:
                 lock.__enter__()
                 entry = [lock, 0, {}]
                 _directory_owners[key] = entry
-            entry[1] += 1
-            name = owner.path.name
-            entry[2][name] = entry[2].get(name, 0) + 1
-            return weakref.finalize(owner, _release_directory, key, name)
+            return _retain_owner(owner, key, entry)
+
+
+def _retain_owner(owner, key, entry):
+    entry[1] += 1
+    name = owner.path.name
+    entry[2][name] = entry[2].get(name, 0) + 1
+    return weakref.finalize(owner, _release_directory, key, name)
+
+
+class LiveScope:
+    """Keep a resolved Editor's headroom without retaining the workspace, watcher or credentials."""
+
+    def __init__(self, store):
+        self.path = store.path
+        self.scope = store.scope.key
+        # The store already owns the directory lease. Share that exact lease
+        # without opening files or waiting for the ledger on the event loop.
+        key = store._directory_key
+        with _directory_guard:
+            self.release = _retain_owner(self, key, _directory_owners[key])
 
 
 def _release_directory(key: tuple[str, int], name: str) -> None:

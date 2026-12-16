@@ -38,6 +38,7 @@ from services.reference_graph.reconcile import (
     drained_thread,
 )
 from services.reference_graph.response_budget import GraphResponseTooLarge, require_response
+from services.reference_graph.storage_budget import LiveScope
 from services.reference_graph.store import (
     Edge,
     GraphScope,
@@ -372,6 +373,7 @@ class ReferenceGraphService:
         self.lock = asyncio.Lock()
         self._coordination: dict[str, tuple[asyncio.Lock, int]] = {}
         self._routes: dict[str, _Route] = {}
+        self._live_scopes: dict[str, LiveScope] = {}
         self._resolving = 0
         self._resolve_tasks: set[asyncio.Task] = set()
         self._resolved = asyncio.Event()
@@ -544,6 +546,11 @@ class ReferenceGraphService:
             async with self.lock:
                 if self.closed:
                     raise RuntimeError("Reference graph service is stopping")
+                selector = _hash((user, instance.rsplit("@", 1)[-1]))
+                previous = self._live_scopes.get(selector)
+                if previous is not None and previous.scope != scope.key:
+                    # Positive replacement of the same transport route, not an idle timeout.
+                    self._live_scopes.pop(selector).release()
                 # Do not pin the retired store in a loop variable across
                 # admission of its successor. Other live readers retain theirs.
                 drains = [
@@ -571,6 +578,8 @@ class ReferenceGraphService:
                     route.check(scope.key)
                     entry = self._entry(workspace, instance)
                     self.entries[scope.key] = entry
+                    if selector not in self._live_scopes:
+                        self._live_scopes[selector] = LiveScope(workspace.store)
                 entry.last_used = self._now()
                 self._schedule_idle_check(entry)
             await request_check()
@@ -963,6 +972,9 @@ class ReferenceGraphService:
 
     async def _close_owned(self) -> None:
         async with self.lock:
+            for live in self._live_scopes.values():
+                live.release()
+            self._live_scopes.clear()
             for entry in list(self.entries.values()):
                 self._retire(entry)
             for request in self._resolve_tasks:

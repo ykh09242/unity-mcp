@@ -2577,3 +2577,36 @@ async def test_replacement_reuses_idle_capacity_but_preserves_live_donor(
             assert response["data"]["storage"]["scope_count"] == 2
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_parked_live_editor_keeps_large_reservation_during_peer_admission(setup, monkeypatch):
+    from services.reference_graph.storage_budget import MIB, StorageBudgetError
+
+    service, sender, ctx = setup
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_USER_BYTES", str(160 * MIB))
+
+    async def park(context):
+        entry, _ = await service.resolve(context, "status")
+        await service._retire(entry)
+
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        entry.workspace.store._budget.grow()
+        entry.workspace.store.put_declaration(
+            "saved", "owner", Edge("target", "manual"), expected_version=0
+        )
+        await service._retire(entry)
+        del entry
+        await asyncio.sleep(0)
+        await park(Context(service, "two"))
+        with pytest.raises(StorageBudgetError):
+            await service.resolve(Context(service, "three"), "status")
+        active, _ = await service.resolve(ctx, "status")
+        assert active.workspace.store.query("owner")["edges"][0]["target"] == "target"
+        # Positive route replacement can reclaim the retired peer.
+        sender.identity = "new"
+        await service.resolve(Context(service, "two"), "status")
+    finally:
+        await service.aclose()
+    assert not service._live_scopes
