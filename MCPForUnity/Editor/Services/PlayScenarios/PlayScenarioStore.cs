@@ -1225,17 +1225,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     }
                     else if (scalarType == typeof(double))
                     {
-                        if (
-                            (token.Type != JTokenType.Float && token.Type != JTokenType.Integer)
-                            || !double.TryParse(
-                                token.ToString(),
-                                System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture,
-                                out double finiteNumber
-                            )
-                            || double.IsNaN(finiteNumber)
-                            || double.IsInfinity(finiteNumber)
-                        )
+                        double finiteNumber = token.Type == JTokenType.Float || token.Type == JTokenType.Integer ? (double)token : double.NaN;
+                        if (double.IsNaN(finiteNumber) || double.IsInfinity(finiteNumber))
                             throw new ArgumentException("Invalid finite report number: " + pair.Key);
                     }
                     else if (

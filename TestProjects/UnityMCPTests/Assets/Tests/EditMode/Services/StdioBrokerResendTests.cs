@@ -200,6 +200,12 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(expected, StdioBridgeHost.ResolveCommandTimeoutMs(payload, baseline));
         }
 
+        [Test, SetCulture("de-DE")]
+        public void TimeoutReadsTheOriginalNumericToken()
+        {
+            Assert.AreEqual(16750, StdioBridgeHost.ResolveCommandTimeoutMs("{\"type\":\"manage_scene\",\"params\":{\"timeout_seconds\":16.75}}", 1000));
+        }
+
         [Test]
         public void IsBrokerResend_SamePayloadFromAnotherConnection_IsAResend()
         {

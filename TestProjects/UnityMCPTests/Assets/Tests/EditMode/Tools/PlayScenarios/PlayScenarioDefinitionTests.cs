@@ -8,6 +8,13 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
 {
     public class PlayScenarioDefinitionTests
     {
+        [Test, SetCulture("de-DE")]
+        public void FractionalFrameBudgetSurvivesDecimalCommaCulture()
+        {
+            var options = PlayScenarioPerformanceOptions.Parse(new JObject { ["max_frame_time_p95_ms"] = 16.7 });
+            Assert.AreEqual(16.7, options.MaxFrameTimeP95Ms);
+        }
+
         internal static JObject Valid(string name = "menu-start") =>
             new JObject
             {

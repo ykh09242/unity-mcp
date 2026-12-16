@@ -35,19 +35,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (value.Property("max_frame_time_p95_ms") != null)
             {
                 JToken token = value["max_frame_time_p95_ms"];
-                if (
-                    (token.Type != JTokenType.Float && token.Type != JTokenType.Integer)
-                    || !double.TryParse(
-                        token.ToString(),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out double number
-                    )
-                    || double.IsNaN(number)
-                    || double.IsInfinity(number)
-                    || number < 0
-                    || number > 120000
-                )
+                double number = token.Type == JTokenType.Float || token.Type == JTokenType.Integer ? (double)token : double.NaN;
+                if (double.IsNaN(number) || double.IsInfinity(number) || number < 0 || number > 120000)
                     throw new ArgumentException("max_frame_time_p95_ms must be a finite number between 0 and 120000.");
                 result.MaxFrameTimeP95Ms = number;
             }

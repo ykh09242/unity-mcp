@@ -238,19 +238,12 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 JToken requested = arguments["timeout_seconds"];
                 if (requested == null || requested.Type == JTokenType.Null)
                     requested = arguments["timeoutSeconds"];
-                if (
-                    requested == null
-                    || requested.Type == JTokenType.Boolean
-                    || !double.TryParse(
-                        requested.ToString(),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out double value
-                    )
-                    || double.IsNaN(value)
-                    || double.IsInfinity(value)
-                    || value <= 0
-                )
+                double value = double.NaN;
+                if (requested?.Type == JTokenType.Float || requested?.Type == JTokenType.Integer)
+                    value = (double)requested;
+                else if (requested?.Type == JTokenType.String)
+                    double.TryParse((string)requested, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+                if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0)
                     return defaultTimeoutMs;
                 return Math.Max(defaultTimeoutMs, (int)Math.Ceiling(Math.Min(86400, value) * 1000));
             }
