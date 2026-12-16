@@ -497,3 +497,17 @@ def test_final_runtime_state_survives_stale_page_and_accepts_queued_events(captu
     actual = RuntimeObservations(GraphWorkspace(workspace.store)).status(identity)
     assert actual["state"] == state and actual["metadata"]["stop_reason"] == "stopped_by_user"
     assert (actual["events"], actual["offset"]) == (1, 100)
+
+
+def test_terminal_page_can_arrive_after_identical_nonterminal_events(capture):
+    workspace, runtime, identity = capture
+    runtime.ingest(identity, 0, page([event()]))
+    replay = RuntimeObservations(GraphWorkspace(workspace.store))
+    replay.ingest(identity, 0, {**page([event()], state="stopped"), "stop_reason": "manual"})
+    actual = runtime.status(identity)
+    assert (
+        actual["events"],
+        actual["offset"],
+        actual["state"],
+        actual["metadata"]["stop_reason"],
+    ) == (1, 100, "stopped", "manual")

@@ -262,9 +262,11 @@ class RuntimeObservations:
             elif session["state"] == "finishing" and state in ("starting", "active", "unknown"):
                 state, metadata = session["state"], previous
             if session["offset"] != after:
-                if session["offset"] == page["next_offset"]:
-                    return self.status(identity)
-                raise RevisionConflict("Runtime ingestion cursor changed")
+                if session["offset"] != page["next_offset"]:
+                    raise RevisionConflict("Runtime ingestion cursor changed")
+                # A peer imported this page, but the matching stop response may
+                # be our first evidence of termination. Never replay its rows.
+                events = []
             provider = "runtime:" + identity
             accepted, sequence = session["accepted"], session["sequence"]
             admission = self.workspace._admission(connection)
