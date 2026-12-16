@@ -36,10 +36,15 @@ def _volume_parameter_value(value: str):
 
 
 def _skybox_value(value: str):
-    if value.startswith(("Assets/", "Packages/", "Resources/", "Library/")):
-        return value
-    if not value.lstrip().startswith(("[", "{", '"')) and "," in value:
-        value = "[" + value + "]"
+    if not value.lstrip().startswith('"'):
+        path = value.replace("\\", "/")
+        suffix = path.rpartition(".")[2]
+        # Let Unity canonicalize project-relative paths and asset root case.
+        # A comma in an unquoted texture name is not a vector separator.
+        if "/" in path or ("." in path and suffix[:1].isalpha() and suffix.isalnum()):
+            return path
+        if "," in value and not value.lstrip().startswith(("[", "{")):
+            value = "[" + value + "]"
     try:
         result = load_finite_json(value)
     except (ValueError, RecursionError) as exc:

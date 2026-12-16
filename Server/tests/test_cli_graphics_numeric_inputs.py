@@ -245,7 +245,13 @@ def test_skybox_property_vector_reaches_the_editor(dispatch, value):
 @pytest.mark.parametrize(
     "value,expected",
     [
+        ("[Sky]/Evening.png", "[Sky]/Evening.png"),
+        ("{Sky}.hdr", "{Sky}.hdr"),
         ("Assets/Sky,Cloud.hdr", "Assets/Sky,Cloud.hdr"),
+        (r"assets\Clouds,A.hdr", "assets/Clouds,A.hdr"),
+        ("Sky,Cloud.hdr", "Sky,Cloud.hdr"),
+        ("Skies/Desktop.exr", "Skies/Desktop.exr"),
+        (r"Packages\com.cloud\Sky.asset", "Packages/com.cloud/Sky.asset"),
         ('"Assets/Sky.hdr"', "Assets/Sky.hdr"),
         ("null", None),
     ],
