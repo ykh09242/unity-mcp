@@ -87,7 +87,7 @@ class ScanCursor:
     @staticmethod
     def _fingerprint(path: str, metadata: str, content: bytes = b"") -> bytes:
         digest = blake2b(digest_size=32)
-        digest.update(os.path.normcase(os.path.abspath(path)).encode("utf-8", "surrogatepass"))
+        digest.update(os.path.abspath(path).encode("utf-8", "surrogatepass"))
         digest.update(b"\0" + metadata.encode("ascii") + b"\0" + content)
         return digest.digest()
 
@@ -158,7 +158,7 @@ class ScanCursor:
         self.parents.append((root, (info.st_dev, info.st_ino)))
         names.reverse()
         self.pending_names += len(names)
-        yield None, self._fingerprint(key, f"directory:{info.st_dev}:{info.st_ino}")
+        yield None, self._fingerprint(str(root), f"directory:{info.st_dev}:{info.st_ino}")
         while names:
             name = names.pop()
             self.pending_names -= 1

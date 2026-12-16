@@ -275,3 +275,15 @@ def test_directory_slice_expiry_resumes_without_revoking_coverage(tmp_path):
     assert not cursor.limited and not cursor.complete
     cursor.advance(1000, 10000, lambda: False)
     assert cursor.complete and not cursor.limited and cursor.count == 142
+
+
+@pytest.mark.parametrize("directory", [True, False])
+def test_exact_case_is_part_of_file_and_directory_identity(scanner, tmp_path, directory):
+    path = tmp_path / "Assets" / "Case"
+    if directory:
+        path.mkdir(parents=True)
+    else:
+        write(path)
+    assert not advance(scanner, 5)
+    path.rename(path.with_name("hop")).rename(path.with_name("case"))
+    assert advance(scanner, 5)
