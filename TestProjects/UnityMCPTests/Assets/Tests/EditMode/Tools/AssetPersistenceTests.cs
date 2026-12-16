@@ -455,6 +455,11 @@ namespace MCPForUnityTests.Editor.Tools
             byte[] before = File.ReadAllBytes(path);
             unrelated.frameRate = 17;
             EditorUtility.SetDirty(unrelated);
+            if (!clear)
+                LogAssert.Expect(
+                    LogType.Error,
+                    new System.Text.RegularExpressions.Regex(@"\[ManageAsset\] Action 'modify' failed .*InvalidUnityObjectReferenceException.*Missing\.asset")
+                );
             JObject response = JObject.FromObject(
                 ManageAsset.HandleCommand(
                     new JObject
@@ -492,6 +497,37 @@ namespace MCPForUnityTests.Editor.Tools
                     }
                 )
             );
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AssetCurvePatchKeepsIndependentNativeStorage(bool reject)
+        {
+            string path = folder + "/Animated.asset";
+            var target = ScriptableObject.CreateInstance<VerificationAsset>();
+            var original = target.curve = AnimationCurve.Linear(0, 2, 1, 4);
+            original.postWrapMode = WrapMode.PingPong;
+            AssetDatabase.CreateAsset(target, path);
+            byte[] before = File.ReadAllBytes(path);
+            var patch = new JObject { ["preWrapMode"] = (int)WrapMode.Loop };
+            if (reject)
+                patch["unknown"] = true;
+            var result = ModifyScriptableFields(path, new JObject { ["curve"] = patch });
+            Assert.AreEqual(!reject, result.Value<bool>("success"), result.ToString());
+            System.GC.Collect();
+            System.GC.WaitForPendingFinalizers();
+            for (int i = 0; i < 200; i++)
+                Assert.AreEqual(2, AnimationCurve.Linear(0, i, 1, i + 1).length);
+            Assert.AreNotEqual(WrapMode.Loop, original.preWrapMode);
+            Assert.AreEqual(!reject, target.curve.preWrapMode == WrapMode.Loop);
+            if (reject)
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+            UnityEngine.Resources.UnloadAsset(target);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            var loaded = AssetDatabase.LoadAssetAtPath<VerificationAsset>(path);
+            Assert.AreEqual(!reject, loaded.curve.preWrapMode == WrapMode.Loop);
+            Assert.AreEqual(WrapMode.PingPong, loaded.curve.postWrapMode);
+            Assert.AreEqual(3f, loaded.curve.Evaluate(.5f), .001f);
+        }
 
         [TestCase("asset")]
         [TestCase("modify")]
@@ -684,7 +720,10 @@ namespace MCPForUnityTests.Editor.Tools
                             ["clipPath"] = action == "clip_create" ? targetPath : null,
                             ["stateName"] = "OwnedState",
                             ["parameterName"] = "OwnedParameter",
-                            ["layerName"] = "OwnedLayer",
+                            ["layerName"] =
+                                action == "controller_add_state"
+                                    ? AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath).layers[0].name
+                                    : "OwnedLayer",
                         }
                     )
                 );

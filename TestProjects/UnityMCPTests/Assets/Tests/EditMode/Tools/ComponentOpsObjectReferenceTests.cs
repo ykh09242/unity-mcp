@@ -24,6 +24,9 @@ namespace MCPForUnityTests.Editor.Tools
         public Sprite icon;
         public List<Sprite> icons;
         public Sprite[] frames;
+        public AnimationCurve curve;
+        public Gradient gradient;
+        public GUIStyle style;
 
         [SerializeField]
         private Light privateLight = null;
@@ -42,6 +45,7 @@ namespace MCPForUnityTests.Editor.Tools
         private int hiddenCount = 27;
         public int HiddenCount => hiddenCount;
         public RectOffset padding = new RectOffset(10, 20, 30, 40);
+        public AnimationCurve curve;
         public Sprite icon;
         public List<Sprite> frames;
         public Light first;
@@ -75,6 +79,73 @@ namespace MCPForUnityTests.Editor.Tools
         {
             int id = value.GetInstanceIDCompat();
             return objectForm ? new JObject { ["instanceID"] = id } : new JValue(id);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void NativeCurvePatchDoesNotShareStorageEvenWhenRefused(bool nested)
+        {
+            var curve = AnimationCurve.Linear(0, 3, 1, 5);
+            curve.postWrapMode = WrapMode.PingPong;
+            probe.curve = curve;
+            probe.data = new ObjectReferenceData { curve = curve };
+            var patch = new JObject { ["preWrapMode"] = (int)WrapMode.Loop, ["wrong"] = 1 };
+            var changes = nested ? new JObject { ["curve"] = patch } : patch;
+            string member = nested ? "data" : "curve";
+            Assert.IsFalse(ComponentOps.SetProperty(probe, member, changes, out _));
+            Assert.AreSame(curve, nested ? probe.data.curve : probe.curve);
+            Assert.AreNotEqual(WrapMode.Loop, curve.preWrapMode);
+            patch.Remove("wrong");
+            Assert.IsTrue(ComponentOps.SetProperty(probe, member, changes, out string error), error);
+            var updated = nested ? probe.data.curve : probe.curve;
+            Assert.AreNotSame(curve, updated);
+            Assert.AreNotEqual(WrapMode.Loop, curve.preWrapMode);
+            Assert.AreEqual(WrapMode.Loop, updated.preWrapMode);
+            Assert.AreEqual(WrapMode.PingPong, updated.postWrapMode);
+            CollectWrappers();
+            CollectionAssert.AreEqual(curve.keys, updated.keys);
+            Assert.AreEqual(4f, updated.Evaluate(0.5f), 0.001f);
+        }
+
+        [Test]
+        public void LineRendererRepeatedCurvePatchesSurviveCollection()
+        {
+            var line = owner.AddComponent<LineRenderer>();
+            line.widthCurve = AnimationCurve.Linear(0, 2, 1, 4);
+            for (int i = 0; i < 30; i++)
+                Assert.IsTrue(ComponentOps.SetProperty(line, "widthCurve", new JObject { ["preWrapMode"] = (int)WrapMode.Loop }, out string error), error);
+            CollectWrappers();
+            Assert.AreEqual(2, line.widthCurve.length);
+            Assert.AreEqual(3f, line.widthCurve.Evaluate(0.5f), 0.001f);
+        }
+
+        private static void CollectWrappers()
+        {
+            System.GC.Collect();
+            System.GC.WaitForPendingFinalizers();
+            for (int i = 0; i < 200; i++)
+                Assert.AreEqual(2, AnimationCurve.Linear(0, i, 1, i + 1).length);
+        }
+
+        [Test]
+        public void GradientAndStylePatchCopyOnlyOwnedValues()
+        {
+            var gradient = probe.gradient = new Gradient();
+            gradient.SetKeys(new[] { new GradientColorKey(Color.red, 0), new GradientColorKey(Color.blue, 1) }, gradient.alphaKeys);
+            var space = typeof(Gradient).GetProperty("colorSpace");
+            space?.SetValue(gradient, ColorSpace.Linear);
+            var style = probe.style = new GUIStyle { fontSize = 16, wordWrap = true };
+            Assert.IsTrue(ComponentOps.SetProperty(probe, "gradient", new JObject { ["mode"] = (int)GradientMode.Fixed }, out string error), error);
+            Assert.IsTrue(ComponentOps.SetProperty(probe, "style", new JObject { ["fontSize"] = 20 }, out error), error);
+            CollectWrappers();
+            Assert.AreEqual(16, style.fontSize);
+            Assert.IsTrue(probe.style.wordWrap);
+            Assert.AreEqual(20, probe.style.fontSize);
+            Assert.AreEqual(GradientMode.Blend, gradient.mode);
+            Assert.AreEqual(GradientMode.Fixed, probe.gradient.mode);
+            Assert.AreEqual(space?.GetValue(gradient), space?.GetValue(probe.gradient));
+            CollectionAssert.AreEqual(gradient.colorKeys, probe.gradient.colorKeys);
+            CollectionAssert.AreEqual(gradient.alphaKeys, probe.gradient.alphaKeys);
         }
 
         [Test]

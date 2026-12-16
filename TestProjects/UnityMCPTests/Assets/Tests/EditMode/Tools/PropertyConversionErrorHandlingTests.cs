@@ -93,12 +93,26 @@ namespace MCPForUnityTests.Editor.Tools
             var component = testGameObject.AddComponent<NullableUnityValueProbe>();
             Assert.IsTrue(SetNullableValue("vector3", JObject.Parse("{\"x\":7}")).Value<bool>("success"));
             Assert.AreEqual(new Vector3(7, 0, 0), component.vector3.Value);
+            component.vector3 = new Vector3(7, 8, 9);
+            Assert.IsTrue(SetNullableValue("vector3", new JObject { ["x"] = 4 }).Value<bool>("success"));
+            Assert.AreEqual(new Vector3(4, 8, 9), component.vector3.Value);
+            Assert.IsFalse(SetNullableValue("vector3", new JObject { ["typo"] = 1 }).Value<bool>("success"));
+            Assert.AreEqual(new Vector3(4, 8, 9), component.vector3.Value);
             Assert.IsTrue(SetNullableValue("vector3", JValue.CreateNull()).Value<bool>("success"));
             Assert.IsNull(component.vector3);
             var references = JToken.Parse("[{\"$id\":\"1\",\"x\":1,\"y\":2,\"z\":3},{\"$ref\":\"1\"}]");
             Assert.IsTrue(SetNullableValue("vectors", references).Value<bool>("success"));
             Assert.AreEqual(new Vector3(1, 2, 3), component.vectors[0].Value);
             Assert.AreEqual(component.vectors[0], component.vectors[1], "Existing Json.NET references must still resolve.");
+            Assert.IsTrue(ComponentOps.TryPrepareProperty(typeof(NullableUnityValueProbe), "vectors", references, out var apply, out string error), error);
+            component.vectors = null;
+            apply(component);
+            Assert.AreEqual(new Vector3(1, 2, 3), component.vectors[1].Value);
+            var saved = component.vectors;
+            ((JArray)references).Add(new JObject { ["typo"] = 9 });
+            Assert.IsFalse(SetNullableValue("vectors", references).Value<bool>("success"));
+            Assert.AreSame(saved, component.vectors);
+            Assert.IsFalse(ComponentOps.TryPrepareProperty(typeof(NullableUnityValueProbe), "vectors", references, out _, out _));
         }
 
         [TestCase("[1,2]")]

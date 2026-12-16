@@ -47,6 +47,8 @@ namespace MCPForUnity.Editor.Tools
             if (!(parameters["renderState"] is JObject patch) || patch.Count == 0)
                 throw new ArgumentException("renderState must be a nonempty object.");
 
+            if (mode == "shared" && DefaultMaterialStore.instance.Owns(source))
+                return new ErrorResponse("Cannot edit the cached default material. Use instance mode or assign a material.");
             // Prepare the complete patch before creating a clone, assigning a slot or recording Undo.
             var operations = Prepare(source, patch);
             string assetPath = null;

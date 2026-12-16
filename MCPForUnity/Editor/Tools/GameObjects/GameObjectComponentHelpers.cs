@@ -895,6 +895,11 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         error = $"Property '{part}' is null in path '{path}', cannot access nested properties.";
                         return false;
                     }
+                    if (currentObject is Material cached && DefaultMaterialStore.instance.Owns(cached))
+                    {
+                        error = $"Cannot change '{path}' on the cached default material. Assign a material first.";
+                        return false;
+                    }
                     if (currentObject is Material asset && EditorUtility.IsPersistent(asset) && !AssetDatabase.IsNativeAsset(asset))
                     {
                         error = $"Extract the importer-owned material before changing '{path}'.";

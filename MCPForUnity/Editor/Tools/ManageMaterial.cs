@@ -390,10 +390,15 @@ namespace MCPForUnity.Editor.Tools
             if (slot < 0 || slot >= Math.Max(1, sharedMaterials.Length))
                 return new ErrorResponse($"Slot {slot} out of bounds (count: {sharedMaterials.Length})");
 
-            // Slot zero may be replaced with a pipeline default. Validate both the outgoing file
-            // and any persistent replacement before that helper records Undo or changes the renderer.
-            if (mode == "shared" && slot < sharedMaterials.Length)
+            // Shared edits must preserve the exact material supplied by the renderer.
+            if (mode == "shared")
+            {
+                if (slot >= sharedMaterials.Length || sharedMaterials[slot] == null)
+                    return new ErrorResponse($"No material in slot {slot}. Assign one before editing a shared material.");
+                if (DefaultMaterialStore.instance.Owns(sharedMaterials[slot]))
+                    return new ErrorResponse("The cached default material is shared by unrelated renderers. Assign a material or use create_unique.");
                 RequireCleanMaterialFile(sharedMaterials[slot]);
+            }
             if (mode == "instance")
             {
                 Undo.IncrementCurrentGroup();
@@ -426,9 +431,9 @@ namespace MCPForUnity.Editor.Tools
                     throw;
                 }
             }
-            if (slot == 0 && mode != "create_unique")
+            if (slot == 0 && mode == "property_block")
             {
-                RendererHelpers.EnsureMaterial(renderer, mode == "shared" ? RequireCleanMaterialFile : null);
+                RendererHelpers.EnsureMaterial(renderer);
                 sharedMaterials = renderer.sharedMaterials;
             }
 

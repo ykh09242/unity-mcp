@@ -15,5 +15,6 @@ namespace MCPForUnityTests.Editor.Tools
         public int number;
         public string text;
         public VerificationChoice choice;
+        public AnimationCurve curve;
     }
 }

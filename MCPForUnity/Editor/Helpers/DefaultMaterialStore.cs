@@ -35,6 +35,8 @@ namespace MCPForUnity.Editor.Helpers
             return material != null;
         }
 
+        internal bool Owns(Material material) => material != null && entries.Exists(entry => entry.Owned && entry.Material == material);
+
         internal void Store(string key, Material material, bool owned)
         {
             entries.RemoveAll(entry => entry.Material == null);

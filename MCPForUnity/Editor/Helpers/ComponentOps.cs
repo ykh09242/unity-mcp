@@ -771,7 +771,11 @@ namespace MCPForUnity.Editor.Helpers
                 var owners = new object[members.Count];
                 owners[0] = component;
                 for (int i = 0; i < members.Count - 1; i++)
+                {
                     owners[i + 1] = ReadForNestedWrite(owners[i], members[i], component);
+                    if (owners[i + 1] is Material cached && DefaultMaterialStore.instance.Owns(cached))
+                        throw new ArgumentException("Cannot edit the cached default material. Assign a material first.");
+                }
                 void Set(int i, object writeValue)
                 {
                     if (members[i] is PropertyInfo property)
@@ -829,6 +833,11 @@ namespace MCPForUnity.Editor.Helpers
                         return false;
                     converted = prepared;
                     return true;
+                }
+                if (value is JArray collection && PropertyConversion.NeedsCollectionReferences(collection, expectedType))
+                {
+                    converted = PropertyConversion.PrepareValue(value, expectedType);
+                    return converted != null;
                 }
                 if (value is JArray array && expectedType.IsArray)
                 {

@@ -51,6 +51,75 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void RenderStateAndNestedWritesCannotChangeTheDefaultForAnotherRenderer()
+        {
+            var cached = RenderPipelineUtility.GetOrCreateDefaultSceneMaterial();
+            var queue = cached.renderQueue;
+            var color = cached.color;
+            renderer.sharedMaterial = cached;
+            var result = JObject.FromObject(
+                ManageMaterial.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "set_render_state",
+                        ["target"] = target.GetInstanceIDCompat().ToString(),
+                        ["mode"] = "shared",
+                        ["slot"] = 0,
+                        ["renderState"] = new JObject { ["render_queue"] = 3010 },
+                    }
+                )
+            );
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            foreach (var path in new[] { "sharedMaterial.color", "sharedMaterials[0]._Color" })
+            {
+                var rejection = MCPForUnity.Editor.Tools.GameObjects.GameObjectComponentHelpers.SetComponentPropertiesInternal(
+                    target,
+                    "MeshRenderer",
+                    new JObject
+                    {
+                        [path] = new JObject
+                        {
+                            ["r"] = 1f,
+                            ["g"] = 0f,
+                            ["b"] = 0f,
+                            ["a"] = 1f,
+                        },
+                    },
+                    renderer
+                );
+                Assert.IsNotNull(rejection, path);
+                StringAssert.Contains("cached default", Newtonsoft.Json.JsonConvert.SerializeObject(rejection));
+            }
+            Assert.AreEqual(queue, cached.renderQueue);
+            Assert.AreEqual(color, RenderPipelineUtility.GetOrCreateDefaultSceneMaterial().color);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SharedColorNeverCreatesOrTintsACachedDefault(bool assign)
+        {
+            var cached = RenderPipelineUtility.GetOrCreateDefaultSceneMaterial();
+            Assert.IsNotNull(cached);
+            var color = cached.color;
+            renderer.sharedMaterial = assign ? cached : null;
+            var result = JObject.FromObject(
+                ManageMaterial.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "set_renderer_color",
+                        ["target"] = target.GetInstanceIDCompat().ToString(),
+                        ["mode"] = "shared",
+                        ["slot"] = 0,
+                        ["color"] = new JArray(1, 0, 0, 1),
+                    }
+                )
+            );
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(assign ? cached : null, renderer.sharedMaterial);
+            Assert.AreEqual(color, cached.color);
+        }
+
+        [Test]
         public void InstanceColor_ClonesOnlySelectedSlotAndReusesIt()
         {
             Command("set_renderer_color", new JObject { ["color"] = new JArray(1, 0, 0, 1) });
