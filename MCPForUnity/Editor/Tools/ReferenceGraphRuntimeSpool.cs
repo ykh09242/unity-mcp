@@ -109,15 +109,16 @@ namespace MCPForUnity.Editor.Tools
                 SafePathUtility.ResolveWithinRoot(root, directory);
                 if (!Regex.IsMatch(Path.GetFileName(directory), "\\A[a-f0-9]{32}\\z"))
                     return "unknown_spool_layout";
-                foreach (string file in Directory.EnumerateFileSystemEntries(directory))
+                foreach (FileSystemInfo entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
                 {
                     if (++entries > inventoryLimit)
                         return "inventory_limit";
-                    SafePathUtility.ResolveWithinRoot(root, file);
-                    string name = Path.GetFileName(file);
-                    if (!Regex.IsMatch(name, "\\A[a-f0-9]{64}\\.(?:events|json(?:\\.pending)?|lease)\\z") || Directory.Exists(file))
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
                         return "unknown_spool_layout";
-                    bytes = checked(bytes + new FileInfo(file).Length);
+                    string name = entry.Name;
+                    if (entry is not FileInfo file || !Regex.IsMatch(name, "\\A[a-f0-9]{64}\\.(?:events|json(?:\\.pending)?|lease)\\z"))
+                        return "unknown_spool_layout";
+                    bytes = checked(bytes + file.Length);
                     if (name.EndsWith(".json", StringComparison.Ordinal))
                         captures++;
                 }
