@@ -248,6 +248,7 @@ namespace MCPForUnity.Editor.Tools
             int scanned = 0;
             int filtered = 0;
             int textUnits = 0;
+            int payloadBytes = 2; // Empty JSON array.
             string stop = "snapshot_end";
             ConsoleTailRow finalRow = null;
             while (next < snapshot.Count && query.Cursor != "begin")
@@ -283,14 +284,14 @@ namespace MCPForUnity.Editor.Tools
                 if (matches)
                 {
                     item = new JObject { ["sequence"] = (long)next + 1, ["entry"] = Project(row, kind, query) };
-                    items.Add(item);
-                    // Reserve the bounded envelope/token/counters; calculate escaped UTF-8 payload bytes.
-                    if (Encoding.UTF8.GetByteCount(items.ToString(Formatting.None)) > MaxPayloadBytes - 2048)
+                    int additional = Encoding.UTF8.GetByteCount(item.ToString(Formatting.None)) + (items.Count == 0 ? 0 : 1);
+                    if (payloadBytes + additional > MaxPayloadBytes - 2048)
                     {
-                        items.RemoveAt(items.Count - 1);
                         stop = "payload_budget";
                         break;
                     }
+                    items.Add(item);
+                    payloadBytes += additional;
                     contentTruncated |= ((JObject)item["entry"])["truncated_fields"] is JArray fields && fields.Count > 0;
                 }
                 else
