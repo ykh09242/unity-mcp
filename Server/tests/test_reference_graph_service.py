@@ -2508,3 +2508,46 @@ async def test_cached_late_file_change_wakes_recollection(setup, tmp_path, monke
         assert scheduled[-1]["wake"] and scheduled[-1]["full_external"]
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_unwatched_first_request_releases_idle_entry_and_live_store_claim(setup, monkeypatch):
+    import gc
+    import weakref
+
+    service, _, ctx = setup
+    monkeypatch.setattr(service, "IDLE_SECONDS", 0.1)
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        entry.active_requests += 1
+        await asyncio.sleep(0.15)
+        assert not entry.retired
+        entry.active_requests -= 1
+        service._schedule_idle_check(entry)
+        ref = weakref.ref(entry)
+        store = entry.workspace.store
+        finalizer = store._directory_owner
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            receipts = entry.workspace.mutations()
+            assert entry.workspace.mutations() is receipts
+            del receipts
+
+            async def released():
+                while not entry.retired:
+                    await asyncio.sleep(0.01)
+                await entry.drain
+
+            await asyncio.wait_for(released(), watchdog_timeout())
+            assert not service.entries
+            del entry
+            await asyncio.sleep(0)
+            assert ref() is None and finalizer.alive
+            del store
+            assert not finalizer.alive
+        finally:
+            if enabled:
+                gc.enable()
+    finally:
+        await service.aclose()

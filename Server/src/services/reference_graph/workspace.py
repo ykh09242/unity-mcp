@@ -10,6 +10,7 @@ import json
 import stat
 import time
 import threading
+import weakref
 
 from services.reference_graph.analysis import Analysis, Catalog, CatalogLookups
 from services.reference_graph import serialized_documents, summary_clocks
@@ -233,11 +234,15 @@ class GraphWorkspace:
 
     def mutations(self):
         """Receipt state belongs to the same user/Editor database as evidence."""
-        if self._mutations is None:
-            from services.reference_graph.mutations import MutationReceipts
+        from services.reference_graph.mutations import MutationReceipts
 
-            self._mutations = MutationReceipts(self)
-        return self._mutations
+        # A retained receipt reader owns the workspace. The reverse reference
+        # must not keep the store's offline-maintenance claim alive until GC.
+        receipts = self._mutations() if self._mutations is not None else None
+        if receipts is None:
+            receipts = MutationReceipts(self, initialize=self._mutations is None)
+            self._mutations = weakref.ref(receipts)
+        return receipts
 
     def require_restart_policy(self) -> None:
         if self.restart_policy_pending and self.state("restart_policy_pending"):

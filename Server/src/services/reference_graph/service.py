@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
 import contextvars
+import weakref
 from dataclasses import dataclass, field
 import getpass
 import json
@@ -318,6 +319,7 @@ class Entry:
     combined_ignore_status: bool = False
     combined_ignore_needed: bool = False
     drain: asyncio.Task | None = None
+    idle_check: asyncio.TimerHandle | None = None
 
     def __post_init__(self):
         self.requests_drained.set()
@@ -569,6 +571,8 @@ class ReferenceGraphService:
                     route.check(scope.key)
                     entry = self._entry(workspace, instance)
                     self.entries[scope.key] = entry
+                entry.last_used = self._now()
+                self._schedule_idle_check(entry)
             await request_check()
             route.check(scope.key)
             if entry.retired or self.entries.get(scope.key) is not entry:
@@ -678,7 +682,7 @@ class ReferenceGraphService:
                 raise ScopeChanged("The selected Unity instance or project changed")
             return data
 
-        entry = Entry(
+        result = Entry(
             workspace,
             instance,
             collect,
@@ -691,7 +695,32 @@ class ReferenceGraphService:
                 lambda configuration: self._operator_grant(scope, configuration),
             ),
         )
-        return entry
+        entry = weakref.proxy(result)
+        return result
+
+    def _schedule_idle_check(self, entry):
+        # Failed first requests may never install a watcher. No request context
+        # or credential should survive in the delayed callback.
+        remaining = self.IDLE_SECONDS - (self._now() - entry.last_used)
+        entry.idle_check = asyncio.get_running_loop().call_later(
+            max(0.01, remaining), self._check_idle, entry, context=contextvars.Context()
+        )
+
+    def _check_idle(self, entry):
+        entry.idle_check = None
+        if (
+            self.closed
+            or entry.retired
+            or self.entries.get(entry.workspace.store.scope.key) is not entry
+            or entry.watcher_running
+        ):
+            return
+        if entry.active_requests:
+            return  # completion re-arms the check
+        if self._now() - entry.last_used < self.IDLE_SECONDS:
+            self._schedule_idle_check(entry)
+        else:
+            self._retire(entry)
 
     def start(
         self, entry: Entry, *, force: bool = False, full_external: bool = False, wake: bool = True
@@ -703,6 +732,9 @@ class ReferenceGraphService:
         entry.force |= force
         entry.full_external |= full_external
         entry.watching = True
+        if entry.idle_check is not None:
+            entry.idle_check.cancel()
+            entry.idle_check = None
         if wake:
             entry.wake.set()
         if entry.task is None or entry.task.done():
@@ -860,6 +892,9 @@ class ReferenceGraphService:
         if entry.drain is not None:
             return entry.drain
         entry.retired = True
+        if entry.idle_check is not None:
+            entry.idle_check.cancel()
+            entry.idle_check = None
         entry.engine.stopped.set()
         if self.entries.get(entry.workspace.store.scope.key) is entry:
             self.entries.pop(entry.workspace.store.scope.key)
@@ -1283,6 +1318,8 @@ class ReferenceGraphService:
                 entry.requests_drained.set()
                 if not entry.watching:
                     self._retire(entry)
+                elif not entry.retired and entry.idle_check is None and not entry.watcher_running:
+                    self._schedule_idle_check(entry)
 
     async def _execute(self, entry: Entry, editor: dict, action: str, options: dict) -> dict:
         created_queries = []

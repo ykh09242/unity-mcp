@@ -18,10 +18,12 @@ from services.reference_graph.store import InvalidGraphRequest, RevisionConflict
 
 
 class MutationReceipts:
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, initialize=True):
         self.workspace = workspace
         self.store = workspace.store
         self.queries = workspace.queries()
+        if not initialize:
+            return
         with self.store._connect(write=True) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_mutations_schema(version INTEGER NOT NULL)"
