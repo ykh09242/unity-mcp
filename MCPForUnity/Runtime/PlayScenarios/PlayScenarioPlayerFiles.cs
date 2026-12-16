@@ -166,8 +166,22 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     stream.Write(bytes, 0, bytes.Length);
                     stream.Flush(true);
                 }
-                CheckedAbsolute(path);
-                File.Replace(temporary, path, null);
+                for (int retry = 0; ; retry++)
+                {
+                    CheckedAbsolute(path);
+                    CheckedAbsolute(temporary);
+                    try
+                    {
+                        File.Replace(temporary, path, null);
+                        break;
+                    }
+                    catch (IOException conflict) when (retry < 5 && ((conflict.HResult & 0xffff) == 32 || (conflict.HResult & 0xffff) == 33))
+                    {
+                        // Existing Windows diagnostic readers may briefly omit FileShare.Delete.
+                        // Preserve the old snapshot through a bounded 62 ms retry window.
+                        System.Threading.Thread.Sleep(2 << retry);
+                    }
+                }
             }
             catch
             {

@@ -303,6 +303,39 @@ namespace MCPForUnityTests
             Assert.That(run.QueryCounts.TargetSearches, Is.Zero);
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        [Platform("Win")]
+        public void SharingConflictsAreBoundedAndPreserveTheLastSnapshot(bool transient)
+        {
+            string path = Path.Combine(directory, "progress.json");
+            File.WriteAllText(path, "old");
+            using (var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (transient)
+                {
+                    var release = new Thread(() =>
+                    {
+                        Thread.Sleep(12);
+                        reader.Close();
+                    });
+                    release.Start();
+                    try
+                    {
+                        PlayScenarioPlayerFiles.ReplaceExisting(path, "new", 128);
+                    }
+                    finally
+                    {
+                        Assert.IsTrue(release.Join(3000));
+                    }
+                }
+                else
+                    Assert.Throws<IOException>(() => PlayScenarioPlayerFiles.ReplaceExisting(path, "new", 128));
+            }
+            Assert.AreEqual(transient ? "new" : "old", File.ReadAllText(path));
+            Assert.IsFalse(File.Exists(path + ".tmp"));
+        }
+
         private sealed class ProgressHost : IPlayScenarioHost
         {
             public PlayScenarioObservation Evaluate(PlayScenarioStep step, bool firstPoll) => new PlayScenarioObservation(true, "Observed " + step.Name);
