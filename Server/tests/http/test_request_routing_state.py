@@ -193,14 +193,21 @@ async def test_resource_metadata_routes_concurrent_reads(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["", 12, [], "Unknown@cccc3333"])
-async def test_resource_metadata_rejects_invalid_target(routing_server: FastMCP, target) -> None:
+@pytest.mark.parametrize("mode", [None, "legacy"])
+async def test_resource_metadata_rejects_invalid_target(
+    routing_server: FastMCP, target, mode
+) -> None:
     @routing_server.resource("routing://validation")
     async def resource_probe(ctx: Context) -> str:
         pytest.fail("Invalid routing metadata must never reach the resource")
 
-    async with Client(routing_server) as client:
-        with pytest.raises(MCPError):
+    async with Client(routing_server, **({"mode": mode} if mode else {})) as client:
+        with pytest.raises(MCPError) as caught:
             await client.read_resource("routing://validation", meta={"unity_instance": target})
+        if target == "Unknown@cccc3333":
+            assert "First@aaaa1111" in str(caught.value) and "Second@bbbb2222" in str(caught.value)
+        else:
+            assert "nonempty string" in str(caught.value)
 
 
 @pytest.mark.asyncio

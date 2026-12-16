@@ -270,8 +270,10 @@ async def test_public_selector_preserves_integer_port_semantics(monkeypatch, tra
             result = await client.call_tool("mutation_probe", {"unity_instance": selector})
             assert result.data == target.id
         else:
-            with pytest.raises(MCPError):
+            with pytest.raises(ToolError if transport == "http" else MCPError) as caught:
                 await client.call_tool("mutation_probe", {"unity_instance": selector})
+            if transport == "http":
+                assert "Port-based targeting" in str(caught.value)
     assert dispatched == ([target.id] if allowed else [])
     if transport == "http" and isinstance(selector, int):
         discovery.assert_not_awaited()

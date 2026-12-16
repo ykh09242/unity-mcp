@@ -189,7 +189,7 @@ class _MissingLocalEditor(ValueError):
     """The exact local selector was absent from the completed discovery result."""
 
 
-class _InstanceSelectionError(ValueError):
+class _InstanceSelectionError(ValidationError, ValueError):
     """Selection failure containing only the caller-visible HTTP inventory."""
 
 
@@ -197,7 +197,7 @@ def resolve_discovered_instance(value: str | int, instances: list, transport: st
     """Resolve against the caller-visible catalog, retaining stdio port shorthand."""
     if type(value) is int:
         if transport == "http":
-            raise ValueError(
+            raise _InstanceSelectionError(
                 "Port-based targeting is not supported in HTTP transport mode. "
                 "Use Name@hash or a hash prefix."
             )
@@ -681,7 +681,9 @@ class UnityInstanceMiddleware(Middleware):
         if "unity_instance" in metadata:
             raw = metadata["unity_instance"]
             if not isinstance(raw, str) or not raw.strip():
-                raise ValueError("Request metadata unity_instance must be a nonempty string")
+                raise _InstanceSelectionError(
+                    "Request metadata unity_instance must be a nonempty string"
+                )
             active_instance = await self._resolve_instance_value(raw.strip(), ctx)
 
         if not active_instance:
