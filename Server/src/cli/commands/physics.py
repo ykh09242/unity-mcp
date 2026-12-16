@@ -483,8 +483,31 @@ def linecast(start, end, dimension):
 )
 @click.option("--max-distance", type=float, default=None, help="Max distance.")
 @click.option("--dimension", default="3d", help="3d or 2d.")
+@click.option(
+    "--height", type=click.FloatRange(min=0), help="3D capsule height, including the end caps."
+)
+@click.option(
+    "--capsule-direction",
+    type=click.IntRange(0, 2),
+    help="3D capsule axis, 0 for X, 1 for Y, 2 for Z.",
+)
+@click.option("--point1", help="First 3D capsule endpoint as x,y,z. Requires --point2.")
+@click.option("--point2", help="Second 3D capsule endpoint as x,y,z. Requires --point1.")
+@click.option("--angle", type=float, help="Rotation in degrees for 2D box and capsule casts.")
 @handle_unity_errors
-def shapecast(shape, origin, direction, size, max_distance, dimension):
+def shapecast(
+    shape,
+    origin,
+    direction,
+    size,
+    max_distance,
+    dimension,
+    height,
+    capsule_direction,
+    point1,
+    point2,
+    angle,
+):
     """Cast a shape (sphere, box, capsule) along a direction."""
     config = get_config()
     parsed_size = _parse_query_size(
@@ -498,6 +521,31 @@ def shapecast(shape, origin, direction, size, max_distance, dimension):
         "size": parsed_size,
         "dimension": dimension,
     }
+    endpoints = point1 is not None or point2 is not None
+    axis = height is not None or capsule_direction is not None
+    if (endpoints or axis) and (dimension.lower() != "3d" or shape.lower() != "capsule"):
+        raise click.UsageError(
+            "Capsule geometry options require --shape capsule and --dimension 3d."
+        )
+    if endpoints:
+        if point1 is None or point2 is None or axis:
+            raise click.UsageError(
+                "Supply --point1 and --point2 together without --height or --capsule-direction."
+            )
+        params["point1"] = _parse_query_vector(point1, "point1", dimension)
+        params["point2"] = _parse_query_vector(point2, "point2", dimension)
+    if height is not None:
+        if not math.isfinite(height) or height > 3.4028234663852886e38:
+            raise click.BadParameter("Expected a finite Unity float.", param_hint="--height")
+        params["height"] = height
+    if capsule_direction is not None:
+        params["capsule_direction"] = capsule_direction
+    if angle is not None:
+        if dimension.lower() != "2d" or shape.lower() not in {"capsule", "box"}:
+            raise click.UsageError("--angle requires a 2D box or capsule.")
+        if not math.isfinite(angle) or abs(angle) > 3.4028234663852886e38:
+            raise click.BadParameter("Expected a finite Unity float.", param_hint="--angle")
+        params["angle"] = angle
     if max_distance is not None:
         params["max_distance"] = max_distance
     result = run_command("manage_physics", params, config)

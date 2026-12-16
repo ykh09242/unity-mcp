@@ -158,3 +158,65 @@ def test_capsule_size_preserves_receiver_shape(dispatch, command, dimension):
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
     assert calls[0][1]["size"] == size
+
+
+@pytest.mark.parametrize(
+    "args,extra",
+    [
+        (["--height", "4.5", "--capsule-direction", "0"], {"height": 4.5, "capsule_direction": 0}),
+        (["--point1", "0,0,0", "--point2", "0,1,2"], {"point1": [0, 0, 0], "point2": [0, 1, 2]}),
+        (["--point1", "0,0,0"], None),
+        (["--height", "nan"], None),
+        (["--capsule-direction", "3"], None),
+        (["--point1", "0,0,0", "--point2", "0,1,2", "--height", "4"], None),
+    ],
+)
+def test_capsule_cast_geometry(dispatch, args, extra):
+    cli, calls = dispatch
+    result = CliRunner().invoke(
+        cli,
+        [
+            "physics",
+            "shapecast",
+            "--shape",
+            "capsule",
+            "--size",
+            "0.5",
+            "--origin",
+            "0,0,0",
+            "--direction",
+            "1,0,0",
+            *args,
+        ],
+    )
+    if extra is None:
+        assert result.exit_code == 2 and not calls
+    else:
+        assert result.exit_code == 0, result.output
+        assert all(calls[0][1][k] == v for k, v in extra.items())
+
+
+@pytest.mark.parametrize("shape,size", [("box", "1,2"), ("capsule", '{"width":1,"height":2}')])
+def test_two_dimensional_cast_angle(dispatch, shape, size):
+    cli, calls = dispatch
+    result = CliRunner().invoke(
+        cli,
+        [
+            "physics",
+            "shapecast",
+            "--shape",
+            shape,
+            "--size",
+            size,
+            "--dimension",
+            "2d",
+            "--origin",
+            "0,0",
+            "--direction",
+            "1,0",
+            "--angle",
+            "-10",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls[0][1]["angle"] == -10
