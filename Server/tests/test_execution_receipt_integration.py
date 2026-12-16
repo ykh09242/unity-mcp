@@ -1329,3 +1329,61 @@ async def test_native_failure_is_stored_and_replayed_without_reexecution(
         assert stored["isError"] is True
         assert stored["structuredContent"]["code"] == "native_refused"
         assert counts["body"] == 1
+
+
+@pytest.mark.parametrize("phase", [1, 2, 3, 4, 5])
+@pytest.mark.asyncio
+async def test_rest_disconnect_after_observation_preserves_replay(tmp_path, monkeypatch, phase):
+    import transport.execution_receipts as module
+
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    runtime = ExecutionReceipts(tmp_path / "receipts", private_root=True)
+    await runtime.start()
+    owner = ResponseOwner()
+    token = response_owner.set(owner)
+    body = {"type": "ping", "params": {}, "unity_instance": PROJECT, "execution": options(runtime)}
+    seen = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+    observed = 0
+    worker = module.response_work
+
+    async def forward(req):
+        nonlocal calls
+        calls += 1
+        from transport.http_routes import _command_response
+
+        return await _command_response({"success": True, "data": "retained" + "x" * 131072})
+
+    async def hold(operation, *, large):
+        nonlocal observed
+        result = await worker(operation, large=large)
+        if calls:
+            observed += 1
+            if observed == phase:
+                seen.set()
+                await release.wait()
+        return result
+
+    monkeypatch.setattr(module, "response_work", hold)
+
+    def run():
+        return execute_receipted_rest(runtime, request(), body, "/api/command", forward)
+
+    task = asyncio.create_task(run())
+    try:
+        await await_signal(seen, "observed")
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        result = await run()
+        assert result.status_code == 200 and b"retained" in result.body
+        assert calls == 1
+    finally:
+        release.set()
+        response_owner.reset(token)
+        owner.release()
+        runtime.close()

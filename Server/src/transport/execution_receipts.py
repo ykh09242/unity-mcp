@@ -467,70 +467,10 @@ class PreparedExecution:
             entered = True
             with anyio.fail_after(EXECUTION_SECONDS):
                 result = await invoke()
-            await self.authority.check()
-            if type(result) is not ToolResult:
-                raise ReceiptUnavailable("execution_receipt_result_kind_unsupported")
-            # Match the ordinary response guard before calling public serializers.
-            wire = _public_projection(result)
-            large = needs_response_worker(wire)
-            if (
-                await response_work(
-                    lambda: response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32768), large=large
-                )
-                is None
-            ):
-                raise ReceiptUnavailable("execution_receipt_response_limit")
-            raw = None
-            reason = None
-            memory = ResponseOwner() if self.options.retain_result else None
-            try:
-                if memory is not None:
-                    if (
-                        await response_work(
-                            lambda: response_size(
-                                wire,
-                                max_bytes=RESULT_BYTES,
-                                # Lookup nests this result under structuredContent.result.
-                                max_depth=MAX_RESPONSE_DEPTH - 2,
-                                max_retained=RESULT_WORKING_BYTES,
-                            ),
-                            large=large,
-                        )
-                        is None
-                    ):
-                        reason = "result_too_large"
-                    elif not _working.try_reserve(RESULT_WORKING_BYTES, memory):
-                        reason = "observation_lost"
-                    else:
-
-                        def encode_receipt():
-                            projection = BaseModel.model_dump(
-                                wire,
-                                by_alias=True,
-                                mode="json",
-                                exclude_none=True,
-                                include={"content", "structured_content", "is_error", "meta"},
-                            )
-                            data = json.dumps(
-                                projection,
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                                allow_nan=False,
-                            ).encode("utf-8")
-
-                            return data if _retained_result_text(data) is not None else None
-
-                        raw = await response_work(encode_receipt, large=large)
-                        if raw is None:
-                            reason = "result_too_large"
-                view = await self._finish(
-                    "unknown" if _outcome_unknown(wire.structured_content) else "completed",
-                    raw,
-                    reason,
-                )
-            finally:
-                if memory is not None:
-                    memory.release()
+            # The handler has returned. Keep the observed outcome through response
+            # sizing, encoding and the journal commit even if delivery is cancelled.
+            view = await _adopt(asyncio.create_task(self._observe(result)))
+            await anyio.lowlevel.checkpoint()
             await self.authority.check()
             return _with_receipt(result, view)
         except BaseException:
@@ -546,6 +486,73 @@ class PreparedExecution:
             raise
         finally:
             execution_owner.reset(token)
+
+    async def _observe(self, result: ToolResult) -> ReceiptView:
+        await self.authority.check()
+        if type(result) is not ToolResult:
+            raise ReceiptUnavailable("execution_receipt_result_kind_unsupported")
+        # Match the ordinary response guard before calling public serializers.
+        wire = _public_projection(result)
+        large = needs_response_worker(wire)
+        if (
+            await response_work(
+                lambda: response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32768), large=large
+            )
+            is None
+        ):
+            raise ReceiptUnavailable("execution_receipt_response_limit")
+        raw = None
+        reason = None
+        memory = ResponseOwner() if self.options.retain_result else None
+        try:
+            if memory is not None:
+                if (
+                    await response_work(
+                        lambda: response_size(
+                            wire,
+                            max_bytes=RESULT_BYTES,
+                            # Lookup nests this result under structuredContent.result.
+                            max_depth=MAX_RESPONSE_DEPTH - 2,
+                            max_retained=RESULT_WORKING_BYTES,
+                        ),
+                        large=large,
+                    )
+                    is None
+                ):
+                    reason = "result_too_large"
+                elif not _working.try_reserve(RESULT_WORKING_BYTES, memory):
+                    reason = "observation_lost"
+                else:
+
+                    def encode_receipt():
+                        projection = BaseModel.model_dump(
+                            wire,
+                            by_alias=True,
+                            mode="json",
+                            exclude_none=True,
+                            include={"content", "structured_content", "is_error", "meta"},
+                        )
+                        data = json.dumps(
+                            projection,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                            allow_nan=False,
+                        ).encode("utf-8")
+
+                        return data if _retained_result_text(data) is not None else None
+
+                    raw = await response_work(encode_receipt, large=large)
+                    if raw is None:
+                        reason = "result_too_large"
+            view = await self._finish(
+                "unknown" if _outcome_unknown(wire.structured_content) else "completed",
+                raw,
+                reason,
+            )
+        finally:
+            if memory is not None:
+                memory.release()
+        return view
 
     async def _finish(self, status: str, raw: bytes | None, reason: str | None) -> ReceiptView:
         invocation = self.invocation
@@ -585,6 +592,42 @@ class PreparedExecution:
                 pin.close()
 
 
+async def encode_command_response(encode: Callable[[], T], *, large: bool) -> T:
+    """Keep receipted REST output across the first native-result handoff."""
+    if not large or execution_owner.get() is None:
+        return await response_work(encode, large=large)
+    return await _adopt(asyncio.create_task(response_work(encode, large=True)))
+
+
+async def _adopt(task: asyncio.Task[T]) -> T:
+    """Drain started, owned work and redeliver cancellation after result adoption."""
+    current = asyncio.current_task()
+    cancellations = current.cancelling()
+    cancelled = False
+    try:
+        with anyio.CancelScope(shield=True):
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    count = current.cancelling()
+                    if not count:
+                        raise
+                    cancellations = min(cancellations, count - 1)
+                    cancelled = True
+            return task.result()
+    finally:
+        if cancelled:
+
+            def redeliver():
+                # A wrapping timeout may have consumed its request by now.
+                if not current.done() and current.cancelling() > cancellations:
+                    current.uncancel()
+                    current.cancel()
+
+            asyncio.get_running_loop().call_soon(redeliver)
+
+
 class ExecutionReceipts:
     """One process store; explicit requests never silently fall back to unprotected work."""
 
@@ -617,8 +660,6 @@ class ExecutionReceipts:
         keeps request/credentials out of journal threads. The worker returns no
         result graph to an idle AnyIO thread: the holder belongs to this request.
         """
-        current = asyncio.current_task()
-        cancellations = current.cancelling()
         holder: list[T] = []
         operation = [function]
         self.io_owners += 1
@@ -626,39 +667,14 @@ class ExecutionReceipts:
         def run() -> None:
             holder.append(operation.pop()())
 
-        cancelled = False
         try:
-            task = asyncio.create_task(anyio.to_thread.run_sync(run), context=Context())
-            with anyio.CancelScope(shield=True):
-                while not task.done():
-                    try:
-                        await asyncio.shield(task)
-                    except asyncio.CancelledError:
-                        count = current.cancelling()
-                        if not count:
-                            raise
-                        # Follow-up I/O may consume a reissued existing request.
-                        cancellations = min(cancellations, count - 1)
-                        cancelled = True
-                task.result()
-                return holder.pop()
+            await _adopt(asyncio.create_task(anyio.to_thread.run_sync(run), context=Context()))
+            return holder.pop()
         finally:
             holder.clear()
             operation.clear()
             self.io_owners -= 1
             self.close_if_idle()
-            if cancelled:
-
-                def redeliver():
-                    # Adoption precedes the next checkpoint. An owning timeout
-                    # may already have consumed its request when this runs.
-                    if not current.done() and current.cancelling() > cancellations:
-                        # Reissue without adding a count that would prevent
-                        # asyncio.timeout from recognizing its cancellation.
-                        current.uncancel()
-                        current.cancel()
-
-                asyncio.get_running_loop().call_soon(redeliver)
 
     def close_if_idle(self) -> None:
         if self.closed and self.io_owners == 0 and self.store is not None:
@@ -1110,8 +1126,12 @@ async def execute_receipted_rest(
 
             forwarded = Request(request.scope, receive=receive)
             response = await forward(forwarded)
-            value = await response_work(
-                lambda: json.loads(response.body), large=len(response.body) >= 65536
+            value = await _adopt(
+                asyncio.create_task(
+                    response_work(
+                        lambda: json.loads(response.body), large=len(response.body) >= 65536
+                    )
+                )
             )
             return ToolResult(
                 content=[],

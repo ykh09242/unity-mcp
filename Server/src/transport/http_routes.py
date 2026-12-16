@@ -31,7 +31,7 @@ from services.test_selectors import (
     test_start_recovery,
     validate_test_selectors,
 )
-from transport.execution_receipts import rest_receipt_control
+from transport.execution_receipts import encode_command_response, rest_receipt_control
 from transport.local_http_target import (
     configured_default,
     project_name_fallback,
@@ -66,7 +66,7 @@ async def _command_response(result, headers=None, *, model=False):
         payload = result.model_dump() if model else result
         return JSONResponse(bound_response(payload), headers=headers)
 
-    return await response_work(encode, large=needs_response_worker(result))
+    return await encode_command_response(encode, large=needs_response_worker(result))
 
 
 async def _read_inventory_target(request: Request) -> InventoryTarget | JSONResponse:
