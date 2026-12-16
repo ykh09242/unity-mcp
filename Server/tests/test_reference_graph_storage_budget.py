@@ -465,3 +465,83 @@ def test_commit_flush_observation_does_not_report_committed_work_as_failed(
         )
     assert len(samples) == 2
     assert store.query("owner")["edges"][0]["target"] == "target"
+
+
+def test_fifty_editor_generations_reclaim_only_inactive_write_allowance(tmp_path, monkeypatch):
+    import gc
+
+    monkeypatch.setenv(
+        "UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_USER_BYTES", str(200 * storage_budget.MIB)
+    )
+    live = GraphStore.open(tmp_path, GraphScope("owner", "reader", "project"))
+    live._budget.identify_project("project")
+    with live.read_snapshot():
+        for index in range(50):
+            store = GraphStore.open(tmp_path, GraphScope("owner", str(index), "project"))
+            store._budget.identify_project("project")
+            store.put_declaration("saved", "owner", Edge("target", "manual"), expected_version=0)
+            del store
+            if index % 5 == 0:
+                gc.collect()
+        summary = live._budget.usage()
+        assert summary["scope_count"] == 51 and summary["reserved_bytes"] <= summary["byte_limit"]
+        with live._budget._ledger() as db:
+            row = db.execute(
+                "SELECT reserved FROM scopes WHERE name=?", (live.path.name,)
+            ).fetchone()
+            assert row[0] == live._budget.reserved
+    reopened = GraphStore.open(tmp_path, GraphScope("owner", "0", "project"))
+    assert reopened._budget.reserved >= storage_budget._reservation(reopened._budget.capacity)
+    assert reopened.query("owner")["edges"][0]["target"] == "target"
+
+
+def test_idle_capacity_crash_and_foreign_reader_preserve_history(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_USER_BYTES", str(64 * storage_budget.MIB)
+    )
+    donor = GraphStore.open(tmp_path, GraphScope("owner", "first", "project"))
+    donor._budget.identify_project("project")
+    donor.put_declaration("saved", "owner", Edge("target", "manual"), expected_version=0)
+    initial = donor._budget.reserved
+    code = """
+from pathlib import Path
+import os, sys
+from services.reference_graph.store import GraphStore,GraphScope
+from services.reference_graph.storage_budget import StorageBudget,StorageBudgetError
+original = StorageBudget._release_idle_headroom
+def crash(self, db, needed):
+    released = original(self, db, needed)
+    if released and sys.argv[2]=='crash':
+        os._exit(52)
+    return released
+StorageBudget._release_idle_headroom = crash
+try:
+    from services.reference_graph.restart import open_workspace
+    open_workspace(Path(sys.argv[1]), GraphScope("owner","new","project"))
+except StorageBudgetError:
+    sys.exit(17)
+"""
+
+    def open_peer(mode):
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path), mode],
+            capture_output=True,
+            text=True,
+            timeout=watchdog_timeout(30),
+        )
+        assert result.returncode in (0, 17, 52), result.stderr
+        return result.returncode
+
+    assert open_peer("live") == 17
+    assert donor.query("owner")["edges"][0]["target"] == "target"
+    del donor
+    import gc
+
+    gc.collect()
+    assert open_peer("crash") == 52
+    with closing(sqlite3.connect(tmp_path / ".storage.sqlite")) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("SELECT reserved FROM scopes").fetchall() == [(initial,)]
+    assert open_peer("retry") == 0
+    recovered = GraphStore.open(tmp_path, GraphScope("owner", "first", "project"))
+    assert recovered.query("owner")["edges"][0]["target"] == "target"

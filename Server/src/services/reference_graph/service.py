@@ -514,29 +514,21 @@ class ReferenceGraphService:
 
         await request_check()
         # The optional request contains no cached scope, snapshot, or policy.
-        candidate = (
-            next(
-                (
-                    entry
-                    for entry in self.entries.values()
-                    if not entry.retired
-                    and entry.instance == instance
-                    and entry.workspace.store.scope.user_id == user
-                    and entry.combined_ignore_status
-                    and entry.combined_ignore_needed
-                ),
-                None,
-            )
-            if combined
-            else None
+        combined_candidate = combined and any(
+            not entry.retired
+            and entry.instance == instance
+            and entry.workspace.store.scope.user_id == user
+            and entry.combined_ignore_status
+            and entry.combined_ignore_needed
+            for entry in self.entries.values()
         )
         params = {"action": "status"}
-        if candidate is not None:
+        if combined_candidate:
             params["validate_ignore_current"] = True
         try:
             status = await self.send(instance, params)
         except ReferenceCollectionError:
-            if candidate is None:
+            if not combined_candidate:
                 raise
             # A route may have been replaced by an older Editor.
             status = await self.send(instance, {"action": "status"})
@@ -552,15 +544,19 @@ class ReferenceGraphService:
             async with self.lock:
                 if self.closed:
                     raise RuntimeError("Reference graph service is stopping")
-                drains = []
-                for old_key, old_entry in list(self.entries.items()):
-                    if old_entry.workspace.store.scope.user_id == scope.user_id and (
+                # Do not pin the retired store in a loop variable across
+                # admission of its successor. Other live readers retain theirs.
+                drains = [
+                    self._retire(old_entry)
+                    for old_key, old_entry in list(self.entries.items())
+                    if old_entry.workspace.store.scope.user_id == scope.user_id
+                    and (
                         old_key != scope.key
                         and old_entry.instance == instance
                         or old_key == scope.key
                         and old_entry.instance != instance
-                    ):
-                        drains.append(self._retire(old_entry))
+                    )
+                ]
             if drains:
                 await self._join(drains)
             entry = self.entries.get(scope.key)

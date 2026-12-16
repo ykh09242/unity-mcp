@@ -2551,3 +2551,29 @@ async def test_unwatched_first_request_releases_idle_entry_and_live_store_claim(
                 gc.enable()
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_replacement_reuses_idle_capacity_but_preserves_live_donor(
+    setup, monkeypatch, pinned
+):
+    from services.reference_graph.storage_budget import StorageBudgetError, MIB
+
+    service, sender, ctx = setup
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_USER_BYTES", str(64 * MIB))
+    try:
+        if pinned:
+            old, _ = await service.resolve(ctx, "status")
+        else:
+            await service.resolve(ctx, "status")
+        sender.identity = "replacement"
+        if pinned:
+            with pytest.raises(StorageBudgetError):
+                await service.resolve(ctx, "status")
+            assert old.workspace.store.status()["backend"] == "sqlite"
+        else:
+            response = await service.execute(ctx, "status", {})
+            assert response["data"]["storage"]["scope_count"] == 2
+    finally:
+        await service.aclose()

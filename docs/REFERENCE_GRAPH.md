@@ -369,10 +369,15 @@ by the per-scope maximum, must allow at least 64 KiB.
 | `UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_SCOPE_BYTES` | 8,589,934,592 (8 GiB) | Newly reserved SQLite main-file capacity per scope |
 | `UNITY_MCP_REFERENCE_GRAPH_STORAGE_RESERVATION_BYTES` | 8,388,608 (8 MiB) | Initial main-file reservation, grown geometrically |
 
-Each scope accounts for six times its reserved main capacity plus 1 MiB of
-sidecar/lock headroom; the directory ledger accounts for another 33 MiB. This is
-admission accounting, not preallocated disk. Count limits bind first at the
-default initial reservation. There is no graph-node-count limit.
+An active scope reserves six times its main capacity plus 1 MiB. The ledger
+accounts for another 33 MiB. When the byte budget would block admission,
+the server can reduce the write allowance for an idle scope of the same
+principal with a recorded project. This requires no live handle for that
+scope and no other live graph process in the directory. The new reservation
+covers all files, a second copy of the WAL for checkpoints and 1 MiB.
+No evidence is deleted. These scopes still count toward the scope limit
+(128 per principal by default). The `status` action reports the principal's
+scope count, reserved bytes and limits under `data.storage`.
 
 Scope admission and SQLite main-page limits are enforced across cooperating
 processes. WAL/journal/SHM usage is sampled before writes, during SQLite VM work,
@@ -390,14 +395,12 @@ their original semantics. Explicit cleanup releases abandoned query scratch and
 staging, without deleting ready history. There is no automatic vacuum or eviction
 of saved snapshots, authored declarations, grants or rules.
 
-Reservations survive cancellation, process exit and restart. Crashed admission
-can leave an unused reservation. Deleting history or lowering limits does not
-automatically shrink reservations; existing databases and saved work are
-preserved, including databases above a newly lowered limit. Main-page exhaustion
-rolls back the operation; a response may report a larger admitted reservation and
-ask for retry. No operation body or uncertain mutation is automatically replayed.
-Basic reads remain available, but exploration that writes durable scratch may
-still require capacity.
+Reservations survive process exit and restart. Changing limits does not
+delete data. A scope with reduced headroom must regain its write allowance
+before reopening through the service, even for status or export. A live
+reader or another server can therefore still require offline archival or
+a higher limit. Exhausting main pages rolls back the current transaction.
+Retry only after checking the saved state.
 
 ### Recovering capacity
 
@@ -433,7 +436,11 @@ alive. Maintenance serializes with new openers and refuses a live ownership lock
 selected scope writer/policy lock, or unexpired worker lease. It does not infer
 inactivity from file age or expired worker leases alone. Older binaries cannot
 participate in lifetime ownership, so stopping all servers remains mandatory.
-The upgraded reservation ledger uses version 3; older servers refuse that ledger.
+The reservation ledger uses version 3 until the first headroom reduction
+atomically upgrades it to version 4. Older servers must stay stopped once
+upgraded. A reservation left before database creation can also be archived.
+The report marks `reservation_only` and the inventory must remain empty,
+including every sidecar, until the archive receipt commits.
 Initialize/upgrade the directory with the current server before using maintenance.
 
 Applying the command copies only the selected database and its present `-wal`,

@@ -117,10 +117,9 @@ def _ledger(root: Path, *, write: bool = False):
         sqlite3.connect(path.as_uri() + ("?mode=rw" if write else "?mode=ro"), uri=True, timeout=0)
     ) as db:
         db.row_factory = sqlite3.Row
-        if (
-            db.execute("PRAGMA application_id").fetchone()[0] != 0x554D5242
-            or db.execute("PRAGMA user_version").fetchone()[0] != 3
-        ):
+        if db.execute("PRAGMA application_id").fetchone()[0] != 0x554D5242 or db.execute(
+            "PRAGMA user_version"
+        ).fetchone()[0] not in (3, 4):
             raise ValueError("Maintenance requires an owned ledger from an upgraded graph server")
         if write:
             db.execute("PRAGMA synchronous=FULL")

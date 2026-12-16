@@ -253,6 +253,7 @@ def overview(entry):
             "physical_bytes": sum(file_sizes(store.path).values()),
             "main_capacity_bytes": store._budget.capacity,
             "reserved_bytes": store._budget.reserved,
+            "principal": store._budget.usage(),
             "budget_enforcement": "hard_scope_admission_and_main_pages_cooperative_sidecars",
         },
         "memory": {

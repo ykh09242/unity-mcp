@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import re
 import threading
 from typing import Final
 import uuid
@@ -127,16 +128,21 @@ def claim_directory(root: Path, owner: object) -> weakref.finalize:
             if entry is None:
                 lock = file_lock(root / f"{LIVE_PREFIX}{os.getpid()}-{_process_token}.lock")
                 lock.__enter__()
-                entry = [lock, 0]
+                entry = [lock, 0, {}]
                 _directory_owners[key] = entry
             entry[1] += 1
-    return weakref.finalize(owner, _release_directory, key)
+            name = owner.path.name
+            entry[2][name] = entry[2].get(name, 0) + 1
+            return weakref.finalize(owner, _release_directory, key, name)
 
 
-def _release_directory(key: tuple[str, int]) -> None:
+def _release_directory(key: tuple[str, int], name: str) -> None:
     with _directory_guard:
         entry = _directory_owners[key]
         entry[1] -= 1
+        entry[2][name] -= 1
+        if not entry[2][name]:
+            del entry[2][name]
         if not entry[1]:
             del _directory_owners[key]
             # Keep the inode stable. Maintenance may already be probing it.
@@ -230,9 +236,75 @@ class StorageBudget:
                             "CREATE TABLE IF NOT EXISTS archived_scopes(name TEXT PRIMARY KEY,owner TEXT NOT NULL,project TEXT,receipt TEXT NOT NULL)"
                         )
                         db.execute("PRAGMA user_version=3")
-                elif version != 3:
+                elif version not in (3, 4):
                     raise ValueError("Unsupported reference graph budget ledger; preserve it")
                 yield db
+
+    def usage(self):
+        with self._ledger() as db:
+            count, reserved = db.execute(
+                "SELECT count(*),coalesce(sum(reserved),0) FROM scopes WHERE owner=?", (self.owner,)
+            ).fetchone()
+        return {
+            "scope_count": count,
+            "reserved_bytes": reserved,
+            "scope_limit": self.policy.user_scopes,
+            "byte_limit": self.policy.user_bytes,
+        }
+
+    def _release_idle_headroom(self, db, needed):
+        """Return unused write headroom, never the donor database or its evidence.
+
+        The ledger lock excludes new claimants. Older processes only claim the
+        directory, so any live foreign process prevents downsizing. Reactivation
+        must reserve the full write allowance again before opening a writer.
+        """
+        root = self.path.parent
+        key = (os.path.normcase(str(root.resolve(strict=True))), os.getpid())
+        own = f"{LIVE_PREFIX}{os.getpid()}-{_process_token}.lock"
+        with _directory_guard:
+            if key not in _directory_owners:
+                return 0
+            active = set(_directory_owners[key][2])
+        try:
+            for marker in root.iterdir():
+                if not marker.name.startswith(LIVE_PREFIX) or marker.name == own:
+                    continue
+                if not re.fullmatch(r"\.graph-live-\d+-[a-f0-9]{32}\.lock", marker.name):
+                    return 0
+                _regular(marker)
+                with file_lock(marker, wait=False):
+                    pass
+        except (StorageBudgetError, OSError):
+            return 0
+        released = 0
+        candidates = db.execute(
+            "SELECT name,reserved FROM scopes WHERE owner=? AND project IS NOT NULL AND reserved>=6*capacity+? ORDER BY reserved DESC",
+            (self.owner, MIB),
+        ).fetchall()
+        for name, reserved in candidates:
+            if (
+                name == self.path.name
+                or name in active
+                or not re.fullmatch(r"[a-f0-9]{64}\.sqlite", name)
+            ):
+                continue
+            path = root / name
+            for suffix in SIDECARS:
+                _regular(Path(str(path) + suffix))
+            sizes = file_sizes(path)
+            if not sizes[""]:
+                continue
+            # Allow the last reader to transfer the entire WAL to the main file.
+            charge = sum(sizes.values()) + sizes["-wal"] + MIB
+            if charge < reserved:
+                # v3 peers would trust a reduced reservation as a full grant.
+                db.execute("PRAGMA user_version=4")
+                db.execute("UPDATE scopes SET reserved=? WHERE name=?", (charge, name))
+                released += reserved - charge
+                if released >= needed:
+                    break
+        return released
 
     def _reserve(
         self, requested: int, *, admitting: bool = False, existing_bytes: int = 0
@@ -266,6 +338,8 @@ class StorageBudget:
                     # existing work even when it exceeds newly configured limits.
                     requested = existing_bytes + self.policy.initial_bytes
                     recovered = True
+                elif row[2] < _reservation(row[1]):
+                    requested = max(requested, row[1])
                 elif admitting or requested <= row[1]:
                     return row[1], row[2]
             if existing:
@@ -284,6 +358,14 @@ class StorageBudget:
                 sum(sizes.values()) + MIB if existing else 0,
             )
             growth = reserved - (row[2] if row else 0)
+            needed = max(
+                total + growth + LEDGER_ALLOWANCE - self.policy.total_bytes,
+                user_total + growth - self.policy.user_bytes,
+            )
+            if needed > 0 and not existing and not recovered:
+                reclaimed = self._release_idle_headroom(db, needed)
+                total -= reclaimed
+                user_total -= reclaimed
             if not (existing or recovered) and (
                 requested > self.policy.scope_bytes
                 or (
